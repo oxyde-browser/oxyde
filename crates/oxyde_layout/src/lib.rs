@@ -191,6 +191,30 @@ pub struct LayoutTree {
     pub order: Vec<u32>,
 }
 
+impl LayoutTree {
+    /// Rend anonyme toute boîte dont le nœud a un index d'au moins `len`,
+    /// et oublie ce qui se rapporte à ces nœuds. Sert quand la mise en page
+    /// a porté sur une copie du document augmentée de nœuds (le contenu
+    /// généré) que le document d'origine ne connaît pas.
+    pub fn forget_nodes_from(&mut self, len: usize) {
+        // Parcours itératif : la profondeur de l'arbre n'est pas bornée ici.
+        let mut pending: Vec<&mut Fragment> = self.root.iter_mut().collect();
+        while let Some(fragment) = pending.pop() {
+            match fragment {
+                Fragment::Box(b) => {
+                    if b.node.is_some_and(|node| node.index() >= len) {
+                        b.node = None;
+                    }
+                    pending.extend(b.children.iter_mut());
+                }
+                Fragment::Text(t) => pending.extend(t.boxes.iter_mut()),
+            }
+        }
+        self.grids.retain(|node, _| node.index() < len);
+        self.order.truncate(len);
+    }
+}
+
 /// Taille intrinsèque d'un élément remplacé (image), si elle est connue.
 pub type IntrinsicSize<'a> = &'a dyn Fn(NodeId) -> Option<(f32, f32)>;
 
@@ -1601,10 +1625,16 @@ impl Engine<'_> {
             let gap = collapse(pending_margin, margin_top);
             let mut top = cursor + gap;
             let (mut band_x, mut band_w) = (x, width);
+            // Vrai si `clear` a fait descendre la boîte : elle a alors un
+            // dégagement, et ses marges ne fusionnent plus à travers elle.
+            let mut cleared = false;
             if !self.floats.is_empty() {
                 // `clear` : la boîte passe sous les flottants désignés.
-                if let Some(clear) = self.float_clearance(child_style.clear) {
-                    top = top.max(clear);
+                if let Some(clear) = self.float_clearance(child_style.clear)
+                    && clear > top
+                {
+                    top = clear;
+                    cleared = true;
                 }
                 // Une boîte qui établit son propre contexte se range à côté
                 // des flottants, ou dessous si elle n'y tient pas.
@@ -1629,9 +1659,11 @@ impl Engine<'_> {
             };
             let waiting = self.out_of_flow.len();
             let fragment = self.layout_box(child, &child_style, space, depth);
-            if fragment.border_box.h == 0.0 && fragment.children.is_empty() {
+            if fragment.border_box.h == 0.0 && fragment.children.is_empty() && !cleared {
                 // Bloc vide de hauteur nulle : ses marges haute et basse se
-                // rejoignent et fusionnent avec celles de ses voisins.
+                // rejoignent et fusionnent avec celles de ses voisins. Un
+                // bloc vide descendu par `clear` compte, lui : c'est ainsi
+                // qu'un conteneur englobe ses flottants (« clearfix »).
                 pending_margin = collapse(gap, margin_bottom);
             } else {
                 cursor = fragment.border_box.y + fragment.border_box.h;
@@ -2680,6 +2712,25 @@ mod tests {
         assert_eq!(rect(&doc, &tree, "hors").y, 60.0);
         assert_eq!(rect(&doc, &tree, "bas").y - rect(&doc, &tree, "c2").y, 80.0);
         assert_eq!(rect(&doc, &tree, "haut").y - rect(&doc, &tree, "c3").y, 0.0);
+    }
+
+    #[test]
+    fn an_empty_cleared_block_makes_its_parent_contain_floats() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} .f{float:left;width:60px;height:40px}</style>
+             <div id=a><div class=f></div>x<div style='clear:both'></div></div>
+             <div id=b><div class=f></div>x<div style='display:table;clear:both'></div></div>
+             <div id=c><div style='clear:both'></div><div style='clear:both'></div></div>
+             <div id=d style='height:5px'></div>",
+            800.0,
+        );
+        // Le bloc vide passe sous le flottant, et son parent le suit.
+        assert_eq!(rect(&doc, &tree, "a").h, 40.0);
+        assert_eq!(rect(&doc, &tree, "b").y, 40.0);
+        assert_eq!(rect(&doc, &tree, "b").h, 40.0);
+        // Sans flottant à dépasser, un bloc vide reste sans effet.
+        assert_eq!(rect(&doc, &tree, "c").h, 0.0);
+        assert_eq!(rect(&doc, &tree, "d").y, 80.0);
     }
 
     #[test]

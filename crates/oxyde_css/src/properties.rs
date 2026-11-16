@@ -120,6 +120,7 @@ pub enum Longhand {
     /// Déclaration qui contient `var()` : sa propriété, pas encore
     /// analysée, est dans la valeur.
     Pending,
+    Content,
     BackgroundImage,
     BackgroundPosition,
     BackgroundSize,
@@ -138,6 +139,15 @@ pub enum Longhand {
     StrokeMiterlimit,
     StrokeDasharray,
     StrokeDashoffset,
+}
+
+/// Morceau du contenu généré d'un pseudo-élément (`content`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ContentItem {
+    /// Texte.
+    Text(String),
+    /// `attr(nom)` : la valeur d'un attribut de l'élément.
+    Attr(String),
 }
 
 /// Valeur d'une déclaration, déjà validée pour sa propriété.
@@ -178,6 +188,8 @@ pub enum Value {
         /// Jetons de la valeur.
         tokens: crate::custom::Tokens,
     },
+    /// Contenu généré ; `None` pour `none` et `normal`.
+    Content(Option<Vec<ContentItem>>),
     /// Images de fond, une par couche.
     Images(Vec<crate::background::BgImage<Length>>),
     /// Positions de fond, une par couche.
@@ -668,6 +680,56 @@ fn dash_array(tokens: &[Token]) -> Option<Value> {
     (!out.is_empty()).then_some(Value::Numbers(out))
 }
 
+/// Analyse `content`. Les compteurs valent un texte vide ; une image
+/// (`url(…)`, dégradé) ne donne aucun contenu.
+fn parse_content(tokens: &[Token]) -> Option<Value> {
+    if let [Token::Ident(word)] = tokens
+        && matches!(word.to_ascii_lowercase().as_str(), "none" | "normal")
+    {
+        return Some(Value::Content(None));
+    }
+    let mut items = Vec::new();
+    let mut at = 0;
+    while at < tokens.len() {
+        match &tokens[at] {
+            Token::Whitespace => {}
+            Token::Str(text) => items.push(ContentItem::Text(text.clone())),
+            Token::Ident(word) => match word.to_ascii_lowercase().as_str() {
+                "open-quote" => items.push(ContentItem::Text("\u{201c}".to_owned())),
+                "close-quote" => items.push(ContentItem::Text("\u{201d}".to_owned())),
+                "no-open-quote" | "no-close-quote" => {}
+                _ => return None,
+            },
+            Token::Function(name) => {
+                let close = crate::syntax::matching_close(tokens, at);
+                match name.as_str() {
+                    "attr" => {
+                        // Le nom de l'attribut ; son type et son repli sont ignorés.
+                        let Some(Token::Ident(attr)) = tokens
+                            .get(at + 1..close)?
+                            .iter()
+                            .find(|token| **token != Token::Whitespace)
+                        else {
+                            return None;
+                        };
+                        items.push(ContentItem::Attr(attr.clone()));
+                    }
+                    "counter" | "counters" => {}
+                    // Une image : aucun contenu.
+                    _ => return Some(Value::Content(None)),
+                }
+                at = close;
+            }
+            Token::Url(_) => return Some(Value::Content(None)),
+            // `/ texte de remplacement` : ignoré.
+            Token::Delim('/') => break,
+            _ => return None,
+        }
+        at += 1;
+    }
+    Some(Value::Content(Some(items)))
+}
+
 fn non_negative_number(token: &Token) -> Option<Value> {
     match token {
         Token::Number(v) if *v >= 0.0 => Some(Value::Number(*v)),
@@ -871,6 +933,7 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                 (Longhand::BackgroundClip, Value::Boxes(parsed.clips)),
             ])
         }
+        "content" => single(Longhand::Content, parse_content(tokens)),
         "background-image" => single(
             Longhand::BackgroundImage,
             crate::background::parse_images(tokens).map(Value::Images),

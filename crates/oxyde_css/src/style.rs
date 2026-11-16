@@ -15,7 +15,8 @@ use oxyde_dom::{Document, ElementData, NodeId};
 use crate::animation::{AnimationStyle, Animator, Direction, FillMode, TransitionStyle};
 use crate::background::{BackgroundStyle, BoxShadow};
 use crate::grid::{GridAreas, GridLine, TrackList, TrackSize};
-use crate::properties::{Declaration, Longhand, Side, Value, parse_declarations};
+use crate::properties::{ContentItem, Declaration, Longhand, Side, Value, parse_declarations};
+use crate::selector::PseudoElement;
 use crate::stylesheet::{Stylesheet, Viewport, parse_stylesheet};
 use crate::svg::{SvgLineCap, SvgLineJoin, SvgStyle};
 use crate::syntax::tokenize;
@@ -543,6 +544,8 @@ pub struct ComputedStyle {
     pub transition: Option<Arc<TransitionStyle>>,
     /// `transform-box`
     pub transform_box: crate::svg::TransformBox,
+    /// `content` d'un pseudo-élément ; `None` : `none` ou `normal`.
+    pub content: Option<Arc<[ContentItem]>>,
     /// Propriétés personnalisées (`--nom`), héritées.
     pub custom: crate::custom::CustomProperties,
     /// Propriétés `background-*` autres que la couleur ; `None` : aucune
@@ -661,6 +664,7 @@ impl ComputedStyle {
             animation: None,
             transition: None,
             transform_box: crate::svg::TransformBox::ViewBox,
+            content: None,
             custom: crate::custom::CustomProperties::default(),
             background: None,
             box_shadow: None,
@@ -969,6 +973,7 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
             }
         }
         Longhand::BoxShadow => style.box_shadow.clone_from(&from.box_shadow),
+        Longhand::Content => style.content.clone_from(&from.content),
         Longhand::Fill => Arc::make_mut(&mut style.svg).fill = from.svg.fill.clone(),
         Longhand::Stroke => Arc::make_mut(&mut style.svg).stroke = from.svg.stroke.clone(),
         Longhand::StrokeWidth => {
@@ -1406,6 +1411,11 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 } else {
                     target.clips.clone_from(list);
                 }
+            }
+        }
+        Longhand::Content => {
+            if let Value::Content(items) = &decl.value {
+                style.content = items.as_deref().map(Arc::from);
             }
         }
         Longhand::BoxShadow => {
@@ -2020,7 +2030,7 @@ fn collect_matching<'a>(
     node: NodeId,
     rules: &'a [crate::stylesheet::Rule],
     candidates: &[usize],
-    role: Role,
+    (role, pseudo): (Role, Option<PseudoElement>),
     order: &mut u32,
     out: &mut Vec<Matched<'a>>,
 ) {
@@ -2028,10 +2038,13 @@ fn collect_matching<'a>(
         let Some(spec) = rule
             .selectors
             .iter()
-            .filter(|s| match role {
-                Role::Agent | Role::Member => s.matches(doc, node),
-                Role::Host => s.matches_host(doc, node),
-                Role::Slotted(slot) => s.matches_slotted(doc, node, slot),
+            .filter(|s| match (role, pseudo) {
+                (Role::Agent | Role::Member, None) => s.matches(doc, node),
+                (Role::Agent | Role::Member, Some(which)) => s.matches_pseudo(doc, node, which),
+                (Role::Host, None) => s.matches_host(doc, node),
+                (Role::Slotted(slot), None) => s.matches_slotted(doc, node, slot),
+                // Le contenu généré ne se règle pas de l'extérieur d'un arbre fantôme.
+                (Role::Host | Role::Slotted(_), Some(_)) => false,
             })
             .map(crate::selector::Selector::specificity)
             .max()
@@ -2057,6 +2070,9 @@ fn collect_matching<'a>(
 #[derive(Clone, Debug, Default)]
 pub struct StyleMap {
     styles: Vec<Option<Arc<ComputedStyle>>>,
+    /// Style des pseudo-éléments qui ont un contenu, par index de nœud de
+    /// leur élément.
+    pseudo: HashMap<(usize, PseudoElement), Arc<ComputedStyle>>,
 }
 
 impl StyleMap {
@@ -2064,6 +2080,36 @@ impl StyleMap {
     #[must_use]
     pub fn get(&self, id: NodeId) -> Option<&Arc<ComputedStyle>> {
         self.styles.get(id.index()).and_then(Option::as_ref)
+    }
+
+    /// Style du pseudo-élément `which` de l'élément `id`, s'il a un contenu.
+    #[must_use]
+    pub fn pseudo(&self, id: NodeId, which: PseudoElement) -> Option<&Arc<ComputedStyle>> {
+        self.pseudo.get(&(id.index(), which))
+    }
+
+    /// Vrai si au moins un pseudo-élément a un contenu.
+    #[must_use]
+    pub fn has_pseudo(&self) -> bool {
+        !self.pseudo.is_empty()
+    }
+
+    /// Ces styles, pour un document de `len` nœuds auquel on a ajouté les
+    /// éléments `added` : chacun reçoit le style donné. Sert à mettre en
+    /// page une copie du document où le contenu généré est matérialisé.
+    #[must_use]
+    pub fn with_nodes(&self, len: usize, added: &[(NodeId, Arc<ComputedStyle>)]) -> Self {
+        let mut styles = self.styles.clone();
+        styles.resize(len.max(styles.len()), None);
+        for (node, style) in added {
+            if let Some(slot) = styles.get_mut(node.index()) {
+                *slot = Some(Arc::clone(style));
+            }
+        }
+        Self {
+            styles,
+            pseudo: HashMap::new(),
+        }
     }
 }
 
@@ -2130,6 +2176,7 @@ fn cascade(
     let initial = ComputedStyle::initial();
     let mut map = StyleMap {
         styles: vec![None; doc.len()],
+        pseudo: HashMap::new(),
     };
     let mut root_font_size = initial.font_size;
 
@@ -2149,6 +2196,13 @@ fn cascade(
         .map(|sheet| RuleIndex::new(&sheet.rules, &active(sheet)))
         .collect();
     let mut candidates = Vec::new();
+    // Sans règle de pseudo-élément, rien à chercher pour chaque élément.
+    let pseudo_rules = author_sheets
+        .iter()
+        .chain(std::iter::once(&*UA_SHEET))
+        .flat_map(|sheet| &sheet.rules)
+        .flat_map(|rule| &rule.selectors)
+        .any(|selector| selector.pseudo_element().is_some());
 
     // Avec des arbres fantômes, c'est l'arbre aplati qui hérite et qui
     // s'affiche ; sans eux, c'est l'arbre du document.
@@ -2192,7 +2246,7 @@ fn cascade(
             node,
             &UA_SHEET.rules,
             &candidates,
-            Role::Agent,
+            (Role::Agent, None),
             &mut order,
             &mut matched,
         );
@@ -2231,7 +2285,7 @@ fn cascade(
                 node,
                 &sheet.rules,
                 &candidates,
-                role,
+                (role, None),
                 &mut order,
                 &mut matched,
             );
@@ -2255,109 +2309,173 @@ fn cascade(
         }
         matched.sort_by_key(|(rank, spec, ord, _)| (*rank, *spec, *ord));
 
-        // Propriétés personnalisées d'abord : les `var()` des autres
-        // déclarations en dépendent.
-        let own_custom: Vec<(&Arc<str>, &crate::custom::Tokens)> = matched
-            .iter()
-            .filter_map(|(.., declaration)| match &declaration.value {
-                Value::Custom { name, tokens } => Some((name, tokens)),
-                _ => None,
-            })
-            .collect();
-        let custom = crate::custom::resolve(&own_custom, &parent.custom);
-        let has_custom = !own_custom.is_empty();
-        // Les déclarations en attente sont substituées, puis analysées à
-        // la place qu'elles occupent dans la cascade.
-        let expanded: Vec<(u8, u32, u32, Declaration)>;
-        if matched
-            .iter()
-            .any(|(.., declaration)| declaration.property == Longhand::Pending)
-        {
-            let mut out = Vec::with_capacity(matched.len());
-            for (rank, spec, ord, declaration) in &matched {
-                match &declaration.value {
-                    Value::Custom { .. } => {}
-                    Value::Pending { name, tokens } => {
-                        let mut value = Vec::new();
-                        let valid = crate::custom::substitute(
-                            tokens,
-                            &mut |wanted| custom.get(wanted).cloned(),
-                            0,
-                            &mut value,
-                        );
-                        if valid {
-                            let mut parsed = Vec::new();
-                            crate::properties::parse_value(
-                                name,
-                                crate::syntax::trim(&value),
-                                declaration.important,
-                                &mut parsed,
-                            );
-                            out.extend(parsed.into_iter().map(|d| (*rank, *spec, *ord, d)));
-                        }
-                    }
-                    _ => out.push((*rank, *spec, *ord, (*declaration).clone())),
-                }
-            }
-            expanded = out;
-            matched = expanded
-                .iter()
-                .map(|(rank, spec, ord, declaration)| (*rank, *spec, *ord, declaration))
-                .collect();
-        } else if has_custom {
-            matched.retain(|(.., declaration)| declaration.property != Longhand::Custom);
-        }
-
-        let mut style = ComputedStyle::inherit_from(parent);
-        style.custom = custom;
+        let (style, important) =
+            style_from(&matched, parent, &mut root_font_size, is_root, viewport);
         let cx = Context {
             parent,
             root_font_size,
             viewport,
         };
-        // La taille de police d'abord : les unités `em` des autres propriétés en dépendent.
-        for (_, _, _, d) in matched
-            .iter()
-            .filter(|m| m.3.property == Longhand::FontSize)
-        {
-            apply(&mut style, d, &cx);
-        }
-        if is_root {
-            root_font_size = style.font_size;
-        }
-        let cx = Context {
-            parent,
-            root_font_size,
-            viewport,
-        };
-        // La couleur ensuite : `currentcolor` des autres propriétés en dépend.
-        for (_, _, _, d) in matched.iter().filter(|m| m.3.property == Longhand::Color) {
-            apply(&mut style, d, &cx);
-        }
-        for (_, _, _, d) in matched
-            .iter()
-            .filter(|m| !matches!(m.3.property, Longhand::FontSize | Longhand::Color))
-        {
-            apply(&mut style, d, &cx);
-        }
         // Le style d'un élément sans `animation` ni `transition` n'a pas
         // d'entrée dans ces listes : les mots-clés seuls n'en créent pas.
         let style = match animation.as_mut() {
             Some((animator, now)) => {
-                let important: Vec<Longhand> = matched
-                    .iter()
-                    .filter(|(rank, ..)| *rank >= RANK_AUTHOR_IMPORTANT)
-                    .map(|(.., declaration)| declaration.property)
-                    .collect();
                 animator.animate(node, style, author_sheets, &cx, &important, *now)
             }
             None => Arc::new(style),
         };
+        // Contenu généré : le style de `::before` et de `::after`, s'ils ont
+        // un contenu. Ils héritent de l'élément.
+        if pseudo_rules {
+            for which in [PseudoElement::Before, PseudoElement::After] {
+                let mut matched: Vec<Matched<'_>> = Vec::new();
+                let mut order = 0u32;
+                ua_index.candidates(el, &mut candidates);
+                collect_matching(
+                    doc,
+                    node,
+                    &UA_SHEET.rules,
+                    &candidates,
+                    (Role::Agent, Some(which)),
+                    &mut order,
+                    &mut matched,
+                );
+                for (sheet, index) in author_sheets.iter().zip(&author_indexes) {
+                    if sheet.scope != tree {
+                        continue;
+                    }
+                    index.candidates(el, &mut candidates);
+                    collect_matching(
+                        doc,
+                        node,
+                        &sheet.rules,
+                        &candidates,
+                        (Role::Member, Some(which)),
+                        &mut order,
+                        &mut matched,
+                    );
+                }
+                if matched.is_empty() {
+                    continue;
+                }
+                matched.sort_by_key(|(rank, spec, ord, _)| (*rank, *spec, *ord));
+                let mut size = root_font_size;
+                let (generated, _) = style_from(&matched, &style, &mut size, false, viewport);
+                if generated.content.is_some() {
+                    map.pseudo
+                        .insert((node.index(), which), Arc::new(generated));
+                }
+            }
+        }
         if let Some(slot) = map.styles.get_mut(node.index()) {
             *slot = Some(style);
         }
     }
     map
+}
+
+/// Style que les déclarations `matched`, triées dans l'ordre de la cascade,
+/// donnent à un élément (ou à un pseudo-élément) dont le parent a le style
+/// `parent`, et les propriétés qu'elles déclarent `!important`. La taille
+/// de police de l'élément racine devient celle de référence des `rem`.
+fn style_from(
+    matched: &[Matched<'_>],
+    parent: &ComputedStyle,
+    root_font_size: &mut f32,
+    is_root: bool,
+    viewport: Viewport,
+) -> (ComputedStyle, Vec<Longhand>) {
+    // Propriétés personnalisées d'abord : les `var()` des autres
+    // déclarations en dépendent.
+    let own_custom: Vec<(&Arc<str>, &crate::custom::Tokens)> = matched
+        .iter()
+        .filter_map(|(.., declaration)| match &declaration.value {
+            Value::Custom { name, tokens } => Some((name, tokens)),
+            _ => None,
+        })
+        .collect();
+    let custom = crate::custom::resolve(&own_custom, &parent.custom);
+    // Les déclarations en attente sont substituées, puis analysées à la
+    // place qu'elles occupent dans la cascade.
+    let expanded: Vec<(u8, Declaration)>;
+    let list: Vec<(u8, &Declaration)> = if matched
+        .iter()
+        .any(|(.., declaration)| declaration.property == Longhand::Pending)
+    {
+        let mut out = Vec::with_capacity(matched.len());
+        for (rank, .., declaration) in matched {
+            match &declaration.value {
+                Value::Custom { .. } => {}
+                Value::Pending { name, tokens } => {
+                    let mut value = Vec::new();
+                    let valid = crate::custom::substitute(
+                        tokens,
+                        &mut |wanted| custom.get(wanted).cloned(),
+                        0,
+                        &mut value,
+                    );
+                    if valid {
+                        let mut parsed = Vec::new();
+                        crate::properties::parse_value(
+                            name,
+                            crate::syntax::trim(&value),
+                            declaration.important,
+                            &mut parsed,
+                        );
+                        out.extend(parsed.into_iter().map(|d| (*rank, d)));
+                    }
+                }
+                _ => out.push((*rank, (*declaration).clone())),
+            }
+        }
+        expanded = out;
+        expanded
+            .iter()
+            .map(|(rank, declaration)| (*rank, declaration))
+            .collect()
+    } else {
+        matched
+            .iter()
+            .filter(|(.., declaration)| declaration.property != Longhand::Custom)
+            .map(|(rank, .., declaration)| (*rank, *declaration))
+            .collect()
+    };
+
+    let mut style = ComputedStyle::inherit_from(parent);
+    style.custom = custom;
+    let cx = Context {
+        parent,
+        root_font_size: *root_font_size,
+        viewport,
+    };
+    // La taille de police d'abord : les unités `em` des autres propriétés en dépendent.
+    for (_, d) in list.iter().filter(|m| m.1.property == Longhand::FontSize) {
+        apply(&mut style, d, &cx);
+    }
+    if is_root {
+        *root_font_size = style.font_size;
+    }
+    let cx = Context {
+        parent,
+        root_font_size: *root_font_size,
+        viewport,
+    };
+    // La couleur ensuite : `currentcolor` des autres propriétés en dépend.
+    for (_, d) in list.iter().filter(|m| m.1.property == Longhand::Color) {
+        apply(&mut style, d, &cx);
+    }
+    for (_, d) in list
+        .iter()
+        .filter(|m| !matches!(m.1.property, Longhand::FontSize | Longhand::Color))
+    {
+        apply(&mut style, d, &cx);
+    }
+    let important = list
+        .iter()
+        .filter(|(rank, _)| *rank >= RANK_AUTHOR_IMPORTANT)
+        .map(|(_, declaration)| declaration.property)
+        .collect();
+    (style, important)
 }
 
 #[cfg(test)]
@@ -2479,6 +2597,60 @@ mod tests {
                 .map(|t| crate::custom::serialize(t)),
             Some("calc(2 * 4px)".to_owned())
         );
+    }
+
+    #[test]
+    fn generated_content_has_its_own_style() {
+        let (doc, map) = styled(
+            "<style>
+               p { font-size: 10px; color: blue; --mot: 'z' }
+               p::before { content: 'a' attr(title) open-quote var(--mot); color: red; font-size: 2em }
+               p:after { content: '' }
+               em::before { color: red }
+               b::after { content: none }
+               i::after { content: url(x.png) }
+             </style>
+             <p title=T>x</p><em>e</em><b>b</b><i>i</i>",
+        );
+        let node = |tag: &str| doc.find_html_element(doc.root(), tag).expect("élément");
+        let before = map
+            .pseudo(node("p"), PseudoElement::Before)
+            .expect("::before");
+        // Le pseudo-élément hérite de son élément, puis ses règles valent.
+        assert_eq!(before.color, Color::rgb(255, 0, 0));
+        assert_eq!(before.font_size, 20.0);
+        assert_eq!(before.display, Display::Inline);
+        assert_eq!(
+            before.content.as_deref(),
+            Some(
+                &[
+                    ContentItem::Text("a".to_owned()),
+                    ContentItem::Attr("title".to_owned()),
+                    ContentItem::Text("\u{201c}".to_owned()),
+                    ContentItem::Text("z".to_owned()),
+                ][..]
+            )
+        );
+        // Un contenu vide donne une boîte ; pas de contenu, pas de boîte.
+        let after = map
+            .pseudo(node("p"), PseudoElement::After)
+            .expect("::after");
+        assert_eq!(
+            after.content.as_deref(),
+            Some(&[ContentItem::Text(String::new())][..])
+        );
+        assert_eq!(after.color, Color::rgb(0, 0, 255));
+        assert!(map.pseudo(node("em"), PseudoElement::Before).is_none());
+        assert!(map.pseudo(node("b"), PseudoElement::After).is_none());
+        assert!(map.pseudo(node("i"), PseudoElement::After).is_none());
+        // Le style de l'élément lui-même n'en est pas touché, et un
+        // sélecteur de pseudo-élément ne désigne aucun élément.
+        assert_eq!(style_of(&doc, &map, "p").color, Color::rgb(0, 0, 255));
+        let selectors =
+            crate::selector::parse_selector_list(&tokenize("p::before")).expect("sélecteur");
+        assert!(!selectors[0].matches(&doc, node("p")));
+        assert!(selectors[0].matches_pseudo(&doc, node("p"), PseudoElement::Before));
+        assert!(map.has_pseudo());
     }
 
     #[test]
