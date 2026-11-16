@@ -44,9 +44,9 @@ pub use properties::{ContentItem, Side};
 pub use selector::PseudoElement;
 pub use style::{
     Alignment, BorderStyle, Clear, ComputedStyle, Display, Edges, FlexDirection, FlexWrap, Float,
-    LineHeight, ListStyle, Overflow, Overscroll, Position, Size, SizeKeyword, StyleMap, TextAlign,
-    VerticalAlign, Visibility, WhiteSpace, collect_style_elements, compute_styles,
-    compute_styles_at, is_style_element,
+    LineHeight, ListStyle, Overflow, OverflowWrap, Overscroll, Position, Size, SizeKeyword,
+    StyleMap, TextAlign, TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
+    collect_style_elements, compute_styles, compute_styles_at, is_style_element,
 };
 pub use stylesheet::{FontFace, Stylesheet, Viewport, parse_stylesheet};
 pub use svg::{SvgLineCap, SvgLineJoin, SvgPaint, SvgStyle, TransformBox};
