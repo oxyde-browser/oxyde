@@ -19,6 +19,7 @@
 //! ```
 
 pub mod animation;
+pub mod background;
 pub mod grid;
 pub mod properties;
 pub mod selector;
@@ -31,6 +32,10 @@ pub mod values;
 
 pub use animation::{
     AnimationEvent, AnimationStyle, Animator, Easing, ScriptAnimation, TransitionStyle,
+};
+pub use background::{
+    BackgroundStyle, BgBox, BgImage, BgLayer, BgPosition, BgRepeat, BgSize, BoxShadow, ColorStop,
+    Gradient, GradientShape, LineDirection, RadialExtent,
 };
 pub use grid::{Breadth, GridAreas, GridLine, Repeat, TrackEntry, TrackList, TrackSize};
 pub use properties::Side;

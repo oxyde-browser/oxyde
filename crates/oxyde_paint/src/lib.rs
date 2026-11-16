@@ -11,7 +11,10 @@
 //! `visible` découpe son contenu ; le décalage d'une zone défilante n'est
 //! pas dans la liste, il est appliqué à la composition.
 
+mod background;
 pub mod wire;
+
+pub use background::GradientFill;
 
 pub use kurbo::BezPath;
 pub use oxyde_layout::Rect;
@@ -140,6 +143,31 @@ pub enum DisplayItem {
         visible: f32,
         /// Longueur totale du contenu.
         total: f32,
+    },
+    /// Rectangle rempli d'un dégradé, coins éventuellement arrondis.
+    Gradient {
+        /// Zone.
+        rect: Rect,
+        /// Rayon des coins.
+        radius: f32,
+        /// Dégradé, en coordonnées de page.
+        fill: GradientFill,
+    },
+    /// Ombre portée d'une boîte : un rectangle flou, dessiné hors de
+    /// la boîte seulement.
+    Shadow {
+        /// Rectangle de l'ombre avant le flou (décalé et étalé).
+        rect: Rect,
+        /// Rayon de ses coins.
+        radius: f32,
+        /// Rayon de flou (`box-shadow`), le double de l'écart type.
+        blur: f32,
+        /// Couleur.
+        color: Color,
+        /// Boîte de bordure de l'élément : l'ombre n'y est pas dessinée.
+        hole: Rect,
+        /// Rayon des coins de cette boîte.
+        hole_radius: f32,
     },
     /// Image matricielle étirée dans `rect`.
     Image {
@@ -932,7 +960,7 @@ fn paint_decorations(
 ) {
     let r = b.border_box;
     let style = &b.style;
-    list.rect(r, style.background_color, style.border_radius);
+    background::paint_background(list, b);
 
     let bw = style.border_widths();
     let colors =

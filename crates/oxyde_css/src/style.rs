@@ -13,6 +13,7 @@ use std::sync::{Arc, LazyLock};
 use oxyde_dom::{Document, ElementData, NodeId};
 
 use crate::animation::{AnimationStyle, Animator, Direction, FillMode, TransitionStyle};
+use crate::background::{BackgroundStyle, BoxShadow};
 use crate::grid::{GridAreas, GridLine, TrackList, TrackSize};
 use crate::properties::{Declaration, Longhand, Side, Value, parse_declarations};
 use crate::stylesheet::{Stylesheet, Viewport, parse_stylesheet};
@@ -542,6 +543,11 @@ pub struct ComputedStyle {
     pub transition: Option<Arc<TransitionStyle>>,
     /// `transform-box`
     pub transform_box: crate::svg::TransformBox,
+    /// Propriétés `background-*` autres que la couleur ; `None` : aucune
+    /// n'est déclarée.
+    pub background: Option<Arc<BackgroundStyle>>,
+    /// `box-shadow` ; `None` : `none`.
+    pub box_shadow: Option<Arc<[BoxShadow<Size>]>>,
     /// Propriétés de peinture SVG (`fill`, `stroke`…), toutes héritées.
     pub svg: Arc<SvgStyle>,
 }
@@ -653,6 +659,8 @@ impl ComputedStyle {
             animation: None,
             transition: None,
             transform_box: crate::svg::TransformBox::ViewBox,
+            background: None,
+            box_shadow: None,
             svg: Arc::clone(&NO_SVG),
         }
     }
@@ -808,6 +816,11 @@ pub(crate) struct Context<'a> {
     pub(crate) viewport: Viewport,
 }
 
+/// Propriétés `background-*` de `style`, créées au besoin.
+fn background_mut(style: &mut ComputedStyle) -> &mut BackgroundStyle {
+    Arc::make_mut(style.background.get_or_insert_with(Default::default))
+}
+
 /// Propriétés `animation-*` de `style`, créées au besoin.
 fn animation_mut(style: &mut ComputedStyle) -> &mut AnimationStyle {
     Arc::make_mut(style.animation.get_or_insert_with(Arc::default))
@@ -928,6 +941,28 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         Longhand::Transform => style.transform = from.transform.clone(),
         Longhand::Translate => style.translate = from.translate,
         Longhand::TransformBox => style.transform_box = from.transform_box,
+        Longhand::BackgroundImage
+        | Longhand::BackgroundPosition
+        | Longhand::BackgroundSize
+        | Longhand::BackgroundRepeat
+        | Longhand::BackgroundOrigin
+        | Longhand::BackgroundClip => {
+            // Rien à copier ni à effacer : les deux styles sont sans fond.
+            if from.background.is_none() && style.background.is_none() {
+                return;
+            }
+            let source = from.background.as_deref().cloned().unwrap_or_default();
+            let target = background_mut(style);
+            match property {
+                Longhand::BackgroundImage => target.images = source.images,
+                Longhand::BackgroundPosition => target.positions = source.positions,
+                Longhand::BackgroundSize => target.sizes = source.sizes,
+                Longhand::BackgroundRepeat => target.repeats = source.repeats,
+                Longhand::BackgroundOrigin => target.origins = source.origins,
+                _ => target.clips = source.clips,
+            }
+        }
+        Longhand::BoxShadow => style.box_shadow.clone_from(&from.box_shadow),
         Longhand::Fill => Arc::make_mut(&mut style.svg).fill = from.svg.fill.clone(),
         Longhand::Stroke => Arc::make_mut(&mut style.svg).stroke = from.svg.stroke.clone(),
         Longhand::StrokeWidth => {
@@ -1311,6 +1346,72 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 "stroke-box" | "border-box" => crate::svg::TransformBox::StrokeBox,
                 _ => crate::svg::TransformBox::ViewBox,
             };
+        }
+        Longhand::BackgroundImage => {
+            if let Value::Images(list) = &decl.value {
+                let drawn = list
+                    .iter()
+                    .any(|image| !matches!(image, crate::background::BgImage::None));
+                // `none` sur un élément sans fond : rien à retenir.
+                if drawn || style.background.is_some() {
+                    let images = list
+                        .iter()
+                        .map(|image| image.map(|length| length_px(length, fs, cx)))
+                        .collect();
+                    background_mut(style).images = images;
+                }
+            }
+        }
+        Longhand::BackgroundPosition => {
+            if let Value::Positions(list) = &decl.value {
+                let positions = list
+                    .iter()
+                    .map(|(x, y)| {
+                        (
+                            x.map(|length| length_px(length, fs, cx)),
+                            y.map(|length| length_px(length, fs, cx)),
+                        )
+                    })
+                    .collect();
+                background_mut(style).positions = positions;
+            }
+        }
+        Longhand::BackgroundSize => {
+            if let Value::BgSizes(list) = &decl.value {
+                let sizes = list
+                    .iter()
+                    .map(|size| size.map(|length| length_px(length, fs, cx)))
+                    .collect();
+                background_mut(style).sizes = sizes;
+            }
+        }
+        Longhand::BackgroundRepeat => {
+            if let Value::Repeats(list) = &decl.value {
+                background_mut(style).repeats.clone_from(list);
+            }
+        }
+        Longhand::BackgroundOrigin | Longhand::BackgroundClip => {
+            if let Value::Boxes(list) = &decl.value {
+                let target = background_mut(style);
+                if property == Longhand::BackgroundOrigin {
+                    target.origins.clone_from(list);
+                } else {
+                    target.clips.clone_from(list);
+                }
+            }
+        }
+        Longhand::BoxShadow => {
+            if let Value::Shadows(list) = &decl.value {
+                style.box_shadow = if list.is_empty() {
+                    None
+                } else {
+                    Some(
+                        list.iter()
+                            .map(|shadow| shadow.map(|length| length_px(length, fs, cx)))
+                            .collect(),
+                    )
+                };
+            }
         }
         Longhand::Fill | Longhand::Stroke => {
             if let Value::Paint(paint) = &decl.value {

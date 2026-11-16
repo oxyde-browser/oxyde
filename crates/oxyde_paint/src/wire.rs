@@ -25,6 +25,8 @@ use crate::{DisplayItem, DisplayList, GlyphPos, GlyphRun, Image, Rect, Scroller}
 
 /// Plafond de mémoire des ressources gardées par un [`ResourceStore`].
 const MAX_RESOURCE_BYTES: usize = 1 << 30;
+/// Nombre maximal d'arrêts de couleur acceptés pour un dégradé.
+const MAX_GRADIENT_STOPS: usize = 4096;
 
 /// Police ou image jointe à une liste d'affichage.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +150,23 @@ enum WireItem {
         rect: [f32; 4],
         image: u64,
     },
+    Gradient {
+        rect: [f32; 4],
+        radius: f32,
+        radial: bool,
+        start: [f32; 2],
+        end: [f32; 2],
+        stops: Vec<(f32, [u8; 4])>,
+        repeating: bool,
+    },
+    Shadow {
+        rect: [f32; 4],
+        radius: f32,
+        blur: f32,
+        color: [u8; 4],
+        hole: [f32; 4],
+        hole_radius: f32,
+    },
 }
 ipc_enum!(WireItem {
     0 => Rect { rect, color, radius },
@@ -164,6 +183,8 @@ ipc_enum!(WireItem {
     11 => Scrollbar { id, track, vertical, visible, total },
     12 => Image { rect, image },
     13 => PushSticky { scroller, rect, limits, port, top, right, bottom, left },
+    14 => Gradient { rect, radius, radial, start, end, stops, repeating },
+    15 => Shadow { rect, radius, blur, color, hole, hole_radius },
 });
 
 /// Liste d'affichage sur le fil, avec les ressources que le destinataire ne
@@ -324,6 +345,34 @@ impl ResourceSender {
                 DisplayItem::PopTransform => WireItem::PopTransform,
                 DisplayItem::PushScroll { id } => WireItem::PushScroll { id: *id },
                 DisplayItem::PushFixed => WireItem::PushFixed,
+                DisplayItem::Gradient { rect, radius, fill } => WireItem::Gradient {
+                    rect: rect_out(*rect),
+                    radius: *radius,
+                    radial: fill.radial,
+                    start: [fill.start.0, fill.start.1],
+                    end: [fill.end.0, fill.end.1],
+                    stops: fill
+                        .stops
+                        .iter()
+                        .map(|(position, color)| (*position, color_out(*color)))
+                        .collect(),
+                    repeating: fill.repeating,
+                },
+                DisplayItem::Shadow {
+                    rect,
+                    radius,
+                    blur,
+                    color,
+                    hole,
+                    hole_radius,
+                } => WireItem::Shadow {
+                    rect: rect_out(*rect),
+                    radius: *radius,
+                    blur: *blur,
+                    color: color_out(*color),
+                    hole: rect_out(*hole),
+                    hole_radius: *hole_radius,
+                },
                 DisplayItem::PushSticky(sticky) => WireItem::PushSticky {
                     scroller: sticky.scroller,
                     rect: rect_out(sticky.rect),
@@ -513,6 +562,50 @@ impl ResourceStore {
                 WireItem::PopTransform => DisplayItem::PopTransform,
                 WireItem::PushScroll { id } => DisplayItem::PushScroll { id },
                 WireItem::PushFixed => DisplayItem::PushFixed,
+                WireItem::Gradient {
+                    rect,
+                    radius,
+                    radial,
+                    start,
+                    end,
+                    stops,
+                    repeating,
+                } => {
+                    // L'expéditeur n'est pas cru sur parole : un dégradé
+                    // démesuré est refusé.
+                    if stops.len() > MAX_GRADIENT_STOPS {
+                        return Err(DecodeError::InvalidValue);
+                    }
+                    DisplayItem::Gradient {
+                        rect: rect_in(rect),
+                        radius,
+                        fill: crate::GradientFill {
+                            radial,
+                            start: (start[0], start[1]),
+                            end: (end[0], end[1]),
+                            stops: stops
+                                .into_iter()
+                                .map(|(position, color)| (position, color_in(color)))
+                                .collect(),
+                            repeating,
+                        },
+                    }
+                }
+                WireItem::Shadow {
+                    rect,
+                    radius,
+                    blur,
+                    color,
+                    hole,
+                    hole_radius,
+                } => DisplayItem::Shadow {
+                    rect: rect_in(rect),
+                    radius,
+                    blur,
+                    color: color_in(color),
+                    hole: rect_in(hole),
+                    hole_radius,
+                },
                 WireItem::PushSticky {
                     scroller,
                     rect,
