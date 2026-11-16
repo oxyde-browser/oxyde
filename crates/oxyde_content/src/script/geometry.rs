@@ -1166,6 +1166,17 @@ pub(super) struct StylesOnly {
 
 fn computed_value(vm: &mut Vm, data: u64, name: &str) -> Option<String> {
     let node = host(vm)?.doc.id_from_index(usize::try_from(data).ok()?)?;
+    // Propriété personnalisée : ses jetons, tels que résolus.
+    if name.starts_with("--") {
+        let style = style_only(vm, node)?;
+        return Some(
+            style
+                .custom
+                .get(name)
+                .map(|tokens| oxyde_css::custom::serialize(tokens))
+                .unwrap_or_default(),
+        );
+    }
     if STYLE_ONLY.contains(&name) {
         let style = style_only(vm, node)?;
         return resolved(&style, None, 0.0, name);

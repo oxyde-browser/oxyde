@@ -5,7 +5,7 @@
 //! on les trie (origine, importance, spécificité, ordre) et on les applique.
 //!
 //! LIMITES CONNUES : pas d'index de règles (chaque élément teste toutes les
-//! règles), pas de `var()`, pas de `calc()`.
+//! règles).
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -543,6 +543,8 @@ pub struct ComputedStyle {
     pub transition: Option<Arc<TransitionStyle>>,
     /// `transform-box`
     pub transform_box: crate::svg::TransformBox,
+    /// Propriétés personnalisées (`--nom`), héritées.
+    pub custom: crate::custom::CustomProperties,
     /// Propriétés `background-*` autres que la couleur ; `None` : aucune
     /// n'est déclarée.
     pub background: Option<Arc<BackgroundStyle>>,
@@ -659,6 +661,7 @@ impl ComputedStyle {
             animation: None,
             transition: None,
             transform_box: crate::svg::TransformBox::ViewBox,
+            custom: crate::custom::CustomProperties::default(),
             background: None,
             box_shadow: None,
             svg: Arc::clone(&NO_SVG),
@@ -771,6 +774,7 @@ impl ComputedStyle {
             border_collapse: parent.border_collapse,
             caption_bottom: parent.caption_bottom,
             svg: Arc::clone(&parent.svg),
+            custom: parent.custom.clone(),
             ..Self::initial()
         }
     }
@@ -941,6 +945,8 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         Longhand::Transform => style.transform = from.transform.clone(),
         Longhand::Translate => style.translate = from.translate,
         Longhand::TransformBox => style.transform_box = from.transform_box,
+        // Résolues par la cascade, avant toute autre propriété.
+        Longhand::Custom | Longhand::Pending => {}
         Longhand::BackgroundImage
         | Longhand::BackgroundPosition
         | Longhand::BackgroundSize
@@ -1347,6 +1353,8 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 _ => crate::svg::TransformBox::ViewBox,
             };
         }
+        // Résolues par la cascade, avant toute autre propriété.
+        Longhand::Custom | Longhand::Pending => {}
         Longhand::BackgroundImage => {
             if let Value::Images(list) = &decl.value {
                 let drawn = list
@@ -2247,7 +2255,61 @@ fn cascade(
         }
         matched.sort_by_key(|(rank, spec, ord, _)| (*rank, *spec, *ord));
 
+        // Propriétés personnalisées d'abord : les `var()` des autres
+        // déclarations en dépendent.
+        let own_custom: Vec<(&Arc<str>, &crate::custom::Tokens)> = matched
+            .iter()
+            .filter_map(|(.., declaration)| match &declaration.value {
+                Value::Custom { name, tokens } => Some((name, tokens)),
+                _ => None,
+            })
+            .collect();
+        let custom = crate::custom::resolve(&own_custom, &parent.custom);
+        let has_custom = !own_custom.is_empty();
+        // Les déclarations en attente sont substituées, puis analysées à
+        // la place qu'elles occupent dans la cascade.
+        let expanded: Vec<(u8, u32, u32, Declaration)>;
+        if matched
+            .iter()
+            .any(|(.., declaration)| declaration.property == Longhand::Pending)
+        {
+            let mut out = Vec::with_capacity(matched.len());
+            for (rank, spec, ord, declaration) in &matched {
+                match &declaration.value {
+                    Value::Custom { .. } => {}
+                    Value::Pending { name, tokens } => {
+                        let mut value = Vec::new();
+                        let valid = crate::custom::substitute(
+                            tokens,
+                            &mut |wanted| custom.get(wanted).cloned(),
+                            0,
+                            &mut value,
+                        );
+                        if valid {
+                            let mut parsed = Vec::new();
+                            crate::properties::parse_value(
+                                name,
+                                crate::syntax::trim(&value),
+                                declaration.important,
+                                &mut parsed,
+                            );
+                            out.extend(parsed.into_iter().map(|d| (*rank, *spec, *ord, d)));
+                        }
+                    }
+                    _ => out.push((*rank, *spec, *ord, (*declaration).clone())),
+                }
+            }
+            expanded = out;
+            matched = expanded
+                .iter()
+                .map(|(rank, spec, ord, declaration)| (*rank, *spec, *ord, declaration))
+                .collect();
+        } else if has_custom {
+            matched.retain(|(.., declaration)| declaration.property != Longhand::Custom);
+        }
+
         let mut style = ComputedStyle::inherit_from(parent);
+        style.custom = custom;
         let cx = Context {
             parent,
             root_font_size,
@@ -2361,6 +2423,62 @@ mod tests {
             "em relatif à la taille de police de l'élément"
         );
         assert_eq!(p.padding.top, Size::Px(20.0));
+    }
+
+    #[test]
+    fn custom_properties_feed_var_through_the_cascade() {
+        let (doc, map) = styled(
+            "<style>
+               :root { --main: #102030; --Pad: 4px; --size: calc(2 * var(--Pad)); --border: 2px solid var(--main) }
+               div { color: var(--main); padding: var(--Pad) var(--size); font-size: var(--absent, 20px);
+                     border: var(--border); width: calc(var(--size) * 10) }
+               span { --main: red; background: var(--main); color: var(--pad); margin-left: var(--nope) }
+               em { color: blue; color: var(--nope) }
+               p { margin: 1px; margin: var(--Pad) !important; margin-top: 7px }
+             </style>
+             <div><span>a</span><em>b</em><p style='--Pad: 3px; height: var(--Pad)'>c</p></div>",
+        );
+        let div = style_of(&doc, &map, "div");
+        let dark = Color::rgb(0x10, 0x20, 0x30);
+        assert_eq!(div.color, dark);
+        assert_eq!(div.font_size, 20.0, "repli d'une propriété absente");
+        assert_eq!(
+            (div.padding.top, div.padding.right),
+            (Size::Px(4.0), Size::Px(8.0))
+        );
+        assert_eq!(div.border_width.get(Side::Top), 2.0);
+        assert_eq!(div.border_color_of(Side::Top), dark);
+        assert_eq!(div.width, Size::Px(80.0));
+        // Redéfinie plus bas, la propriété vaut pour le sous-arbre ; son nom
+        // est sensible à la casse ; une référence sans valeur invalide la
+        // déclaration, pas celles d'avant.
+        let span = style_of(&doc, &map, "span");
+        assert_eq!(span.background_color, Color::rgb(255, 0, 0));
+        assert_eq!(
+            span.color, dark,
+            "`--pad` n'est pas `--Pad` : la couleur est héritée"
+        );
+        assert_eq!(span.margin.left, Size::Px(0.0));
+        let em = style_of(&doc, &map, "em");
+        assert_eq!(em.color, Color::rgb(0, 0, 255));
+        // L'ordre et `!important` valent pour une déclaration substituée ;
+        // l'attribut `style` déclare et lit des propriétés.
+        let p = style_of(&doc, &map, "p");
+        assert_eq!(
+            (p.margin.top, p.margin.left),
+            (Size::Px(3.0), Size::Px(3.0))
+        );
+        assert_eq!(p.height, Size::Px(3.0));
+        assert_eq!(
+            p.custom.get("--Pad").map(|t| crate::custom::serialize(t)),
+            Some("3px".to_owned())
+        );
+        assert_eq!(
+            div.custom
+                .get("--size")
+                .map(|t| crate::custom::serialize(t)),
+            Some("calc(2 * 4px)".to_owned())
+        );
     }
 
     #[test]
