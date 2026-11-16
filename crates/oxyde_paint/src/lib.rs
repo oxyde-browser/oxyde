@@ -153,6 +153,19 @@ pub enum DisplayItem {
         /// Dégradé, en coordonnées de page.
         fill: GradientFill,
     },
+    /// Rectangle rempli d'une image répétée dans les deux sens.
+    Pattern {
+        /// Zone remplie.
+        rect: Rect,
+        /// Rayon des coins.
+        radius: f32,
+        /// Image.
+        image: Image,
+        /// Coin supérieur gauche d'une tuile.
+        origin: (f32, f32),
+        /// Taille d'une tuile.
+        size: (f32, f32),
+    },
     /// Ombre portée d'une boîte : un rectangle flou, dessiné hors de
     /// la boîte seulement.
     Shadow {
@@ -223,6 +236,10 @@ impl Image {
         &self.0
     }
 }
+
+/// Images de fond chargées, par adresse telle que le style calculé la
+/// donne (`background-image: url(…)`).
+pub type BackgroundImages = std::collections::HashMap<std::sync::Arc<str>, Image>;
 
 /// Image associée à un élément remplacé (`<img>`), si elle est chargée.
 pub type ImageSource<'a> = &'a dyn Fn(NodeId) -> Option<Image>;
@@ -348,6 +365,8 @@ pub struct DisplayList {
     /// Rang des nœuds dans l'ordre du document pendant la peinture (voir
     /// `LayoutTree::order`).
     order: Vec<u32>,
+    /// Images de fond disponibles pendant la peinture.
+    backgrounds: BackgroundImages,
 }
 
 impl DisplayList {
@@ -472,7 +491,26 @@ pub fn paint(
     images: ImageSource<'_>,
     frames: FrameSource<'_>,
 ) -> DisplayList {
-    paint_canvas(tree, viewport, Some(canvas_color(tree)), images, frames)
+    paint_with(tree, viewport, images, frames, &BackgroundImages::new())
+}
+
+/// Comme [`paint`], avec les images de fond déjà chargées.
+#[must_use]
+pub fn paint_with(
+    tree: &LayoutTree,
+    viewport: Viewport,
+    images: ImageSource<'_>,
+    frames: FrameSource<'_>,
+    backgrounds: &BackgroundImages,
+) -> DisplayList {
+    paint_canvas(
+        tree,
+        viewport,
+        Some(canvas_color(tree)),
+        images,
+        frames,
+        backgrounds,
+    )
 }
 
 /// Peint le document d'un cadre (`<iframe>`) : comme [`paint`], mais le
@@ -481,7 +519,14 @@ pub fn paint(
 /// pas dessinés.
 #[must_use]
 pub fn paint_frame(tree: &LayoutTree, viewport: Viewport, images: ImageSource<'_>) -> DisplayList {
-    paint_canvas(tree, viewport, canvas_background(tree), images, &|_| None)
+    paint_canvas(
+        tree,
+        viewport,
+        canvas_background(tree),
+        images,
+        &|_| None,
+        &BackgroundImages::new(),
+    )
 }
 
 fn paint_canvas(
@@ -490,10 +535,12 @@ fn paint_canvas(
     background: Option<Color>,
     images: ImageSource<'_>,
     frames: FrameSource<'_>,
+    backgrounds: &BackgroundImages,
 ) -> DisplayList {
     let mut list = DisplayList {
         viewport: (viewport.width, viewport.height),
         order: tree.order.clone(),
+        backgrounds: backgrounds.clone(),
         ..DisplayList::default()
     };
     if let Some(color) = background {
@@ -512,6 +559,7 @@ fn paint_canvas(
         paint_fragment(&mut list, root, images, frames);
     }
     list.order = Vec::new();
+    list.backgrounds = BackgroundImages::new();
     list
 }
 

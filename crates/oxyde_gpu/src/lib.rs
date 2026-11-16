@@ -594,6 +594,29 @@ pub fn append_scrolled(
                     &shape_of(*rect, *radius),
                 );
             }
+            DisplayItem::Pattern {
+                rect,
+                radius,
+                image,
+                origin,
+                size,
+            } => {
+                let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+                if w > 0.0 && h > 0.0 && size.0 > 0.0 && size.1 > 0.0 {
+                    let brush = peniko::ImageBrush::new(image.data().clone())
+                        .with_extend(peniko::Extend::Repeat);
+                    // Une tuile : l'image posée en `origin`, à la taille `size`.
+                    let tile = Affine::translate((f64::from(origin.0), f64::from(origin.1)))
+                        * Affine::scale_non_uniform(f64::from(size.0) / w, f64::from(size.1) / h);
+                    scene.fill(
+                        Fill::NonZero,
+                        transform,
+                        &brush,
+                        Some(tile),
+                        &shape_of(*rect, *radius),
+                    );
+                }
+            }
             DisplayItem::Shadow {
                 rect,
                 radius,

@@ -167,6 +167,13 @@ enum WireItem {
         hole: [f32; 4],
         hole_radius: f32,
     },
+    Pattern {
+        rect: [f32; 4],
+        radius: f32,
+        image: u64,
+        origin: [f32; 2],
+        size: [f32; 2],
+    },
 }
 ipc_enum!(WireItem {
     0 => Rect { rect, color, radius },
@@ -185,6 +192,7 @@ ipc_enum!(WireItem {
     13 => PushSticky { scroller, rect, limits, port, top, right, bottom, left },
     14 => Gradient { rect, radius, radial, start, end, stops, repeating },
     15 => Shadow { rect, radius, blur, color, hole, hole_radius },
+    16 => Pattern { rect, radius, image, origin, size },
 });
 
 /// Liste d'affichage sur le fil, avec les ressources que le destinataire ne
@@ -358,6 +366,31 @@ impl ResourceSender {
                         .collect(),
                     repeating: fill.repeating,
                 },
+                DisplayItem::Pattern {
+                    rect,
+                    radius,
+                    image,
+                    origin,
+                    size,
+                } => {
+                    let data = image.data();
+                    let id = data.data.id();
+                    if self.images.insert(id) {
+                        resources.push(Resource::Image {
+                            id,
+                            width: data.width,
+                            height: data.height,
+                            rgba: Bytes(data.data.data().to_vec()),
+                        });
+                    }
+                    WireItem::Pattern {
+                        rect: rect_out(*rect),
+                        radius: *radius,
+                        image: id,
+                        origin: [origin.0, origin.1],
+                        size: [size.0, size.1],
+                    }
+                }
                 DisplayItem::Shadow {
                     rect,
                     radius,
@@ -591,6 +624,23 @@ impl ResourceStore {
                         },
                     }
                 }
+                WireItem::Pattern {
+                    rect,
+                    radius,
+                    image,
+                    origin,
+                    size,
+                } => DisplayItem::Pattern {
+                    rect: rect_in(rect),
+                    radius,
+                    image: self
+                        .images
+                        .get(&image)
+                        .cloned()
+                        .ok_or(DecodeError::InvalidValue)?,
+                    origin: (origin[0], origin[1]),
+                    size: (size[0], size[1]),
+                },
                 WireItem::Shadow {
                     rect,
                     radius,

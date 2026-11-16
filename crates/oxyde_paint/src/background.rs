@@ -1,9 +1,9 @@
 //! Fond d'une boîte : ombres portées, couleur, puis couches d'images
 //! (CSS Backgrounds and Borders 3).
 //!
-//! LIMITES CONNUES : seuls les dégradés sont dessinés comme images de
-//! fond ; une adresse (`url(…)`) ne dessine rien ; les ombres `inset` ne
-//! sont pas dessinées ; un dégradé dont des arrêts sortent de sa droite est
+//! LIMITES CONNUES : une image de fond se dessine à un pixel d'image par
+//! pixel CSS, quelle que soit sa densité ; les ombres `inset` ne sont pas
+//! dessinées ; un dégradé dont des arrêts sortent de sa droite est
 //! approché ; le rayon des coins d'une boîte de marge intérieure ou de
 //! contenu est celui de la bordure, réduit de l'épaisseur du haut.
 
@@ -171,7 +171,19 @@ fn resolve(gradient: &Gradient<Size>, w: f32, h: f32, current: Color) -> Option<
                     _ => pi,
                 },
             };
-            let (sin, cos) = angle.sin_cos();
+            // Vers un côté, les valeurs exactes : un sinus presque nul
+            // décalerait la droite d'un rien.
+            let (sin, cos) = match *direction {
+                LineDirection::Corner {
+                    horizontal: 0,
+                    vertical,
+                } => (0.0, -f32::from(vertical.signum())),
+                LineDirection::Corner {
+                    horizontal,
+                    vertical: 0,
+                } => (f32::from(horizontal.signum()), 0.0),
+                _ => angle.sin_cos(),
+            };
             let length = (w * sin).abs() + (h * cos).abs();
             let (cx, cy) = (w / 2.0, h / 2.0);
             let (dx, dy) = (sin * length / 2.0, -cos * length / 2.0);
@@ -321,27 +333,102 @@ fn tiles(start: f32, size: f32, low: f32, high: f32, repeat: BgRepeat) -> (f32, 
 
 /// Peint une couche de fond de `b`.
 fn paint_layer(list: &mut DisplayList, b: &BoxFragment, layer: &BgLayer<'_>) {
-    let BgImage::Gradient(gradient) = layer.image else {
-        return;
+    // Image chargée d'une couche `url(…)`, et sa taille propre.
+    let picture = match layer.image {
+        BgImage::None => return,
+        BgImage::Gradient(_) => None,
+        BgImage::Url(url) => match list.backgrounds.get(url) {
+            Some(image) => Some(image.clone()),
+            None => return,
+        },
     };
     let (area, _) = box_rect(b, layer.origin);
     let (clip, clip_radius) = box_rect(b, layer.clip);
     if !(area.w > 0.0 && area.h > 0.0 && clip.w > 0.0 && clip.h > 0.0) {
         return;
     }
-    // Un dégradé n'a pas de taille propre : il prend celle de sa zone.
-    let (w, h) = match layer.size {
-        BgSize::Cover | BgSize::Contain => (area.w, area.h),
-        BgSize::Explicit(w, h) => (
+    #[expect(clippy::cast_precision_loss, reason = "côtés d'image bornés à 16 384")]
+    let natural = picture
+        .as_ref()
+        .map(|image| (image.width() as f32, image.height() as f32));
+    let (w, h) = match (layer.size, natural) {
+        // Un dégradé n'a pas de taille propre : il prend celle de sa zone.
+        (BgSize::Cover | BgSize::Contain, None) => (area.w, area.h),
+        (BgSize::Explicit(w, h), None) => (
             w.and_then(|w| w.resolve(area.w)).unwrap_or(area.w),
             h.and_then(|h| h.resolve(area.h)).unwrap_or(area.h),
         ),
+        (_, Some((iw, ih))) if !(iw > 0.0 && ih > 0.0) => return,
+        (BgSize::Cover, Some((iw, ih))) => {
+            let scale = (area.w / iw).max(area.h / ih);
+            (iw * scale, ih * scale)
+        }
+        (BgSize::Contain, Some((iw, ih))) => {
+            let scale = (area.w / iw).min(area.h / ih);
+            (iw * scale, ih * scale)
+        }
+        // Une seule dimension donnée : l'autre garde les proportions.
+        (BgSize::Explicit(w, h), Some((iw, ih))) => {
+            let w = w.and_then(|w| w.resolve(area.w));
+            let h = h.and_then(|h| h.resolve(area.h));
+            match (w, h) {
+                (Some(w), Some(h)) => (w, h),
+                (Some(w), None) => (w, ih * w / iw),
+                (None, Some(h)) => (iw * h / ih, h),
+                (None, None) => (iw, ih),
+            }
+        }
     };
     if !(w > 0.0 && h > 0.0) {
         return;
     }
     let x = area.x + offset(layer.position.0, area.w - w);
     let y = area.y + offset(layer.position.1, area.h - h);
+    if let Some(image) = picture {
+        // Une image se répète d'elle-même au rendu : la zone remplie se
+        // borne à une tuile sur un axe sans répétition.
+        let span = |start: f32, size: f32, low: f32, high: f32, repeat: BgRepeat| {
+            if repeat == BgRepeat::Repeat {
+                (low, high)
+            } else {
+                (low.max(start), high.min(start + size))
+            }
+        };
+        let (left, right) = span(x, w, clip.x, clip.x + clip.w, layer.repeat.0);
+        let (top, bottom) = span(y, h, clip.y, clip.y + clip.h, layer.repeat.1);
+        if !(right > left && bottom > top) {
+            return;
+        }
+        let rect = Rect {
+            x: left,
+            y: top,
+            w: right - left,
+            h: bottom - top,
+        };
+        let pattern = |rect: Rect, radius: f32| DisplayItem::Pattern {
+            rect,
+            radius,
+            image: image.clone(),
+            origin: (x, y),
+            size: (w, h),
+        };
+        if rect == clip || clip_radius <= 0.0 {
+            let radius = if rect == clip { clip_radius } else { 0.0 };
+            list.items.push(pattern(rect, radius));
+        } else {
+            // Les coins arrondis de la boîte découpent l'image.
+            list.items.push(DisplayItem::PushClip {
+                rect: clip,
+                radius: clip_radius,
+            });
+            list.items.push(pattern(rect, 0.0));
+            list.items.push(DisplayItem::PopClip);
+        }
+        return;
+    }
+    let BgImage::Gradient(gradient) = layer.image else {
+        return;
+    };
     let (first_x, columns) = tiles(x, w, clip.x, clip.x + clip.w, layer.repeat.0);
     let (first_y, rows) = tiles(y, h, clip.y, clip.y + clip.h, layer.repeat.1);
     if columns.saturating_mul(rows) > MAX_TILES {

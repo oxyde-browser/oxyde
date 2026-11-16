@@ -599,6 +599,66 @@ pub(crate) fn layout_snapshot(
     (styles, tree, time)
 }
 
+/// Images de fond de la page (`background-image: url(…)`), connues une
+/// fois les styles calculés.
+#[derive(Debug, Default)]
+struct Backgrounds {
+    /// Adresse absolue de chaque adresse écrite dans un style.
+    urls: HashMap<std::sync::Arc<str>, Url>,
+    /// État de chargement, par adresse absolue.
+    slots: HashMap<Url, ImageSlot>,
+    /// Adresses dans l'ordre de leur découverte.
+    order: Vec<Url>,
+}
+
+impl Backgrounds {
+    /// Relève les images de fond des styles `styles` qui ne sont pas
+    /// encore connues.
+    fn discover(&mut self, doc: &Document, styles: &StyleMap, base: &Url) {
+        for node in doc.descendants(doc.root()) {
+            let Some(background) = styles.get(node).and_then(|s| s.background.as_deref()) else {
+                continue;
+            };
+            for image in &background.images {
+                let oxyde_css::BgImage::Url(raw) = image else {
+                    continue;
+                };
+                if self.urls.contains_key(raw) || self.order.len() >= MAX_IMAGES {
+                    continue;
+                }
+                // Une adresse relative l'est au document : celles des
+                // feuilles externes ont déjà été rapportées à leur feuille.
+                let Ok(url) = Url::parse(raw).or_else(|_| base.join(raw)) else {
+                    continue;
+                };
+                self.urls.insert(std::sync::Arc::clone(raw), url.clone());
+                if !self.slots.contains_key(&url) {
+                    self.order.push(url.clone());
+                    self.slots.insert(
+                        url.clone(),
+                        ImageSlot {
+                            url,
+                            resolved: false,
+                            image: None,
+                        },
+                    );
+                }
+            }
+        }
+    }
+
+    /// Images chargées, par adresse telle qu'écrite dans les styles.
+    fn loaded(&self) -> oxyde_paint::BackgroundImages {
+        self.urls
+            .iter()
+            .filter_map(|(raw, url)| {
+                let image = self.slots.get(url)?.image.clone()?;
+                Some((std::sync::Arc::clone(raw), image))
+            })
+            .collect()
+    }
+}
+
 /// État de chargement de l'image d'un élément `<img>`.
 #[derive(Debug)]
 struct ImageSlot {
@@ -851,6 +911,10 @@ pub struct Page {
     /// Rendu des éléments `<svg>` de la page, avec l'empreinte de ce dont il
     /// dépend : il n'est refait que si elle change.
     svg_images: HashMap<NodeId, (u64, Image)>,
+    /// Images de fond et leur chargement.
+    backgrounds: Backgrounds,
+    /// Vrai une fois les styles calculés au moins une fois.
+    styled: bool,
     /// Type MIME du document s'il est en XML ; `None` pour du HTML.
     xml: Option<&'static str>,
     /// Adresse de base de résolution des liens (`<base href>` ou l'adresse de la page).
@@ -1361,6 +1425,8 @@ impl Page {
             xml,
             canvas_images: HashMap::new(),
             svg_images: HashMap::new(),
+            backgrounds: Backgrounds::default(),
+            styled: false,
             import_map: std::sync::Arc::new(import_map),
             modules: HashMap::new(),
             frames,
@@ -1422,7 +1488,10 @@ impl Page {
                 && u == url
                 && sheet.is_none()
             {
-                *sheet = Some(parse_stylesheet(css));
+                let mut parsed = parse_stylesheet(css);
+                // Les adresses d'une feuille sont relatives à la feuille.
+                parsed.rewrite_image_urls(|raw| u.join(raw).ok().map(String::from));
+                *sheet = Some(parsed);
                 found = true;
             }
         }
@@ -1435,9 +1504,17 @@ impl Page {
         found
     }
 
-    /// Adresses des images pas encore chargées, sans doublon, dans l'ordre du document.
+    /// Adresses des images pas encore chargées, sans doublon : celles des
+    /// `<img>` dans l'ordre du document, puis les images de fond.
     #[must_use]
-    pub fn pending_images(&self) -> Vec<Url> {
+    pub fn pending_images(&mut self) -> Vec<Url> {
+        // Les images de fond ne sont connues qu'une fois les styles
+        // calculés ; avant la première peinture, ils le sont ici.
+        if !self.styled {
+            let sheets = usable_sheets(&self.sheets);
+            let styles = oxyde_css::compute_styles(&self.doc, &sheets, self.viewport);
+            self.backgrounds.discover(&self.doc, &styles, &self.base);
+        }
         let mut nodes: Vec<(&NodeId, &ImageSlot)> = self
             .images
             .iter()
@@ -1448,6 +1525,16 @@ impl Page {
         for (_, slot) in nodes {
             if !urls.contains(&slot.url) {
                 urls.push(slot.url.clone());
+            }
+        }
+        for url in &self.backgrounds.order {
+            let waiting = self
+                .backgrounds
+                .slots
+                .get(url)
+                .is_some_and(|slot| !slot.resolved);
+            if waiting && !urls.contains(url) {
+                urls.push(url.clone());
             }
         }
         urls
@@ -1463,6 +1550,16 @@ impl Page {
             .images
             .values_mut()
             .filter(|s| !s.resolved && &s.url == url)
+        {
+            slot.resolved = true;
+            slot.image.clone_from(&image);
+            found = true;
+        }
+        if let Some(slot) = self
+            .backgrounds
+            .slots
+            .get_mut(url)
+            .filter(|slot| !slot.resolved)
         {
             slot.resolved = true;
             slot.image.clone_from(&image);
@@ -2714,6 +2811,9 @@ impl Page {
         register_fonts(&self.fonts, text);
         let sheets = usable_sheets(&self.sheets);
         (self.styles, _) = self.animations.styles(&self.doc, &sheets, viewport);
+        self.styled = true;
+        self.backgrounds
+            .discover(&self.doc, &self.styles, &self.base);
         // Les canevas redessinés depuis la dernière peinture.
         if let Some(engine) = self.engine.as_mut() {
             for (index, width, height, rgba) in engine.take_canvas_frames() {
@@ -2760,7 +2860,13 @@ impl Page {
                 .or_else(|| canvases.get(&node).cloned())
                 .or_else(|| svgs.get(&node).map(|(_, image)| image.clone()))
         };
-        self.list = oxyde_paint::paint(&tree, viewport, &image_of, &|node| frame_lists.get(&node));
+        self.list = oxyde_paint::paint_with(
+            &tree,
+            viewport,
+            &image_of,
+            &|node| frame_lists.get(&node),
+            &self.backgrounds.loaded(),
+        );
         self.painted = self.list.items.len();
         // Les décalages de défilement sont ramenés dans les bornes du
         // nouveau contenu.
@@ -6744,6 +6850,71 @@ mod tests {
             doc.element(body).and_then(|e| e.attr("data-out")),
             Some("rgb(1, 2, 3)|url(\"#g\") rgb(255, 0, 0)|2px|4px, 2px|evenodd|butt|1|30|20")
         );
+    }
+
+    #[test]
+    fn backgrounds_paint_gradients_shadows_and_loaded_images() {
+        use oxyde_paint::DisplayItem;
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<body style='margin:0'><style>
+               #a { width: 100px; height: 40px; background: linear-gradient(to right, red, blue);
+                    box-shadow: 0 2px 4px rgba(0, 0, 0, .5) }
+               #b { width: 100px; height: 40px;
+                    background: url(fond.png) no-repeat 10px 5px, url(absente.png), #eee }
+             </style><div id=a></div><div id=b></div>",
+        );
+        // Les images de fond se demandent comme celles des `<img>`.
+        let pending = p.pending_images();
+        let names: Vec<&str> = pending
+            .iter()
+            .filter_map(|url| url.path_segments()?.next_back())
+            .collect();
+        assert_eq!(names, ["fond.png", "absente.png"]);
+        assert!(p.set_image(&pending[0], decode_image(&tiny_png())));
+        assert!(p.set_image(&pending[1], None));
+        assert!(p.pending_images().is_empty());
+        p.update(&mut text, VIEWPORT);
+        let items = &p.display_list().items;
+        let shadow = items
+            .iter()
+            .position(|item| matches!(item, DisplayItem::Shadow { .. }))
+            .expect("ombre");
+        let Some(DisplayItem::Shadow {
+            rect, blur, hole, ..
+        }) = items.get(shadow)
+        else {
+            unreachable!()
+        };
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (0.0, 2.0, 100.0, 40.0));
+        assert_eq!((*blur, hole.y, hole.h), (4.0, 0.0, 40.0));
+        // L'ombre passe sous le fond de sa boîte.
+        let Some(DisplayItem::Gradient { rect, fill, .. }) = items.get(shadow + 1) else {
+            panic!("dégradé attendu : {:?}", items.get(shadow + 1))
+        };
+        assert_eq!((rect.w, rect.h), (100.0, 40.0));
+        assert_eq!((fill.start, fill.end), ((0.0, 20.0), (100.0, 20.0)));
+        assert_eq!(fill.stops.len(), 2);
+        // L'image chargée, à sa taille propre, sans répétition ; l'image
+        // absente ne dessine rien et la couleur reste dessous.
+        let patterns: Vec<_> = items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Pattern {
+                    rect, origin, size, ..
+                } => Some((rect.x, rect.y, rect.w, rect.h, *origin, *size)),
+                _ => None,
+            })
+            .collect();
+        let image = decode_image(&tiny_png()).expect("image");
+        #[expect(clippy::cast_precision_loss, reason = "petite image de test")]
+        let (w, h) = (image.width() as f32, image.height() as f32);
+        assert_eq!(patterns, vec![(10.0, 45.0, w, h, (10.0, 45.0), (w, h))]);
+        let grey = Color::rgb(0xee, 0xee, 0xee);
+        assert!(items.iter().any(|item| matches!(
+            item,
+            DisplayItem::Rect { rect, color, .. } if *color == grey && rect.y == 40.0
+        )));
     }
 
     #[test]
