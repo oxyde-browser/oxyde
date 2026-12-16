@@ -32,9 +32,11 @@ impl fmt::Debug for NodeId {
 
 mod attrs;
 mod ranges;
+mod tree;
 
 pub use attrs::{AttrData, HTML_NS, MATHML_NS, SVG_NS, XML_NS, XMLNS_NS};
 pub use ranges::{Boundary, IteratorState, LiveRange};
+pub use tree::{DomError, DomErrorKind};
 
 /// État d'élément : boîte de dialogue ouverte par `showModal()` (`:modal`).
 pub const STATE_MODAL: u8 = 1;
