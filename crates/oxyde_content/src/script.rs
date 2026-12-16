@@ -1168,7 +1168,7 @@ fn set_node_property(vm: &mut Vm, data: u64, key: &str, value: &Value) -> Option
                     doc.set_owner(created, owner);
                     created
                 });
-                tree::replace_all(doc, content, node);
+                doc.replace_all(content, node);
             }
             _ => {}
         },

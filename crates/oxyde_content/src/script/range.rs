@@ -719,7 +719,8 @@ fn insert(doc: &mut Document, id: usize, node: NodeId) -> Result<(), Refusal> {
         Some(reference) => doc.node(reference).parent.unwrap_or(start_node),
         None => start_node,
     };
-    tree::validity(doc, node, parent, reference, false)?;
+    doc.ensure_pre_insertion_validity(node, parent, reference, false)
+        .map_err(tree::refusal)?;
     if text_start {
         reference = doc.split_text(start_node, start_offset);
     }
@@ -736,7 +737,7 @@ fn insert(doc: &mut Document, id: usize, node: NodeId) -> Result<(), Refusal> {
     } else {
         1
     };
-    tree::insert(doc, node, parent, reference);
+    doc.insert(node, parent, reference);
     if let Some(mut now) = doc.range(id)
         && now.start == now.end
     {
@@ -778,11 +779,12 @@ pub(super) fn surround_contents(vm: &mut Vm, this: &Value, args: &[Value]) -> Js
         }
         let fragment = extract(doc, id)?;
         if doc.node(new_parent).first_child.is_some() {
-            tree::replace_all(doc, None, new_parent);
+            doc.replace_all(None, new_parent);
         }
         insert(doc, id, new_parent)?;
-        tree::validity(doc, fragment, new_parent, None, false)?;
-        tree::insert(doc, fragment, new_parent, None);
+        doc.ensure_pre_insertion_validity(fragment, new_parent, None, false)
+            .map_err(tree::refusal)?;
+        doc.insert(fragment, new_parent, None);
         select(doc, id, new_parent)
     })?;
     Ok(Value::Undefined)
