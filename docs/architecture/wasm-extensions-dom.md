@@ -97,46 +97,45 @@ Test d'architecture : si un binding contient de la logique DOM, quelque chose a 
 
 ## 4. Travail à faire
 
+Issue de suivi : [#64](https://github.com/oxyde-browser/oxyde/issues/64). Les cases sont cochées là-bas ; cette liste sert de table des matières.
+
 **Architecture DOM**
 
-- [ ] Concevoir le DOM core comme seul chemin de mutation
-- [ ] Choisir la représentation des chaînes du DOM (UTF-8 natif, interop UTF-16 pour JS)
-- [ ] Modèle de propriété de l'arbre sans emprunt actif pendant les callbacks (réentrance)
-- [ ] Implémenter la custom element reaction stack et la file des MutationRecord
-- [ ] Étudier l'architecture `script` de Servo
+- [ ] [#65](https://github.com/oxyde-browser/oxyde/issues/65) Concevoir le DOM core comme seul chemin de mutation
+- [ ] [#66](https://github.com/oxyde-browser/oxyde/issues/66) Choisir la représentation des chaînes du DOM (UTF-8 natif, interop UTF-16 pour JS)
+- [ ] [#67](https://github.com/oxyde-browser/oxyde/issues/67) Modèle de propriété de l'arbre sans emprunt actif pendant les callbacks (réentrance)
+- [ ] [#68](https://github.com/oxyde-browser/oxyde/issues/68) Implémenter la custom element reaction stack et la file des MutationRecord
+- [ ] [#69](https://github.com/oxyde-browser/oxyde/issues/69) Étudier l'architecture `script` de Servo
 
 **Event loop**
 
-- [ ] Event loop unique (tâches, microtâches, checkpoint) commune à JS et Wasm
-- [ ] Modèle de thread des extensions (instance isolée + appels vers le thread principal, ou
-      messages)
+- [ ] [#70](https://github.com/oxyde-browser/oxyde/issues/70) Event loop unique (tâches, microtâches, checkpoint) commune à JS et Wasm
+- [ ] [#71](https://github.com/oxyde-browser/oxyde/issues/71) Modèle de thread des extensions (instance isolée + appels vers le thread principal, ou messages)
 
 **Bindings**
 
-- [ ] Bindings JS : cache de wrappers par NodeId, intégration au GC
-- [ ] Bindings Wasm : slab de handles u32 + génération, conversion des erreurs
-- [ ] Rédiger l'interface WIT `dom` (node, document, events)
-- [ ] Concevoir l'API par lots (format du command buffer)
+- [ ] [#72](https://github.com/oxyde-browser/oxyde/issues/72) Bindings JS : cache de wrappers par NodeId, intégration au GC
+- [ ] [#73](https://github.com/oxyde-browser/oxyde/issues/73) Bindings Wasm : slab de handles u32 + génération, conversion des erreurs
+- [ ] [#74](https://github.com/oxyde-browser/oxyde/issues/74) Rédiger l'interface WIT `dom` (node, document, events)
+- [ ] [#75](https://github.com/oxyde-browser/oxyde/issues/75) Concevoir l'API par lots (format du command buffer)
 
 **Extensions & sécurité**
 
-- [ ] Modèle de capacités (DOM lecture/écriture par domaine, network, storage, pont JS, shadow DOM
-      fermé)
-- [ ] Format du manifeste + installation depuis un dépôt public
-- [ ] Isolation : isTrusted, événements simulés par l'extension
-- [ ] Guide des bonnes pratiques face aux frameworks à DOM virtuel
+- [ ] [#76](https://github.com/oxyde-browser/oxyde/issues/76) Modèle de capacités (DOM lecture/écriture par domaine, network, storage, pont JS, shadow DOM fermé)
+- [ ] [#77](https://github.com/oxyde-browser/oxyde/issues/77) Format du manifeste + installation depuis un dépôt public
+- [ ] [#78](https://github.com/oxyde-browser/oxyde/issues/78) Isolation : isTrusted, événements simulés par l'extension
+- [ ] [#79](https://github.com/oxyde-browser/oxyde/issues/79) Guide des bonnes pratiques face aux frameworks à DOM virtuel
 
 **Runtimes**
 
-- [ ] Intégrer wasmi pour les extensions
-- [ ] Choisir le runtime du Wasm des pages web (JIT/AOT ou à paliers)
+- [ ] [#80](https://github.com/oxyde-browser/oxyde/issues/80) Intégrer wasmi pour les extensions
+- [ ] [#81](https://github.com/oxyde-browser/oxyde/issues/81) Choisir le runtime du Wasm des pages web (JIT/AOT ou à paliers)
 
 **Tests**
 
-- [ ] Brancher les web-platform-tests (WPT) sur le core via le moteur JS
-- [ ] Tests des bindings Wasm : handles périmés, permissions, erreurs
-- [ ] Tests de réentrance et de cohérence croisée (mutation Wasm → MutationObserver JS, identité
-      des wrappers)
+- [ ] [#82](https://github.com/oxyde-browser/oxyde/issues/82) Brancher les web-platform-tests (WPT) sur le core via le moteur JS
+- [ ] [#83](https://github.com/oxyde-browser/oxyde/issues/83) Tests des bindings Wasm : handles périmés, permissions, erreurs
+- [ ] [#84](https://github.com/oxyde-browser/oxyde/issues/84) Tests de réentrance et de cohérence croisée (mutation Wasm → MutationObserver JS, identité des wrappers)
 
 ## 5. Point de départ dans le dépôt
 
