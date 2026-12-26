@@ -236,6 +236,10 @@ const AGENT_OBJECT: &str = "var $262 = { agent: { receiveBroadcast: __agentRecei
      report: __agentReport, leaving: __agentLeaving, sleep: __agentSleep, \
      monotonicNow: __agentNow } };";
 
+/// Durée maximale d'un test à agents, mesurée depuis la création de son
+/// nœud commun : au-delà, `$262.agent.sleep` lève une erreur.
+const AGENT_LIMIT: Duration = Duration::from_secs(60);
+
 /// Durée maximale d'attente d'une diffusion par l'agent principal.
 const BROADCAST_LIMIT: Duration = Duration::from_secs(20);
 
@@ -387,6 +391,13 @@ fn agent_sleep(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         Some(value) => vm.to_number(value)?,
         None => 0.0,
     };
+    // Un test qui guette en boucle un compte rendu ou un réveil qui ne
+    // viendra jamais (agent arrêté sur une erreur, `notify` passé avant le
+    // `wait`) ne consomme presque aucune instruction : le budget du moteur
+    // ne l'arrête pas, c'est donc ici que le temps imparti est vérifié.
+    if hub(vm).is_some_and(|hub| hub.epoch.elapsed() > AGENT_LIMIT) {
+        return Err(vm.error("Error", "temps imparti au test dépassé"));
+    }
     if ms.is_finite() && ms > 0.0 {
         std::thread::sleep(Duration::from_secs_f64((ms / 1000.0).min(60.0)));
     }
