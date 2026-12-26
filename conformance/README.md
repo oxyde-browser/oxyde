@@ -1,157 +1,161 @@
 # Conformance
 
-Ce dossier suit l'écart entre Rutilium et les standards du web. L'objectif est un comportement
-identique à Chromium ; l'avancement se mesure avec les suites publiques, pas à l'œil.
+This directory tracks the gap between Rutilium and the web standards. The goal is behavior
+identical to Chromium; progress is measured with the public suites, not by eye.
 
-## Suites de tests
+## Test suites
 
-| Suite | Crate visé | État |
+| Suite | Target crate | Status |
 |---|---|---|
-| html5lib-tests (tokenizer, tree-construction) | `rutilium-html` | **pas encore branchée** — `--dump-dom` produit déjà le format attendu |
-| css-parsing-tests | `brookite` | pas encore branchée |
-| Web Platform Tests, dossier `dom/` | `rutilium-dom`, `rutilium-content` | **branchée** : 540 fichiers de test entièrement réussis sur 774 (69,8 %) ; détail dans [wpt.md](wpt.md) ; suivi de la migration du DOM core dans [wpt-dom-core.md](wpt-dom-core.md) |
-| Web Platform Tests, dossiers `custom-elements/` et `shadow-dom/` | `rutilium-dom`, `rutilium-content` | **branchée** : 65 fichiers entièrement réussis sur 599 (10,9 %), 2 857 sous-tests sur 5 591 ; détail dans [wpt-composants.md](wpt-composants.md) |
-| Web Platform Tests, mise en page (flex, grille, positionnement, tableaux, tailles, CSS 2, CSSOM View) | `brookite`, `rutilium-layout` | **branchée** pour les tests `testharness.js` : 587 fichiers entièrement réussis sur 2 269 (25,9 %) ; détail dans [wpt-css.md](wpt-css.md) |
-| Web Platform Tests, tests de référence de `css/` (comparaison d'images) | `brookite`, `rutilium-layout`, `rutilium-paint`, `rutilium-gpu` | **branchée** : 3 485 tests réussis sur 7 210 (48,3 %), dont 81 sur une page d'une seule couleur ; 7 échouent sans avoir été comparés, leur référence n'étant pas dans la copie locale ; détail dans [wpt-reference.md](wpt-reference.md) |
-| Web Platform Tests, transformations, transitions et animations | `brookite`, `rutilium-layout`, `rutilium-content` | **branchée** pour les tests `testharness.js` : 70 fichiers entièrement réussis sur 363 (19,3 %) ; détail dans [wpt-animations.md](wpt-animations.md) |
-| Web Platform Tests, dossier `url/` | `rutilium-content` | **branchée** : 16 fichiers entièrement réussis sur 34 ; détail dans [wpt-url.md](wpt-url.md) |
-| Web Platform Tests, dossier `encoding/` | `rutilium-html`, `rutilium-content` | **branchée** : 44 fichiers entièrement réussis sur 153 (tous les encodages sont lus ; les encodeurs autres qu'UTF-8 manquent) ; détail dans [wpt-encoding.md](wpt-encoding.md) |
-| Web Platform Tests, dossier `html/` | `rutilium-html`, `rutilium-content` | **branchée** : 2 398 fichiers entièrement réussis sur 7 308 (32,8 %) ; détail dans [wpt-html.md](wpt-html.md) |
-| Sites de référence (50 sites courants) | tout le navigateur | **mesurée** à la main sur captures : 19 pages d'accueil lisibles et 12 partielles sur 50 (15 novembre 2026) ; détail dans [sites.md](sites.md) |
-| test262 | `anatase` | **branchée** : 48 501 tests réussis sur 48 795 (99,4 %), détail par dossier dans [test262.md](test262.md) |
+| html5lib-tests (tokenizer, tree-construction) | `rutilium-html` | **not wired yet** — `--dump-dom` already produces the expected format |
+| css-parsing-tests | `brookite` | not wired yet |
+| Web Platform Tests, `dom/` directory | `rutilium-dom`, `rutilium-content` | **wired**: 540 fully passing test files out of 774 (69.8%); detail in [wpt.md](wpt.md); tracking of the DOM core migration in [wpt-dom-core.md](wpt-dom-core.md) |
+| Web Platform Tests, `custom-elements/` and `shadow-dom/` directories | `rutilium-dom`, `rutilium-content` | **wired**: 65 fully passing files out of 599 (10.9%), 2,857 subtests out of 5,591; detail in [wpt-composants.md](wpt-composants.md) |
+| Web Platform Tests, layout (flex, grid, positioning, tables, sizing, CSS 2, CSSOM View) | `brookite`, `rutilium-layout` | **wired** for `testharness.js` tests: 587 fully passing files out of 2,269 (25.9%); detail in [wpt-css.md](wpt-css.md) |
+| Web Platform Tests, reference tests of `css/` (image comparison) | `brookite`, `rutilium-layout`, `rutilium-paint`, `rutilium-gpu` | **wired**: 3,485 tests passed out of 7,210 (48.3%), including 81 on a single-color page; 7 fail without having been compared, their reference not being in the local copy; detail in [wpt-reference.md](wpt-reference.md) |
+| Web Platform Tests, transforms, transitions and animations | `brookite`, `rutilium-layout`, `rutilium-content` | **wired** for `testharness.js` tests: 70 fully passing files out of 363 (19.3%); detail in [wpt-animations.md](wpt-animations.md) |
+| Web Platform Tests, `url/` directory | `rutilium-content` | **wired**: 16 fully passing files out of 34; detail in [wpt-url.md](wpt-url.md) |
+| Web Platform Tests, `encoding/` directory | `rutilium-html`, `rutilium-content` | **wired**: 44 fully passing files out of 153 (all encodings are read; encoders other than UTF-8 are missing); detail in [wpt-encoding.md](wpt-encoding.md) |
+| Web Platform Tests, `html/` directory | `rutilium-html`, `rutilium-content` | **wired**: 2,398 fully passing files out of 7,308 (32.8%); detail in [wpt-html.md](wpt-html.md) |
+| Reference sites (50 common sites) | the whole browser | **measured** by hand on screenshots: 19 readable home pages and 13 partial out of 50 (15 November 2026); detail in [sites.md](sites.md) |
+| test262 | `anatase` | **wired**: 48,501 tests passed out of 48,795 (99.4%), detail by directory in [test262.md](test262.md) |
 
-Pour les suites qui ne tournent pas encore, aucun taux de réussite ne peut être annoncé : seuls
-les tests unitaires de chaque crate (`cargo test --workspace`) les couvrent.
+For the suites that do not run yet, no pass rate can be announced: only the unit tests of
+each crate (`cargo test --workspace`) cover them.
 
-La couverture du DOM (membres des interfaces Web IDL réellement disponibles aux scripts) est
-mesurée par `cargo run -p rutilium -- --dom-coverage` et publiée dans [dom.md](dom.md) :
-329 membres sur 342 (96,2 %). Elle dit qu'un membre existe, pas qu'il est conforme.
+DOM coverage (members of the Web IDL interfaces actually available to scripts) is measured
+by `cargo run -p rutilium -- --dom-coverage` and published in [dom.md](dom.md): 329 members
+out of 342 (96.2%). It says that a member exists, not that it is conformant.
 
-Les Web Platform Tests se lancent avec `cargo run -p rutilium-wpt --release -- --publier dom` après
-avoir cloné `web-platform-tests/wpt` dans `vendor/wpt` (non versionné ; les dossiers `resources`,
-`common` et `dom` suffisent ; les tests de référence de `css/` demandent aussi
-`css/reference` et `css/CSS2/reference`). `--journal fichier` écrit une ligne par sous-test, pour comparer
-deux exécutions : aucun sous-test réussi ne doit être perdu. Les tests de référence se lancent
-avec `--ref` (`cargo run -p rutilium-wpt --release -- --ref --publier css`) : chaque page est
-dessinée par le chemin des captures d'écran, les étapes de calcul de Vello faites par le
-processeur pour que deux exécutions donnent la même image. Ce qui manque le plus : les cadres
-(`<iframe>`, un objet global par document), les espaces de noms et les nœuds `Attr`, les tests
-pilotés par WebDriver (`testdriver.js`), `Observable`.
+The Web Platform Tests are launched with `cargo run -p rutilium-wpt --release -- --publier dom`
+after cloning `web-platform-tests/wpt` into `vendor/wpt` (not versioned; the `resources`,
+`common` and `dom` directories are enough; the reference tests of `css/` also require
+`css/reference` and `css/CSS2/reference`). `--journal file` writes one line per subtest, to
+compare two runs: no passing subtest may be lost. Reference tests are launched with `--ref`
+(`cargo run -p rutilium-wpt --release -- --ref --publier css`): each page is drawn through
+the screenshot path, with Vello's computation stages done by the processor so that two runs
+give the same image. What is missing most: frames (`<iframe>`, one global object per
+document), namespaces and `Attr` nodes, tests driven by WebDriver (`testdriver.js`),
+`Observable`.
 
-test262 se lance avec `cargo run -p anatase-test262 --release -- --publier` après avoir cloné la
-suite dans `vendor/test262` (non versionné). Le taux publié ne doit jamais régresser.
+test262 is launched with `cargo run -p anatase-test262 --release -- --publier` after cloning
+the suite into `vendor/test262` (not versioned). The published rate must never regress.
 
-## Écarts connus
+## Known gaps
 
-### Analyse HTML (`rutilium-html`)
-- Références de caractères nommées : environ 300 noms sur 2 231.
-- États « script data escaped » du tokenizer absents.
-- `<template>` traité comme un élément ordinaire ; `<frameset>` ignoré.
-- Détection du mode quirks limitée aux identifiants publics les plus courants.
-- Pas de limite de profondeur à l'analyse (Blink : 512) ; la mise en page, elle, est bornée.
-- Encodages : UTF-8, UTF-16 et les encodages à un octet de la norme (en-tête HTTP, marque d'ordre d'octets, `<meta charset>`, repli `windows-1252`) ; pas d'encodages à plusieurs octets (`Shift_JIS`, `EUC-JP`, `Big5`, `EUC-KR`, `GBK`, `gb18030`, `ISO-2022-JP`).
+This list predates the recent work on styles, layout and scripts and has not been fully
+reviewed since: some items below are no longer true. The [roadmap](../docs/FEUILLE-DE-ROUTE.md)
+and the reports above are the reference for what works today.
+
+### HTML parsing (`rutilium-html`)
+- Named character references: about 300 names out of 2,231.
+- "Script data escaped" states of the tokenizer missing.
+- `<template>` treated as an ordinary element; `<frameset>` ignored.
+- Quirks mode detection limited to the most common public identifiers.
+- No depth limit when parsing (Blink: 512); layout, for its part, is bounded.
+- Encodings: UTF-8, UTF-16 and the single-byte encodings of the standard (HTTP header, byte order mark, `<meta charset>`, `windows-1252` fallback); no multi-byte encodings (`Shift_JIS`, `EUC-JP`, `Big5`, `EUC-KR`, `GBK`, `gb18030`, `ISO-2022-JP`).
 
 ### Style (`brookite`)
-- Propriétés prises en charge : `display`, `color`, `background-color`, `font-*`, `line-height`,
+- Supported properties: `display`, `color`, `background-color`, `font-*`, `line-height`,
   `text-align`, `white-space`, `text-decoration-line`, `margin`, `padding`, `border`,
-  `border-radius` (uniforme), `width`/`height` et leurs min/max, `box-sizing`, `list-style-type`.
-- Pas de `var()`, `calc()`, pseudo-éléments, `@import`, `@font-face`, `@supports`, `@keyframes`.
-- `:hover`, `:focus`, `:active` ne correspondent jamais.
-- Pas d'index de règles : coût proportionnel à éléments × règles.
+  `border-radius` (uniform), `width`/`height` and their min/max, `box-sizing`, `list-style-type`.
+- No `var()`, `calc()`, pseudo-elements, `@import`, `@font-face`, `@supports`, `@keyframes`.
+- `:hover`, `:focus`, `:active` never match.
+- No rule index: cost proportional to elements × rules.
 
-### Mise en page (`rutilium-layout`)
-- `flex` et `grid` mis en page comme des blocs.
-- Tableaux : cellules de largeur égale.
-- Pas de flottants ni de positionnement.
-- Fusion des marges entre frères seulement.
-- Pas de bordure ni de marge interne sur les boîtes en ligne.
-- Hauteurs en pourcentage traitées comme `auto`.
+### Layout (`rutilium-layout`)
+- `flex` and `grid` laid out as blocks.
+- Tables: cells of equal width.
+- No floats or positioning.
+- Margin collapsing between siblings only.
+- No border or padding on inline boxes.
+- Percentage heights treated as `auto`.
 
-### Peinture et rendu
-- Images : `srcset`, `sizes` et `<picture>` choisissent la source pour un écran de densité 1 ; pas d'`object-fit`, pas d'AVIF ; `currentSrc` rend le `src` ; images animées réduites à leur première image.
-- Pas de dégradés, d'ombres ni de `z-index`.
-- Bordures pointillées et tiretées peintes pleines.
+### Painting and rendering
+- Images: `srcset`, `sizes` and `<picture>` choose the source for a screen of density 1; no `object-fit`, no AVIF; `currentSrc` returns the `src`; animated images reduced to their first frame.
+- No gradients, shadows or `z-index`.
+- Dotted and dashed borders painted solid.
 
-### Réseau (`sagenite`)
-- Pas de HTTP/3, de cache, de cookies, de réutilisation des connexions ni de décompression.
-- Résolution DNS par le système.
+### Network (`sagenite`)
+- No HTTP/3, cache, cookies, connection reuse or decompression.
+- DNS resolution by the system.
 
-### Navigateur
-- Un seul processus, pas de bac à sable.
-- JavaScript : voir la section dédiée ci-dessous.
-- Barre d'adresse : pas de sélection partielle ni de placement du curseur à la souris.
-- Onglets épinglés, espaces et onglets fermés ne sont pas conservés entre deux sessions.
-- Les polices embarquées pour l'interface (Inter, Space Grotesk, JetBrains Mono) sont aussi visibles des pages web ; Chromium réserve les siennes à l'interface.
-- Accessibilité : seul le pourtour est exposé ; une page web apparaît comme un document sans arbre détaillé.
-- Le bouton Paramètres est inactif (écran prévu au jalon 7).
+### Browser
+- A single process, no sandbox.
+- JavaScript: see the dedicated section below.
+- Address bar: no partial selection or cursor placement with the mouse.
+- Pinned tabs, spaces and closed tabs are not kept between two sessions.
+- The fonts embedded for the interface (Inter, Space Grotesk, JetBrains Mono) are also visible to web pages; Chromium reserves its own for the interface.
+- Accessibility: only the chrome is exposed; a web page appears as a document without a detailed tree.
+- The Settings button is inactive (screen planned for milestone 7).
 
-### JavaScript (`anatase`) et DOM scriptable
-- Absents du langage : `import()` dynamique,
-  `Proxy`, gabarits étiquetés, `with`. La syntaxe non prise
-  en charge est refusée avec une erreur explicite.
-- `eval` et `Function` évaluent toujours dans la portée globale : `eval` ne voit pas les
-  variables locales de l'appelant. Le mode strict (`"use strict"`) n'est pas distingué.
-- Modules : `import` et `export` sous toutes leurs formes statiques, liaisons vivantes,
-  cycles, `import.meta.url`. Pas d'`await` de premier niveau ni d'attributs d'importation ;
-  affecter une liaison importée est ignoré au lieu de lever `TypeError` ; deux `export *` qui
-  fournissent le même nom ne sont pas signalés comme ambigus. Dans une page, tout le graphe
-  est chargé avant l'exécution, sans contrôle CORS, et un spécificateur « nu » (`"lodash"`)
-  n'est pas résolu (pas de carte d'importation).
-- `BigInt` : arithmétique en précision arbitraire écrite pour Rutilium, bornée à 2^22 bits
-  (au-delà, `RangeError`).
-- Tableaux typés, `ArrayBuffer` (redimensionnable, transférable, immuable), `DataView`,
-  `SharedArrayBuffer` et `Atomics` passent tous leurs tests. Dans une page, la promesse
-  d'`Atomics.waitAsync` se règle à la fin de la tâche suivante : rien ne réveille encore
-  une page au repos, et il n'y a pas de workers pour partager un tampon.
-- `Array` : méthodes génériques (tout objet muni d'une longueur) ; `Symbol.species` et
-  `Symbol.isConcatSpreadable` ne sont pas consultés.
-- `Symbol` : `Symbol.toPrimitive` et `Symbol.hasInstance` existent mais ne sont pas consultés
-  par les conversions ni par `instanceof`.
-- Itération : `for…of`, la décomposition et `...` suivent `Symbol.iterator`, sauf pour les
-  tableaux, `Map` et `Set`, parcourus directement (redéfinir leur `Symbol.iterator` est sans
-  effet) ; un itérateur abandonné en cours de boucle ne reçoit pas d'appel à `return()`.
-- Générateurs : `return()` n'exécute pas les blocs `finally` en attente ; `yield*` ne transmet
-  pas au générateur délégué les valeurs de `next(v)` ni `throw()` ; les arguments par défaut
-  sont évalués au premier `next()` ; des générateurs récursifs imbriqués au-delà d'une
-  soixantaine de niveaux lèvent `RangeError`.
-- Expressions rationnelles : moteur à retour sur trace écrit pour Rutilium (groupes nommés, y
-  compris de même nom dans des alternatives distinctes, références, assertions avant et
-  arrière, modificateurs `(?ims-ims:…)`, drapeaux `d g i m s u v y`). `\p{…}` s'appuie sur les
-  tables d'ICU4X, en Unicode 18, alors que la suite test262 utilisée vise Unicode 17 : 91 de
-  ses tests échouent sur des caractères dont les propriétés ont changé entre les deux
-  versions. Avec `v`, les propriétés de chaînes `RGI_Emoji`, `RGI_Emoji_Flag_Sequence` et
-  `RGI_Emoji_ZWJ_Sequence` manquent (pas de tables). Le texte est parcouru par points de code
-  même sans `u` : un `.` y prend une paire de substituts entière. L'insensibilité à la casse
-  en mode Unicode approche le repli simple par la minuscule de la majuscule. Une recherche
-  trop coûteuse (motif à coût exponentiel) lève `RangeError`.
-- Générateurs async et `for await` : mêmes limites que les générateurs pour `return()` et
-  `yield*` ; un itérateur abandonné par `break` ne reçoit pas d'appel à `return()`.
-- `Promise` : `then`, `catch`, `finally`, `resolve`, `reject`, `all`, `allSettled`, `any`,
-  `race` ; pas de sous-classes (les méthodes statiques ignorent `this`), ni `withResolvers`,
-  ni `try`. Un rejet sans gestionnaire est signalé dans la console à la fin de la tâche.
-- Chaînes stockées en UTF-8 : longueurs et index comptés en unités UTF-16, mais un substitut
-  isolé n'est pas représentable.
-- `Date` : le fuseau horaire local n'est pas consulté (l'heure locale est l'heure UTC,
-  `getTimezoneOffset()` vaut 0) ; `Date.parse` ne reconnaît que le format ISO et les formats
-  de `toString` et `toUTCString`. Pas d'`Intl`.
-- Interpréteur seul (pas de compilation à la volée) ; ramasse-miettes marquage-balayage non
-  générationnel. Un script est interrompu après 200 millions d'instructions.
-- DOM : `getElementById`, `querySelector(All)`, création/insertion/suppression de nœuds,
-  `textContent`, `innerHTML`, attributs, `classList`, `style`, événements avec propagation
-  (`click`, `load`), `setTimeout`/`setInterval`. Les interfaces (prototypes, constructeurs
-  `Node`, `Element`…, constantes, arité et répartition des opérations) sont générées par
-  `rutilium-bindings` à partir des fichiers Web IDL de `crates/rutilium-content/idl/` ; le corps des
-  opérations et les attributs restent écrits à la main, sans conversion des arguments d'après
-  leurs types IDL. Les fichiers IDL sont des transcriptions partielles des standards : les
-  éléments HTML particuliers (`HTMLAnchorElement`…) et `Window` n'y figurent pas encore, si
-  bien que tous les éléments HTML sont de simples `HTMLElement`.
-- `fetch` : `GET` seulement, sans en-têtes ni corps de requête ; la réponse est lue d'un bloc
-  (`status`, `ok`, `headers.get/has`, `text()`, `json()`). Politique de même origine : une
-  réponse d'une autre origine n'est remise au script que si elle porte
-  `Access-Control-Allow-Origin: *` ou l'origine de la page ; la requête ne porte pas d'en-tête
-  `Origin`, il n'y a ni requête préalable (`OPTIONS`) ni cookies. Les protocoles autres que
-  `http` et `https` sont refusés aux scripts.
-- Pas de `XMLHttpRequest`, pas de navigation par `location`, pas de `getBoundingClientRect`,
-  pas d'événements clavier ni de formulaires.
-- Scripts `type=module` exécutés après les scripts classiques ; `defer` et `async` exécutés
-  dans l'ordre du document, comme des scripts classiques.
+### JavaScript (`anatase`) and scriptable DOM
+- Missing from the language: dynamic `import()`,
+  `Proxy`, tagged templates, `with`. Unsupported syntax is
+  refused with an explicit error.
+- `eval` and `Function` always evaluate in the global scope: `eval` does not see the
+  caller's local variables. Strict mode (`"use strict"`) is not distinguished.
+- Modules: `import` and `export` in all their static forms, live bindings,
+  cycles, `import.meta.url`. No top-level `await` or import attributes;
+  assigning to an imported binding is ignored instead of throwing `TypeError`; two `export *`
+  that provide the same name are not reported as ambiguous. In a page, the whole graph is
+  loaded before execution, without CORS checks, and a "bare" specifier (`"lodash"`) is not
+  resolved (no import map).
+- `BigInt`: arbitrary-precision arithmetic written for Rutilium, bounded to 2^22 bits
+  (beyond that, `RangeError`).
+- Typed arrays, `ArrayBuffer` (resizable, transferable, immutable), `DataView`,
+  `SharedArrayBuffer` and `Atomics` pass all their tests. In a page, the promise of
+  `Atomics.waitAsync` settles at the end of the next task: nothing wakes an idle page yet,
+  and there are no workers to share a buffer with.
+- `Array`: generic methods (any object with a length); `Symbol.species` and
+  `Symbol.isConcatSpreadable` are not consulted.
+- `Symbol`: `Symbol.toPrimitive` and `Symbol.hasInstance` exist but are not consulted by
+  conversions or by `instanceof`.
+- Iteration: `for…of`, destructuring and `...` follow `Symbol.iterator`, except for arrays,
+  `Map` and `Set`, walked directly (redefining their `Symbol.iterator` has no effect); an
+  iterator abandoned in the middle of a loop does not receive a call to `return()`.
+- Generators: `return()` does not run pending `finally` blocks; `yield*` does not pass the
+  values of `next(v)` or `throw()` to the delegated generator; default arguments are
+  evaluated at the first `next()`; recursive generators nested beyond about sixty levels
+  throw `RangeError`.
+- Regular expressions: backtracking engine written for Rutilium (named groups, including
+  with the same name in distinct alternatives, backreferences, lookahead and lookbehind
+  assertions, `(?ims-ims:…)` modifiers, flags `d g i m s u v y`). `\p{…}` relies on the
+  ICU4X tables, in Unicode 18, whereas the test262 suite used targets Unicode 17: 91 of its
+  tests fail on characters whose properties changed between the two versions. With `v`, the
+  string properties `RGI_Emoji`, `RGI_Emoji_Flag_Sequence` and `RGI_Emoji_ZWJ_Sequence` are
+  missing (no tables). Text is walked by code points even without `u`: a `.` takes a whole
+  surrogate pair there. Case insensitivity in Unicode mode approximates simple case folding
+  by the lowercase of the uppercase. A search that is too costly (pattern with exponential
+  cost) throws `RangeError`.
+- Async generators and `for await`: same limits as generators for `return()` and `yield*`;
+  an iterator abandoned by `break` does not receive a call to `return()`.
+- `Promise`: `then`, `catch`, `finally`, `resolve`, `reject`, `all`, `allSettled`, `any`,
+  `race`; no subclasses (static methods ignore `this`), nor `withResolvers`, nor `try`. A
+  rejection without a handler is reported in the console at the end of the task.
+- Strings stored in UTF-8: lengths and indexes counted in UTF-16 units, but a lone
+  surrogate cannot be represented.
+- `Date`: the local time zone is not consulted (local time is UTC time,
+  `getTimezoneOffset()` is 0); `Date.parse` only recognizes the ISO format and the formats
+  of `toString` and `toUTCString`. No `Intl`.
+- Interpreter only (no just-in-time compilation); non-generational mark-and-sweep garbage
+  collector. A script is interrupted after 200 million instructions.
+- DOM: `getElementById`, `querySelector(All)`, creation/insertion/removal of nodes,
+  `textContent`, `innerHTML`, attributes, `classList`, `style`, events with propagation
+  (`click`, `load`), `setTimeout`/`setInterval`. The interfaces (prototypes, constructors
+  `Node`, `Element`…, constants, arity and dispatch of operations) are generated by
+  `rutilium-bindings` from the Web IDL files of `crates/rutilium-content/idl/`; the body of
+  operations and the attributes remain written by hand, without converting arguments
+  according to their IDL types. The IDL files are partial transcriptions of the standards:
+  specific HTML elements (`HTMLAnchorElement`…) and `Window` are not in them yet, so that
+  all HTML elements are plain `HTMLElement`s.
+- `fetch`: `GET` only, without request headers or body; the response is read in one block
+  (`status`, `ok`, `headers.get/has`, `text()`, `json()`). Same-origin policy: a response
+  from another origin is only handed to the script if it carries
+  `Access-Control-Allow-Origin: *` or the page's origin; the request carries no `Origin`
+  header, there is neither a preflight request (`OPTIONS`) nor cookies. Protocols other
+  than `http` and `https` are refused to scripts.
+- No `XMLHttpRequest`, no navigation through `location`, no `getBoundingClientRect`, no
+  keyboard events or forms.
+- `type=module` scripts run after classic scripts; `defer` and `async` run in document
+  order, like classic scripts.
