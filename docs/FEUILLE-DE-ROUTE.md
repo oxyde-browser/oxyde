@@ -1341,7 +1341,12 @@ Oxyde, où il en est, et comment l'essayer.
       fixée à ce moment-là, et les liens internes du dépôt restent relatifs pour que le
       renommage ne casse rien.
 - [ ] Description, sujets et adresse de la page renseignés sur la fiche GitHub du dépôt.
-- [ ] Ménage : branches fusionnées supprimées, PR et issues closes ou étiquetées ;
+- [ ] Ménage des branches, **à faire avec la première préversion** (décidé le 26 décembre
+      2026) : supprimer les branches déjà contenues dans `main`, après avoir revérifié la
+      liste ce jour-là (53 au 26 décembre) et qu'aucune PR ouverte ne s'en sert ; trancher le
+      sort des anciennes branches de jalon ; activer la suppression automatique des branches
+      fusionnées dans les réglages du dépôt.
+- [ ] PR et issues closes ou étiquetées ;
       `conformance/README.md` (« Écarts connus ») et le tableau des bancs publics de
       `docs/BANCS.md` remis à jour, plusieurs lignes datant d'avant le jalon 4.
 - [ ] L'en-tête de ce document (« État au 12 novembre 2026 ») remis à jour à chaque palier.

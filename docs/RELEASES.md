@@ -19,6 +19,9 @@
 
 ## Marche à suivre
 
+Pour la première préversion seulement : faire d'abord le ménage des branches noté à l'étape S
+de la feuille de route.
+
 1. Sur `main`, relancer les quatre vérifications et les suites de conformité touchées depuis
    la dernière version ; aucun taux ne recule.
 2. Dans `CHANGELOG.md`, renommer « À venir » en `<version> — <date>` et rouvrir une section
