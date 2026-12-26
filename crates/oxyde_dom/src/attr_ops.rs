@@ -371,6 +371,26 @@ impl Document {
         Ok(self.create_attr(&name.local, name.ns, name.prefix.as_deref()))
     }
 
+    /// `createElement(name)` : un élément détaché de nom local `name`, déjà
+    /// mis à la casse du document, dans l'espace de noms `ns`.
+    ///
+    /// # Errors
+    ///
+    /// `InvalidCharacterError` si `name` n'est pas un nom d'élément valide.
+    pub fn create_element_checked(
+        &mut self,
+        name: &str,
+        ns: Namespace,
+    ) -> Result<NodeId, DomError> {
+        if !is_valid_element_local_name(name) {
+            return Err(DomError::new(
+                DomErrorKind::InvalidCharacter,
+                "nom d'élément invalide",
+            ));
+        }
+        Ok(self.create_element(name, ns, Vec::new()))
+    }
+
     /// `createElementNS(namespace, qualified)` : un élément détaché.
     ///
     /// # Errors

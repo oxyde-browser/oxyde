@@ -42,6 +42,8 @@ pub enum DomErrorKind {
     InUseAttribute,
     /// Une chaîne n'a pas la forme attendue.
     Syntax,
+    /// L'objet ne peut pas être modifié ainsi.
+    NoModificationAllowed,
 }
 
 impl DomErrorKind {
@@ -60,6 +62,7 @@ impl DomErrorKind {
             Self::Namespace => "NamespaceError",
             Self::InUseAttribute => "InUseAttributeError",
             Self::Syntax => "SyntaxError",
+            Self::NoModificationAllowed => "NoModificationAllowedError",
         }
     }
 }
@@ -303,6 +306,119 @@ impl Document {
         }
     }
 
+    /// « Remove » : retire `node` de son parent (`ChildNode.remove()`). Sans
+    /// effet sur un nœud détaché.
+    pub fn remove(&mut self, node: NodeId) {
+        self.detach(node);
+    }
+
+    /// « Convert nodes into a node » : `nodes` lui-même s'il n'y en a
+    /// qu'un, sinon un fragment du document `document` qui les contient
+    /// dans l'ordre.
+    pub fn nodes_into_node(&mut self, document: NodeId, nodes: &[NodeId]) -> NodeId {
+        if let [single] = nodes {
+            return *single;
+        }
+        let fragment = self.create_fragment();
+        self.set_owner(fragment, document);
+        for node in nodes {
+            self.append_child(fragment, *node);
+        }
+        fragment
+    }
+
+    /// `textContent` en écriture : remplace les données d'un nœud textuel,
+    /// ou tout le contenu d'un élément ou d'un fragment par un nœud texte
+    /// (aucun si `text` est vide). Sans effet sur les autres nœuds.
+    pub fn set_text_content(&mut self, node: NodeId, text: &str) {
+        match &self.node(node).data {
+            NodeData::Text(_)
+            | NodeData::Comment(_)
+            | NodeData::CData(_)
+            | NodeData::ProcessingInstruction { .. } => {
+                self.replace_data(node, 0, u32::MAX, text);
+            }
+            NodeData::Element(_) | NodeData::Fragment => {
+                let owner = self.owner(node);
+                let content = (!text.is_empty()).then(|| {
+                    let created = self.create_text(text);
+                    self.set_owner(created, owner);
+                    created
+                });
+                self.replace_all(content, node);
+            }
+            _ => {}
+        }
+    }
+
+    /// `nodeValue` et `data` en écriture : remplace les données du nœud.
+    /// Sans effet sur un nœud qui n'en porte pas.
+    pub fn set_node_value(&mut self, node: NodeId, text: &str) {
+        self.replace_data(node, 0, u32::MAX, text);
+    }
+
+    /// `innerHTML` en écriture, une fois le balisage analysé : les enfants
+    /// de `from`, dans le document `source`, sont copiés à la place de ceux
+    /// de `node`. Un seul enregistrement de mutation.
+    pub fn replace_children_with_copies(&mut self, node: NodeId, source: &Document, from: NodeId) {
+        let opened = self.begin_group();
+        self.remove_children(node);
+        let children: Vec<NodeId> = source.children(from).collect();
+        for child in children {
+            let copy = self.import(source, child);
+            self.append_child(node, copy);
+        }
+        if opened {
+            self.end_group();
+        }
+    }
+
+    /// Parent dans lequel `outerHTML` en écriture remplacera `node` ; `None`
+    /// si `node` n'a pas de parent (l'écriture est alors sans effet).
+    ///
+    /// # Errors
+    ///
+    /// `NoModificationAllowedError` si le parent est un document.
+    pub fn outer_replacement_parent(&self, node: NodeId) -> Result<Option<NodeId>, DomError> {
+        match self.node(node).parent {
+            Some(parent) if self.is_document(parent) => Err(DomError::new(
+                DomErrorKind::NoModificationAllowed,
+                "l'élément racine d'un document ne se remplace pas ainsi",
+            )),
+            parent => Ok(parent),
+        }
+    }
+
+    /// `outerHTML` en écriture, une fois le balisage analysé : les enfants
+    /// de `from`, dans le document `source`, sont copiés à la place de
+    /// `node`. Un seul enregistrement de mutation. Sans effet si `node` n'a
+    /// pas de parent.
+    ///
+    /// # Errors
+    ///
+    /// Celle de [`Document::outer_replacement_parent`].
+    pub fn replace_with_copies(
+        &mut self,
+        node: NodeId,
+        source: &Document,
+        from: NodeId,
+    ) -> Result<(), DomError> {
+        let Some(parent) = self.outer_replacement_parent(node)? else {
+            return Ok(());
+        };
+        let opened = self.begin_group();
+        let children: Vec<NodeId> = source.children(from).collect();
+        for child in children {
+            let copy = self.import(source, child);
+            self.insert_before(parent, copy, Some(node));
+        }
+        self.detach(node);
+        if opened {
+            self.end_group();
+        }
+        Ok(())
+    }
+
     /// « Pre-remove » : retire `child` de `parent`.
     ///
     /// # Errors
@@ -422,6 +538,69 @@ mod tests {
         assert_eq!(doc.children(root).collect::<Vec<_>>(), vec![a]);
         assert_eq!(doc.children(a).collect::<Vec<_>>(), vec![b]);
         assert_eq!(doc.node(c).parent, None);
+    }
+
+    #[test]
+    fn text_content_replaces_everything_with_one_text() {
+        let mut doc = Document::new();
+        let p = doc.create_element("p", crate::Namespace::Html, Vec::new());
+        let b = doc.create_element("b", crate::Namespace::Html, Vec::new());
+        doc.append_child(p, b);
+        doc.set_text_content(p, "salut");
+        let children: Vec<NodeId> = doc.children(p).collect();
+        assert_eq!(children.len(), 1);
+        assert_eq!(doc.text(children[0]), Some("salut"));
+        doc.set_text_content(children[0], "x");
+        assert_eq!(doc.text(children[0]), Some("x"));
+        doc.set_text_content(p, "");
+        assert_eq!(doc.children(p).count(), 0);
+    }
+
+    #[test]
+    fn copies_replace_children_or_the_node_itself() {
+        let mut source = Document::new();
+        let from = source.create_fragment();
+        let (i, t) = (
+            source.create_element("i", crate::Namespace::Html, Vec::new()),
+            source.create_text("t"),
+        );
+        source.append_child(from, i);
+        source.append_child(from, t);
+
+        let mut doc = Document::new();
+        let root = doc.root();
+        let html = doc.create_element("html", crate::Namespace::Html, Vec::new());
+        let p = doc.create_element("p", crate::Namespace::Html, Vec::new());
+        let old = doc.create_text("vieux");
+        doc.append_child(root, html);
+        doc.append_child(html, p);
+        doc.append_child(p, old);
+        doc.replace_children_with_copies(p, &source, from);
+        assert_eq!(doc.children(p).count(), 2);
+        assert_eq!(doc.node(old).parent, None);
+
+        assert_eq!(
+            doc.replace_with_copies(html, &source, from)
+                .map_err(|e| e.kind),
+            Err(DomErrorKind::NoModificationAllowed)
+        );
+        assert_eq!(doc.replace_with_copies(p, &source, from), Ok(()));
+        assert_eq!(doc.node(p).parent, None);
+        assert_eq!(doc.children(html).count(), 2);
+        // Détaché : sans effet.
+        assert_eq!(doc.replace_with_copies(p, &source, from), Ok(()));
+    }
+
+    #[test]
+    fn several_nodes_become_a_fragment() {
+        let mut doc = Document::new();
+        let root = doc.root();
+        let (a, b) = (doc.create_text("a"), doc.create_text("b"));
+        assert_eq!(doc.nodes_into_node(root, &[a]), a);
+        let fragment = doc.nodes_into_node(root, &[a, b]);
+        assert_eq!(doc.children(fragment).collect::<Vec<_>>(), vec![a, b]);
+        doc.remove(a);
+        assert_eq!(doc.children(fragment).collect::<Vec<_>>(), vec![b]);
     }
 
     #[test]

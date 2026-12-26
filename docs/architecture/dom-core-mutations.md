@@ -55,7 +55,7 @@ Relevé dans `crates/oxyde_content/src/script/`, au 16 décembre 2026.
 | 2 | `range.rs` | Algorithmes de `Range` : frontières, comparaisons, « insert », « extract », « clone », suppression, `surroundContents`, et leurs refus (module `range_ops`) | **fait** |
 | 3 | `attrs.rs`, `tokens.rs` | Validation des noms, « validate and extract », attributs par nom et par espace de noms, nœuds `Attr`, `NamedNodeMap`, recherche d'espaces de noms, ensembles de jetons de `DOMTokenList` (module `attr_ops`) | **fait** |
 | 4 | `dom_ops.rs`, `documents.rs` | `isEqualNode`, `compareDocumentPosition`, `insertAdjacent…`, `adoptNode`, `importNode`, opérations de `CharacterData`, `wholeText`, contrôles à la création (`createCDATASection`, `createProcessingInstruction`, `createDocumentType`) (module `node_ops`) | **fait** ; `createDocument` et `createHTMLDocument` bâtissent encore leur arbre avec les primitives |
-| 5 | `script.rs` | Accesseurs qui modifient l'arbre (`textContent`, `innerHTML`, `outerHTML`…) | à faire |
+| 5 | `script.rs`, `tree.rs` | Accesseurs qui modifient l'arbre (`textContent`, `nodeValue`, `innerHTML`, `outerHTML`), `remove()`, « convert nodes into a node », contrôle de `createElement` | **fait** ; l'analyse du balisage reste côté liaison (`oxyde_html` dépend d'`oxyde_dom`), le core reçoit le fragment analysé |
 | 6 | `components.js`, `mutation.rs` | Réactions des éléments personnalisés (issue #68) ; la remise aux observateurs reste côté liaison | à faire |
 | 7 | `events.rs` | Chemin de propagation et dispatch, pour que les extensions reçoivent et émettent des événements | à faire |
 
@@ -77,8 +77,11 @@ Un module de liaison ne contient aucune logique DOM. Deux signes vérifiables pa
 2. aucun appel aux primitives de l'arène (`insert_before`, `detach`…) : seulement aux
    algorithmes du standard.
 
-Après le lot 4, le premier signe est vrai pour `tree.rs`, `range.rs`, `attrs.rs`, `tokens.rs`,
-`dom_ops.rs` et `documents.rs`. Le second est vrai pour `range.rs`, `attrs.rs`, `tokens.rs` et
-`dom_ops.rs` ; il reste faux dans `tree.rs` (`remove()`, « convert nodes into a node »), dans
-`documents.rs` (construction des documents neufs) et dans `script.rs` tant que le lot 5 n'est
-pas fait.
+Après le lot 5, les deux signes sont vrais pour `tree.rs`, `range.rs`, `attrs.rs`,
+`tokens.rs` et `dom_ops.rs`. Il reste, hors des lots 6 et 7 :
+
+- `documents.rs` et `frames.rs` bâtissent l'arbre d'un document neuf (`createDocument`,
+  `createHTMLDocument`, `DOMParser`, contenu d'un cadre) avec les primitives, comme l'analyseur ;
+- `script.rs` écrit `document.title` avec les primitives (HTML, pas DOM) et lève lui-même
+  `SyntaxError` pour un sélecteur invalide et `SecurityError` pour `history` ;
+- `events.rs` et `storage.rs` lèvent chacun une exception propre à leur API.

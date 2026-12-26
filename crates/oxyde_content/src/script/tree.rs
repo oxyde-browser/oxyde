@@ -89,19 +89,11 @@ fn convert(vm: &mut Vm, context: NodeId, args: &[Value]) -> JsResult<NodeId> {
         };
         nodes.push(node);
     }
-    if let [single] = nodes.as_slice() {
-        return Ok(*single);
-    }
     let Some(h) = host(vm) else {
         return Err(vm.error("TypeError", "document indisponible"));
     };
     let owner = document_of(&h.doc, context);
-    let fragment = h.doc.create_fragment();
-    h.doc.set_owner(fragment, owner);
-    for node in nodes {
-        h.doc.append_child(fragment, node);
-    }
-    Ok(fragment)
+    Ok(h.doc.nodes_into_node(owner, &nodes))
 }
 
 /// Argument `Node?` obligatoire : absent, c'est une erreur de type.
@@ -161,7 +153,7 @@ pub(super) fn move_before(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult
 pub(super) fn remove(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     if let Some(h) = host(vm) {
-        h.doc.detach(node);
+        h.doc.remove(node);
         h.dirty = true;
     }
     Ok(Value::Undefined)
