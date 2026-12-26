@@ -48,7 +48,7 @@
 //   sans retirer ses écouteurs ni relancer `load`.
 (function (parseHtmlDocument, attachShadowRoot, shadowRootOf, shadowHostOf, assignedSlotOf,
   assignedNodesOf, deepFocused, shadowRootList, parseXmlDocument, defineCustomElement,
-  markCustomElement, setReactionHandler) {
+  markCustomElement, setReactionHandler, setSheetText) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -742,8 +742,8 @@
   // par un élément `<style data-rutilium-adopted>` ajouté en fin d'arbre, que le
   // moteur de style traite comme tout autre.
   // LIMITES : ces éléments `<style>` sont visibles de la page (`querySelector`,
-  // `childNodes`) ; `cssRules` ne donne que `cssText` et `type` ; ni
-  // `document.styleSheets` ni `sheet` d'un élément ; `media` est retenu sans effet.
+  // `childNodes`) ; `cssRules` ne donne que `cssText`, `type` et
+  // `selectorText` ; `media` est retenu sans effet.
   const splitRules = (text) => {
     const rules = [];
     const keep = (from, to) => {
@@ -779,31 +779,73 @@
       this.#text = text;
     }
     get cssText() { return this.#text; }
-    get type() { return this.#text.startsWith("@") ? 0 : 1; }
+    get type() {
+      const at = /^@([a-z-]+)/i.exec(this.#text)?.[1].toLowerCase();
+      if (at === undefined) return 1;
+      return { charset: 2, import: 3, media: 4, "font-face": 5, page: 6, keyframes: 7,
+        "-webkit-keyframes": 7, namespace: 10, supports: 12 }[at] ?? 0;
+    }
+    // Le sélecteur d'une règle de style : ce qui précède son bloc.
+    get selectorText() {
+      const brace = this.#text.indexOf("{");
+      return this.type === 1 && brace >= 0 ? this.#text.slice(0, brace).trim() : undefined;
+    }
+  }
+  for (const [name, value] of [["STYLE_RULE", 1], ["CHARSET_RULE", 2], ["IMPORT_RULE", 3],
+    ["MEDIA_RULE", 4], ["FONT_FACE_RULE", 5], ["PAGE_RULE", 6], ["KEYFRAMES_RULE", 7],
+    ["NAMESPACE_RULE", 10], ["SUPPORTS_RULE", 12]]) {
+    define(CSSRule, name, { value, enumerable: true });
+    define(CSSRule.prototype, name, { value, enumerable: true });
   }
   tag(CSSRule, "CSSRule");
   expose("CSSRule", CSSRule);
   // Éléments `<style>` qui rendent chaque feuille adoptée.
   const rendered = new WeakMap();
+  // Propriétaire de la feuille en cours de création par `sheetOf`, et pour
+  // un `<link>`, vrai : ses règles ne sont pas lisibles des scripts.
+  let pendingOwner = null;
   class CSSStyleSheet {
-    #rules = []; #disabled; #media;
+    #rules = []; #disabled; #media; #owner = null; #opaque = false;
     constructor(options = undefined) {
+      if (pendingOwner !== null) {
+        const { element, source } = pendingOwner;
+        pendingOwner = null;
+        this.#owner = element;
+        this.#opaque = source === null;
+        this.#rules = source === null ? [] : splitRules(source);
+        this.#disabled = false;
+        this.#media = element.getAttribute("media") ?? "";
+        return;
+      }
       this.#disabled = Boolean(options?.disabled);
       this.#media = String(options?.media ?? "");
     }
     get type() { return "text/css"; }
-    get href() { return null; }
-    get ownerNode() { return null; }
+    get href() { return this.#opaque ? this.#owner.href : null; }
+    get ownerNode() { return this.#owner; }
     get parentStyleSheet() { return null; }
     get title() { return null; }
     get media() { return { mediaText: this.#media, length: this.#media === "" ? 0 : 1 }; }
     get disabled() { return this.#disabled; }
     set disabled(value) { this.#disabled = Boolean(value); this.#refresh(); }
-    get cssRules() { return Object.freeze(this.#rules.map((text) => new CSSRule(splitRules, text))); }
+    get cssRules() {
+      this.#readable();
+      const rules = this.#rules.map((text) => new CSSRule(splitRules, text));
+      define(rules, "item", { value: (index) => rules[index] ?? null });
+      return Object.freeze(rules);
+    }
+    // Les règles d'une feuille chargée par `<link>` ne sont pas tenues côté
+    // scripts : elle répond comme une feuille d'une autre origine.
+    #readable() {
+      if (this.#opaque) throw new DOMException("les règles de cette feuille ne sont pas lisibles", "SecurityError");
+    }
     get rules() { return this.cssRules; }
     get cssText() { return this.#disabled ? "" : this.#rules.join("\n"); }
     #refresh() {
       for (const element of rendered.get(this) ?? []) element.textContent = this.cssText;
+      // La feuille d'un élément `<style>` : le style lit ces règles à la
+      // place du texte de l'élément, que le CSSOM ne change pas.
+      if (this.#owner !== null && !this.#opaque) setSheetText(this.#owner, this.cssText);
     }
     replaceSync(text) {
       // Les règles `@import` d'une feuille construite sont ignorées.
@@ -819,6 +861,7 @@
       return Promise.resolve(this);
     }
     insertRule(rule, index = 0) {
+      this.#readable();
       const at = Number(index) >>> 0;
       if (at > this.#rules.length) throw new DOMException("insertRule : rang hors de la feuille", "IndexSizeError");
       const parsed = splitRules(String(rule));
@@ -828,6 +871,7 @@
       return at;
     }
     deleteRule(index) {
+      this.#readable();
       const at = Number(index) >>> 0;
       if (at >= this.#rules.length) throw new DOMException("deleteRule : rang hors de la feuille", "IndexSizeError");
       this.#rules.splice(at, 1);
@@ -842,6 +886,60 @@
   tag(CSSStyleSheet, "CSSStyleSheet");
   expose("CSSStyleSheet", CSSStyleSheet);
   expose("StyleSheet", CSSStyleSheet);
+
+  // ---- Feuilles des éléments (`sheet`) et `styleSheets` (CSSOM §6.2) ---------------------------------
+  // La feuille d'un élément `<style>` naît de son texte ; modifiée par le
+  // CSSOM, elle est rendue par `setSheetText`. Elle est refaite si le texte
+  // de l'élément change. Celle d'un `<link rel=stylesheet>` existe mais ses
+  // règles ne sont pas lisibles.
+  // LIMITES : la feuille d'un `<link>` existe avant la fin de son
+  // chargement ; `media` et `title` de l'élément sont repris sans effet.
+  const elementSheets = new WeakMap(); // élément -> { sheet, source }
+  const isSheetLink = (element) => element.localName === "link"
+    && /(^|\s)stylesheet(\s|$)/i.test(element.getAttribute("rel") ?? "")
+    && element.hasAttribute("href");
+  function sheetOf(element) {
+    if (!element.isConnected || element.hasAttribute("data-rutilium-adopted")) return null;
+    const link = element.localName === "link";
+    if (link && !isSheetLink(element)) return null;
+    const source = link ? element.getAttribute("href") : element.textContent;
+    const known = elementSheets.get(element);
+    if (known !== undefined && known.source === source) return known.sheet;
+    pendingOwner = { element, source: link ? null : source };
+    const sheet = new CSSStyleSheet();
+    elementSheets.set(element, { sheet, source });
+    return sheet;
+  }
+  define(global.HTMLStyleElement.prototype, "sheet", {
+    get() { return sheetOf(this); }, enumerable: true, configurable: true,
+  });
+  define(global.HTMLLinkElement.prototype, "sheet", {
+    get() { return sheetOf(this); }, enumerable: true, configurable: true,
+  });
+  class StyleSheetList {
+    constructor(key, sheets) {
+      if (key !== splitRules) throw new TypeError("constructeur illégal");
+      sheets.forEach((sheet, index) => { this[index] = sheet; });
+      define(this, "length", { value: sheets.length });
+    }
+    item(index) { return this[index] ?? null; }
+    [Symbol.iterator]() { return Array.prototype.values.call(this); }
+  }
+  tag(StyleSheetList, "StyleSheetList");
+  expose("StyleSheetList", StyleSheetList);
+  const sheetsIn = (tree) => {
+    const sheets = [];
+    for (const element of tree.querySelectorAll("style, link")) {
+      const sheet = sheetOf(element);
+      if (sheet !== null) sheets.push(sheet);
+    }
+    return new StyleSheetList(splitRules, sheets);
+  };
+  for (const owner of [global.Document.prototype, ShadowRoot.prototype]) {
+    define(owner, "styleSheets", {
+      get() { return sheetsIn(this); }, enumerable: true, configurable: true,
+    });
+  }
 
   // Feuilles adoptées par arbre : la liste, et les éléments qui la rendent.
   const adopted = new WeakMap();

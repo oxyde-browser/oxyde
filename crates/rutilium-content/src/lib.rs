@@ -1356,7 +1356,7 @@ fn collect_sheets(doc: &Document, base: &Url, previous: Vec<SheetSlot>) -> Vec<S
         if brookite::is_style_element(el) {
             sheets.push(SheetSlot::Inline(Stylesheet {
                 scope,
-                ..parse_stylesheet(&doc.text_content(node))
+                ..parse_stylesheet(&doc.sheet_text(node))
             }));
         } else if scope.is_none()
             && el.is_html("link")
