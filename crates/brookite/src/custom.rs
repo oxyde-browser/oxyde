@@ -66,8 +66,21 @@ pub(crate) fn is_valid_value(tokens: &[Token]) -> bool {
     // Pour chaque bloc ouvert : vrai s'il est un `var()`, dont le repli suit
     // la même règle que la valeur entière.
     let mut blocks: Vec<bool> = Vec::new();
-    for token in tokens {
+    // Une valeur coupée par la fin de la feuille se termine par le « ; »
+    // qu'ajoute le découpage en déclarations : il n'en fait pas partie.
+    let tokens = match tokens {
+        [head @ .., Token::Semicolon] => head,
+        all => all,
+    };
+    for (i, token) in tokens.iter().enumerate() {
         match token {
+            // `<!--` n'a pas de jeton propre : « < », « ! », puis un
+            // identifiant qui commence par « -- ».
+            Token::Delim('!')
+                if i > 0
+                    && tokens[i - 1] == Token::Delim('<')
+                    && matches!(tokens.get(i + 1), Some(Token::Ident(word)) if word.starts_with("--")) =>
+                {}
             // Jeton laissé par une chaîne non terminée.
             Token::Delim('\u{fffd}') => return false,
             Token::Function(name) => blocks.push(name.eq_ignore_ascii_case("var")),

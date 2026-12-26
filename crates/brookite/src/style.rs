@@ -2674,6 +2674,9 @@ mod tests {
                 "{bad}"
             );
         }
+        let (doc, map) =
+            styled("<style>p {\n color: red;\n --a: green;\n color: var(--a , </style><p>t</p>");
+        assert_eq!(style_of(&doc, &map, "p").color, Color::rgb(0, 128, 0));
         // Dans un bloc imbriqué, « ; » et « ! » restent permis.
         let (doc, map) = styled(
             "<style>p { --a: red; --b: { x; y! }; color: green; color: var(--a, [;]) }</style><p>t</p>",
