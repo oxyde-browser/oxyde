@@ -925,7 +925,17 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
             ))));
         }
         "classList" if is_element(doc, node) => {
-            return Some(Ok(tokens::class_list(vm, node)));
+            return Some(Ok(tokens::token_list(vm, node, tokens::CLASS)));
+        }
+        "relList"
+            if doc.element(node).is_some_and(|e| {
+                e.is_html("link") || e.is_html("a") || e.is_html("area") || e.is_html("form")
+            }) =>
+        {
+            return Some(Ok(tokens::token_list(vm, node, tokens::REL)));
+        }
+        "sandbox" if doc.element(node).is_some_and(|e| e.is_html("iframe")) => {
+            return Some(Ok(tokens::token_list(vm, node, tokens::SANDBOX)));
         }
         "body" | "head" if is_document => {
             let found = doc.find_html_element(node, key);
@@ -1217,11 +1227,25 @@ fn host_get(vm: &mut Vm, class: u32, data: u64, key: &str) -> Option<JsResult> {
                 "setProperty"
                     | "getPropertyValue"
                     | "removeProperty"
+                    | "item"
                     | "constructor"
                     | "toString"
                     | "valueOf"
             ) {
                 return None;
+            }
+            // Énumération : les propriétés déclarées, dans l'ordre, sans doublon.
+            if key == "length" || key.parse::<usize>().is_ok() {
+                let mut names: Vec<String> = Vec::new();
+                for (name, _) in style_declarations(&h.doc, node) {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+                return match key.parse::<usize>() {
+                    Ok(rank) => names.get(rank).map(|name| string(name)),
+                    Err(_) => Some(Ok(number(names.len()))),
+                };
             }
             let name = css_name(key);
             let value = style_declarations(&h.doc, node)

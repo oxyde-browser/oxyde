@@ -142,6 +142,222 @@
       expose(name, Interface);
     }
   }
+  // ---- Listes que les pages parcourent sans attendre de contenu ------------------------------------------
+  // Une bibliothèque lit `input.files.length`, `video.textTracks.length` ou
+  // `event.dataTransfer.types` sans vérifier que la liste existe : chacune
+  // doit être un objet, même vide.
+  const indexed = (list, items) => {
+    items.forEach((item, rank) => {
+      define(list, rank, { value: item, enumerable: true, configurable: true });
+    });
+  };
+  // `FileList` (File API §5). LIMITE : aucun sélecteur de fichiers, la liste
+  // d'un champ est toujours vide ; seul `DataTransfer` en remplit une.
+  const fileLists = new WeakMap();
+  const newFileList = (files) => {
+    const list = Object.create(FileList.prototype);
+    fileLists.set(list, files);
+    indexed(list, files);
+    return list;
+  };
+  class FileList {
+    constructor() { throw new TypeError("constructeur illégal"); }
+    get length() { return fileLists.get(this).length; }
+    item(rank) { return fileLists.get(this)[rank >>> 0] ?? null; }
+    [Symbol.iterator]() { return fileLists.get(this)[Symbol.iterator](); }
+  }
+  tag(FileList, "FileList");
+  expose("FileList", FileList);
+  const inputFiles = new WeakMap();
+  define(global.HTMLInputElement.prototype, "files", {
+    get() {
+      if (this.type !== "file") return null;
+      if (!inputFiles.has(this)) inputFiles.set(this, newFileList([]));
+      return inputFiles.get(this);
+    },
+    set(value) {
+      if (this.type === "file" && value instanceof FileList) inputFiles.set(this, value);
+    },
+    enumerable: true,
+    configurable: true,
+  });
+
+  // `DataTransfer` (HTML §6.11.3). LIMITE : pas de glisser-déposer ni de
+  // presse-papiers pilotés par le navigateur ; l'objet sert aux pages qui
+  // en construisent un et aux événements qu'elles fabriquent.
+  class DataTransferItem {
+    #kind; #type; #data;
+    constructor(kind, type, data) {
+      if (!creatingItem) throw new TypeError("constructeur illégal");
+      this.#kind = kind; this.#type = type; this.#data = data;
+    }
+    get kind() { return this.#kind; }
+    get type() { return this.#type; }
+    getAsFile() { return this.#kind === "file" ? this.#data : null; }
+    getAsString(callback) {
+      if (this.#kind !== "string" || typeof callback !== "function") return;
+      const data = this.#data;
+      queueMicrotask(() => callback(data));
+    }
+  }
+  let creatingItem = false;
+  const newItem = (kind, type, data) => {
+    creatingItem = true;
+    try {
+      const item = new DataTransferItem(kind, type, data);
+      itemData.set(item, data);
+      return item;
+    } finally { creatingItem = false; }
+  };
+  const itemData = new WeakMap();
+  tag(DataTransferItem, "DataTransferItem");
+  expose("DataTransferItem", DataTransferItem);
+  class DataTransferItemList {
+    #items;
+    constructor(items) {
+      if (!Array.isArray(items) || !itemLists.has(items)) throw new TypeError("constructeur illégal");
+      this.#items = items;
+    }
+    // Rangs lisibles (`items[0]`) : reposés après chaque changement.
+    #renumber(before) {
+      for (let rank = 0; rank < before; rank += 1) delete this[rank];
+      indexed(this, this.#items);
+    }
+    get length() { return this.#items.length; }
+    add(data, type) {
+      if (data instanceof global.File) {
+        const item = newItem("file", data.type, data);
+        this.#items.push(item);
+        this.#renumber(this.#items.length - 1);
+        return item;
+      }
+      if (arguments.length < 2) throw new TypeError("add attend une donnée et un type");
+      const format = String(type).toLowerCase();
+      if (this.#items.some((item) => item.kind === "string" && item.type === format)) {
+        throw new DOMException("ce type est déjà présent", "NotSupportedError");
+      }
+      const item = newItem("string", format, String(data));
+      this.#items.push(item);
+      this.#renumber(this.#items.length - 1);
+      return item;
+    }
+    remove(rank) {
+      const before = this.#items.length;
+      this.#items.splice(rank >>> 0, 1);
+      this.#renumber(before);
+    }
+    clear() {
+      const before = this.#items.length;
+      this.#items.length = 0;
+      this.#renumber(before);
+    }
+    [Symbol.iterator]() { return this.#items[Symbol.iterator](); }
+  }
+  const itemLists = new WeakSet();
+  tag(DataTransferItemList, "DataTransferItemList");
+  expose("DataTransferItemList", DataTransferItemList);
+  const format = (name) => {
+    const lower = String(name).toLowerCase();
+    return lower === "text" ? "text/plain" : lower === "url" ? "text/uri-list" : lower;
+  };
+  class DataTransfer {
+    #items = [];
+    #list;
+    dropEffect = "none";
+    effectAllowed = "none";
+    constructor() {
+      itemLists.add(this.#items);
+      this.#list = new DataTransferItemList(this.#items);
+    }
+    get items() { return this.#list; }
+    get types() {
+      const types = this.#items.filter((item) => item.kind === "string").map((item) => item.type);
+      if (this.#items.some((item) => item.kind === "file")) types.push("Files");
+      return Object.freeze(types);
+    }
+    get files() {
+      return newFileList(this.#items.filter((item) => item.kind === "file").map((item) => item.getAsFile()));
+    }
+    getData(name) {
+      const wanted = format(name);
+      const item = this.#items.find((entry) => entry.kind === "string" && entry.type === wanted);
+      return item ? itemData.get(item) : "";
+    }
+    setData(name, data) {
+      const wanted = format(name);
+      const rank = this.#items.findIndex((item) => item.kind === "string" && item.type === wanted);
+      if (rank >= 0) this.#list.remove(rank);
+      this.#list.add(String(data), wanted);
+    }
+    clearData(name) {
+      const wanted = name === undefined ? null : format(name);
+      for (let rank = this.#items.length - 1; rank >= 0; rank -= 1) {
+        const item = this.#items[rank];
+        if (item.kind === "string" && (wanted === null || item.type === wanted)) this.#list.remove(rank);
+      }
+    }
+    setDragImage() {}
+  }
+  tag(DataTransfer, "DataTransfer");
+  expose("DataTransfer", DataTransfer);
+
+  // Pistes et plages d'un média (HTML §4.8.11). LIMITE : pas de lecture, donc
+  // aucune piste et aucune plage ; les listes existent et restent vides.
+  const emptyList = (name, Parent, members = {}) => {
+    const Interface = illegal(name);
+    if (Parent) {
+      Object.setPrototypeOf(Interface.prototype, Parent.prototype);
+      Object.setPrototypeOf(Interface, Parent);
+    }
+    define(Interface.prototype, "length", { get() { return 0; }, enumerable: true, configurable: true });
+    for (const [key, value] of Object.entries(members)) {
+      define(Interface.prototype, key, { value, writable: true, enumerable: true, configurable: true });
+    }
+    define(Interface.prototype, Symbol.iterator, {
+      value: function values() { return [][Symbol.iterator](); }, writable: true, configurable: true,
+    });
+    tag(Interface, name);
+    expose(name, Interface);
+    return Interface;
+  };
+  const trackMembers = {
+    getTrackById() { return null; }, onchange: null, onaddtrack: null, onremovetrack: null,
+  };
+  const TextTrackList = emptyList("TextTrackList", global.EventTarget, trackMembers);
+  const AudioTrackList = emptyList("AudioTrackList", global.EventTarget, trackMembers);
+  const VideoTrackList = emptyList("VideoTrackList", global.EventTarget, trackMembers);
+  const outOfRange = () => { throw new DOMException("rang hors de la plage", "IndexSizeError"); };
+  const TimeRanges = emptyList("TimeRanges", null, { start: outOfRange, end: outOfRange });
+  const mediaLists = new WeakMap();
+  const mediaList = (name, Interface) => ({
+    get() {
+      let lists = mediaLists.get(this);
+      if (!lists) mediaLists.set(this, lists = {});
+      // Une piste garde son identité ; une plage est un instantané neuf.
+      if (Interface === TimeRanges) return Object.create(Interface.prototype);
+      return lists[name] ??= Object.create(Interface.prototype);
+    },
+    enumerable: true,
+    configurable: true,
+  });
+  for (const Media of [global.HTMLVideoElement, global.HTMLAudioElement]) {
+    if (!Media) continue;
+    define(Media.prototype, "textTracks", mediaList("textTracks", TextTrackList));
+    define(Media.prototype, "audioTracks", mediaList("audioTracks", AudioTrackList));
+    define(Media.prototype, "videoTracks", mediaList("videoTracks", VideoTrackList));
+    define(Media.prototype, "buffered", mediaList("buffered", TimeRanges));
+    define(Media.prototype, "played", mediaList("played", TimeRanges));
+    define(Media.prototype, "seekable", mediaList("seekable", TimeRanges));
+  }
+
+  // `item(rang)` d'un style : le nom de la propriété à ce rang, sinon "".
+  if (global.CSSStyleDeclaration) {
+    define(global.CSSStyleDeclaration.prototype, "item", {
+      value: function item(rank) { return this[rank >>> 0] ?? ""; },
+      writable: true, enumerable: true, configurable: true,
+    });
+  }
+
   // ---- Élément sous un point ------------------------------------------------------------------------------
   // LIMITE : le dernier élément du document dont la boîte contient le point,
   // sans tenir compte de l'ordre d'empilement (`z-index`) ni de
