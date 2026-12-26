@@ -264,19 +264,114 @@ fn network_error(url: &Url, error: &NetFailure) -> LoadError {
     }
 }
 
+/// Nature d'une ressource demandée : elle décide des en-têtes de la requête
+/// (`Accept`, `Sec-Fetch-Dest`, `Sec-Fetch-Mode`) et de ce qu'une réponse
+/// HTTP en erreur devient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resource {
+    /// Document d'un onglet.
+    Document,
+    /// Document d'un cadre.
+    Frame,
+    /// Script classique ou module.
+    Script,
+    /// Feuille de style.
+    Style,
+    /// Police.
+    Font,
+    /// Image.
+    Image,
+}
+
+impl Resource {
+    /// Code de la ressource sur le fil entre processus.
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::Document => 0,
+            Self::Frame => 1,
+            Self::Script => 2,
+            Self::Style => 3,
+            Self::Font => 4,
+            Self::Image => 5,
+        }
+    }
+
+    /// Ressource de code `code` ; un code inconnu vaut un document.
+    pub(crate) fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Frame,
+            2 => Self::Script,
+            3 => Self::Style,
+            4 => Self::Font,
+            5 => Self::Image,
+            _ => Self::Document,
+        }
+    }
+
+    /// Vrai si une réponse HTTP en erreur (code 400 ou plus) est un échec
+    /// même avec un corps : ce corps est la page d'erreur du serveur, pas un
+    /// script, une feuille de style ou une police. Un document ou un cadre
+    /// affiche cette page ; une image servie avec un code d'erreur est
+    /// affichée si son corps se décode, comme dans les autres navigateurs.
+    fn strict(self) -> bool {
+        matches!(self, Self::Script | Self::Style | Self::Font)
+    }
+
+    /// En-têtes que la norme Fetch attache à la demande de cette ressource :
+    /// `Accept` selon la destination et, vers une adresse sûre (`https`),
+    /// les métadonnées `Sec-Fetch-Dest` et `Sec-Fetch-Mode` ; une navigation
+    /// ajoute `Upgrade-Insecure-Requests`. Le client réseau complète avec
+    /// `Sec-Fetch-Site`, qu'il déduit du document demandeur.
+    ///
+    /// LIMITE : un module est demandé comme un script classique (mode
+    /// `no-cors`), une police sans en-tête `Origin`.
+    fn headers(self, url: &Url) -> Vec<(String, String)> {
+        let (accept, dest, mode) = match self {
+            Self::Document => (
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "document",
+                "navigate",
+            ),
+            Self::Frame => (
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "iframe",
+                "navigate",
+            ),
+            Self::Script => ("*/*", "script", "no-cors"),
+            Self::Style => ("text/css,*/*;q=0.1", "style", "no-cors"),
+            Self::Font => ("*/*", "font", "cors"),
+            Self::Image => (
+                "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5",
+                "image",
+                "no-cors",
+            ),
+        };
+        let mut headers = vec![("Accept".to_owned(), accept.to_owned())];
+        if url.scheme() == "https" {
+            headers.push(("Sec-Fetch-Dest".to_owned(), dest.to_owned()));
+            headers.push(("Sec-Fetch-Mode".to_owned(), mode.to_owned()));
+        }
+        if mode == "navigate" {
+            headers.push(("Upgrade-Insecure-Requests".to_owned(), "1".to_owned()));
+        }
+        headers
+    }
+}
+
 fn fetch_http(
     url: &Url,
     initiator: Option<&Url>,
-    strict: bool,
+    kind: Resource,
 ) -> Result<(Url, Vec<u8>), LoadError> {
     let request = sagenite::HttpRequest {
         initiator: initiator.cloned(),
+        headers: kind.headers(url),
         ..sagenite::HttpRequest::get(url)
     };
     let response = network::send(&request).map_err(|e| network_error(url, &e))?;
     // Une page d'erreur s'affiche ; le corps d'une réponse en erreur n'est
     // en revanche ni un script ni une feuille de style.
-    if response.status >= 400 && (strict || response.body.is_empty()) {
+    if response.status >= 400 && (kind.strict() || response.body.is_empty()) {
         return Err(LoadError::other(
             "La page n'a pas pu être chargée",
             format!(
@@ -308,7 +403,11 @@ pub(crate) fn post_http(
     let response = network::send(&sagenite::HttpRequest {
         method: "POST".to_owned(),
         url: url.clone(),
-        headers: vec![("Content-Type".to_owned(), form.content_type.clone())],
+        headers: {
+            let mut headers = Resource::Document.headers(url);
+            headers.push(("Content-Type".to_owned(), form.content_type.clone()));
+            headers
+        },
         body: form.body.clone(),
         initiator: None,
     })
@@ -354,6 +453,20 @@ pub(crate) fn fetch_for_script(
         rutilium_content::preflight_allows(request, &answer)?;
     }
     let mut headers = request.headers.clone();
+    let named = |wanted: &str| {
+        request
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(wanted))
+    };
+    // Sans `Accept` choisi par le script, la norme Fetch envoie « */* ».
+    if !named("accept") {
+        headers.push(("Accept".to_owned(), "*/*".to_owned()));
+    }
+    if request.url.scheme() == "https" {
+        headers.push(("Sec-Fetch-Dest".to_owned(), "empty".to_owned()));
+        headers.push(("Sec-Fetch-Mode".to_owned(), "cors".to_owned()));
+    }
     if let Some(origin) = &request.origin {
         headers.push(("Origin".to_owned(), origin.clone()));
     }
@@ -371,11 +484,17 @@ pub(crate) fn load_late_resources(page: &mut Page) -> bool {
     if sheets.is_empty() && images.is_empty() {
         return false;
     }
-    for (sheet_url, fetched) in sheets.iter().zip(fetch_many(&sheets, &document, true)) {
+    for (sheet_url, fetched) in sheets
+        .iter()
+        .zip(fetch_many(&sheets, &document, Resource::Style))
+    {
         let css = fetched.map(|(_, bytes)| decode(&bytes)).unwrap_or_default();
         page.set_stylesheet(sheet_url, &css);
     }
-    for (image_url, fetched) in images.iter().zip(fetch_many(&images, &document, false)) {
+    for (image_url, fetched) in images
+        .iter()
+        .zip(fetch_many(&images, &document, Resource::Image))
+    {
         let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
         page.set_image(image_url, image);
     }
@@ -495,12 +614,12 @@ pub(crate) fn settle_fetches(page: &mut Page) {
 const PARALLEL_FETCHES: usize = 16;
 
 /// Récupère les ressources `urls` du document `initiator`, plusieurs à la
-/// fois ; les résultats sont rendus dans l'ordre de `urls`. `strict` : voir
+/// fois ; les résultats sont rendus dans l'ordre de `urls`. `kind` : voir
 /// [`fetch_resource`].
 pub(crate) fn fetch_many(
     urls: &[Url],
     initiator: &Url,
-    strict: bool,
+    kind: Resource,
 ) -> Vec<Result<(Url, Vec<u8>), LoadError>> {
     let mut results = Vec::with_capacity(urls.len());
     for batch in urls.chunks(PARALLEL_FETCHES) {
@@ -510,14 +629,14 @@ pub(crate) fn fetch_many(
         let remote = |url: &Url| !matches!(url.scheme(), "data" | "about");
         if let Some(link) = crate::renderer::child::link() {
             let asked: Vec<Url> = batch.iter().filter(|url| remote(url)).cloned().collect();
-            let mut answers = link.get_many(&asked, initiator, strict).into_iter();
+            let mut answers = link.get_many(&asked, initiator, kind).into_iter();
             for url in batch {
                 results.push(if remote(url) {
                     answers
                         .next()
-                        .unwrap_or_else(|| fetch_resource(url, Some(initiator), strict))
+                        .unwrap_or_else(|| fetch_resource(url, Some(initiator), kind))
                 } else {
-                    fetch_resource(url, Some(initiator), strict)
+                    fetch_resource(url, Some(initiator), kind)
                 });
             }
             continue;
@@ -525,7 +644,7 @@ pub(crate) fn fetch_many(
         let fetched: Vec<_> = std::thread::scope(|scope| {
             let workers: Vec<_> = batch
                 .iter()
-                .map(|url| scope.spawn(move || fetch_resource(url, Some(initiator), strict)))
+                .map(|url| scope.spawn(move || fetch_resource(url, Some(initiator), kind)))
                 .collect();
             workers
                 .into_iter()
@@ -556,34 +675,30 @@ pub(crate) fn fetch(url: &Url) -> Result<(Url, Vec<u8>), LoadError> {
 /// `initiator` (feuille de style, image, script) : les cookies d'un autre
 /// site ne l'accompagnent pas.
 pub(crate) fn fetch_from(url: &Url, initiator: Option<&Url>) -> Result<(Url, Vec<u8>), LoadError> {
-    fetch_resource(url, initiator, false)
+    fetch_resource(url, initiator, Resource::Document)
 }
 
-/// Comme [`fetch_from`]. `strict` : une réponse HTTP en erreur (code 400 ou
-/// plus) est un échec même si elle a un corps. C'est ce qu'il faut pour un
-/// script, un module, une feuille de style ou une police : le corps est
-/// alors la page d'erreur du serveur, pas la ressource. Un document ou un
-/// cadre affiche au contraire cette page, et une image servie avec un code
-/// d'erreur est affichée si son corps se décode, comme dans les autres
-/// navigateurs.
+/// Comme [`fetch_from`], pour une ressource de nature `kind` : elle fixe
+/// les en-têtes de la requête et le sort d'une réponse HTTP en erreur (voir
+/// [`Resource`]).
 pub(crate) fn fetch_resource(
     url: &Url,
     initiator: Option<&Url>,
-    strict: bool,
+    kind: Resource,
 ) -> Result<(Url, Vec<u8>), LoadError> {
     // Un processus de rendu n'ouvre ni fichier ni connexion : il demande au
     // navigateur. Les adresses `data:` et `about:` ne sortent pas du processus.
     if let Some(link) = crate::renderer::child::link()
         && !matches!(url.scheme(), "data" | "about")
     {
-        return link.get(url, initiator, strict);
+        return link.get(url, initiator, kind);
     }
     match url.scheme() {
         "file" => read_file(url).map(|bytes| (url.clone(), bytes)),
         // Les pages internes (nouvel onglet) sont dessinées par l'interface.
         "about" => Ok((url.clone(), Vec::new())),
         "data" => read_data_url(url).map(|bytes| (url.clone(), bytes)),
-        "http" | "https" => fetch_http(url, initiator, strict),
+        "http" | "https" => fetch_http(url, initiator, kind),
         other => Err(LoadError::other(
             "Protocole non pris en charge",
             format!("Le chargement en « {other}: » n'est pas disponible ({url})."),
@@ -822,24 +937,36 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
         page.set_cookies(&cookies);
     }
     let sheets = page.pending_stylesheets();
-    for (sheet_url, fetched) in sheets.iter().zip(fetch_many(&sheets, &document, true)) {
+    for (sheet_url, fetched) in sheets
+        .iter()
+        .zip(fetch_many(&sheets, &document, Resource::Style))
+    {
         // Une feuille indisponible est ignorée : la page s'affiche sans elle.
         let css = fetched.map(|(_, bytes)| decode(&bytes)).unwrap_or_default();
         page.set_stylesheet(sheet_url, &css);
     }
     let fonts = page.pending_fonts();
-    for (font_url, fetched) in fonts.iter().zip(fetch_many(&fonts, &document, true)) {
+    for (font_url, fetched) in fonts
+        .iter()
+        .zip(fetch_many(&fonts, &document, Resource::Font))
+    {
         // Une police indisponible laisse place aux polices du système.
         page.set_font(font_url, fetched.ok().map(|(_, bytes)| bytes));
     }
     let images = page.pending_images();
-    for (image_url, fetched) in images.iter().zip(fetch_many(&images, &document, false)) {
+    for (image_url, fetched) in images
+        .iter()
+        .zip(fetch_many(&images, &document, Resource::Image))
+    {
         // Une image indisponible ou illisible laisse place à son texte alternatif.
         let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
         page.set_image(image_url, image);
     }
     let frames = page.pending_frames();
-    for (frame_url, fetched) in frames.iter().zip(fetch_many(&frames, &document, false)) {
+    for (frame_url, fetched) in frames
+        .iter()
+        .zip(fetch_many(&frames, &document, Resource::Frame))
+    {
         // Un cadre indisponible reste vide. Sans encodage déclaré, un cadre
         // de même origine hérite de celui de la page.
         let parent = (frame_url.origin() == document.origin()).then_some(encoding);
@@ -854,7 +981,11 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
         page.set_frame_typed(frame_url, html.as_deref(), xml);
     }
     let scripts = page.pending_scripts();
-    for (script_url, fetched) in scripts.iter().zip(fetch_many(&scripts, &document, true)) {
+    for (script_url, fetched) in
+        scripts
+            .iter()
+            .zip(fetch_many(&scripts, &document, Resource::Script))
+    {
         // Un script indisponible est sauté ; les suivants s'exécutent quand même.
         let source = fetched.ok().map(|(_, bytes)| decode(&bytes));
         page.set_script(script_url, source);
@@ -866,7 +997,7 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
             break;
         }
         for module_url in pending {
-            let source = fetch_resource(&module_url, Some(&document), true)
+            let source = fetch_resource(&module_url, Some(&document), Resource::Script)
                 .ok()
                 .map(|(_, bytes)| decode(&bytes));
             page.set_module(&module_url, source);
