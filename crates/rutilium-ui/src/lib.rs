@@ -24,8 +24,10 @@ mod panes;
 mod settings;
 pub mod theme;
 
+use std::sync::OnceLock;
+
 use brookite::Color;
-use kurbo::{BezPath, Circle, Shape};
+use kurbo::{Affine, BezPath, Circle, Shape};
 use rutilium_paint::{DisplayItem, DisplayList, Rect};
 use rutilium_text::parley::{
     Alignment, AlignmentOptions, FontFamily, FontWeight, LineHeight, TextStyle, TextWrapMode,
@@ -618,7 +620,57 @@ fn svg(data: &str) -> BezPath {
     BezPath::from_svg(data).unwrap_or_default()
 }
 
+/// Symbole de Rutilium, dans sa version dessinée pour les petites tailles
+/// (32 px et moins). Le fichier est lu tel quel : le logo ne se change que là.
+const LOGO_SVG: &str = include_str!("../../../assets/logos/rutilium/rutilium-symbole-petit.svg");
+/// Côté de la zone de dessin du fichier (`viewBox="0 0 96 96"`).
+const LOGO_VIEW_BOX: f32 = 96.0;
+/// Trait de la couleur de chaque facette, qui ferme les joints (`stroke-width=".5"`).
+const LOGO_JOINT: f32 = 0.5;
+
+/// Facettes du symbole : tracé et couleur de chaque `<path>` du fichier.
+fn logo_facets() -> &'static [(BezPath, Color)] {
+    static FACETS: OnceLock<Vec<(BezPath, Color)>> = OnceLock::new();
+    FACETS.get_or_init(|| parse_facets(LOGO_SVG))
+}
+
+/// Lit les `<path d="…" fill="#RRGGBB">` d'un SVG ; ignore tout le reste.
+fn parse_facets(source: &str) -> Vec<(BezPath, Color)> {
+    fn attribute<'a>(element: &'a str, opening: &str) -> Option<&'a str> {
+        let rest = &element[element.find(opening)? + opening.len()..];
+        Some(&rest[..rest.find('"')?])
+    }
+    source
+        .split("<path")
+        .skip(1)
+        .filter_map(|element| {
+            let path = BezPath::from_svg(attribute(element, " d=\"")?).ok()?;
+            let [_, r, g, b] = u32::from_str_radix(attribute(element, " fill=\"#")?, 16)
+                .ok()?
+                .to_be_bytes();
+            Some((path, Color::rgb(r, g, b)))
+        })
+        .collect()
+}
+
 impl Painter<'_> {
+    /// Symbole de Rutilium dans un carré de côté `size` dont le coin haut gauche est en (x, y).
+    pub(crate) fn logo(&mut self, x: f32, y: f32, size: f32) {
+        let scale = size / LOGO_VIEW_BOX;
+        for (facet, color) in logo_facets() {
+            let path = Affine::scale(f64::from(scale)) * facet.clone();
+            for stroke in [None, Some(LOGO_JOINT * scale)] {
+                self.list.items.push(DisplayItem::Path {
+                    path: path.clone(),
+                    x,
+                    y,
+                    color: *color,
+                    stroke,
+                });
+            }
+        }
+    }
+
     pub(crate) fn fill(&mut self, r: Rect, color: Color, radius: f32) {
         self.list.rect(r, color, radius);
     }
@@ -827,7 +879,6 @@ pub(crate) const ICON_WIN_MIN: &str = "M1.5 6h9";
 pub(crate) const ICON_WIN_MAX: &str =
     "M2.5 1.5h7a1 1 0 0 1 1 1v7a1 1 0 0 1-1 1h-7a1 1 0 0 1-1-1v-7a1 1 0 0 1 1-1z";
 pub(crate) const ICON_WIN_CLOSE: &str = "M1.5 1.5l9 9M10.5 1.5l-9 9";
-pub(crate) const ICON_LOGO: &str = "M9 2.5a6.5 6.5 0 1 0 6.5 6.5";
 
 /// Couleur stable pour un hôte donné, prise dans `palette`.
 fn host_color(host: &str, palette: &[Color; 4]) -> Color {
@@ -897,8 +948,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
     if horizontal {
         horizontal::header(&mut p, state);
     } else {
-        p.stroke_path(ICON_LOGO, 16.0, (title_h - 18.0) / 2.0, p.accent, 2.5);
-        p.dot(16.0 + 13.6, (title_h - 18.0) / 2.0 + 4.4, 1.6, theme::AMBER);
+        p.logo(16.0, (title_h - 18.0) / 2.0, 18.0);
         let name = Label::new("Rutilium", 13.0, theme::TEXT)
             .weight(600.0)
             .family(DISPLAY_FONT);
@@ -1548,6 +1598,23 @@ mod tests {
     }
 
     #[test]
+    fn the_logo_file_gives_eight_facets_inside_its_view_box() {
+        let facets = logo_facets();
+        assert_eq!(facets.len(), LOGO_SVG.matches("<path").count());
+        assert_eq!(facets.len(), 8);
+        for (path, _) in facets {
+            let bounds = path.bounding_box();
+            assert!(bounds.x0 >= 0.0 && bounds.y0 >= 0.0);
+            assert!(bounds.x1 <= 96.0 && bounds.y1 <= 96.0);
+        }
+        assert!(
+            facets
+                .iter()
+                .any(|(_, c)| *c == Color::rgb(0xFF, 0x73, 0x54))
+        );
+    }
+
+    #[test]
     fn icons_are_valid_svg_paths() {
         for icon in [
             ICON_BACK,
@@ -1562,7 +1629,6 @@ mod tests {
             ICON_WIN_MIN,
             ICON_WIN_MAX,
             ICON_WIN_CLOSE,
-            ICON_LOGO,
             panes::ICON_SEARCH,
             panes::ICON_OFFLINE,
             panes::ICON_WARNING,

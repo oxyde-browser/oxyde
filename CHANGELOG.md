@@ -13,6 +13,8 @@ la version.
 
 ### Ajouté
 
+- Logo de Rutilium : icône de l'exécutable et de la fenêtre sous Windows, symbole dans la barre
+  de titre et sur l'écran de bienvenue, à la place du symbole provisoire.
 - Révocation des certificats : la liste de révocation (CRL) désignée par le certificat du
   serveur est consultée avant tout envoi, et un certificat révoqué est refusé
   (`NET::ERR_CERT_REVOKED`). Échec doux ; les intermédiaires ne sont pas contrôlés.
