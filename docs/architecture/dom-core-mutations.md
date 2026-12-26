@@ -34,7 +34,9 @@ hiérarchie, et à terme les liaisons ne doivent plus les appeler.
 
 `DomError { kind: DomErrorKind, message }`. `DomErrorKind::name()` rend le nom de la
 `DOMException` du standard (`HierarchyRequestError`, `NotFoundError`). Les natures s'ajoutent
-au fil des lots (`InvalidStateError`, `InvalidCharacterError`, `IndexSizeError`…).
+au fil des lots : le lot 2 a apporté `InvalidNodeTypeError`, `IndexSizeError`,
+`InvalidStateError`, `WrongDocumentError` et `NotSupportedError` ; `InvalidCharacterError` et
+`NamespaceError` viendront avec le lot 3.
 
 ## Inventaire : la logique DOM encore dans la liaison JavaScript
 
@@ -43,7 +45,7 @@ Relevé dans `crates/oxyde_content/src/script/`, au 16 décembre 2026.
 | Lot | Module | Ce qui doit descendre | État |
 |---|---|---|---|
 | 1 | `tree.rs` | Validité avant insertion, « pre-insert », « replace », « replace all », « pre-remove », « move » | **fait** |
-| 2 | `range.rs` | Algorithmes de `Range` qui modifient l'arbre (« insert », « extract », « clone », `surroundContents`) et leurs refus | à faire |
+| 2 | `range.rs` | Algorithmes de `Range` : frontières, comparaisons, « insert », « extract », « clone », suppression, `surroundContents`, et leurs refus (module `range_ops`) | **fait** |
 | 3 | `attrs.rs`, `tokens.rs` | Validation des noms, espaces de noms, `NamedNodeMap`, `DOMTokenList` | à faire |
 | 4 | `dom_ops.rs`, `documents.rs` | `normalize`, `insertAdjacent…`, `adoptNode`, `importNode`, opérations de `CharacterData` | à faire |
 | 5 | `script.rs` | Accesseurs qui modifient l'arbre (`textContent`, `innerHTML`, `outerHTML`…) | à faire |
@@ -68,5 +70,5 @@ Un module de liaison ne contient aucune logique DOM. Deux signes vérifiables pa
 2. aucun appel aux primitives de l'arène (`insert_before`, `detach`…) : seulement aux
    algorithmes du standard.
 
-Après le lot 1, le premier signe est vrai pour `tree.rs` ; le second reste faux tant que les
-lots 2 à 5 ne sont pas faits.
+Après le lot 2, le premier signe est vrai pour `tree.rs` et `range.rs`, et le second pour
+`range.rs` ; le second reste faux ailleurs tant que les lots 3 à 5 ne sont pas faits.

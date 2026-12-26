@@ -40,10 +40,6 @@ fn unknown_range() -> DomError {
 // ---- Géométrie de l'arbre --------------------------------------------------------------
 
 impl Document {
-    fn tree_root(&self, node: NodeId) -> NodeId {
-        self.ancestors(node).last().unwrap_or(node)
-    }
-
     fn has_data(&self, node: NodeId) -> bool {
         self.character_data(node).is_some()
     }
