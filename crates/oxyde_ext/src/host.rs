@@ -19,6 +19,7 @@
 //! | `create_element` | `(i32, i32) -> i64` | élément HTML du nom donné |
 //! | `append_child` | `(i64, i64) -> i32` | insère le second sous le premier |
 //! | `set_attribute` | `(i64, i32, i32, i32, i32) -> i32` | pose un attribut |
+//! | `remove` | `(i64) -> i32` | retire le nœud de son parent |
 //! | `release` | `(i64) -> i32` | rend un handle |
 //!
 //! LIMITES CONNUES : une poignée de fonctions hôtes seulement, de quoi
@@ -26,7 +27,7 @@
 //! (issue #75) ; pas de Component Model (voir
 //! `docs/architecture/extensions-wasmi.md`).
 
-use oxyde_dom::{Document, Namespace};
+use oxyde_dom::{Document, Namespace, NodeId};
 use wasmi::{Caller, Config, Engine, Linker, Module, Store, StoreLimits, StoreLimitsBuilder};
 
 use crate::{ErrorCode, Handle, HandleTable};
@@ -210,6 +211,18 @@ fn link(linker: &mut Linker<HostState>) -> Result<(), wasmi::errors::LinkerError
     )?;
     linker.func_wrap(
         "oxyde_dom",
+        "remove",
+        |mut caller: Caller<'_, HostState>, node: i64| -> i32 {
+            status((|| {
+                let state = caller.data_mut();
+                let node = state.handles.get(handle_of(node)?)?;
+                state.doc.remove(node);
+                Ok(())
+            })())
+        },
+    )?;
+    linker.func_wrap(
+        "oxyde_dom",
         "release",
         |mut caller: Caller<'_, HostState>, handle: i64| -> i32 {
             status((|| {
@@ -286,6 +299,42 @@ impl Extension {
             .map_err(|error| ExtensionError::Trap(error.to_string()))?;
         std::mem::swap(&mut self.store.data_mut().doc, doc);
         let outcome = function.call(&mut self.store, ());
+        std::mem::swap(&mut self.store.data_mut().doc, doc);
+        outcome.map_err(|error| stop(&error))
+    }
+
+    /// Comme [`Extension::call`], pour un export de signature `(i64) -> ()`
+    /// qui reçoit un handle neuf de `node` : c'est ainsi que l'hôte désigne
+    /// un nœud à l'extension. Le handle appartient à l'extension, qui le
+    /// rend par `release` quand elle n'en a plus besoin.
+    ///
+    /// # Errors
+    ///
+    /// Celles de [`Extension::call`], et [`ExtensionError::Trap`] si la
+    /// table de handles de l'extension est pleine.
+    pub fn call_on(
+        &mut self,
+        doc: &mut Document,
+        name: &str,
+        node: NodeId,
+    ) -> Result<(), ExtensionError> {
+        let function = self
+            .instance
+            .get_typed_func::<i64, ()>(&self.store, name)
+            .map_err(|_| ExtensionError::NoSuchExport(name.to_owned()))?;
+        let handle = self
+            .store
+            .data_mut()
+            .handles
+            .insert(node)
+            .map_err(|_| ExtensionError::Trap("table de handles pleine".to_owned()))?;
+        let bits = i64::try_from(handle.to_bits())
+            .map_err(|_| ExtensionError::Trap("handle hors bornes".to_owned()))?;
+        self.store
+            .set_fuel(self.limits.fuel_per_call)
+            .map_err(|error| ExtensionError::Trap(error.to_string()))?;
+        std::mem::swap(&mut self.store.data_mut().doc, doc);
+        let outcome = function.call(&mut self.store, bits);
         std::mem::swap(&mut self.store.data_mut().doc, doc);
         outcome.map_err(|error| stop(&error))
     }
