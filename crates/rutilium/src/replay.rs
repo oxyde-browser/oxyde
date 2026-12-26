@@ -7,9 +7,12 @@
 //! network. This is what lets a defect seen on a real site be studied, and
 //! reduced to a test, on a machine that cannot reach that site.
 //!
-//! LIMIT: response headers were not recorded, so a replayed response only
-//! carries its `content-type`; bodies that were not kept (images, fonts,
-//! anything over the size cap) come back empty.
+//! LIMIT: bodies that were not kept (images, fonts, anything over the size
+//! cap) come back empty. A recording made before response headers were kept
+//! (no `entetes/` folder) is replayed with the `content-type` alone, plus
+//! `access-control-allow-origin: *` so that the page's cross-origin
+//! `fetch()` calls are not all refused; CORS is then more lenient than it
+//! was on the real site.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -26,6 +29,8 @@ struct Entry {
     content_type: String,
     /// Path of the kept body under the recording, if any.
     body: Option<PathBuf>,
+    /// Path of the recorded response headers.
+    headers: PathBuf,
 }
 
 struct Recording {
@@ -42,7 +47,7 @@ static RECORDING: OnceLock<Recording> = OnceLock::new();
 /// Failed requests (`ÉCHEC`) are skipped: they fail again on replay.
 fn parse_line(dir: &Path, line: &str) -> Option<((String, String), Entry)> {
     let mut parts = line.splitn(3, ' ');
-    let _number = parts.next()?;
+    let number = parts.next()?;
     let method = parts.next()?.to_owned();
     let rest = parts.next()?;
     // The status follows the last " : " that is itself followed by " [".
@@ -75,6 +80,7 @@ fn parse_line(dir: &Path, line: &str) -> Option<((String, String), Entry)> {
             status,
             content_type,
             body,
+            headers: dir.join("entetes").join(format!("{number}.txt")),
         },
     ))
 }
@@ -126,10 +132,20 @@ pub(crate) fn answer(request: &HttpRequest) -> Option<Result<NetResponse, NetFai
         Ok(url) => url,
         Err(_) => request.url.clone(),
     };
-    let headers = if entry.content_type.is_empty() {
-        Vec::new()
-    } else {
-        vec![("content-type".to_owned(), entry.content_type.clone())]
+    let headers = match std::fs::read_to_string(&entry.headers) {
+        Ok(text) => text
+            .lines()
+            .filter_map(|line| line.split_once(": "))
+            .map(|(name, value)| (name.to_ascii_lowercase(), value.to_owned()))
+            .collect(),
+        // Older recording: see the module's LIMIT.
+        Err(_) => {
+            let mut headers = vec![("access-control-allow-origin".to_owned(), "*".to_owned())];
+            if !entry.content_type.is_empty() {
+                headers.push(("content-type".to_owned(), entry.content_type.clone()));
+            }
+            headers
+        }
     };
     Some(Ok(NetResponse {
         url,
@@ -169,6 +185,7 @@ mod tests {
         )
         .expect("line");
         assert_eq!((image.status, image.body), (404, None));
+        assert_eq!(image.headers, dir.join("entetes/0002.txt"));
         assert_eq!(image.final_url, "https://exemple.test/x?q=a : b");
         // A failed request is not replayed.
         assert!(
