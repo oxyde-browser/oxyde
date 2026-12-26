@@ -67,7 +67,7 @@ suite dans `vendor/test262` (non versionné). Le taux publié ne doit jamais ré
 - Hauteurs en pourcentage traitées comme `auto`.
 
 ### Peinture et rendu
-- Images : `<img src>` seulement (pas de `srcset`, `<picture>`, `object-fit` ni d'images CSS) ; images animées réduites à leur première image.
+- Images : `srcset`, `sizes` et `<picture>` choisissent la source pour un écran de densité 1 ; pas d'`object-fit`, pas d'AVIF ; `currentSrc` rend le `src` ; images animées réduites à leur première image.
 - Pas de dégradés, d'ombres ni de `z-index`.
 - Bordures pointillées et tiretées peintes pleines.
 

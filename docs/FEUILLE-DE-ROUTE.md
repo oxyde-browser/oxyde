@@ -1138,7 +1138,14 @@ publiés dans [conformance/wpt-reference.md](../conformance/wpt-reference.md).
 - [ ] `contain` et `contain-intrinsic-size` (deux sous-tests de `css-sizing` qui
       passaient par accident les attendent).
 - [ ] Polices : repli par écriture, emoji en couleur, `font-display`, `unicode-range`.
-- [ ] Images : GIF animé, AVIF, `srcset` et `<picture>`, chargement paresseux.
+- [x] Images adaptatives : `srcset` (descripteurs `x` et `w`), `sizes` et
+      `<picture>` (`media`, `type`) choisissent la source de l'`<img>` ; la taille
+      propre de l'image est divisée par sa densité ; le choix est refait quand la
+      fenêtre change. Mesure : tests unitaires (`srcset`,
+      `responsive_images_pick_their_source`). Limites : densité de l'écran prise
+      égale à 1 ; `currentSrc` rend le `src` ; une image déjà chargée est
+      remplacée quand la fenêtre rétrécit.
+- [ ] Images : GIF animé, AVIF, chargement paresseux.
 - [ ] `<canvas>` 2D.
 
 Terminé quand les 50 sites de référence sont visuellement proches de leur rendu dans
