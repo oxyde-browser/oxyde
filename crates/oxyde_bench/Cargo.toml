@@ -15,9 +15,12 @@ path = "src/main.rs"
 oxyde_content.workspace = true
 oxyde_css.workspace = true
 oxyde_dom.workspace = true
+oxyde_ext.workspace = true
 oxyde_html.workspace = true
 oxyde_net.workspace = true
 oxyde_text.workspace = true
+# Assemble les modules WebAssembly du banc des extensions.
+wat = "1"
 
 [lints]
 workspace = true

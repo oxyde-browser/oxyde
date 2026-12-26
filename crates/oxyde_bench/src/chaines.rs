@@ -20,7 +20,7 @@ const SIZES: [usize; 3] = [1_000, 64_000, 1_000_000];
 const TARGET_NS: u128 = 60_000_000;
 
 /// Temps médian d'un appel de `operation`, en nanosecondes.
-fn time(mut operation: impl FnMut()) -> f64 {
+pub(crate) fn time(mut operation: impl FnMut()) -> f64 {
     // Nombre de répétitions qui remplit la durée visée.
     let mut rounds: u32 = 1;
     loop {

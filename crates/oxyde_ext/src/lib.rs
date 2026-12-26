@@ -21,14 +21,23 @@
 //!   l'instance tient déjà : il ne donne accès à rien de plus.
 //!
 //! LIMITES CONNUES : pas de permissions par extension ni par domaine (issue
-//! #76) ; une génération qui a fait le tour de ses 2³² valeurs retire son
-//! emplacement de la table plutôt que de revenir à zéro.
+//! #76) ; une génération qui a épuisé ses valeurs retire son
+//! emplacement de la table plutôt que de revenir à zéro. Les 2³¹ générations
+//! d'un emplacement tiennent le handle sur 63 bits.
 
 use oxyde_dom::{DomError, DomErrorKind, NodeId};
+
+mod host;
+
+pub use host::{Extension, ExtensionError, Limits};
 
 /// Nombre maximal de handles vivants par instance : une extension qui en
 /// demande sans jamais en rendre s'arrête là.
 pub const MAX_HANDLES: usize = 1 << 20;
+
+/// Dernière génération d'un emplacement : un handle tient ainsi sur 63 bits
+/// et traverse la frontière Wasm comme un `i64` positif.
+const MAX_GENERATION: u32 = i32::MAX as u32;
 
 /// Handle d'un nœud, tel qu'une extension le tient : un index dans la table
 /// de son instance et la génération de cet emplacement.
@@ -187,8 +196,8 @@ impl HandleTable {
         }
         // Quand toutes les générations ont servi, l'emplacement est retiré :
         // il n'est plus proposé.
-        if let Some(next) = slot.generation.checked_add(1) {
-            slot.generation = next;
+        if slot.generation < MAX_GENERATION {
+            slot.generation += 1;
             self.free.push(index);
         }
     }
@@ -227,6 +236,10 @@ pub enum ErrorCode {
     BadHandle = 100,
     /// Trop de handles vivants.
     TooManyHandles = 101,
+    /// Adresse hors de la mémoire de l'extension, ou mémoire non exportée.
+    BadMemory = 102,
+    /// Octets qui ne sont pas de l'UTF-8 valide.
+    BadString = 103,
 }
 
 impl ErrorCode {
@@ -359,10 +372,10 @@ mod tests {
         let (_doc, n) = nodes(1);
         let mut table = HandleTable::new();
         let first = table.insert(n[0]).expect("handle");
-        table.slots[0].generation = u32::MAX;
+        table.slots[0].generation = MAX_GENERATION;
         let last = Handle {
             index: first.index,
-            generation: u32::MAX,
+            generation: MAX_GENERATION,
         };
         assert_eq!(table.release(last), Ok(()));
         // L'emplacement ne revient pas à la génération 0.

@@ -30,6 +30,7 @@ use oxyde_net::{Client, NetError};
 use oxyde_text::TextContext;
 
 mod chaines;
+mod extensions;
 
 type Resultat<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -67,6 +68,12 @@ fn main() -> Resultat<()> {
     // Banc à part, hors du rapport publié : chaînes du DOM (issue #66).
     if a("chaines") {
         print!("{}", chaines::rapport());
+        return Ok(());
+    }
+
+    // Autre banc à part : extensions WebAssembly sur wasmi (issue #80).
+    if a("extensions") {
+        print!("{}", extensions::rapport());
         return Ok(());
     }
 
