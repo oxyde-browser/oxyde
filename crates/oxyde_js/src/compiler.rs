@@ -854,6 +854,23 @@ impl Compiler {
         })
     }
 
+    /// Registre de `name` quand c'est une variable locale ordinaire, que
+    /// l'on peut modifier sur place : ni `const`, ni peut-être encore non
+    /// initialisée, ni masquable par un `with`.
+    fn plain_local(&mut self, name: &JsStr) -> CResult<Option<Reg>> {
+        if !self.with_chain(name).is_empty() {
+            return Ok(None);
+        }
+        Ok(match self.resolve(name)? {
+            Resolved::Local {
+                reg,
+                kind: BindKind::Var | BindKind::Let,
+                needs_check: false,
+            } => Some(reg),
+            _ => None,
+        })
+    }
+
     /// Compile `expr` pour ses seuls effets : sa valeur ne sert pas. `i++`
     /// se compile alors comme `++i`, et ni lui ni une affectation ne copient
     /// leur résultat dans un registre que personne ne lira.
@@ -4691,6 +4708,19 @@ impl Compiler {
         dst: Option<Reg>,
     ) -> CResult<Reg> {
         let discard = std::mem::take(&mut self.discard);
+        // `i++` sans usage de sa valeur, sur une variable locale : une
+        // seule instruction, sur place.
+        if discard
+            && let Expr::Ident(name) = target
+            && let Some(reg) = self.plain_local(name)?
+        {
+            self.emit(Op::Step {
+                dst: reg,
+                src: reg,
+                increment,
+            });
+            return Ok(reg);
+        }
         let dst = self.dst_or_alloc(dst)?;
         let mark = self.mark();
         let (old, new) = (self.alloc()?, self.alloc()?);
@@ -4846,6 +4876,34 @@ impl Compiler {
                 if !discard {
                     self.emit(Op::Move { dst, src: current });
                 }
+            }
+            // `s += x` sans usage de sa valeur, sur une variable locale :
+            // le résultat s'écrit directement dans la variable. L'ancienne
+            // valeur est d'abord mise de côté, sauf si la partie droite ne
+            // peut pas la modifier.
+            (AssignOp::Binary(binary), Pattern::Ident(name))
+                if discard && self.plain_local(name)?.is_some() =>
+            {
+                let Some(reg) = self.plain_local(name)? else {
+                    return error("variable locale attendue");
+                };
+                let left = if is_pure(value) {
+                    reg
+                } else {
+                    let saved = self.alloc()?;
+                    self.emit(Op::Move {
+                        dst: saved,
+                        src: reg,
+                    });
+                    saved
+                };
+                let right = self.expr(value, None)?;
+                self.emit(Op::Binary {
+                    op: binary,
+                    dst: reg,
+                    left,
+                    right,
+                });
             }
             (_, Pattern::Ident(name)) => {
                 let base = self.with_base(name)?;

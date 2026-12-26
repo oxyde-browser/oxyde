@@ -556,13 +556,19 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       la liste de ses arguments quand la fonction ne les lit que par ses paramètres ;
       `|`, `&`, `>>>` et `%` entre entiers ne passent plus par le reste d'une division
       flottante ; une affectation ou un `i++` dont la valeur ne sert pas ne la copie plus.
-      Sur les essais de `bench/moteur-js` : appels de fonction −14 %, lecture de
-      propriété −18 %, boucle arithmétique −15 %.
+      `i++` et `s += x` sur une variable locale, quand leur valeur ne sert pas, tiennent
+      en une instruction qui écrit sur place. Sur les essais de `bench/moteur-js` : appels
+      de fonction −21 %, lecture de propriété −49 %, `try`/`catch` −57 %, boucle
+      arithmétique −33 %. Constat du profileur : le temps part dans le nombre
+      d'instructions exécutées par tour de boucle, pas dans la recherche des propriétés
+      (un cache de rang par site de lecture, essayé, ne gagnait que 3 %).
 - [ ] Moteur JavaScript, ce qui reste avant le JIT du jalon 8 : concaténation dans une
       propriété ou une variable globale (encore quadratique), cadre d'appel plus léger,
-      formes d'objets et cache d'accès aux propriétés (une lecture de propriété est une
-      recherche dans une table de hachage), compilateur moins naïf. Objectif : l'ordre de
-      grandeur de l'interpréteur de V8 ; on en est à dix fois plus lent sur les appels.
+      compilateur moins naïf (comparaison et saut fusionnés, moins de copies de
+      registres), puis formes d'objets et cache d'accès aux propriétés. Avancé le
+      26 décembre 2026, voir le point précédent. Objectif : l'ordre de grandeur de
+      l'interpréteur de V8 ; on en est à neuf fois plus lent sur les appels et trois fois
+      sur la lecture de propriété.
 - [x] **Saisie dans les pages** : focus (`focus()`, `blur()`, `document.activeElement`,
       `:focus`, `:checked`, `:disabled`, tabulation), champs de texte éditables avec curseur
       (flèches, Début, Fin, Retour arrière, Suppr, `maxlength`, `readonly`, mot de passe

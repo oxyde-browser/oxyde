@@ -3890,3 +3890,23 @@ fn calls_pass_arguments_without_a_list_when_unused() {
         "8,3,lu|écrit 2|lu|écrit 3,4,number,2,6,8"
     );
 }
+
+#[test]
+fn local_updates_in_place_keep_their_semantics() {
+    assert_eq!(
+        eval(
+            "(() => {
+               let s = 1; s += (s = 10, 5);            // l'ancienne valeur est lue d'abord
+               let t = 1; const g = () => { t = 100; return 2; }; t += g();
+               let u = '5'; u++; let v = { valueOf() { return 7n; } }; v++;
+               let w = { valueOf() { return 2; } }; w--; let x = 'a'; x += 1; x += x;
+               function p(a) { a++; a += 2; return arguments[0] + ':' + a; }
+               const lus = []; for (let i = 0; i < 3; i++) lus.push(() => i);
+               let c = 0; try { const k = 1; k++; } catch (e) { c = e.name; }
+               let d; try { z++; let z = 1; } catch (e) { d = e.name; }
+               return [s, t, u, typeof u, v, typeof v, w, x, p(1), lus.map((f) => f()).join(''), c, d].join();
+             })()"
+        ),
+        "6,3,6,number,8,bigint,1,a1a1,4:4,012,TypeError,ReferenceError"
+    );
+}

@@ -3544,7 +3544,9 @@ impl Vm {
                     src,
                     increment,
                 } => {
-                    let value = match self.reg(src) {
+                    // `ToNumeric` d'abord : un objet peut se convertir en BigInt.
+                    let operand = self.reg(src);
+                    let value = match self.to_numeric(&operand)? {
                         Value::BigInt(big) => {
                             let one =
                                 crate::bigint::BigInt::from_i64(if increment { 1 } else { -1 });
