@@ -381,6 +381,7 @@ pub(crate) fn load_late_resources(page: &mut Page) -> bool {
 /// le temps d'une page lente (réseau, scripts, minuteurs, ressources).
 pub(crate) fn journal(step: &str, since: Instant) {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::diagnostic::note(&format!("{step} : {:.0?}", since.elapsed()));
     if *ENABLED.get_or_init(|| std::env::var_os("RUTILIUM_JOURNAL").is_some()) {
         eprintln!("[journal] {step} : {:.0?}", since.elapsed());
     }
@@ -908,6 +909,7 @@ pub(crate) fn write_cookie(document: &Url, text: &str) {
 pub(crate) fn report_console(page: &mut Page) {
     sync_cookies(page);
     for message in page.take_console() {
+        crate::diagnostic::console(message.level, &message.text);
         eprintln!("[console.{}] {}", message.level, message.text);
     }
 }

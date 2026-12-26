@@ -1555,6 +1555,12 @@ fn contains(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 /// chargement d'un cadre peut en insérer un autre.
 const MAX_FRAME_ROUNDS: usize = 16;
 
+/// Écrit `text` dans la console de la page, au niveau « error », sans passer
+/// par l'objet `console` que la page peut avoir remplacé.
+fn console_line(vm: &mut Vm, text: &str) {
+    vm.push_console("error", text.to_owned());
+}
+
 /// Signale une exception non rattrapée : événement `error` sur la fenêtre
 /// (`window.onerror`), puis console de la page si rien ne l'a annulé.
 fn report(vm: &mut Vm, thrown: &Value) {
@@ -1576,6 +1582,11 @@ fn report(vm: &mut Vm, thrown: &Value) {
             .call(&report, &hooks, &[thrown.clone(), Value::string(&message)])
             .is_ok()
     {
+        // La page a reçu l'exception (`window.onerror`) et peut l'avoir
+        // tue : le diagnostic la montre quand même.
+        if crate::diagnostics() {
+            console_line(vm, &format!("Exception signalée à la page : {message}"));
+        }
         return;
     }
     let console = Value::Object(vm.global());

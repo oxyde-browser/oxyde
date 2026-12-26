@@ -8,6 +8,10 @@
 //!         rend la fenêtre (ou la page seule) dans un fichier
 //! rutilium --dump-dom ADRESSE
 //!         affiche l'arbre DOM (format html5lib)
+//! rutilium --diagnostic DOSSIER [--screenshot SORTIE.png --page-only] ADRESSE
+//!         charge la page et range dans DOSSIER de quoi comprendre un
+//!         défaut : requêtes et réponses reçues, console, erreurs de script
+//!         même rattrapées, arbre DOM final
 //! rutilium --profile DOSSIER …
 //!         range la session, l'historique et les favoris dans DOSSIER plutôt
 //!         que dans le profil de l'utilisateur
@@ -35,6 +39,7 @@
 mod a11y;
 mod app;
 mod browser;
+mod diagnostic;
 mod frame;
 mod loader;
 mod network;
@@ -63,6 +68,8 @@ struct Args {
     screenshot: Option<PathBuf>,
     page_only: bool,
     dump_dom: bool,
+    /// Dossier du diagnostic, s'il est demandé.
+    diagnostic: Option<PathBuf>,
     /// Affiche le rapport de couverture du DOM et quitte.
     dom_coverage: bool,
     /// Garde toutes les pages dans le processus du navigateur.
@@ -96,6 +103,7 @@ fn parse_args() -> Result<Args> {
         screenshot: None,
         page_only: false,
         dump_dom: false,
+        diagnostic: None,
         dom_coverage: false,
         single_process: false,
         multi_process: false,
@@ -141,6 +149,10 @@ fn parse_args() -> Result<Args> {
             },
             "--page-only" => args.page_only = true,
             "--dump-dom" => args.dump_dom = true,
+            "--diagnostic" => {
+                let dir = it.next().context("--diagnostic attend un dossier")?;
+                args.diagnostic = Some(PathBuf::from(dir));
+            }
             "--dom-coverage" => args.dom_coverage = true,
             "--single-process" => args.single_process = true,
             "--multi-process" => args.multi_process = true,
@@ -228,9 +240,14 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
                 "échec du chargement : {} — {} ({})",
                 error.title, error.detail, error.code
             );
+            diagnostic::note(&format!(
+                "échec du chargement : {} — {} ({})",
+                error.title, error.detail, error.code
+            ));
         }
         let mut page = loaded.page;
         loader::settle_fetches(&mut page);
+        diagnostic::write_dom(&page.document().dump());
         let before = std::time::Instant::now();
         page.update(
             &mut text,
@@ -425,9 +442,27 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
+    if let Some(dir) = &args.diagnostic {
+        diagnostic::enable(dir)
+            .with_context(|| format!("dossier de diagnostic {} inutilisable", dir.display()))?;
+        // Sans capture, le diagnostic charge la page lui-même.
+        if args.screenshot.is_none() && !args.dump_dom {
+            let mut loaded = loader::load_input(args.target.as_deref().unwrap_or("about:newtab"));
+            if let Some(error) = &loaded.error {
+                diagnostic::note(&format!(
+                    "échec du chargement : {} — {} ({})",
+                    error.title, error.detail, error.code
+                ));
+            }
+            loader::settle_fetches(&mut loaded.page);
+            diagnostic::write_dom(&loaded.page.document().dump());
+            return Ok(());
+        }
+    }
     if args.dump_dom {
         let mut loaded = loader::load_input(args.target.as_deref().unwrap_or("about:newtab"));
         loader::settle_fetches(&mut loaded.page);
+        diagnostic::write_dom(&loaded.page.document().dump());
         #[expect(clippy::print_stdout, reason = "sortie demandée par --dump-dom")]
         {
             print!("{}", loaded.page.document().dump());
