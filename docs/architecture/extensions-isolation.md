@@ -47,7 +47,7 @@ Conséquences à documenter pour les auteurs d'extensions :
 - Ce que le navigateur réserve à un geste de l'utilisateur ne sera pas
   déclenché par un événement simulé.
 - Les actions par défaut d'un clic simulé (case cochée, lien suivi,
-  formulaire envoyé) ont lieu, comme pour `element.click()`.
+  formulaire envoyé) n'ont pas lieu aujourd'hui : voir les limites.
 
 ## Ce que la page voit de l'extension
 
@@ -82,6 +82,11 @@ Conséquences à documenter pour les auteurs d'extensions :
 - Une extension ne peut pas encore écouter ni simuler d'événement depuis
   le module Wasm ; seul l'hôte le fait. Le test « simulé par l'extension »
   passe donc par `Page::dispatch_event`, le chemin qu'elle empruntera.
+- Un `click` distribué par `dispatchEvent` ou par `Page::dispatch_event`
+  ne déclenche pas le comportement d'activation (la norme le demande, et
+  `dom/events/Event-dispatch-click.html` échoue en partie pour cela) ;
+  seul `element.click()` le fait. Une extension qui veut cocher une case
+  devra passer par là tant que ce n'est pas corrigé.
 - `isTrusted` est porté par le prototype d'`Event`, pas par chaque
   événement comme le veut la norme (`[LegacyUnforgeable]`) : un script
   peut donc tromper un autre script de la même page. Le test WPT
