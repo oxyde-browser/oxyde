@@ -35,8 +35,15 @@ hiérarchie, et à terme les liaisons ne doivent plus les appeler.
 `DomError { kind: DomErrorKind, message }`. `DomErrorKind::name()` rend le nom de la
 `DOMException` du standard (`HierarchyRequestError`, `NotFoundError`). Les natures s'ajoutent
 au fil des lots : le lot 2 a apporté `InvalidNodeTypeError`, `IndexSizeError`,
-`InvalidStateError`, `WrongDocumentError` et `NotSupportedError` ; `InvalidCharacterError` et
-`NamespaceError` viendront avec le lot 3.
+`InvalidStateError`, `WrongDocumentError` et `NotSupportedError` ; le lot 3,
+`InvalidCharacterError`, `NamespaceError`, `InUseAttributeError` et `SyntaxError`.
+
+### Document HTML ou XML
+
+Le document sait lui-même s'il est HTML ou XML (`set_html_document`, `is_html_document`) : la
+casse des noms d'attributs en dépend, et une extension doit obtenir la même réponse que la
+page. L'analyseur XML de la page et la liaison (documents créés par script, cadres) le
+renseignent ; le reste de la nature d'un document (`contentType`, fenêtre) reste côté liaison.
 
 ## Inventaire : la logique DOM encore dans la liaison JavaScript
 
@@ -46,7 +53,7 @@ Relevé dans `crates/oxyde_content/src/script/`, au 16 décembre 2026.
 |---|---|---|---|
 | 1 | `tree.rs` | Validité avant insertion, « pre-insert », « replace », « replace all », « pre-remove », « move » | **fait** |
 | 2 | `range.rs` | Algorithmes de `Range` : frontières, comparaisons, « insert », « extract », « clone », suppression, `surroundContents`, et leurs refus (module `range_ops`) | **fait** |
-| 3 | `attrs.rs`, `tokens.rs` | Validation des noms, espaces de noms, `NamedNodeMap`, `DOMTokenList` | à faire |
+| 3 | `attrs.rs`, `tokens.rs` | Validation des noms, « validate and extract », attributs par nom et par espace de noms, nœuds `Attr`, `NamedNodeMap`, recherche d'espaces de noms, ensembles de jetons de `DOMTokenList` (module `attr_ops`) | **fait** |
 | 4 | `dom_ops.rs`, `documents.rs` | `normalize`, `insertAdjacent…`, `adoptNode`, `importNode`, opérations de `CharacterData` | à faire |
 | 5 | `script.rs` | Accesseurs qui modifient l'arbre (`textContent`, `innerHTML`, `outerHTML`…) | à faire |
 | 6 | `components.js`, `mutation.rs` | Réactions des éléments personnalisés (issue #68) ; la remise aux observateurs reste côté liaison | à faire |
@@ -70,5 +77,6 @@ Un module de liaison ne contient aucune logique DOM. Deux signes vérifiables pa
 2. aucun appel aux primitives de l'arène (`insert_before`, `detach`…) : seulement aux
    algorithmes du standard.
 
-Après le lot 2, le premier signe est vrai pour `tree.rs` et `range.rs`, et le second pour
-`range.rs` ; le second reste faux ailleurs tant que les lots 3 à 5 ne sont pas faits.
+Après le lot 3, le premier signe est vrai pour `tree.rs`, `range.rs`, `attrs.rs` et
+`tokens.rs`, et le second pour `range.rs`, `attrs.rs` et `tokens.rs` ; il reste faux ailleurs
+tant que les lots 4 et 5 ne sont pas faits.

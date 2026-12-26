@@ -34,6 +34,14 @@ pub enum DomErrorKind {
     InvalidState,
     /// L'opération demandée n'existe pas.
     NotSupported,
+    /// Un nom ou un jeton contient un caractère interdit.
+    InvalidCharacter,
+    /// Un préfixe ne s'accorde pas avec son espace de noms.
+    Namespace,
+    /// Le nœud d'attribut est déjà porté par un autre élément.
+    InUseAttribute,
+    /// Une chaîne n'a pas la forme attendue.
+    Syntax,
 }
 
 impl DomErrorKind {
@@ -48,6 +56,10 @@ impl DomErrorKind {
             Self::WrongDocument => "WrongDocumentError",
             Self::InvalidState => "InvalidStateError",
             Self::NotSupported => "NotSupportedError",
+            Self::InvalidCharacter => "InvalidCharacterError",
+            Self::Namespace => "NamespaceError",
+            Self::InUseAttribute => "InUseAttributeError",
+            Self::Syntax => "SyntaxError",
         }
     }
 }

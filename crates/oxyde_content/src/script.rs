@@ -294,6 +294,12 @@ fn dom_exception(vm: &mut Vm, name: &str, message: &str) -> Value {
     vm.error("Error", &format!("{name} : {message}"))
 }
 
+/// Rend le résultat d'une opération du DOM core ; un refus devient la
+/// `DOMException` du même nom.
+fn dom_result<T>(vm: &mut Vm, outcome: Result<T, oxyde_dom::DomError>) -> JsResult<T> {
+    outcome.map_err(|error| dom_exception(vm, error.kind.name(), error.message))
+}
+
 fn arg(args: &[Value], i: usize) -> Value {
     args.get(i).cloned().unwrap_or(Value::Undefined)
 }
@@ -1539,7 +1545,7 @@ fn create_element(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let raw = vm.to_string(&arg(args, 0))?.to_string();
     let html = node_of(vm, this).is_none_or(|d| documents::is_html_document(vm, d));
     let name = if html { raw.to_ascii_lowercase() } else { raw };
-    if !documents::is_element_local_name(&name) {
+    if !oxyde_dom::is_valid_element_local_name(&name) {
         return Err(dom_exception(
             vm,
             "InvalidCharacterError",
