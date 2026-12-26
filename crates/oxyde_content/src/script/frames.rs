@@ -292,7 +292,7 @@ pub(super) fn load(
         if let Err(thrown) = vm.eval_script(script) {
             report(vm, &thrown);
         }
-        vm.run_microtasks();
+        super::tasks::checkpoint(vm);
     }
     events::dispatch(vm, Some(context.document), "DOMContentLoaded");
     events::dispatch(vm, None, "load");
