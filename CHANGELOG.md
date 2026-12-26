@@ -13,8 +13,8 @@ la version.
 
 ### Ajouté
 
-- Polices web compressées : les fichiers WOFF et WOFF2 déclarés par `@font-face` sont lus.
-  Les polices d'icônes servies sous ces formats ne laissent plus de rectangles vides.
+- Compressed web fonts: WOFF and WOFF2 files declared by `@font-face` are read. Icon fonts
+  served in these formats no longer leave empty rectangles.
 - Révocation des certificats : la liste de révocation (CRL) désignée par le certificat du
   serveur est consultée avant tout envoi, et un certificat révoqué est refusé
   (`NET::ERR_CERT_REVOKED`). Échec doux ; les intermédiaires ne sont pas contrôlés.
