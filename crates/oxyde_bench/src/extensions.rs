@@ -7,7 +7,7 @@ use std::hint::black_box;
 use std::time::Instant;
 
 use oxyde_dom::Document;
-use oxyde_ext::{Extension, Limits};
+use oxyde_ext::{Access, Capabilities, Extension, Limits};
 
 use crate::chaines::time;
 
@@ -112,7 +112,7 @@ pub(crate) fn rapport() -> String {
             continue;
         };
         let startup = time(|| {
-            let _ = black_box(Extension::load(black_box(&wasm), limits));
+            let _ = black_box(Extension::load(black_box(&wasm), limits, Capabilities::DOM));
         });
         let _ = writeln!(
             out,
@@ -133,15 +133,15 @@ pub(crate) fn rapport() -> String {
     let Ok(wasm) = wat::parse_str(module()) else {
         return out;
     };
-    let Ok(mut ext) = Extension::load(&wasm, limits) else {
+    let Ok(mut ext) = Extension::load(&wasm, limits, Capabilities::DOM) else {
         return out;
     };
     let mut doc = Document::new();
-    let _ = ext.call(&mut doc, "setup");
+    let _ = ext.call(&mut doc, Access::ReadWrite, "setup");
     let mut once = |name: &str| {
         // Une mesure : `nodes` fait grossir le document à chaque appel.
         let start = Instant::now();
-        let outcome = ext.call(&mut doc, name);
+        let outcome = ext.call(&mut doc, Access::ReadWrite, name);
         let elapsed = start.elapsed().as_nanos() as f64;
         outcome.map(|()| elapsed / f64::from(CALLS))
     };

@@ -12,7 +12,7 @@ use std::time::Instant;
 
 use oxyde_content::Page;
 use oxyde_dom::{Document, NodeId};
-use oxyde_ext::{Extension, Limits};
+use oxyde_ext::{Access, Capabilities, Extension, Limits};
 use url::Url;
 
 /// L'extension d'essai. `garder` retient un nœud ; les autres exports
@@ -128,14 +128,17 @@ fn both_ways(html: &str, steps: &[Step]) -> (String, String) {
     let mut by_wasm = page(html);
     let wasm = wat::parse_str(EXTENSION).expect("module d'essai");
     let extension = Arc::new(Mutex::new(
-        Extension::load(&wasm, Limits::default()).expect("chargement"),
+        Extension::load(&wasm, Limits::default(), Capabilities::DOM).expect("chargement"),
     ));
     {
         let extension = Arc::clone(&extension);
         by_wasm.queue_task(move |doc| {
             let zone = by_id(doc, "zone");
             let mut extension = extension.lock().expect("verrou");
-            assert_eq!(extension.call_on(doc, "garder", zone), Ok(()));
+            assert_eq!(
+                extension.call_on(doc, Access::ReadWrite, "garder", zone),
+                Ok(())
+            );
         });
     }
     for step in steps {
@@ -146,9 +149,9 @@ fn both_ways(html: &str, steps: &[Step]) -> (String, String) {
             let outcome = match node {
                 Some(find) => {
                     let node = find(doc);
-                    extension.call_on(doc, export, node)
+                    extension.call_on(doc, Access::ReadWrite, export, node)
                 }
-                None => extension.call(doc, export),
+                None => extension.call(doc, Access::ReadWrite, export),
             };
             assert_eq!(outcome, Ok(()), "export {export}");
         });

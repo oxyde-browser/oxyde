@@ -98,10 +98,10 @@ tout travail sur le DOM.
 
 ## Limites connues
 
-- Cinq fonctions hôtes, de quoi prouver le chemin ; le reste de
-  l'interface suit l'issue #74.
-- Pas de permissions (#76), pas d'API par lots (#75), pas d'événements
-  vers l'extension.
+- Six fonctions hôtes, de quoi prouver le chemin ; le reste de
+  l'interface est décrit dans `crates/oxyde_ext/wit/dom.wit` (issue #74).
+- Capacités et droit par document : voir `extensions-capacites.md`
+  (#76). Pas d'API par lots (#75), pas d'événements vers l'extension.
 - Le moteur wasmi est créé par instance ; le partager entre extensions
   est à mesurer quand il y en aura plusieurs.
 - Les réactions des éléments personnalisés et les observateurs s'exécutent
