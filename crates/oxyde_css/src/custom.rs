@@ -120,10 +120,38 @@ pub(crate) fn substitute(
     true
 }
 
+/// Mot-clé global (`initial`, `inherit`…) qu'une valeur désigne.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wide {
+    /// `initial` : la propriété n'a pas de valeur.
+    Initial,
+    /// `inherit`, `unset` et `revert` : la valeur héritée. Une propriété
+    /// personnalisée est héritée, et seules les feuilles de l'auteur en
+    /// déclarent : les trois mots-clés reviennent au même.
+    Inherit,
+    /// `revert-layer` : la déclaration qui précède dans la cascade.
+    RevertLayer,
+}
+
+/// Le mot-clé global que `tokens` est à lui seul, blancs mis à part. Il
+/// vaut aussi quand il n'apparaît qu'après la substitution des `var()`.
+fn wide_keyword(tokens: &[Token]) -> Option<Wide> {
+    let [Token::Ident(word)] = trim(tokens) else {
+        return None;
+    };
+    match word.to_ascii_lowercase().as_str() {
+        "initial" => Some(Wide::Initial),
+        "inherit" | "unset" | "revert" => Some(Wide::Inherit),
+        "revert-layer" => Some(Wide::RevertLayer),
+        _ => None,
+    }
+}
+
 /// Résout les propriétés personnalisées qu'un élément déclare.
 struct Resolver<'a> {
-    /// Déclarations de l'élément : la dernière de chaque nom l'emporte.
-    own: HashMap<&'a str, &'a Tokens>,
+    /// Déclarations de l'élément par nom, dans l'ordre de la cascade : la
+    /// dernière l'emporte, les précédentes servent à `revert-layer`.
+    own: HashMap<&'a str, Vec<&'a Tokens>>,
     inherited: &'a CustomProperties,
     /// Valeurs déjà résolues ; `None` : invalide (cycle, référence vide).
     done: HashMap<Arc<str>, Option<Tokens>>,
@@ -138,7 +166,7 @@ impl Resolver<'_> {
         if let Some(done) = self.done.get(name) {
             return done.clone();
         }
-        let Some(raw) = self.own.get(name).map(|tokens| Arc::clone(tokens)) else {
+        let Some(count) = self.own.get(name).map(Vec::len) else {
             return self.inherited.get(name).cloned();
         };
         if let Some(start) = self.stack.iter().position(|open| &**open == name) {
@@ -149,15 +177,39 @@ impl Resolver<'_> {
         if self.stack.len() > MAX_DEPTH {
             return None;
         }
-        let result = if has_var(&raw) {
-            self.stack.push(Arc::from(name));
-            let mut out = Vec::new();
-            let valid = substitute(&raw, &mut |other| self.value(other), 0, &mut out);
-            self.stack.pop();
-            (valid && !self.cyclic.contains(name)).then(|| Tokens::from(out))
-        } else {
-            Some(raw)
-        };
+        self.stack.push(Arc::from(name));
+        let mut result = self.inherited.get(name).cloned();
+        // De la dernière déclaration vers la première, tant que
+        // `revert-layer` renvoie à la précédente.
+        for index in (0..count).rev() {
+            let Some(raw) = self.own.get(name).and_then(|list| list.get(index)) else {
+                break;
+            };
+            let raw = Arc::clone(raw);
+            let substituted = if has_var(&raw) {
+                let mut out = Vec::new();
+                substitute(&raw, &mut |other| self.value(other), 0, &mut out)
+                    .then(|| Tokens::from(out))
+            } else {
+                Some(raw)
+            };
+            match substituted.as_deref().map(wide_keyword) {
+                Some(Some(Wide::RevertLayer)) => {}
+                Some(Some(Wide::Inherit)) => break,
+                Some(Some(Wide::Initial)) | None => {
+                    result = None;
+                    break;
+                }
+                Some(None) => {
+                    result = substituted;
+                    break;
+                }
+            }
+        }
+        self.stack.pop();
+        if self.cyclic.contains(name) {
+            result = None;
+        }
         self.done.insert(Arc::from(name), result.clone());
         result
     }
@@ -175,11 +227,12 @@ pub(crate) fn resolve(
     if own.is_empty() {
         return inherited.clone();
     }
+    let mut by_name: HashMap<&str, Vec<&Tokens>> = HashMap::new();
+    for (name, tokens) in own {
+        by_name.entry(&***name).or_default().push(*tokens);
+    }
     let mut resolver = Resolver {
-        own: own
-            .iter()
-            .map(|(name, tokens)| (&***name, *tokens))
-            .collect(),
+        own: by_name,
         inherited,
         done: HashMap::new(),
         stack: Vec::new(),
@@ -283,6 +336,47 @@ mod tests {
         assert_eq!(text(&child, "--b").as_deref(), Some("9px"));
         // Sans déclaration, la table est partagée.
         assert_eq!(resolved(&[], &root), root);
+    }
+
+    #[test]
+    fn wide_keywords_are_not_values() {
+        let parent = resolved(
+            &[
+                ("--a", "1px"),
+                ("--b", "2px"),
+                ("--c", "3px"),
+                ("--vide", ""),
+            ],
+            &CustomProperties::default(),
+        );
+        let child = resolved(
+            &[
+                ("--a", "initial"),
+                ("--b", "9px"),
+                ("--b", "inherit"),
+                ("--c", "8px"),
+                ("--c", "revert-layer"),
+                ("--d", "7px"),
+                ("--d", "unset"),
+                ("--e", "Revert"),
+                // Le mot-clé vaut aussi quand il n'apparaît qu'une fois
+                // les `var()` remplacés.
+                ("--f", "6px"),
+                ("--f", "var(--vide) initial"),
+                ("--g", "5px"),
+                ("--g", "var(--absente, revert-layer)"),
+                ("--h", "initial initial"),
+            ],
+            &parent,
+        );
+        assert_eq!(text(&child, "--a"), None);
+        assert_eq!(text(&child, "--b").as_deref(), Some("2px"));
+        assert_eq!(text(&child, "--c").as_deref(), Some("8px"));
+        assert_eq!(text(&child, "--d"), None);
+        assert_eq!(text(&child, "--e"), None);
+        assert_eq!(text(&child, "--f"), None);
+        assert_eq!(text(&child, "--g").as_deref(), Some("5px"));
+        assert_eq!(text(&child, "--h").as_deref(), Some("initial initial"));
     }
 
     #[test]

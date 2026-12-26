@@ -1202,6 +1202,7 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             };
             return copy_property(style, &from, property);
         }
+        Value::RevertLayer => return,
         _ => {}
     }
     let fs = style.font_size;
