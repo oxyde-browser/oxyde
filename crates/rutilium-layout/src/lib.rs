@@ -1801,8 +1801,9 @@ impl Engine<'_> {
         // boîte de bloc ou une autre suite en ligne, sauf avec `each-line`.
         let first = fragments.iter().all(|fragment| match fragment {
             Fragment::Box(b) => b.style.float != brookite::Float::None || b.style.is_out_of_flow(),
-            // Le marqueur d'un élément de liste n'est pas une ligne du bloc.
-            Fragment::Text(text) => text.text.is_empty() && text.boxes.is_empty(),
+            // Le marqueur d'un élément de liste, posé à gauche du contenu,
+            // n'est pas une ligne du bloc.
+            Fragment::Text(text) => text.x < x,
         });
         let indent = if first || style.text_indent_each_line {
             first_line_indent(style, width)
@@ -1994,8 +1995,10 @@ impl Engine<'_> {
         // `text-indent` : une cale de `indent` pixels en tête de la première
         // ligne et, avec `each-line`, après chaque `<br>`. Un retrait négatif
         // n'est pas rendu.
+        let mut trim_start = false;
         if indent > 0.0 && !items.is_empty() {
             builder.push_inline_box(spacer(indent));
+            trim_start = style.white_space.collapses();
         }
         for (item, family) in items.iter().zip(&families) {
             match item {
@@ -2016,6 +2019,15 @@ impl Engine<'_> {
                     builder.pop_style_span();
                 }
                 InlineItem::Text(text) => {
+                    // The indent spacer hides the start of the line from the
+                    // white space collapsing: drop the leading spaces here.
+                    let text = if trim_start {
+                        let rest = text.trim_start_matches([' ', '\t', '\n', '\r']);
+                        trim_start = rest.is_empty();
+                        rest
+                    } else {
+                        text.as_str()
+                    };
                     source.push_str(text);
                     builder.push_text(text);
                     if indent > 0.0 && style.text_indent_each_line && text == "\u{2028}" {
