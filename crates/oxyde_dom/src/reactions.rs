@@ -70,6 +70,8 @@ pub enum Reaction {
 
 #[derive(Clone, Debug)]
 struct Definition {
+    /// Document dont le registre porte la définition.
+    document: NodeId,
     name: String,
     observed: Vec<String>,
 }
@@ -92,28 +94,50 @@ pub(crate) struct CustomElements {
 impl Document {
     // ---- Définitions et état des éléments ----------------------------------------------
 
-    /// Enregistre la définition de l'élément personnalisé de nom local
+    /// Enregistre, dans le registre du document `document` (un registre par
+    /// fenêtre), la définition de l'élément personnalisé de nom local
     /// `name`, qui observe les attributs `observed`. Les éléments de ce nom
-    /// déjà reliés à un document ne sont pas mis en file : c'est
+    /// déjà reliés au document ne sont pas mis en file : c'est
     /// `customElements.define` qui les promeut, dans l'ordre de l'arbre.
-    pub fn define_custom_element(&mut self, name: &str, observed: &[&str]) -> CustomDefinition {
+    pub fn define_custom_element(
+        &mut self,
+        document: NodeId,
+        name: &str,
+        observed: &[&str],
+    ) -> CustomDefinition {
         let id = CustomDefinition(u32::try_from(self.custom.definitions.len()).unwrap_or(u32::MAX));
         self.custom.definitions.push(Definition {
+            document,
             name: name.to_owned(),
             observed: observed.iter().map(|s| (*s).to_owned()).collect(),
         });
         id
     }
 
-    /// Définition enregistrée sous le nom local `name`.
+    /// Définition enregistrée sous le nom local `name` dans le registre du
+    /// document `document`.
     #[must_use]
-    pub fn custom_definition_named(&self, name: &str) -> Option<CustomDefinition> {
+    pub fn custom_definition_named(
+        &self,
+        document: NodeId,
+        name: &str,
+    ) -> Option<CustomDefinition> {
         let index = self
             .custom
             .definitions
             .iter()
-            .position(|d| d.name == name)?;
+            .position(|d| d.document == document && d.name == name)?;
         Some(CustomDefinition(u32::try_from(index).ok()?))
+    }
+
+    /// Document dont le registre porte `definition` : c'est dans sa
+    /// fenêtre que les réactions de ses éléments s'exécutent.
+    #[must_use]
+    pub fn custom_definition_document(&self, definition: CustomDefinition) -> Option<NodeId> {
+        self.custom
+            .definitions
+            .get(definition.index())
+            .map(|d| d.document)
     }
 
     /// Nom local sous lequel `definition` est enregistrée.
@@ -141,7 +165,8 @@ impl Document {
     }
 
     /// Définition que le nom de `element` désigne, s'il n'est pas encore
-    /// personnalisé : un élément HTML dont le nom local est enregistré.
+    /// personnalisé : un élément HTML dont le nom local est enregistré dans
+    /// le registre de son document.
     #[must_use]
     pub fn custom_definition_for(&self, element: NodeId) -> Option<CustomDefinition> {
         if self.custom.definitions.is_empty() || self.custom.elements.contains_key(&element) {
@@ -151,7 +176,7 @@ impl Document {
         if data.ns != Namespace::Html {
             return None;
         }
-        self.custom_definition_named(&data.name)
+        self.custom_definition_named(self.owner(element), &data.name)
     }
 
     // ---- Files ---------------------------------------------------------------------------
@@ -314,7 +339,8 @@ mod tests {
     /// élément `<x-a>` personnalisé, détaché.
     fn setup() -> (Document, CustomDefinition, NodeId) {
         let mut doc = Document::new();
-        let definition = doc.define_custom_element("x-a", &["titre"]);
+        let root = doc.root();
+        let definition = doc.define_custom_element(root, "x-a", &["titre"]);
         let custom = element(&mut doc, "x-a");
         doc.set_custom_element(custom, definition);
         (doc, definition, custom)
@@ -458,6 +484,20 @@ mod tests {
             doc.pop_reaction_queue(),
             vec![(custom, Reaction::Connected)]
         );
+    }
+
+    #[test]
+    fn a_registry_only_names_elements_of_its_document() {
+        let (mut doc, definition, _) = setup();
+        let root = doc.root();
+        let other = doc.create_document();
+        let here = element(&mut doc, "x-a");
+        let there = element(&mut doc, "x-a");
+        doc.set_owner(there, other);
+        assert_eq!(doc.custom_definition_for(here), Some(definition));
+        assert_eq!(doc.custom_definition_for(there), None);
+        assert_eq!(doc.custom_definition_document(definition), Some(root));
+        assert_eq!(doc.custom_definition_named(other, "x-a"), None);
     }
 
     #[test]
