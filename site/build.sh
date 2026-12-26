@@ -18,6 +18,11 @@ root=$(cd "$(dirname "$0")/.." && pwd)
 dest=${1:-"$root/_site"}
 . "$root/site/site.conf"
 
+case $SITE_URL in
+    https://*/) ;;
+    *) echo "build.sh: SITE_URL must start with https:// and end with a slash" >&2; exit 1 ;;
+esac
+
 # Repository files the page reads or links to. If one is renamed, change it here.
 TEST262=conformance/test262.md
 WPT_DOM=conformance/wpt.md
@@ -176,6 +181,17 @@ cp "$root/$SHOT_MAIN" "$dest/screenshots/main-window.png"
 cp "$root/$SHOT_SCRIPTED" "$dest/screenshots/scripted-page.png"
 cp "$root/$SHOT_NEW_TAB" "$dest/screenshots/new-tab.png"
 : > "$dest/.nojekyll"
+
+# Search engines: the page may be indexed, and the sitemap names its one address.
+printf 'User-agent: *\nAllow: /\n\nSitemap: %ssitemap.xml\n' "$SITE_URL" > "$dest/robots.txt"
+lastmod=$(git -C "$root" log -1 --format=%cs 2>/dev/null || true)
+{
+    printf '<?xml version="1.0" encoding="UTF-8"?>\n'
+    printf '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+    printf '  <url>\n    <loc>%s</loc>\n' "$SITE_URL"
+    [ -z "$lastmod" ] || printf '    <lastmod>%s</lastmod>\n' "$lastmod"
+    printf '  </url>\n</urlset>\n'
+} > "$dest/sitemap.xml"
 
 if grep -n '{{' "$dest/index.html" >&2; then
     fail "markers left in index.html (lines above)"

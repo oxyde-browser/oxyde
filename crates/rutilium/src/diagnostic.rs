@@ -7,12 +7,14 @@
 //!   réponse ou erreur, type, taille) ;
 //! - `recu/` : le corps des réponses textuelles (HTML, feuilles de style,
 //!   scripts, JSON), numérotées dans l'ordre d'arrivée ;
+//! - `entetes/` : response headers of each request, without `set-cookie` ;
 //! - `console.log` : la console de la page, avec les exceptions que la page
 //!   a reçues et les erreurs levées par le moteur même rattrapées ;
 //! - `dom-final.txt` : l'arbre DOM une fois la page stabilisée.
 //!
-//! Les en-têtes ne sont pas écrits (ils portent les cookies) ; le diagnostic
-//! se lance avec `--no-profile`.
+//! Les en-têtes des requêtes ne sont pas écrits, ni `set-cookie` dans ceux
+//! des réponses (ils portent les cookies) ; le diagnostic se lance avec
+//! `--no-profile`.
 
 use std::fs::{self, File, OpenOptions};
 use std::io::Write as _;
@@ -39,6 +41,7 @@ static SINK: OnceLock<Sink> = OnceLock::new();
 /// Active le diagnostic : crée `dir` et ses journaux.
 pub(crate) fn enable(dir: &Path) -> std::io::Result<()> {
     fs::create_dir_all(dir.join("recu"))?;
+    fs::create_dir_all(dir.join("entetes"))?;
     let open = |name: &str| {
         OpenOptions::new()
             .create(true)
@@ -142,6 +145,18 @@ pub(crate) fn record(request: &HttpRequest, result: &Result<NetResponse, NetFail
                         .ok()
                         .map(|()| name)
                 });
+            // Response headers, for a faithful replay; `set-cookie` is left
+            // out so that no session ends up in a recording.
+            let headers: String = response
+                .headers
+                .iter()
+                .filter(|(name, _)| !name.eq_ignore_ascii_case("set-cookie"))
+                .map(|(name, value)| format!("{name}: {value}\n"))
+                .collect();
+            let _ = fs::write(
+                sink.dir.join("entetes").join(format!("{number:04}.txt")),
+                headers,
+            );
             let redirected = if response.url == request.url {
                 String::new()
             } else {
