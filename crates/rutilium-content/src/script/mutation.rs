@@ -31,6 +31,17 @@ struct Options {
     attribute_filter: Option<Vec<String>>,
 }
 
+/// Index des nœuds qu'un observateur suit encore.
+pub(super) fn observed_nodes(observers: &[Observer]) -> impl Iterator<Item = u32> + '_ {
+    observers.iter().flat_map(|observer| {
+        observer
+            .targets
+            .iter()
+            .chain(observer.transients.iter())
+            .map(|(index, _)| *index)
+    })
+}
+
 /// Un observateur et ses cibles.
 pub(super) struct Observer {
     /// L'objet `MutationObserver`.

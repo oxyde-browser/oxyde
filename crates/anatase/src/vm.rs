@@ -951,6 +951,15 @@ impl Vm {
         self.heap.live_objects()
     }
 
+    /// Classe et donnée de chaque objet de l'hôte encore dans le tas, tous
+    /// royaumes confondus : ceux que le dernier passage du ramasse-miettes
+    /// a gardés et ceux créés depuis. L'hôte s'en sert pour savoir ce que
+    /// les scripts peuvent encore désigner chez lui.
+    #[must_use]
+    pub fn host_objects(&self) -> Vec<(u32, u64)> {
+        self.heap.host_objects()
+    }
+
     /// Nombre de passages du ramasse-miettes depuis la création.
     #[must_use]
     pub fn collections(&self) -> usize {
