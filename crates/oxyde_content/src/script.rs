@@ -2435,6 +2435,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::string("Mozilla/5.0 (Windows NT 10.0; Win64; x64) Oxyde/0.1"),
     )?;
     vm.set(&navigator, "language", Value::string("fr-FR"))?;
+    // Pendant de l'en-tête `Sec-GPC: 1` envoyé par `oxyde_net`.
+    vm.set(&navigator, "globalPrivacyControl", Value::Bool(true))?;
     let languages = vm.new_array(vec![Value::string("fr-FR"), Value::string("fr")]);
     vm.set(&navigator, "languages", languages)?;
     vm.define_hidden(global, "navigator", navigator);
