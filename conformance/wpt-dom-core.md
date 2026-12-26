@@ -1,7 +1,7 @@
 # Filet de conformité de la migration du DOM core
 
 Issue #82, suivi #64. Les algorithmes du standard DOM descendent de la
-liaison JavaScript vers `oxyde_dom`, pour que les pages et les extensions
+liaison JavaScript vers `rutilium-dom`, pour que les pages et les extensions
 WebAssembly passent par le même chemin. Les Web Platform Tests, joués à
 travers le moteur JavaScript, vérifient que rien n'est perdu en route.
 
@@ -14,10 +14,10 @@ de la PR nomme chaque cas. Pour ce qui touche la boucle d'événements,
 `html/webappapis/` est mesuré de la même façon.
 
 ```
-cargo build -p oxyde_wpt --release
-target/release/oxyde_wpt --journal avant.journal dom custom-elements shadow-dom
+cargo build -p rutilium-wpt --release
+target/release/rutilium-wpt --journal avant.journal dom custom-elements shadow-dom
 # … le lot …
-target/release/oxyde_wpt --journal apres.journal dom custom-elements shadow-dom
+target/release/rutilium-wpt --journal apres.journal dom custom-elements shadow-dom
 diff <(grep '^PASS' avant.journal | sort) <(grep '^PASS' apres.journal | sort)
 ```
 
@@ -56,7 +56,7 @@ Détail par dossier : [wpt.md](wpt.md) pour `dom/` (46 896 sur 53 271),
 ## Le même chemin depuis WebAssembly
 
 WPT ne sait pas piloter une extension. Les tests croisés de
-`crates/oxyde_content/tests/extensions.rs` (issue #84) tiennent ce rôle :
+`crates/rutilium-content/tests/extensions.rs` (issue #84) tiennent ce rôle :
 chaque scénario est joué par un script puis par une extension, et la page
 doit tenir le même journal (rappels des éléments personnalisés,
 `MutationObserver`, collections, `Range`, `NodeIterator`). Ils couvrent

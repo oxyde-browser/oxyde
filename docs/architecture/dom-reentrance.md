@@ -12,7 +12,7 @@ rien ne tienne un accès à l'arbre pendant ce temps.
 
 ## 1. Qui possède le document
 
-- **L'arbre appartient à la page.** `oxyde_content` possède un `Document` par page : une arène
+- **L'arbre appartient à la page.** `rutilium-content` possède un `Document` par page : une arène
   (`Vec<Node>`) sans `Rc<RefCell<_>>`. Tous les documents d'une page (cadres, documents créés
   par script) vivent dans cette même arène.
 - **Il est prêté à une tâche.** Pour la durée d'une tâche de script, la page prête son
@@ -28,7 +28,7 @@ fois, donc jamais de moteur JavaScript et d'instance Wasm qui tiennent l'arbre e
 
 | Appelant | Accès | Peut appeler du code utilisateur ? |
 |---|---|---|
-| `oxyde_dom` (le core) | `&mut Document` reçu en argument | **Non, jamais** |
+| `rutilium-dom` (le core) | `&mut Document` reçu en argument | **Non, jamais** |
 | Liaison JavaScript | `host(vm)` : l'hôte est rangé dans la machine, il faut `&mut Vm` pour l'atteindre | Oui, par `vm.call`, qui demande aussi `&mut Vm` |
 | Liaison Wasm (#73) | L'état hôte de l'instance, atteint par le contexte de l'appel | Oui, en rendant la main à l'instance |
 | Analyseur HTML, éditeur | `&mut Document` | Non : ils rendent la liste de ce qu'il faut exécuter |
@@ -42,7 +42,7 @@ Elle tient par trois moyens, tous vérifiables.
 
 ### 3.1 Le core ne peut pas appeler de code utilisateur
 
-`oxyde_dom` ne dépend d'aucun moteur (ni `oxyde_js`, ni runtime Wasm) et ne garde aucune
+`rutilium-dom` ne dépend d'aucun moteur (ni `anatase`, ni runtime Wasm) et ne garde aucune
 fermeture. Une fonction du core ne peut donc qu'aller au bout de son algorithme : elle n'est
 jamais interrompue au milieu, et l'arbre est cohérent à chacun de ses retours.
 
@@ -51,7 +51,7 @@ rappel) devient chez nous une **donnée rendue par le core** : la liste des scri
 réactions mises en file (#68), les enregistrements de mutation. La liaison les exécute après
 le retour du core.
 
-*Vérification* : un test d'`oxyde_dom` lit son propre `Cargo.toml` et échoue si le crate
+*Vérification* : un test d'`rutilium-dom` lit son propre `Cargo.toml` et échoue si le crate
 gagne une dépendance. Ajouter une dépendance au core devient un choix visible en relecture.
 
 ### 3.2 Côté JavaScript, le compilateur refuse l'emprunt
@@ -97,7 +97,7 @@ changer, c'est sa place dans l'arbre.
 | Écouteurs d'événements | Pendant `dispatchEvent` et la distribution des événements du navigateur | `events.rs` ; le chemin vient du core (`event_path`) | Registre des écouteurs commun à JS et Wasm (#70, lot 7) |
 | Filtre de `NodeIterator` / `TreeWalker` | Pendant `nextNode()` et ses pareils | `traversal.js`, avec le drapeau « actif » du standard | Inchangé |
 | Rappels de `MutationObserver` | Point de contrôle des micro-tâches | `mutation.rs` : journal du core relevé, rappels appelés par tours bornés | Inchangé pour JS ; même relevé pour Wasm (#70) |
-| Micro-tâches, minuteurs, promesses | Entre les tâches ou à leur fin | Boucle d'`oxyde_content` | Boucle commune (#70) |
+| Micro-tâches, minuteurs, promesses | Entre les tâches ou à leur fin | Boucle d'`rutilium-content` | Boucle commune (#70) |
 
 Tous ces points sont dans une liaison ou dans la boucle. Aucun n'est dans le core.
 
@@ -135,7 +135,7 @@ version met en file des couples (élément, réaction).
 - **Servo met chaque nœud derrière des cellules à emprunt vérifié à l'exécution**
   (`DomRefCell`) parce que ses nœuds sont des objets gérés par le ramasse-miettes de
   SpiderMonkey, atteignables par plusieurs chemins. Une réentrance mal placée y est un panic.
-  Oxyde n'a pas ce risque sous cette forme : l'arène a un seul propriétaire et l'emprunt est
+  Rutilium n'a pas ce risque sous cette forme : l'arène a un seul propriétaire et l'emprunt est
   vérifié à la compilation (3.2). C'est l'avantage à ne pas perdre.
 - **Servo marque dans les signatures les fonctions qui peuvent exécuter du script** : elles
   prennent `&mut JSContext`, et un emprunt pris par `safe_borrow_mut` retient un `&JSContext`
@@ -148,7 +148,7 @@ version met en file des couples (élément, réaction).
   reprenons cette forme (partie 7), avec les réactions comme données du core.
 - **Les liaisons de Servo sont générées depuis le Web IDL**, y compris l'ouverture et la
   fermeture de la file `[CEReactions]`. Les nôtres sont écrites à la main : l'attribut
-  `[CEReactions]` des fichiers `crates/oxyde_content/idl/` doit donc servir de liste de
+  `[CEReactions]` des fichiers `crates/rutilium-content/idl/` doit donc servir de liste de
   contrôle pour savoir quelles méthodes ouvrent une file.
 
 ## 7. Ce qui en découle pour #68 et #70

@@ -1,7 +1,7 @@
-# Oxyde face aux autres navigateurs
+# Rutilium face aux autres navigateurs
 
-Ce document recevra les résultats d'Oxyde sur les bancs d'essai publics, à côté de ceux des
-navigateurs établis et des autres moteurs indépendants, en particulier ceux écrits en Rust. **Rien n'y est encore mesuré** : aujourd'hui Oxyde ne fait tourner
+Ce document recevra les résultats de Rutilium sur les bancs d'essai publics, à côté de ceux des
+navigateurs établis et des autres moteurs indépendants, en particulier ceux écrits en Rust. **Rien n'y est encore mesuré** : aujourd'hui Rutilium ne fait tourner
 aucun de ces bancs jusqu'au bout. Les cases vides le restent tant qu'une mesure réelle ne les
 remplit pas ; aucun chiffre n'est estimé ni repris d'ailleurs.
 
@@ -9,7 +9,7 @@ Le plan qui y mène est l'étape R de la [feuille de route](../docs/FEUILLE-DE-R
 
 ## Bancs retenus
 
-| Banc | Ce qu'il mesure | Ce qu'il exige d'Oxyde |
+| Banc | Ce qu'il mesure | Ce qu'il exige de Rutilium |
 |---|---|---|
 | [Speedometer 3](https://browserbench.org/Speedometer3.0/) | la réactivité d'applications web réelles (listes de tâches, éditeurs, graphiques) : DOM, style, mise en page, JavaScript ensemble | saisie dans les pages, éléments personnalisés, `canvas`, SVG, cadres |
 | [JetStream](https://browserbench.org/JetStream/) | le débit de JavaScript et de WebAssembly sur des programmes lourds | WebAssembly, workers, JIT |
@@ -42,7 +42,7 @@ entre eux mesure surtout leurs réglages et leurs ajouts. Firefox a le sien.
 Safari (WebKit, JavaScriptCore) n'existe pas sous Windows : il rejoindra le tableau avec le
 portage macOS.
 
-**Les moteurs indépendants** sont les vrais concurrents d'Oxyde : des projets qui écrivent un
+**Les moteurs indépendants** sont les vrais concurrents de Rutilium : des projets qui écrivent un
 moteur au lieu de reprendre Chromium. C'est face à eux que la comparaison est la plus parlante.
 
 | Projet | Langage | Ce que c'est |
@@ -53,7 +53,7 @@ moteur au lieu de reprendre Chromium. C'est face à eux que la comparaison est l
 | [Gosub](https://gosub.io/) | Rust | moteur complet, à un stade précoce |
 | [Ladybird](https://ladybird.org/) | C++ | moteur entièrement indépendant ; pas du Rust, mais la même ambition |
 
-Oxyde semble être le seul de ces projets dont le moteur JavaScript est lui aussi
+Rutilium semble être le seul de ces projets dont le moteur JavaScript est lui aussi
 écrit en Rust et sans dépendance C ou C++ ; c'est à vérifier projet par projet avant de
 l'écrire ailleurs que dans ce document. L'état de ces projets change vite : la liste est à
 revoir à chaque mesure, et un projet abandonné sort du tableau.
@@ -72,7 +72,7 @@ Pour qu'une comparaison vaille quelque chose :
 - **Versions exactes** de chaque navigateur et de chaque banc ; pour les moteurs indépendants,
   la version ou le commit de la préversion essayée.
 - Un banc qu'un navigateur ne termine pas est noté « ne termine pas », avec la raison ; un score
-  partiel n'est jamais publié comme un score. La règle vaut pour Oxyde comme pour les autres.
+  partiel n'est jamais publié comme un score. La règle vaut pour Rutilium comme pour les autres.
 - Les résultats précédents restent dans `bench/resultats/` : un chiffre ne doit pas reculer d'une
   version à l'autre sans explication.
 
@@ -82,7 +82,7 @@ Machine, date et versions : à renseigner à la première mesure. **Aucune case 
 
 ### Face aux navigateurs établis
 
-| Banc | Oxyde | Chrome | Edge | Opera | Brave | Vivaldi | Firefox | Oxyde / meilleur |
+| Banc | Rutilium | Chrome | Edge | Opera | Brave | Vivaldi | Firefox | Rutilium / meilleur |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Speedometer 3 | — | — | — | — | — | — | — | — |
 | JetStream | — | — | — | — | — | — | — | — |
@@ -93,7 +93,7 @@ Machine, date et versions : à renseigner à la première mesure. **Aucune case 
 
 ### Face aux moteurs indépendants
 
-| Banc | Oxyde | Servo | Verso | Gosub | Ladybird | Blitz |
+| Banc | Rutilium | Servo | Verso | Gosub | Ladybird | Blitz |
 |---|---:|---:|---:|---:|---:|---:|
 | Speedometer 3 | — | — | — | — | — | sans objet |
 | JetStream | — | — | — | — | — | sans objet |
@@ -108,16 +108,16 @@ Blitz n'exécute pas JavaScript : les bancs qui en dépendent ne le concernent p
 
 Un moteur rapide qui affiche mal ne gagne rien : la vitesse se lit à côté de la conformité.
 
-| Suite | Oxyde | Servo | Gosub | Ladybird |
+| Suite | Rutilium | Servo | Gosub | Ladybird |
 |---|---:|---:|---:|---:|
 | test262 (JavaScript) | 98,6 % | — | — | — |
 | Web Platform Tests | voir [conformance/](../conformance/README.md) | — | — | — |
 
-Le chiffre d'Oxyde est mesuré sur ses dossiers `language`, `built-ins` et `annexB`. Ceux des
+Le chiffre de Rutilium est mesuré sur ses dossiers `language`, `built-ins` et `annexB`. Ceux des
 autres projets seront repris de leurs propres tableaux de bord publics, avec la date et le
 lien, en vérifiant qu'ils portent sur le même périmètre ; sinon la case le dira.
 
-Oxyde ne fait aujourd'hui tourner aucun des bancs de vitesse jusqu'au bout : c'est une
+Rutilium ne fait aujourd'hui tourner aucun des bancs de vitesse jusqu'au bout : c'est une
 déduction de ce qui manque au moteur, pas le résultat d'un essai. La première tâche de
 l'étape R est de lancer chaque banc dans chaque navigateur et de noter où il s'arrête.
 

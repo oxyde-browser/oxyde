@@ -5,19 +5,19 @@ fait pas, le repli retenu pour le Component Model, et ce que mesure le banc.
 
 ## Ce qui est intégré
 
-Le crate `oxyde_ext` embarque wasmi 2.0.6, sans ses fonctionnalités par
+Le crate `rutilium-ext` embarque wasmi 2.0.6, sans ses fonctionnalités par
 défaut. Trois sont activées :
 
 | Fonctionnalité | Pourquoi |
 |---|---|
-| `std` | Oxyde ne vise pas de plateforme sans bibliothèque standard. |
+| `std` | Rutilium ne vise pas de plateforme sans bibliothèque standard. |
 | `validate` | Sans elle, wasmi n'offre que `Module::new_unchecked`, qui est `unsafe` : un module reçu d'un tiers doit être validé. |
 | `auto-dispatch` | Sans elle, wasmi enchaîne ses instructions par appels terminaux même dans une compilation de débogage, où le compilateur ne les élimine pas : une boucle Wasm fait alors déborder la pile de l'hôte. Avec elle, wasmi se replie sur une boucle dans ce cas. |
 
 Laissées de côté : `wat` (le texte WebAssembly ne sert qu'aux tests, par le
 crate `wat` en dépendance de développement), `memory64`, `simd`.
 
-Dépendances que wasmi apporte à `oxyde_ext` : `wasmi_core`, `wasmi_ir`,
+Dépendances que wasmi apporte à `rutilium-ext` : `wasmi_core`, `wasmi_ir`,
 `wasmi_collections`, `wasmparser`, `spin`, `libm`, `bitflags`. Toutes en
 Rust ; `cargo deny check` les accepte (interdits, licences, sources).
 
@@ -75,7 +75,7 @@ le WIT ne change pas : seule la couche de liaison est remplacée.
 
 ## Mesures
 
-`cargo run --release -p oxyde_bench -- extensions`, hors du rapport
+`cargo run --release -p rutilium-bench -- extensions`, hors du rapport
 publié. Relevé du 2026-12-26 sur une machine de développement (4 cœurs,
 Linux) ; les ordres de grandeur comptent, pas les chiffres.
 
@@ -99,7 +99,7 @@ tout travail sur le DOM.
 ## Limites connues
 
 - Six fonctions hôtes, de quoi prouver le chemin ; le reste de
-  l'interface est décrit dans `crates/oxyde_ext/wit/dom.wit` (issue #74).
+  l'interface est décrit dans `crates/rutilium-ext/wit/dom.wit` (issue #74).
 - Capacités et droit par document : voir `extensions-capacites.md`
   (#76). Pas d'API par lots (#75), pas d'événements vers l'extension.
 - Le moteur wasmi est créé par instance ; le partager entre extensions
@@ -107,7 +107,7 @@ tout travail sur le DOM.
 - Les réactions des éléments personnalisés et les observateurs s'exécutent
   quand l'appel de l'extension passe par une tâche de la page
   (`Page::queue_task`), à son point de contrôle ; les tests croisés de
-  `crates/oxyde_content/tests/extensions.rs` le vérifient (issue #84).
+  `crates/rutilium-content/tests/extensions.rs` le vérifient (issue #84).
   Les rappels ne s'exécutent donc pas entre deux fonctions hôtes d'un même
   appel, comme ils le feraient entre deux opérations d'un script.
 - Aucune mesure sous Windows, la cible du navigateur.

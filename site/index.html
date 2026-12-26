@@ -120,7 +120,7 @@
     </article>
     <article>
       <h3>JavaScript</h3>
-      <p>Un moteur maison, <code>oxyde_js</code> : analyseur, bytecode à registres, interpréteur, ramasse-miettes. Classes, générateurs, <code>async</code> et <code>await</code>, modules, <code>Proxy</code>, <code>BigInt</code>, tableaux typés, expressions rationnelles, Temporal. Les pages modifient le DOM, écoutent les événements, appellent <code>fetch</code> et envoient des formulaires.</p>
+      <p>Un moteur maison, <code>anatase</code> : analyseur, bytecode à registres, interpréteur, ramasse-miettes. Classes, générateurs, <code>async</code> et <code>await</code>, modules, <code>Proxy</code>, <code>BigInt</code>, tableaux typés, expressions rationnelles, Temporal. Les pages modifient le DOM, écoutent les événements, appellent <code>fetch</code> et envoient des formulaires.</p>
     </article>
     <article>
       <h3>Le réseau</h3>
@@ -165,23 +165,23 @@
   <h2>Un crate par bloc de Chromium.</h2>
   <p class="intro">La chaîne qui mène des octets reçus aux points affichés, avec en regard le bloc de Chromium que chaque crate remplace.</p>
   <ol class="chaine">
-    <li><code>oxyde_net</code><span>réseau</span><small>//net</small></li>
-    <li><code>oxyde_html</code><span>analyseur</span><small>analyseur de Blink</small></li>
-    <li><code>oxyde_dom</code><span>arbre</span><small>DOM de Blink</small></li>
-    <li><code>oxyde_css</code><span>cascade</span><small>style de Blink</small></li>
-    <li><code>oxyde_layout</code><span>mise en page</span><small>LayoutNG</small></li>
-    <li><code>oxyde_paint</code><span>liste d'affichage</span><small>paint de Blink</small></li>
-    <li><code>oxyde_gpu</code><span>rastérisation</span><small>Skia, Dawn</small></li>
+    <li><code>sagenite</code><span>réseau</span><small>//net</small></li>
+    <li><code>rutilium-html</code><span>analyseur</span><small>analyseur de Blink</small></li>
+    <li><code>rutilium-dom</code><span>arbre</span><small>DOM de Blink</small></li>
+    <li><code>brookite</code><span>cascade</span><small>style de Blink</small></li>
+    <li><code>rutilium-layout</code><span>mise en page</span><small>LayoutNG</small></li>
+    <li><code>rutilium-paint</code><span>liste d'affichage</span><small>paint de Blink</small></li>
+    <li><code>rutilium-gpu</code><span>rastérisation</span><small>Skia, Dawn</small></li>
   </ol>
   <dl class="autour">
-    <div><dt><code>oxyde_js</code></dt><dd>Moteur JavaScript, à la place de V8.</dd></div>
-    <div><dt><code>oxyde_text</code></dt><dd>Polices, mise en forme et coupure de lignes, à la place de HarfBuzz et ICU.</dd></div>
-    <div><dt><code>oxyde_compositor</code></dt><dd>Arbre de défilement, à la place de cc.</dd></div>
-    <div><dt><code>oxyde_ipc</code></dt><dd>Messages typés entre processus, à la place de Mojo.</dd></div>
-    <div><dt><code>oxyde_sandbox</code></dt><dd>Bac à sable Windows des processus de rendu.</dd></div>
-    <div><dt><code>oxyde_storage</code></dt><dd>Profil sur disque : session, historique, favoris, réglages.</dd></div>
-    <div><dt><code>oxyde_ui</code></dt><dd>L'interface : fenêtre, onglets, palette, écrans du navigateur.</dd></div>
-    <div><dt><code>oxyde_test262</code>, <code>oxyde_wpt</code></dt><dd>Les lanceurs qui produisent les mesures de cette page.</dd></div>
+    <div><dt><code>anatase</code></dt><dd>Moteur JavaScript, à la place de V8.</dd></div>
+    <div><dt><code>rutilium-text</code></dt><dd>Polices, mise en forme et coupure de lignes, à la place de HarfBuzz et ICU.</dd></div>
+    <div><dt><code>rutilium-compositor</code></dt><dd>Arbre de défilement, à la place de cc.</dd></div>
+    <div><dt><code>rutilium-ipc</code></dt><dd>Messages typés entre processus, à la place de Mojo.</dd></div>
+    <div><dt><code>rutilium-sandbox</code></dt><dd>Bac à sable Windows des processus de rendu.</dd></div>
+    <div><dt><code>rutilium-storage</code></dt><dd>Profil sur disque : session, historique, favoris, réglages.</dd></div>
+    <div><dt><code>rutilium-ui</code></dt><dd>L'interface : fenêtre, onglets, palette, écrans du navigateur.</dd></div>
+    <div><dt><code>anatase-test262</code>, <code>rutilium-wpt</code></dt><dd>Les lanceurs qui produisent les mesures de cette page.</dd></div>
   </dl>
   <p><a class="suite" href="{{DEPOT_URL}}#architecture">Le tableau complet des crates et leur état</a></p>
 </section>
@@ -248,7 +248,7 @@
     </div>
     <pre tabindex="0" aria-label="Commandes de compilation"><code>git clone https://github.com/{{DEPOT}}.git
 cd {{DEPOT_DOSSIER}}
-cargo run -p oxyde -- https://example.com</code></pre>
+cargo run -p rutilium -- https://example.com</code></pre>
   </div>
 </section>
 

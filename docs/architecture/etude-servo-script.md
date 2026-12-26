@@ -100,11 +100,11 @@ qui n'est pas liée localement.
 
 | Mécanisme de Servo | Chez nous |
 |---|---|
-| Réactions comme données, arguments figés à la mise en file | **Repris** (`oxyde_dom::reactions::Reaction`). |
+| Réactions comme données, arguments figés à la mise en file | **Repris** (`rutilium_dom::reactions::Reaction`). |
 | Pile de files, file de secours, vidage au point de contrôle | **Repris** (`push_reaction_queue`, `pop_reaction_queue`, `take_backup_reactions`). |
 | Sortir la file de sa cellule avant d'exécuter | **Obtenu autrement** : `pop_reaction_queue` rend la file par valeur, le document n'est plus emprunté quand la liaison exécute. |
 | Refus à la compilation d'un appel de script pendant un emprunt (`&JSContext` contre `&mut JSContext`) | **Équivalent** : `&mut Vm` exclusif. Notre garantie couvre le document entier, pas un champ. |
-| Ouverture de la file générée depuis `[CEReactions]` | **Transposable** : nos liaisons sont écrites à la main et ouvrent une file autour de toutes les opérations du DOM. Lire l'attribut dans `crates/oxyde_content/idl/` pour n'ouvrir que là où il le faut reste à faire. |
+| Ouverture de la file générée depuis `[CEReactions]` | **Transposable** : nos liaisons sont écrites à la main et ouvrent une file autour de toutes les opérations du DOM. Lire l'attribut dans `crates/rutilium-content/idl/` pour n'ouvrir que là où il le faut reste à faire. |
 | Files d'éléments, une file de réactions par élément | **À reprendre** (voir 6.1). |
 
 **Non transposable, et inutile** :
@@ -122,12 +122,12 @@ qui n'est pas liée localement.
 
 ### 6.1 Files d'éléments plutôt que files de réactions (issue #68)
 
-C'est l'écart que cette étude met au jour. `oxyde_dom::reactions` met en file des couples
+C'est l'écart que cette étude met au jour. `rutilium_dom::reactions` met en file des couples
 (élément, réaction) et les exécute dans l'ordre de mise en file. Le standard, et Servo,
 mettent en file des **éléments** et vident la file de chaque élément en entier avant de passer
 au suivant. La différence se voit quand une opération touche deux éléments en alternance :
 
-| Mises en file | Ordre du standard | Ordre actuel d'Oxyde |
+| Mises en file | Ordre du standard | Ordre actuel de Rutilium |
 |---|---|---|
 | A connecté, B connecté, attribut de A | A connecté, attribut de A, B connecté | A connecté, B connecté, attribut de A |
 

@@ -1,4 +1,4 @@
-# Oxyde
+# Rutilium
 
 Un navigateur web écrit en Rust, de l'analyseur HTML au moteur JavaScript : chaque bloc de
 l'architecture de Chromium (Blink, V8, cc, //net…) est réécrit en Rust, avec des bibliothèques
@@ -6,10 +6,10 @@ Rust uniquement. Cible actuelle : Windows.
 
 ![Fenêtre principale en vue scindée](docs/fenetre-principale.png)
 
-> **Oxyde est en cours de développement et n'est pas encore un navigateur de tous les jours.**
+> **Rutilium est en cours de développement et n'est pas encore un navigateur de tous les jours.**
 > Beaucoup de sites réels ne s'affichent pas encore correctement, les cookies ne survivent pas
 > à la fermeture et le bac à sable n'est pas terminé. Ne l'utilisez pas pour des données
-> sensibles. Voir [Où en est Oxyde](#où-en-est-oxyde) et [Avertissements](#avertissements).
+> sensibles. Voir [Où en est Rutilium](#où-en-est-rutilium) et [Avertissements](#avertissements).
 
 ## Ce qui le distingue
 
@@ -17,15 +17,15 @@ Rust uniquement. Cible actuelle : Windows.
   appelées par `windows-rs` / `windows-sys`. `cargo deny check` fait respecter la règle
   ([deny.toml](deny.toml)) pour la cible Windows.
 - **`unsafe` interdit** dans 19 crates sur 21 (`unsafe_code = "forbid"`). Les deux exceptions,
-  `oxyde_sandbox` et `oxyde_platform`, appellent Win32 et justifient chaque bloc.
-- **Un moteur JavaScript maison**, `oxyde_js` : analyseur, bytecode à registres, interpréteur,
+  `rutilium-sandbox` et `rutilium-platform`, appellent Win32 et justifient chaque bloc.
+- **Un moteur JavaScript maison**, `anatase` : analyseur, bytecode à registres, interpréteur,
   ramasse-miettes, modules, expressions rationnelles, `Temporal`.
 - **Un processus de rendu par onglet**, voué à un site, lancé dans un bac à sable Windows ;
   un processus réseau à part.
 - **Des chiffres mesurés, jamais estimés** : l'avancement se lit dans les suites publiques
   (test262, Web Platform Tests), pas à l'œil. Un banc qui ne tourne pas est noté comme tel.
 
-## Où en est Oxyde
+## Où en est Rutilium
 
 Mesures publiées dans le dépôt, à la date de chaque rapport :
 
@@ -39,13 +39,13 @@ Mesures publiées dans le dépôt, à la date de chaque rapport :
 | Web Platform Tests, transformations, transitions, animations | 70 fichiers sur 363 (19,3 %) | [conformance/wpt-animations.md](conformance/wpt-animations.md) |
 | Web Platform Tests, `url/` | 16 fichiers sur 34 (47,1 %) | [conformance/wpt-url.md](conformance/wpt-url.md) |
 | Web Platform Tests, `encoding/` | 44 fichiers sur 153 (28,8 %) | [conformance/wpt-encoding.md](conformance/wpt-encoding.md) |
-| Couverture du DOM (membres des interfaces décrites par l'IDL d'Oxyde) | 329 sur 342 (96,2 %) | [conformance/dom.md](conformance/dom.md) |
+| Couverture du DOM (membres des interfaces décrites par l'IDL de Rutilium) | 329 sur 342 (96,2 %) | [conformance/dom.md](conformance/dom.md) |
 | 50 sites courants, page d'accueil jugée sur capture | 19 lisibles, 13 partielles (15 novembre 2026) | [conformance/sites.md](conformance/sites.md) |
 | TLS face à badssl.com | 18 contrôles conformes sur 19 au dernier rapport ; la révocation, seul échec, est corrigée depuis et le rapport reste à régénérer | [docs/BANCS.md](docs/BANCS.md) |
 | En-têtes envoyés (vie privée) | 7 contrôles conformes sur 8 au dernier rapport ; `Sec-GPC`, seul échec, est envoyé depuis et le rapport reste à régénérer | [docs/BANCS.md](docs/BANCS.md) |
 
 Pour les Web Platform Tests, le taux compte les fichiers dont tous les sous-tests passent :
-c'est le plus sévère des deux taux publiés. Oxyde ne termine encore aucun des bancs de
+c'est le plus sévère des deux taux publiés. Rutilium ne termine encore aucun des bancs de
 performance publics (Speedometer, JetStream, MotionMark) ; la méthode de comparaison prévue
 est dans [bench/comparaisons.md](bench/comparaisons.md).
 
@@ -67,19 +67,19 @@ partie 3. Trois paliers y sont définis (alpha, bêta, 1.0) ; l'alpha n'est pas 
 Il faut Windows et Rust 1.90 ou plus récent. Depuis une copie du dépôt :
 
 ```bash
-cargo run --release -p oxyde -- https://example.com
+cargo run --release -p rutilium -- https://example.com
 ```
 
 Vue scindée et onglet épinglé :
 
 ```bash
-cargo run -p oxyde -- tests/pages/demo.html --split https://example.com --pin https://docs.rs
+cargo run -p rutilium -- tests/pages/demo.html --split https://example.com --pin https://docs.rs
 ```
 
 Rendu hors écran (capture de la fenêtre, ou de la page seule avec `--page-only`) :
 
 ```bash
-cargo run -p oxyde -- --screenshot capture.png --size 1440x900 tests/pages/demo.html
+cargo run -p rutilium -- --screenshot capture.png --size 1440x900 tests/pages/demo.html
 ```
 
 Les raccourcis clavier, les autres options de la ligne de commande et le profil sont décrits
@@ -96,35 +96,35 @@ a, sont dans l'onglet [Releases](../../releases) ; leurs notes sont dans
 Un crate par bloc de Chromium. La chaîne de rendu d'une page :
 
 ```
-octets ─ oxyde_net ─▶ oxyde_html ─▶ oxyde_dom ─▶ oxyde_css ─▶ oxyde_layout ─▶ oxyde_paint ─▶ oxyde_gpu
+octets ─ sagenite ─▶ rutilium-html ─▶ rutilium-dom ─▶ brookite ─▶ rutilium-layout ─▶ rutilium-paint ─▶ rutilium-gpu
          (//net)      (analyseur)   (arbre)      (cascade)    (LayoutNG)      (liste          (Vello, wgpu,
-                                                               + oxyde_text    d'affichage)    Direct3D 12)
+                                                               + rutilium-text    d'affichage)    Direct3D 12)
                                                                  (Parley)
 ```
 
 | Crate | Rôle | Équivalent Chromium |
 |---|---|---|
-| `oxyde` | exécutable : fenêtre, onglets, espaces, chargements, accessibilité | `chrome/` |
-| `oxyde_ui` | interface du navigateur | Views |
-| `oxyde_content` | page : du HTML à la liste d'affichage, images, DOM exposé aux scripts | `content/renderer` |
-| `oxyde_net` | HTTP/1.1, HTTP/2, TLS, cookies | `//net`, BoringSSL |
-| `oxyde_html` | tokenizer et construction d'arbre WHATWG | analyseur HTML de Blink |
-| `oxyde_dom` | arbre de nœuds en arène | DOM de Blink |
-| `oxyde_css` | syntaxe, sélecteurs, cascade | moteur de style de Blink |
-| `oxyde_layout` | mise en page | LayoutNG |
-| `oxyde_text` | polices, mise en forme, coupure de lignes (Parley, HarfRust, ICU4X) | HarfBuzz, ICU |
-| `oxyde_paint` | liste d'affichage | paint de Blink |
-| `oxyde_gpu` | rastérisation (Vello sur wgpu) | Skia, Dawn |
-| `oxyde_compositor` | arbre de défilement, composition | cc, Viz |
-| `oxyde_js` | moteur JavaScript | V8 (Ignition, Irregexp) |
-| `oxyde_bindings` | générateur de liaisons Web IDL | bindings de Blink |
-| `oxyde_ipc` | messages typés entre processus | Mojo |
-| `oxyde_sandbox` | bac à sable Windows des processus de rendu et réseau | `//sandbox/win` |
-| `oxyde_storage` | profil sur disque : session, historique, favoris, réglages | `//components/sessions`, `history`, `bookmarks`, `prefs` |
-| `oxyde_platform` | abstraction du système | `//ui/base`, `//base` |
-| `oxyde_test262` | lanceur de la suite test262 | `test262` de V8 |
-| `oxyde_wpt` | lanceur des Web Platform Tests | `wptrunner` |
-| `oxyde_bench` | bancs d'essai et rapport publié | Telemetry |
+| `rutilium` | exécutable : fenêtre, onglets, espaces, chargements, accessibilité | `chrome/` |
+| `rutilium-ui` | interface du navigateur | Views |
+| `rutilium-content` | page : du HTML à la liste d'affichage, images, DOM exposé aux scripts | `content/renderer` |
+| `sagenite` | HTTP/1.1, HTTP/2, TLS, cookies | `//net`, BoringSSL |
+| `rutilium-html` | tokenizer et construction d'arbre WHATWG | analyseur HTML de Blink |
+| `rutilium-dom` | arbre de nœuds en arène | DOM de Blink |
+| `brookite` | syntaxe, sélecteurs, cascade | moteur de style de Blink |
+| `rutilium-layout` | mise en page | LayoutNG |
+| `rutilium-text` | polices, mise en forme, coupure de lignes (Parley, HarfRust, ICU4X) | HarfBuzz, ICU |
+| `rutilium-paint` | liste d'affichage | paint de Blink |
+| `rutilium-gpu` | rastérisation (Vello sur wgpu) | Skia, Dawn |
+| `rutilium-compositor` | arbre de défilement, composition | cc, Viz |
+| `anatase` | moteur JavaScript | V8 (Ignition, Irregexp) |
+| `rutilium-bindings` | générateur de liaisons Web IDL | bindings de Blink |
+| `rutilium-ipc` | messages typés entre processus | Mojo |
+| `rutilium-sandbox` | bac à sable Windows des processus de rendu et réseau | `//sandbox/win` |
+| `rutilium-storage` | profil sur disque : session, historique, favoris, réglages | `//components/sessions`, `history`, `bookmarks`, `prefs` |
+| `rutilium-platform` | abstraction du système | `//ui/base`, `//base` |
+| `anatase-test262` | lanceur de la suite test262 | `test262` de V8 |
+| `rutilium-wpt` | lanceur des Web Platform Tests | `wptrunner` |
+| `rutilium-bench` | bancs d'essai et rapport publié | Telemetry |
 
 Plus de détail : [Architecture](docs/wiki/Architecture.md) dans le wiki, et l'en-tête de chaque
 crate (« LIMITES CONNUES »).
@@ -160,13 +160,13 @@ cargo deny check
 ```
 
 La méthode de travail (branches, mesures, règles) est dans [CONTRIBUTING.md](CONTRIBUTING.md).
-Les bancs d'essai se relancent avec `cargo run -p oxyde_bench --release -- tout --publier`
+Les bancs d'essai se relancent avec `cargo run -p rutilium-bench --release -- tout --publier`
 ([docs/BANCS.md](docs/BANCS.md)) ; les suites de conformité, comme indiqué dans
 [conformance/README.md](conformance/README.md).
 
 ## Licences
 
-Oxyde est distribué sous licence BSD à trois clauses ([LICENSE](LICENSE)).
+Rutilium est distribué sous licence BSD à trois clauses ([LICENSE](LICENSE)).
 
 Les polices Inter, Space Grotesk et JetBrains Mono, embarquées dans l'exécutable depuis
 `assets/fonts/`, proviennent du dépôt `google/fonts` et sont distribuées sous licence SIL Open

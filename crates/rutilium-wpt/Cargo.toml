@@ -1,0 +1,17 @@
+[package]
+name = "rutilium-wpt"
+description = "Lanceur de la suite Web Platform Tests (testharness.js et tests de référence) pour rutilium-content."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+rutilium-content.workspace = true
+rutilium-gpu.workspace = true
+rutilium-platform.workspace = true
+rutilium-text.workspace = true
+
+[lints]
+workspace = true

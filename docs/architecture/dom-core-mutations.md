@@ -3,12 +3,12 @@
 Conception de l'issue [#65](https://github.com/rutilium/oxyde/issues/65), qui applique la
 règle d'or de la spécification « Extensions Wasm et API DOM native » (partie 2.3) : JavaScript,
 les extensions WebAssembly, l'analyseur HTML et l'éditeur modifient l'arbre par les mêmes
-fonctions d'`oxyde_dom`, qui implémentent les algorithmes du DOM Standard. Une liaison ne fait
+fonctions d'`rutilium-dom`, qui implémentent les algorithmes du DOM Standard. Une liaison ne fait
 que convertir ses arguments, appeler le core et traduire le résultat.
 
 ## Règle
 
-- **Les contrôles du standard sont dans `oxyde_dom`.** Un refus est une `DomError` (nature +
+- **Les contrôles du standard sont dans `rutilium-dom`.** Un refus est une `DomError` (nature +
   message). Chaque liaison la traduit : `DOMException` côté JavaScript, `dom-error` côté Wasm.
 - **Un refus ne modifie rien.** Les fonctions contrôlent d'abord, modifient ensuite.
 - **Le core consigne lui-même** ce qu'une mutation entraîne : enregistrements pour
@@ -21,7 +21,7 @@ que convertir ses arguments, appeler le core et traduire le résultat.
 La règle qui interdit de tenir le document pendant un appel utilisateur, et les cas de
 réentrance, sont dans [`dom-reentrance.md`](dom-reentrance.md) (issue #67).
 
-## Deux niveaux dans `oxyde_dom`
+## Deux niveaux dans `rutilium-dom`
 
 | Niveau | Fonctions | Pour qui |
 |---|---|---|
@@ -50,7 +50,7 @@ renseignent ; le reste de la nature d'un document (`contentType`, fenêtre) rest
 
 ## Inventaire : la logique DOM encore dans la liaison JavaScript
 
-Relevé dans `crates/oxyde_content/src/script/`, au 16 décembre 2026.
+Relevé dans `crates/rutilium-content/src/script/`, au 16 décembre 2026.
 
 | Lot | Module | Ce qui doit descendre | État |
 |---|---|---|---|
@@ -58,7 +58,7 @@ Relevé dans `crates/oxyde_content/src/script/`, au 16 décembre 2026.
 | 2 | `range.rs` | Algorithmes de `Range` : frontières, comparaisons, « insert », « extract », « clone », suppression, `surroundContents`, et leurs refus (module `range_ops`) | **fait** |
 | 3 | `attrs.rs`, `tokens.rs` | Validation des noms, « validate and extract », attributs par nom et par espace de noms, nœuds `Attr`, `NamedNodeMap`, recherche d'espaces de noms, ensembles de jetons de `DOMTokenList` (module `attr_ops`) | **fait** |
 | 4 | `dom_ops.rs`, `documents.rs` | `isEqualNode`, `compareDocumentPosition`, `insertAdjacent…`, `adoptNode`, `importNode`, opérations de `CharacterData`, `wholeText`, contrôles à la création (`createCDATASection`, `createProcessingInstruction`, `createDocumentType`) (module `node_ops`) | **fait** ; `createDocument` et `createHTMLDocument` bâtissent encore leur arbre avec les primitives |
-| 5 | `script.rs`, `tree.rs` | Accesseurs qui modifient l'arbre (`textContent`, `nodeValue`, `innerHTML`, `outerHTML`), `remove()`, « convert nodes into a node », contrôle de `createElement` | **fait** ; l'analyse du balisage reste côté liaison (`oxyde_html` dépend d'`oxyde_dom`), le core reçoit le fragment analysé |
+| 5 | `script.rs`, `tree.rs` | Accesseurs qui modifient l'arbre (`textContent`, `nodeValue`, `innerHTML`, `outerHTML`), `remove()`, « convert nodes into a node », contrôle de `createElement` | **fait** ; l'analyse du balisage reste côté liaison (`rutilium-html` dépend d'`rutilium-dom`), le core reçoit le fragment analysé |
 | 6 | `components.js`, `mutation.rs` | Réactions des éléments personnalisés (issue #68) ; la remise aux observateurs reste côté liaison | **fait** : le core met les réactions en file (module `reactions`), par élément, comme le standard : la file d'une opération contient des éléments, chacun avec sa file de réactions, et une définition sans rappel ne met rien en file ; `script/reactions.rs` ouvre une file autour de chaque opération du DOM et les exécute, `components.js` ne garde que définitions et constructeurs. Le contenu d'un `<template>` n'est pas mis à niveau et `content` appartient à un document sans fenêtre. Restent : la copie (`cloneNode`), les réactions d'un cadre modifié depuis une autre fenêtre, et le contenu d'un gabarit rangé dès l'analyse (il reste sous l'élément tant qu'un script n'a pas lu `content`) |
 | 7 | `events.rs` | Chemin de propagation et dispatch, pour que les extensions reçoivent et émettent des événements | **en partie** : le chemin et le reciblage sont dans le core (`event_path`) ; la boucle commune a son point de contrôle unique et une seule file de tâches par page (tâches de l'hôte par `Page::queue_task`, réponses du réseau, sockets, minuteurs ; issue #70) ; le registre des écouteurs est commun aux scripts et à l'hôte (`Page::add_event_listener`, `Page::dispatch_event`). La distribution reste dans `events.rs` : elle appelle du code utilisateur, que le core ne voit pas. Restent les cibles autres que les nœuds (fenêtre) pour l'hôte |
 
@@ -73,7 +73,7 @@ sans régression : voir l'issue #82.
 ## Test d'architecture
 
 Un module de liaison ne contient aucune logique DOM. Deux signes vérifiables par recherche dans
-`crates/oxyde_content/src/script/` :
+`crates/rutilium-content/src/script/` :
 
 1. aucun nom de `DOMException` de mutation écrit en dur (`HierarchyRequestError`…) : le nom
    vient de `DomErrorKind::name()` ;

@@ -1,0 +1,3015 @@
+//! Styles calculés et cascade (CSS Cascading and Inheritance Level 4).
+//!
+//! Équivalent de `StyleResolver` / `ComputedStyle` dans Blink, en version
+//! directe : pour chaque élément, on rassemble les déclarations applicables,
+//! on les trie (origine, importance, spécificité, ordre) et on les applique.
+//!
+//! LIMITES CONNUES : pas d'index de règles (chaque élément teste toutes les
+//! règles).
+
+use std::collections::HashMap;
+use std::sync::{Arc, LazyLock};
+
+use rutilium_dom::{Document, ElementData, NodeId};
+
+use crate::animation::{AnimationStyle, Animator, Direction, FillMode, TransitionStyle};
+use crate::background::{BackgroundStyle, BoxShadow};
+use crate::grid::{GridAreas, GridLine, TrackList, TrackSize};
+use crate::properties::{ContentItem, Declaration, Longhand, Side, Value, parse_declarations};
+use crate::selector::PseudoElement;
+use crate::stylesheet::{Stylesheet, Viewport, parse_stylesheet};
+use crate::svg::{SvgLineCap, SvgLineJoin, SvgStyle};
+use crate::syntax::tokenize;
+use crate::transform::{Affine, TransformFunction};
+use crate::values::{Color, Length};
+
+/// Valeurs par côté.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub struct Edges<T> {
+    /// Haut.
+    pub top: T,
+    /// Droite.
+    pub right: T,
+    /// Bas.
+    pub bottom: T,
+    /// Gauche.
+    pub left: T,
+}
+
+impl<T: Copy> Edges<T> {
+    /// Même valeur sur les quatre côtés.
+    pub const fn all(v: T) -> Self {
+        Self {
+            top: v,
+            right: v,
+            bottom: v,
+            left: v,
+        }
+    }
+
+    /// Valeur du côté `side`.
+    pub fn get(&self, side: Side) -> T {
+        match side {
+            Side::Top => self.top,
+            Side::Right => self.right,
+            Side::Bottom => self.bottom,
+            Side::Left => self.left,
+        }
+    }
+
+    pub(crate) fn set(&mut self, side: Side, v: T) {
+        match side {
+            Side::Top => self.top = v,
+            Side::Right => self.right = v,
+            Side::Bottom => self.bottom = v,
+            Side::Left => self.left = v,
+        }
+    }
+}
+
+/// Taille calculée : `auto` (ou `none` pour les maximums), pixels ou pourcentage.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum Size {
+    /// `auto` / `none`.
+    #[default]
+    Auto,
+    /// Pixels CSS.
+    Px(f32),
+    /// Pourcentage du bloc conteneur.
+    Percent(f32),
+    /// Pixels plus un pourcentage du bloc conteneur (`calc(50% - 10px)`).
+    Calc {
+        /// Part fixe, en pixels.
+        px: f32,
+        /// Part relative, en pourcentage du bloc conteneur.
+        percent: f32,
+    },
+    /// Comparaison qui dépend du bloc conteneur (`min(100%, 600px)`).
+    Math(crate::math::MathId),
+}
+
+impl Size {
+    /// Résout par rapport à `base` ; `None` pour `auto`.
+    #[must_use]
+    pub fn resolve(self, base: f32) -> Option<f32> {
+        match self {
+            Self::Auto => None,
+            Self::Px(v) => Some(v),
+            Self::Percent(p) => Some(base * p / 100.0),
+            Self::Calc { px, percent } => Some(px + base * percent / 100.0),
+            Self::Math(id) => Some(id.resolve(base)),
+        }
+    }
+}
+
+/// Valeur calculée de `display`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum Display {
+    None,
+    Block,
+    Inline,
+    InlineBlock,
+    ListItem,
+    Flex,
+    Grid,
+    Table,
+    TableRowGroup,
+    TableRow,
+    TableCell,
+    TableCaption,
+    Contents,
+}
+
+/// Valeur calculée de `position`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum Position {
+    #[default]
+    Static,
+    Relative,
+    Absolute,
+    Fixed,
+    Sticky,
+}
+
+/// Valeur calculée de `float`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum Float {
+    #[default]
+    None,
+    Left,
+    Right,
+}
+
+/// Valeur calculée de `clear`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum Clear {
+    #[default]
+    None,
+    Left,
+    Right,
+    Both,
+}
+
+/// Valeur calculée de `overflow-x` ou `overflow-y`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum Overflow {
+    #[default]
+    Visible,
+    Hidden,
+    Clip,
+    Scroll,
+    Auto,
+}
+
+/// Valeur calculée de `overscroll-behavior-x` ou `overscroll-behavior-y` :
+/// hors de `auto`, un défilement arrivé en bout de course ne se propage pas
+/// à la zone englobante.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum Overscroll {
+    #[default]
+    Auto,
+    Contain,
+    None,
+}
+
+/// Valeur calculée de `visibility`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum Visibility {
+    #[default]
+    Visible,
+    Hidden,
+    Collapse,
+}
+
+/// Largeur définie par le contenu (`width: min-content`…).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum SizeKeyword {
+    /// Aucun mot-clé : la largeur est une longueur ou `auto`.
+    #[default]
+    None,
+    /// `min-content`
+    MinContent,
+    /// `max-content`
+    MaxContent,
+    /// `fit-content`
+    FitContent,
+}
+
+impl SizeKeyword {
+    fn parse(ident: &str) -> Self {
+        match ident {
+            "min-content" => Self::MinContent,
+            "max-content" => Self::MaxContent,
+            "fit-content" => Self::FitContent,
+            _ => Self::None,
+        }
+    }
+}
+
+/// Valeur calculée de `vertical-align`.
+#[derive(Clone, Copy, Debug, PartialEq, Default)]
+pub enum VerticalAlign {
+    /// `baseline`
+    #[default]
+    Baseline,
+    /// `top`, `text-top`
+    Top,
+    /// `middle`
+    Middle,
+    /// `bottom`, `text-bottom`
+    Bottom,
+    /// `sub`
+    Sub,
+    /// `super`
+    Super,
+    /// Décalage vers le haut, en pixels.
+    Offset(f32),
+}
+
+/// Valeur calculée de `flex-direction`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum FlexDirection {
+    #[default]
+    Row,
+    RowReverse,
+    Column,
+    ColumnReverse,
+}
+
+impl FlexDirection {
+    /// Vrai si l'axe principal est horizontal.
+    #[must_use]
+    pub fn is_row(self) -> bool {
+        matches!(self, Self::Row | Self::RowReverse)
+    }
+
+    /// Vrai si l'axe principal est parcouru à rebours.
+    #[must_use]
+    pub fn is_reverse(self) -> bool {
+        matches!(self, Self::RowReverse | Self::ColumnReverse)
+    }
+}
+
+/// Valeur calculée de `flex-wrap`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum FlexWrap {
+    #[default]
+    NoWrap,
+    Wrap,
+    WrapReverse,
+}
+
+/// Alignement (`justify-content`, `align-content`, `align-items`,
+/// `align-self`), une fois les synonymes réunis.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Alignment {
+    /// `normal` ou `auto` : le comportement par défaut du conteneur.
+    #[default]
+    Normal,
+    /// `stretch`
+    Stretch,
+    /// `flex-start`, `start`, `self-start`, `left`
+    Start,
+    /// `flex-end`, `end`, `self-end`, `right`
+    End,
+    /// `center`
+    Center,
+    /// `baseline`
+    Baseline,
+    /// `space-between`
+    SpaceBetween,
+    /// `space-around`
+    SpaceAround,
+    /// `space-evenly`
+    SpaceEvenly,
+}
+
+impl Alignment {
+    fn parse(word: &str) -> Self {
+        match word {
+            "stretch" => Self::Stretch,
+            "flex-start" | "start" | "self-start" | "left" => Self::Start,
+            "flex-end" | "end" | "self-end" | "right" => Self::End,
+            "center" => Self::Center,
+            "baseline" => Self::Baseline,
+            "space-between" => Self::SpaceBetween,
+            "space-around" => Self::SpaceAround,
+            "space-evenly" => Self::SpaceEvenly,
+            _ => Self::Normal,
+        }
+    }
+}
+
+/// Valeur calculée de `line-height`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum LineHeight {
+    /// `normal`
+    Normal,
+    /// Multiple de la taille de police (hérité tel quel).
+    Number(f32),
+    /// Pixels.
+    Px(f32),
+}
+
+/// Valeur calculée de `text-align`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum TextAlign {
+    Start,
+    End,
+    Left,
+    Right,
+    Center,
+    Justify,
+}
+
+/// Valeur calculée de `text-transform`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum TextTransform {
+    #[default]
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
+impl TextTransform {
+    /// `text` transformé ; `after_letter` dit si le caractère qui le
+    /// précède dans la ligne est une lettre (pour `capitalize`).
+    #[must_use]
+    pub fn apply(self, text: &str, after_letter: bool) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::None => text.into(),
+            Self::Uppercase => text.to_uppercase().into(),
+            Self::Lowercase => text.to_lowercase().into(),
+            Self::Capitalize => {
+                let mut out = String::with_capacity(text.len());
+                let mut inside = after_letter;
+                for c in text.chars() {
+                    if c.is_alphanumeric() {
+                        if inside {
+                            out.push(c);
+                        } else {
+                            out.extend(c.to_uppercase());
+                        }
+                        inside = true;
+                    } else {
+                        out.push(c);
+                        // Une apostrophe ne commence pas un mot.
+                        inside = inside && matches!(c, '\'' | '\u{2019}');
+                    }
+                }
+                out.into()
+            }
+        }
+    }
+}
+
+/// Valeur calculée de `word-break`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum WordBreak {
+    #[default]
+    Normal,
+    BreakAll,
+    KeepAll,
+}
+
+/// Valeur calculée de `overflow-wrap`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum OverflowWrap {
+    #[default]
+    Normal,
+    Anywhere,
+    BreakWord,
+}
+
+/// Valeur calculée de `white-space`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum WhiteSpace {
+    Normal,
+    Nowrap,
+    Pre,
+    PreWrap,
+    PreLine,
+}
+
+impl WhiteSpace {
+    /// Vrai si les suites de blancs sont fusionnées.
+    #[must_use]
+    pub fn collapses(self) -> bool {
+        matches!(self, Self::Normal | Self::Nowrap | Self::PreLine)
+    }
+
+    /// Vrai si les lignes peuvent être coupées automatiquement.
+    #[must_use]
+    pub fn wraps(self) -> bool {
+        matches!(self, Self::Normal | Self::PreWrap | Self::PreLine)
+    }
+
+    /// Vrai si les sauts de ligne du source sont conservés.
+    #[must_use]
+    pub fn preserves_newlines(self) -> bool {
+        matches!(self, Self::Pre | Self::PreWrap | Self::PreLine)
+    }
+}
+
+/// Style de bordure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum BorderStyle {
+    None,
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+/// Puce de liste.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum ListStyle {
+    None,
+    Disc,
+    Circle,
+    Square,
+    Decimal,
+}
+
+/// Style calculé d'un élément.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComputedStyle {
+    /// `display`
+    pub display: Display,
+    /// `color`
+    pub color: Color,
+    /// `background-color`
+    pub background_color: Color,
+    /// `font-size`, en pixels.
+    pub font_size: f32,
+    /// `font-weight` (1–1000).
+    pub font_weight: f32,
+    /// `font-style: italic | oblique`
+    pub italic: bool,
+    /// `font-family`
+    pub font_family: Arc<[String]>,
+    /// `line-height`
+    pub line_height: LineHeight,
+    /// `text-align`
+    pub text_align: TextAlign,
+    /// `white-space`
+    pub white_space: WhiteSpace,
+    /// `text-transform`
+    pub text_transform: TextTransform,
+    /// `letter-spacing`, en pixels ajoutés entre deux caractères.
+    pub letter_spacing: f32,
+    /// `word-spacing`, en pixels ajoutés entre deux mots.
+    pub word_spacing: f32,
+    /// `word-break`
+    pub word_break: WordBreak,
+    /// `overflow-wrap`
+    pub overflow_wrap: OverflowWrap,
+    /// `text-decoration-line: underline`
+    pub underline: bool,
+    /// `text-decoration-line: line-through`
+    pub line_through: bool,
+    /// `margin-*`
+    pub margin: Edges<Size>,
+    /// `padding-*`
+    pub padding: Edges<Size>,
+    /// `border-*-width` spécifiées ; voir [`ComputedStyle::border_widths`].
+    pub border_width: Edges<f32>,
+    /// `border-*-style`
+    pub border_style: Edges<BorderStyle>,
+    /// `border-*-color` ; `None` signifie `currentcolor`.
+    pub border_color: Edges<Option<Color>>,
+    /// `border-radius` (uniforme), en pixels.
+    pub border_radius: f32,
+    /// `width`
+    pub width: Size,
+    /// `height`
+    pub height: Size,
+    /// `min-width`
+    pub min_width: Size,
+    /// `min-height`
+    pub min_height: Size,
+    /// `max-width` (`Auto` = `none`)
+    pub max_width: Size,
+    /// `max-height` (`Auto` = `none`)
+    pub max_height: Size,
+    /// `box-sizing: border-box`
+    pub border_box: bool,
+    /// `list-style-type`
+    pub list_style: ListStyle,
+    /// `position`
+    pub position: Position,
+    /// `top`, `right`, `bottom`, `left`
+    pub inset: Edges<Size>,
+    /// `float`
+    pub float: Float,
+    /// `clear`
+    pub clear: Clear,
+    /// `z-index` ; `None` : `auto`.
+    pub z_index: Option<i32>,
+    /// `overflow-x`
+    pub overflow_x: Overflow,
+    /// `overflow-y`
+    pub overflow_y: Overflow,
+    /// `overscroll-behavior-x`
+    pub overscroll_x: Overscroll,
+    /// `overscroll-behavior-y`
+    pub overscroll_y: Overscroll,
+    /// `visibility`
+    pub visibility: Visibility,
+    /// `opacity`
+    pub opacity: f32,
+    /// `flex-direction`
+    pub flex_direction: FlexDirection,
+    /// `flex-wrap`
+    pub flex_wrap: FlexWrap,
+    /// `flex-grow`
+    pub flex_grow: f32,
+    /// `flex-shrink`
+    pub flex_shrink: f32,
+    /// `flex-basis` ; `None` : `content`, et [`Size::Auto`] : `auto`.
+    pub flex_basis: Option<Size>,
+    /// `justify-content`
+    pub justify_content: Alignment,
+    /// `align-items`
+    pub align_items: Alignment,
+    /// `align-self` ; [`Alignment::Normal`] : celui du conteneur.
+    pub align_self: Alignment,
+    /// `align-content`
+    pub align_content: Alignment,
+    /// `order`
+    pub order: i32,
+    /// `row-gap` (`Auto` : `normal`)
+    pub row_gap: Size,
+    /// `column-gap` (`Auto` : `normal`)
+    pub column_gap: Size,
+    /// Vrai si `display` vaut `flex` ou `inline-flex` : le contenu suit la
+    /// mise en page flexible, que la boîte soit de niveau bloc ou en ligne.
+    pub flex_container: bool,
+    /// Vrai si `display` vaut `grid` ou `inline-grid`.
+    pub grid_container: bool,
+    /// `grid-template-columns`
+    pub grid_template_columns: Arc<TrackList<Size>>,
+    /// `grid-template-rows`
+    pub grid_template_rows: Arc<TrackList<Size>>,
+    /// `grid-auto-columns` ; vide : `auto`.
+    pub grid_auto_columns: Arc<[TrackSize<Size>]>,
+    /// `grid-auto-rows` ; vide : `auto`.
+    pub grid_auto_rows: Arc<[TrackSize<Size>]>,
+    /// `grid-auto-flow: column`
+    pub grid_auto_flow_column: bool,
+    /// `grid-auto-flow: dense`
+    pub grid_auto_flow_dense: bool,
+    /// `grid-row-start`
+    pub grid_row_start: GridLine,
+    /// `grid-row-end`
+    pub grid_row_end: GridLine,
+    /// `grid-column-start`
+    pub grid_column_start: GridLine,
+    /// `grid-column-end`
+    pub grid_column_end: GridLine,
+    /// `grid-template-areas`
+    pub grid_template_areas: Arc<GridAreas>,
+    /// `justify-items`
+    pub justify_items: Alignment,
+    /// `justify-self` ; [`Alignment::Normal`] : celui du conteneur.
+    pub justify_self: Alignment,
+    /// `border-spacing` : horizontal, vertical, en pixels.
+    pub border_spacing: (f32, f32),
+    /// `border-collapse: collapse`
+    pub border_collapse: bool,
+    /// `table-layout: fixed`
+    pub table_layout_fixed: bool,
+    /// `caption-side: bottom`
+    pub caption_bottom: bool,
+    /// `vertical-align`
+    pub vertical_align: VerticalAlign,
+    /// Mot-clé de `width`, quand la largeur est définie par le contenu ;
+    /// [`ComputedStyle::width`] vaut alors [`Size::Auto`].
+    pub width_keyword: SizeKeyword,
+    /// `aspect-ratio` : largeur rapportée à la hauteur ; `None` : `auto`.
+    pub aspect_ratio: Option<f32>,
+    /// `transform` ; `None` : `none`.
+    pub transform: Option<Arc<[TransformFunction<Size>]>>,
+    /// `translate` ; `None` : `none`.
+    pub translate: Option<TransformFunction<Size>>,
+    /// `rotate` ; `None` : `none`.
+    pub rotate: Option<TransformFunction<Size>>,
+    /// `scale` ; `None` : `none`.
+    pub scale: Option<TransformFunction<Size>>,
+    /// `transform-origin`, rapporté à la boîte de bordure.
+    pub transform_origin: (Size, Size),
+    /// Propriétés `animation-*` ; `None` : aucune n'est déclarée.
+    pub animation: Option<Arc<AnimationStyle>>,
+    /// Propriétés `transition-*` ; `None` : aucune n'est déclarée.
+    pub transition: Option<Arc<TransitionStyle>>,
+    /// `transform-box`
+    pub transform_box: crate::svg::TransformBox,
+    /// `content` d'un pseudo-élément ; `None` : `none` ou `normal`.
+    pub content: Option<Arc<[ContentItem]>>,
+    /// Propriétés personnalisées (`--nom`), héritées.
+    pub custom: crate::custom::CustomProperties,
+    /// Propriétés `background-*` autres que la couleur ; `None` : aucune
+    /// n'est déclarée.
+    pub background: Option<Arc<BackgroundStyle>>,
+    /// `box-shadow` ; `None` : `none`.
+    pub box_shadow: Option<Arc<[BoxShadow<Size>]>>,
+    /// Propriétés de peinture SVG (`fill`, `stroke`…), toutes héritées.
+    pub svg: Arc<SvgStyle>,
+}
+
+/// Matrice d'une fonction de transformation ; les pourcentages se
+/// rapportent à une boîte de bordure `width` × `height`.
+fn function_matrix(function: TransformFunction<Size>, width: f32, height: f32) -> Affine {
+    match function {
+        TransformFunction::Translate(x, y) => Affine::translate(
+            x.resolve(width).unwrap_or(0.0),
+            y.resolve(height).unwrap_or(0.0),
+        ),
+        TransformFunction::Scale(x, y) => Affine::scale(x, y),
+        TransformFunction::Rotate(angle) => Affine::rotate(angle),
+        TransformFunction::Skew(x, y) => Affine::skew(x, y),
+        TransformFunction::Matrix(m) => Affine(m),
+    }
+}
+
+impl ComputedStyle {
+    /// Valeurs initiales de toutes les propriétés.
+    #[must_use]
+    pub fn initial() -> Self {
+        static SERIF: LazyLock<Arc<[String]>> = LazyLock::new(|| Arc::from(["serif".to_owned()]));
+        // Valeurs vides partagées : la plupart des éléments n'ont pas de grille.
+        static NO_TRACKS: LazyLock<Arc<TrackList<Size>>> =
+            LazyLock::new(|| Arc::new(TrackList::default()));
+        static NO_SIZES: LazyLock<Arc<[TrackSize<Size>]>> = LazyLock::new(|| Arc::from([]));
+        static NO_AREAS: LazyLock<Arc<GridAreas>> =
+            LazyLock::new(|| Arc::new(GridAreas::default()));
+        static NO_SVG: LazyLock<Arc<SvgStyle>> = LazyLock::new(|| Arc::new(SvgStyle::default()));
+        Self {
+            display: Display::Inline,
+            color: Color::BLACK,
+            background_color: Color::TRANSPARENT,
+            font_size: 16.0,
+            font_weight: 400.0,
+            italic: false,
+            font_family: Arc::clone(&SERIF),
+            line_height: LineHeight::Normal,
+            text_align: TextAlign::Start,
+            white_space: WhiteSpace::Normal,
+            text_transform: TextTransform::None,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            word_break: WordBreak::Normal,
+            overflow_wrap: OverflowWrap::Normal,
+            underline: false,
+            line_through: false,
+            margin: Edges::all(Size::Px(0.0)),
+            padding: Edges::all(Size::Px(0.0)),
+            border_width: Edges::all(3.0),
+            border_style: Edges::all(BorderStyle::None),
+            border_color: Edges::all(None),
+            border_radius: 0.0,
+            width: Size::Auto,
+            height: Size::Auto,
+            min_width: Size::Auto,
+            min_height: Size::Auto,
+            max_width: Size::Auto,
+            max_height: Size::Auto,
+            border_box: false,
+            list_style: ListStyle::Disc,
+            position: Position::Static,
+            inset: Edges::all(Size::Auto),
+            float: Float::None,
+            clear: Clear::None,
+            z_index: None,
+            overflow_x: Overflow::Visible,
+            overflow_y: Overflow::Visible,
+            overscroll_x: Overscroll::Auto,
+            overscroll_y: Overscroll::Auto,
+            visibility: Visibility::Visible,
+            opacity: 1.0,
+            flex_direction: FlexDirection::Row,
+            flex_wrap: FlexWrap::NoWrap,
+            flex_grow: 0.0,
+            flex_shrink: 1.0,
+            flex_basis: Some(Size::Auto),
+            justify_content: Alignment::Normal,
+            align_items: Alignment::Normal,
+            align_self: Alignment::Normal,
+            align_content: Alignment::Normal,
+            order: 0,
+            row_gap: Size::Auto,
+            column_gap: Size::Auto,
+            flex_container: false,
+            grid_container: false,
+            grid_template_columns: Arc::clone(&NO_TRACKS),
+            grid_template_rows: Arc::clone(&NO_TRACKS),
+            grid_auto_columns: Arc::clone(&NO_SIZES),
+            grid_auto_rows: Arc::clone(&NO_SIZES),
+            grid_auto_flow_column: false,
+            grid_auto_flow_dense: false,
+            grid_row_start: GridLine::Auto,
+            grid_row_end: GridLine::Auto,
+            grid_column_start: GridLine::Auto,
+            grid_column_end: GridLine::Auto,
+            grid_template_areas: Arc::clone(&NO_AREAS),
+            justify_items: Alignment::Normal,
+            justify_self: Alignment::Normal,
+            border_spacing: (0.0, 0.0),
+            border_collapse: false,
+            table_layout_fixed: false,
+            caption_bottom: false,
+            vertical_align: VerticalAlign::Baseline,
+            width_keyword: SizeKeyword::None,
+            aspect_ratio: None,
+            transform: None,
+            translate: None,
+            rotate: None,
+            scale: None,
+            transform_origin: (Size::Percent(50.0), Size::Percent(50.0)),
+            animation: None,
+            transition: None,
+            transform_box: crate::svg::TransformBox::ViewBox,
+            content: None,
+            custom: crate::custom::CustomProperties::default(),
+            background: None,
+            box_shadow: None,
+            svg: Arc::clone(&NO_SVG),
+        }
+    }
+
+    /// Vrai si la boîte est positionnée (`position` autre que `static`).
+    #[must_use]
+    pub fn is_positioned(&self) -> bool {
+        self.position != Position::Static
+    }
+
+    /// Produit des fonctions de `transform`, sans égard pour
+    /// `transform-origin` : la valeur calculée de la propriété. Les
+    /// pourcentages se rapportent à une boîte de bordure `width` × `height`.
+    #[must_use]
+    pub fn transform_functions_matrix(&self, width: f32, height: f32) -> Option<Affine> {
+        let list = self.transform.as_ref()?;
+        let mut matrix = Affine::IDENTITY;
+        for function in list.iter() {
+            matrix = matrix.then_inner(function_matrix(*function, width, height));
+        }
+        Some(matrix)
+    }
+
+    /// Produit de `translate`, `rotate` et `scale`, dans cet ordre, sans
+    /// égard pour `transform-origin` ; l'identité si aucune n'est donnée.
+    #[must_use]
+    pub fn individual_matrix(&self, width: f32, height: f32) -> Affine {
+        let mut matrix = Affine::IDENTITY;
+        for function in [self.translate, self.rotate, self.scale]
+            .into_iter()
+            .flatten()
+        {
+            matrix = matrix.then_inner(function_matrix(function, width, height));
+        }
+        matrix
+    }
+
+    /// Vrai si la boîte porte une transformation, même sans effet :
+    /// `transform`, `translate`, `rotate` ou `scale` autre que `none`.
+    #[must_use]
+    pub fn is_transformed(&self) -> bool {
+        self.transform.is_some()
+            || self.translate.is_some()
+            || self.rotate.is_some()
+            || self.scale.is_some()
+    }
+
+    /// Transformation de la boîte, dans le repère dont l'origine est le coin
+    /// supérieur gauche de sa boîte de bordure de taille `width` × `height` ;
+    /// `None` sans transformation. `translate`, `rotate` et `scale`
+    /// s'appliquent dans cet ordre, avant `transform` (CSS Transforms 2).
+    #[must_use]
+    pub fn transform_matrix(&self, width: f32, height: f32) -> Option<Affine> {
+        if !self.is_transformed() {
+            return None;
+        }
+        let mut matrix = self.individual_matrix(width, height);
+        if let Some(list) = self.transform_functions_matrix(width, height) {
+            matrix = matrix.then_inner(list);
+        }
+        let origin_x = self.transform_origin.0.resolve(width).unwrap_or(0.0);
+        let origin_y = self.transform_origin.1.resolve(height).unwrap_or(0.0);
+        Some(
+            Affine::translate(origin_x, origin_y)
+                .then_inner(matrix)
+                .then_inner(Affine::translate(-origin_x, -origin_y)),
+        )
+    }
+
+    /// Vrai si la boîte sort du flux (`position: absolute` ou `fixed`).
+    #[must_use]
+    pub fn is_out_of_flow(&self) -> bool {
+        matches!(self.position, Position::Absolute | Position::Fixed)
+    }
+
+    /// Nom CSS de la valeur de `position`.
+    #[must_use]
+    pub fn position_name(&self) -> &'static str {
+        match self.position {
+            Position::Static => "static",
+            Position::Relative => "relative",
+            Position::Absolute => "absolute",
+            Position::Fixed => "fixed",
+            Position::Sticky => "sticky",
+        }
+    }
+
+    /// Style d'un enfant avant application de ses propres déclarations :
+    /// propriétés héritées copiées, les autres à leur valeur initiale.
+    #[must_use]
+    pub fn inherit_from(parent: &Self) -> Self {
+        Self {
+            color: parent.color,
+            font_size: parent.font_size,
+            font_weight: parent.font_weight,
+            italic: parent.italic,
+            font_family: Arc::clone(&parent.font_family),
+            line_height: parent.line_height,
+            text_align: parent.text_align,
+            white_space: parent.white_space,
+            text_transform: parent.text_transform,
+            letter_spacing: parent.letter_spacing,
+            word_spacing: parent.word_spacing,
+            word_break: parent.word_break,
+            overflow_wrap: parent.overflow_wrap,
+            // `text-decoration` n'est pas hérité mais se propage aux boîtes
+            // descendantes ; on modélise cette propagation par un héritage.
+            underline: parent.underline,
+            line_through: parent.line_through,
+            list_style: parent.list_style,
+            visibility: parent.visibility,
+            border_spacing: parent.border_spacing,
+            border_collapse: parent.border_collapse,
+            caption_bottom: parent.caption_bottom,
+            svg: Arc::clone(&parent.svg),
+            custom: parent.custom.clone(),
+            ..Self::initial()
+        }
+    }
+
+    /// Largeurs de bordure utilisées (nulles si le style est `none`).
+    #[must_use]
+    pub fn border_widths(&self) -> Edges<f32> {
+        let used = |side: Side| {
+            if self.border_style.get(side) == BorderStyle::None {
+                0.0
+            } else {
+                self.border_width.get(side)
+            }
+        };
+        Edges {
+            top: used(Side::Top),
+            right: used(Side::Right),
+            bottom: used(Side::Bottom),
+            left: used(Side::Left),
+        }
+    }
+
+    /// Couleur de bordure utilisée pour `side` (`currentcolor` résolu).
+    #[must_use]
+    pub fn border_color_of(&self, side: Side) -> Color {
+        self.border_color.get(side).unwrap_or(self.color)
+    }
+
+    /// Hauteur de ligne utilisée, en pixels.
+    #[must_use]
+    pub fn line_height_px(&self) -> f32 {
+        match self.line_height {
+            LineHeight::Normal => self.font_size * 1.2,
+            LineHeight::Number(n) => self.font_size * n,
+            LineHeight::Px(v) => v,
+        }
+    }
+}
+
+pub(crate) struct Context<'a> {
+    pub(crate) parent: &'a ComputedStyle,
+    pub(crate) root_font_size: f32,
+    pub(crate) viewport: Viewport,
+}
+
+/// Propriétés `background-*` de `style`, créées au besoin.
+fn background_mut(style: &mut ComputedStyle) -> &mut BackgroundStyle {
+    Arc::make_mut(style.background.get_or_insert_with(Default::default))
+}
+
+/// Propriétés `animation-*` de `style`, créées au besoin.
+fn animation_mut(style: &mut ComputedStyle) -> &mut AnimationStyle {
+    Arc::make_mut(style.animation.get_or_insert_with(Arc::default))
+}
+
+/// Propriétés `transition-*` de `style`, créées au besoin.
+fn transition_mut(style: &mut ComputedStyle) -> &mut TransitionStyle {
+    Arc::make_mut(style.transition.get_or_insert_with(Arc::default))
+}
+
+fn length_px(length: Length, font_size: f32, cx: &Context<'_>) -> Size {
+    match length {
+        Length::Px(v) => Size::Px(v),
+        Length::Em(v) => Size::Px(v * font_size),
+        Length::Rem(v) => Size::Px(v * cx.root_font_size),
+        Length::Vw(v) => Size::Px(v * cx.viewport.width / 100.0),
+        Length::Vh(v) => Size::Px(v * cx.viewport.height / 100.0),
+        Length::Percent(v) => Size::Percent(v),
+        Length::Math(id) => id.compute(
+            font_size,
+            cx.root_font_size,
+            (cx.viewport.width, cx.viewport.height),
+        ),
+        Length::Calc(l) => {
+            let px = l.px
+                + l.em * font_size
+                + l.rem * cx.root_font_size
+                + l.vw * cx.viewport.width / 100.0
+                + l.vh * cx.viewport.height / 100.0;
+            if !l.has_percent {
+                Size::Px(px)
+            } else {
+                Size::Calc {
+                    px,
+                    percent: l.percent,
+                }
+            }
+        }
+    }
+}
+
+fn is_inherited(property: Longhand) -> bool {
+    matches!(
+        property,
+        Longhand::Color
+            | Longhand::FontSize
+            | Longhand::FontWeight
+            | Longhand::FontStyle
+            | Longhand::FontFamily
+            | Longhand::LineHeight
+            | Longhand::TextAlign
+            | Longhand::WhiteSpace
+            | Longhand::TextTransform
+            | Longhand::LetterSpacing
+            | Longhand::WordSpacing
+            | Longhand::WordBreak
+            | Longhand::OverflowWrap
+            | Longhand::ListStyleType
+            | Longhand::Visibility
+            | Longhand::BorderSpacingH
+            | Longhand::BorderSpacingV
+            | Longhand::BorderCollapse
+            | Longhand::CaptionSide
+            | Longhand::Fill
+            | Longhand::Stroke
+            | Longhand::StrokeWidth
+            | Longhand::FillOpacity
+            | Longhand::StrokeOpacity
+            | Longhand::FillRule
+            | Longhand::StrokeLinecap
+            | Longhand::StrokeLinejoin
+            | Longhand::StrokeMiterlimit
+            | Longhand::StrokeDasharray
+            | Longhand::StrokeDashoffset
+    )
+}
+
+/// Copie la propriété `property` de `from` vers `style`.
+pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, property: Longhand) {
+    let animation = || from.animation.as_deref().cloned().unwrap_or_default();
+    let transition = || from.transition.as_deref().cloned().unwrap_or_default();
+    match property {
+        Longhand::AnimationName => animation_mut(style).names = animation().names,
+        Longhand::AnimationDuration => animation_mut(style).durations = animation().durations,
+        Longhand::AnimationDelay => animation_mut(style).delays = animation().delays,
+        Longhand::AnimationTimingFunction => animation_mut(style).easings = animation().easings,
+        Longhand::AnimationIterationCount => {
+            animation_mut(style).iterations = animation().iterations;
+        }
+        Longhand::AnimationDirection => animation_mut(style).directions = animation().directions,
+        Longhand::AnimationFillMode => animation_mut(style).fill_modes = animation().fill_modes,
+        Longhand::AnimationPlayState => animation_mut(style).paused = animation().paused,
+        Longhand::TransitionProperty => transition_mut(style).properties = transition().properties,
+        Longhand::TransitionDuration => transition_mut(style).durations = transition().durations,
+        Longhand::TransitionDelay => transition_mut(style).delays = transition().delays,
+        Longhand::TransitionTimingFunction => {
+            transition_mut(style).easings = transition().easings;
+        }
+        Longhand::Display => {
+            style.display = from.display;
+            style.flex_container = from.flex_container;
+            style.grid_container = from.grid_container;
+        }
+        Longhand::Color => style.color = from.color,
+        Longhand::BackgroundColor => style.background_color = from.background_color,
+        Longhand::FontSize => style.font_size = from.font_size,
+        Longhand::FontWeight => style.font_weight = from.font_weight,
+        Longhand::FontStyle => style.italic = from.italic,
+        Longhand::FontFamily => style.font_family = Arc::clone(&from.font_family),
+        Longhand::LineHeight => style.line_height = from.line_height,
+        Longhand::TextAlign => style.text_align = from.text_align,
+        Longhand::WhiteSpace => style.white_space = from.white_space,
+        Longhand::TextTransform => style.text_transform = from.text_transform,
+        Longhand::LetterSpacing => style.letter_spacing = from.letter_spacing,
+        Longhand::WordSpacing => style.word_spacing = from.word_spacing,
+        Longhand::WordBreak => style.word_break = from.word_break,
+        Longhand::OverflowWrap => style.overflow_wrap = from.overflow_wrap,
+        Longhand::TextDecorationLine => {
+            style.underline = from.underline;
+            style.line_through = from.line_through;
+        }
+        Longhand::Margin(s) => style.margin.set(s, from.margin.get(s)),
+        Longhand::Padding(s) => style.padding.set(s, from.padding.get(s)),
+        Longhand::BorderWidth(s) => style.border_width.set(s, from.border_width.get(s)),
+        Longhand::BorderColor(s) => style.border_color.set(s, from.border_color.get(s)),
+        Longhand::BorderStyle(s) => style.border_style.set(s, from.border_style.get(s)),
+        Longhand::BorderRadius => style.border_radius = from.border_radius,
+        Longhand::Width => {
+            style.width = from.width;
+            style.width_keyword = from.width_keyword;
+        }
+        Longhand::AspectRatio => style.aspect_ratio = from.aspect_ratio,
+        Longhand::Transform => style.transform = from.transform.clone(),
+        Longhand::Translate => style.translate = from.translate,
+        Longhand::TransformBox => style.transform_box = from.transform_box,
+        // Résolues par la cascade, avant toute autre propriété.
+        Longhand::Custom | Longhand::Pending => {}
+        Longhand::BackgroundImage
+        | Longhand::BackgroundPosition
+        | Longhand::BackgroundSize
+        | Longhand::BackgroundRepeat
+        | Longhand::BackgroundOrigin
+        | Longhand::BackgroundClip => {
+            // Rien à copier ni à effacer : les deux styles sont sans fond.
+            if from.background.is_none() && style.background.is_none() {
+                return;
+            }
+            let source = from.background.as_deref().cloned().unwrap_or_default();
+            let target = background_mut(style);
+            match property {
+                Longhand::BackgroundImage => target.images = source.images,
+                Longhand::BackgroundPosition => target.positions = source.positions,
+                Longhand::BackgroundSize => target.sizes = source.sizes,
+                Longhand::BackgroundRepeat => target.repeats = source.repeats,
+                Longhand::BackgroundOrigin => target.origins = source.origins,
+                _ => target.clips = source.clips,
+            }
+        }
+        Longhand::BoxShadow => style.box_shadow.clone_from(&from.box_shadow),
+        Longhand::Content => style.content.clone_from(&from.content),
+        Longhand::Fill => Arc::make_mut(&mut style.svg).fill = from.svg.fill.clone(),
+        Longhand::Stroke => Arc::make_mut(&mut style.svg).stroke = from.svg.stroke.clone(),
+        Longhand::StrokeWidth => {
+            Arc::make_mut(&mut style.svg).stroke_width = from.svg.stroke_width;
+        }
+        Longhand::FillOpacity => {
+            Arc::make_mut(&mut style.svg).fill_opacity = from.svg.fill_opacity;
+        }
+        Longhand::StrokeOpacity => {
+            Arc::make_mut(&mut style.svg).stroke_opacity = from.svg.stroke_opacity;
+        }
+        Longhand::FillRule => Arc::make_mut(&mut style.svg).even_odd = from.svg.even_odd,
+        Longhand::StrokeLinecap => Arc::make_mut(&mut style.svg).line_cap = from.svg.line_cap,
+        Longhand::StrokeLinejoin => {
+            Arc::make_mut(&mut style.svg).line_join = from.svg.line_join;
+        }
+        Longhand::StrokeMiterlimit => {
+            Arc::make_mut(&mut style.svg).miter_limit = from.svg.miter_limit;
+        }
+        Longhand::StrokeDasharray => {
+            Arc::make_mut(&mut style.svg).dash_array = Arc::clone(&from.svg.dash_array);
+        }
+        Longhand::StrokeDashoffset => {
+            Arc::make_mut(&mut style.svg).dash_offset = from.svg.dash_offset;
+        }
+        Longhand::Rotate => style.rotate = from.rotate,
+        Longhand::Scale => style.scale = from.scale,
+        Longhand::TransformOriginX => style.transform_origin.0 = from.transform_origin.0,
+        Longhand::TransformOriginY => style.transform_origin.1 = from.transform_origin.1,
+        Longhand::Height => style.height = from.height,
+        Longhand::MinWidth => style.min_width = from.min_width,
+        Longhand::MaxWidth => style.max_width = from.max_width,
+        Longhand::MinHeight => style.min_height = from.min_height,
+        Longhand::MaxHeight => style.max_height = from.max_height,
+        Longhand::BoxSizing => style.border_box = from.border_box,
+        Longhand::ListStyleType => style.list_style = from.list_style,
+        Longhand::Position => style.position = from.position,
+        Longhand::Inset(s) => style.inset.set(s, from.inset.get(s)),
+        Longhand::Float => style.float = from.float,
+        Longhand::Clear => style.clear = from.clear,
+        Longhand::ZIndex => style.z_index = from.z_index,
+        Longhand::OverflowX => style.overflow_x = from.overflow_x,
+        Longhand::OverflowY => style.overflow_y = from.overflow_y,
+        Longhand::OverscrollX => style.overscroll_x = from.overscroll_x,
+        Longhand::OverscrollY => style.overscroll_y = from.overscroll_y,
+        Longhand::Visibility => style.visibility = from.visibility,
+        Longhand::Opacity => style.opacity = from.opacity,
+        Longhand::FlexDirection => style.flex_direction = from.flex_direction,
+        Longhand::FlexWrap => style.flex_wrap = from.flex_wrap,
+        Longhand::FlexGrow => style.flex_grow = from.flex_grow,
+        Longhand::FlexShrink => style.flex_shrink = from.flex_shrink,
+        Longhand::FlexBasis => style.flex_basis = from.flex_basis,
+        Longhand::JustifyContent => style.justify_content = from.justify_content,
+        Longhand::AlignItems => style.align_items = from.align_items,
+        Longhand::AlignSelf => style.align_self = from.align_self,
+        Longhand::AlignContent => style.align_content = from.align_content,
+        Longhand::Order => style.order = from.order,
+        Longhand::RowGap => style.row_gap = from.row_gap,
+        Longhand::ColumnGap => style.column_gap = from.column_gap,
+        Longhand::GridTemplateColumns => {
+            style.grid_template_columns = Arc::clone(&from.grid_template_columns);
+        }
+        Longhand::GridTemplateRows => {
+            style.grid_template_rows = Arc::clone(&from.grid_template_rows);
+        }
+        Longhand::GridAutoColumns => style.grid_auto_columns = Arc::clone(&from.grid_auto_columns),
+        Longhand::GridAutoRows => style.grid_auto_rows = Arc::clone(&from.grid_auto_rows),
+        Longhand::GridAutoFlow => {
+            style.grid_auto_flow_column = from.grid_auto_flow_column;
+            style.grid_auto_flow_dense = from.grid_auto_flow_dense;
+        }
+        Longhand::GridRowStart => style.grid_row_start = from.grid_row_start.clone(),
+        Longhand::GridRowEnd => style.grid_row_end = from.grid_row_end.clone(),
+        Longhand::GridColumnStart => style.grid_column_start = from.grid_column_start.clone(),
+        Longhand::GridColumnEnd => style.grid_column_end = from.grid_column_end.clone(),
+        Longhand::GridTemplateAreas => {
+            style.grid_template_areas = Arc::clone(&from.grid_template_areas);
+        }
+        Longhand::JustifyItems => style.justify_items = from.justify_items,
+        Longhand::JustifySelf => style.justify_self = from.justify_self,
+        Longhand::BorderSpacingH => style.border_spacing.0 = from.border_spacing.0,
+        Longhand::BorderSpacingV => style.border_spacing.1 = from.border_spacing.1,
+        Longhand::BorderCollapse => style.border_collapse = from.border_collapse,
+        Longhand::TableLayout => style.table_layout_fixed = from.table_layout_fixed,
+        Longhand::CaptionSide => style.caption_bottom = from.caption_bottom,
+        Longhand::VerticalAlign => style.vertical_align = from.vertical_align,
+    }
+}
+
+fn font_size_px(value: &Value, cx: &Context<'_>) -> Option<f32> {
+    let parent = cx.parent.font_size;
+    Some(match value {
+        Value::Length(Length::Percent(p)) => parent * p / 100.0,
+        Value::Length(Length::Em(v)) => parent * v,
+        // Un pourcentage se rapporte à la taille de police du parent.
+        Value::Length(l) => length_px(*l, parent, cx).resolve(parent)?,
+        Value::Ident(word) => match word.as_str() {
+            "xx-small" => 9.0,
+            "x-small" => 10.0,
+            "small" => 13.0,
+            "medium" => 16.0,
+            "large" => 18.0,
+            "x-large" => 24.0,
+            "xx-large" => 32.0,
+            "xxx-large" => 48.0,
+            "smaller" => parent / 1.2,
+            "larger" => parent * 1.2,
+            _ => return None,
+        },
+        _ => return None,
+    })
+}
+
+fn size_of(value: &Value, font_size: f32, cx: &Context<'_>) -> Size {
+    match value {
+        Value::Length(l) => length_px(*l, font_size, cx),
+        _ => Size::Auto,
+    }
+}
+
+pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<'_>) {
+    let property = decl.property;
+    match &decl.value {
+        Value::Inherit => return copy_property(style, cx.parent, property),
+        Value::Initial => return copy_property(style, &ComputedStyle::initial(), property),
+        Value::Unset => {
+            let from = if is_inherited(property) {
+                cx.parent.clone()
+            } else {
+                ComputedStyle::initial()
+            };
+            return copy_property(style, &from, property);
+        }
+        Value::RevertLayer => return,
+        _ => {}
+    }
+    let fs = style.font_size;
+    let ident = match &decl.value {
+        Value::Ident(s) => s.as_str(),
+        _ => "",
+    };
+    match property {
+        Longhand::Display => {
+            style.flex_container = matches!(ident, "flex" | "inline-flex");
+            style.grid_container = matches!(ident, "grid" | "inline-grid");
+            style.display = match ident {
+                "none" => Display::None,
+                "block" | "flow-root" => Display::Block,
+                "inline" => Display::Inline,
+                "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => {
+                    Display::InlineBlock
+                }
+                "list-item" => Display::ListItem,
+                "flex" => Display::Flex,
+                "grid" => Display::Grid,
+                "table" => Display::Table,
+                "table-row-group" | "table-header-group" | "table-footer-group" => {
+                    Display::TableRowGroup
+                }
+                "table-row" => Display::TableRow,
+                "table-cell" => Display::TableCell,
+                "table-caption" => Display::TableCaption,
+                "table-column" | "table-column-group" => Display::None,
+                "contents" => Display::Contents,
+                _ => return,
+            };
+        }
+        Longhand::Color => match &decl.value {
+            Value::Color(c) => style.color = *c,
+            // `color: currentcolor` équivaut à `inherit`.
+            Value::CurrentColor => style.color = cx.parent.color,
+            _ => {}
+        },
+        Longhand::BackgroundColor => match &decl.value {
+            Value::Color(c) => style.background_color = *c,
+            Value::CurrentColor => style.background_color = style.color,
+            _ => {}
+        },
+        Longhand::FontSize => {
+            if let Some(px) = font_size_px(&decl.value, cx) {
+                style.font_size = px.max(0.0);
+            }
+        }
+        Longhand::FontWeight => match &decl.value {
+            Value::Number(n) => style.font_weight = *n,
+            Value::Ident(_) => {
+                let w = cx.parent.font_weight;
+                style.font_weight = if ident == "bolder" {
+                    if w < 350.0 {
+                        400.0
+                    } else if w < 550.0 {
+                        700.0
+                    } else {
+                        900.0
+                    }
+                } else if w < 550.0 {
+                    100.0
+                } else if w < 750.0 {
+                    400.0
+                } else {
+                    700.0
+                };
+            }
+            _ => {}
+        },
+        Longhand::FontStyle => style.italic = ident != "normal",
+        Longhand::FontFamily => {
+            if let Value::FontFamily(list) = &decl.value {
+                style.font_family = Arc::from(list.as_slice());
+            }
+        }
+        Longhand::LineHeight => {
+            style.line_height = match &decl.value {
+                Value::Number(n) => LineHeight::Number(*n),
+                Value::Length(Length::Percent(p)) => LineHeight::Px(fs * p / 100.0),
+                Value::Length(l) => match length_px(*l, fs, cx) {
+                    Size::Px(v) => LineHeight::Px(v),
+                    _ => return,
+                },
+                _ => LineHeight::Normal,
+            };
+        }
+        Longhand::TextAlign => {
+            style.text_align = match ident {
+                "left" => TextAlign::Left,
+                "right" => TextAlign::Right,
+                "center" | "-webkit-center" => TextAlign::Center,
+                "justify" => TextAlign::Justify,
+                "end" => TextAlign::End,
+                _ => TextAlign::Start,
+            };
+        }
+        Longhand::TextTransform => {
+            style.text_transform = match ident {
+                "uppercase" => TextTransform::Uppercase,
+                "lowercase" => TextTransform::Lowercase,
+                "capitalize" => TextTransform::Capitalize,
+                _ => TextTransform::None,
+            };
+        }
+        Longhand::LetterSpacing | Longhand::WordSpacing => {
+            if let Value::Length(l) = &decl.value {
+                let px = length_px(*l, fs, cx).resolve(0.0).unwrap_or(0.0);
+                if property == Longhand::LetterSpacing {
+                    style.letter_spacing = px;
+                } else {
+                    style.word_spacing = px;
+                }
+            }
+        }
+        Longhand::WordBreak => {
+            style.word_break = match ident {
+                "break-all" => WordBreak::BreakAll,
+                "keep-all" => WordBreak::KeepAll,
+                _ => WordBreak::Normal,
+            };
+        }
+        Longhand::OverflowWrap => {
+            style.overflow_wrap = match ident {
+                "anywhere" => OverflowWrap::Anywhere,
+                "break-word" => OverflowWrap::BreakWord,
+                _ => OverflowWrap::Normal,
+            };
+        }
+        Longhand::WhiteSpace => {
+            style.white_space = match ident {
+                "nowrap" => WhiteSpace::Nowrap,
+                "pre" => WhiteSpace::Pre,
+                "pre-wrap" | "break-spaces" => WhiteSpace::PreWrap,
+                "pre-line" => WhiteSpace::PreLine,
+                _ => WhiteSpace::Normal,
+            };
+        }
+        Longhand::TextDecorationLine => {
+            style.underline = ident.split(' ').any(|w| w == "underline");
+            style.line_through = ident.split(' ').any(|w| w == "line-through");
+        }
+        Longhand::Margin(side) => style.margin.set(side, size_of(&decl.value, fs, cx)),
+        Longhand::Padding(side) => style.padding.set(side, size_of(&decl.value, fs, cx)),
+        Longhand::BorderWidth(side) => {
+            let px = match &decl.value {
+                Value::Ident(_) => match ident {
+                    "thin" => 1.0,
+                    "thick" => 5.0,
+                    _ => 3.0,
+                },
+                Value::Length(l) => match length_px(*l, fs, cx) {
+                    Size::Px(v) => v,
+                    _ => return,
+                },
+                _ => return,
+            };
+            style.border_width.set(side, px);
+        }
+        Longhand::BorderStyle(side) => style.border_style.set(
+            side,
+            match ident {
+                "none" | "hidden" => BorderStyle::None,
+                "dashed" => BorderStyle::Dashed,
+                "dotted" => BorderStyle::Dotted,
+                _ => BorderStyle::Solid,
+            },
+        ),
+        Longhand::BorderColor(side) => match &decl.value {
+            Value::Color(c) => style.border_color.set(side, Some(*c)),
+            Value::CurrentColor => style.border_color.set(side, None),
+            _ => {}
+        },
+        Longhand::BorderRadius => {
+            if let Value::Length(l) = &decl.value
+                && let Size::Px(v) = length_px(*l, fs, cx)
+            {
+                style.border_radius = v;
+            }
+        }
+        Longhand::Width => {
+            style.width = size_of(&decl.value, fs, cx);
+            style.width_keyword = SizeKeyword::parse(ident);
+        }
+        Longhand::AnimationName => {
+            if let Value::Names(names) = &decl.value {
+                animation_mut(style).names.clone_from(names);
+            }
+        }
+        Longhand::AnimationDuration => {
+            if let Value::Times(times) = &decl.value {
+                animation_mut(style).durations.clone_from(times);
+            }
+        }
+        Longhand::AnimationDelay => {
+            if let Value::Times(times) = &decl.value {
+                animation_mut(style).delays.clone_from(times);
+            }
+        }
+        Longhand::AnimationTimingFunction => {
+            if let Value::Easings(easings) = &decl.value {
+                animation_mut(style).easings.clone_from(easings);
+            }
+        }
+        Longhand::AnimationIterationCount => {
+            if let Value::Numbers(counts) = &decl.value {
+                animation_mut(style).iterations.clone_from(counts);
+            }
+        }
+        Longhand::AnimationDirection => {
+            if let Value::Names(names) = &decl.value {
+                animation_mut(style).directions = names
+                    .iter()
+                    .map(|name| match name.as_str() {
+                        "reverse" => Direction::Reverse,
+                        "alternate" => Direction::Alternate,
+                        "alternate-reverse" => Direction::AlternateReverse,
+                        _ => Direction::Normal,
+                    })
+                    .collect();
+            }
+        }
+        Longhand::AnimationFillMode => {
+            if let Value::Names(names) = &decl.value {
+                animation_mut(style).fill_modes = names
+                    .iter()
+                    .map(|name| match name.as_str() {
+                        "forwards" => FillMode::Forwards,
+                        "backwards" => FillMode::Backwards,
+                        "both" => FillMode::Both,
+                        _ => FillMode::None,
+                    })
+                    .collect();
+            }
+        }
+        Longhand::AnimationPlayState => {
+            if let Value::Names(names) = &decl.value {
+                animation_mut(style).paused = names.iter().map(|name| name == "paused").collect();
+            }
+        }
+        Longhand::TransitionProperty => {
+            if let Value::Names(names) = &decl.value {
+                transition_mut(style).properties.clone_from(names);
+            }
+        }
+        Longhand::TransitionDuration => {
+            if let Value::Times(times) = &decl.value {
+                transition_mut(style).durations.clone_from(times);
+            }
+        }
+        Longhand::TransitionDelay => {
+            if let Value::Times(times) = &decl.value {
+                transition_mut(style).delays.clone_from(times);
+            }
+        }
+        Longhand::TransitionTimingFunction => {
+            if let Value::Easings(easings) = &decl.value {
+                transition_mut(style).easings.clone_from(easings);
+            }
+        }
+        Longhand::Transform => {
+            if let Value::Transform(list) = &decl.value {
+                style.transform = if list.is_empty() {
+                    None
+                } else {
+                    Some(
+                        list.iter()
+                            .map(|function| function.map(|length| length_px(length, fs, cx)))
+                            .collect(),
+                    )
+                };
+            }
+        }
+        Longhand::TransformBox => {
+            style.transform_box = match ident {
+                "fill-box" | "content-box" => crate::svg::TransformBox::FillBox,
+                "stroke-box" | "border-box" => crate::svg::TransformBox::StrokeBox,
+                _ => crate::svg::TransformBox::ViewBox,
+            };
+        }
+        // Résolues par la cascade, avant toute autre propriété.
+        Longhand::Custom | Longhand::Pending => {}
+        Longhand::BackgroundImage => {
+            if let Value::Images(list) = &decl.value {
+                let drawn = list
+                    .iter()
+                    .any(|image| !matches!(image, crate::background::BgImage::None));
+                // `none` sur un élément sans fond : rien à retenir.
+                if drawn || style.background.is_some() {
+                    let images = list
+                        .iter()
+                        .map(|image| image.map(|length| length_px(length, fs, cx)))
+                        .collect();
+                    background_mut(style).images = images;
+                }
+            }
+        }
+        Longhand::BackgroundPosition => {
+            if let Value::Positions(list) = &decl.value {
+                let positions = list
+                    .iter()
+                    .map(|(x, y)| {
+                        (
+                            x.map(|length| length_px(length, fs, cx)),
+                            y.map(|length| length_px(length, fs, cx)),
+                        )
+                    })
+                    .collect();
+                background_mut(style).positions = positions;
+            }
+        }
+        Longhand::BackgroundSize => {
+            if let Value::BgSizes(list) = &decl.value {
+                let sizes = list
+                    .iter()
+                    .map(|size| size.map(|length| length_px(length, fs, cx)))
+                    .collect();
+                background_mut(style).sizes = sizes;
+            }
+        }
+        Longhand::BackgroundRepeat => {
+            if let Value::Repeats(list) = &decl.value {
+                background_mut(style).repeats.clone_from(list);
+            }
+        }
+        Longhand::BackgroundOrigin | Longhand::BackgroundClip => {
+            if let Value::Boxes(list) = &decl.value {
+                let target = background_mut(style);
+                if property == Longhand::BackgroundOrigin {
+                    target.origins.clone_from(list);
+                } else {
+                    target.clips.clone_from(list);
+                }
+            }
+        }
+        Longhand::Content => {
+            if let Value::Content(items) = &decl.value {
+                style.content = items.as_deref().map(Arc::from);
+            }
+        }
+        Longhand::BoxShadow => {
+            if let Value::Shadows(list) = &decl.value {
+                style.box_shadow = if list.is_empty() {
+                    None
+                } else {
+                    Some(
+                        list.iter()
+                            .map(|shadow| shadow.map(|length| length_px(length, fs, cx)))
+                            .collect(),
+                    )
+                };
+            }
+        }
+        Longhand::Fill | Longhand::Stroke => {
+            if let Value::Paint(paint) = &decl.value {
+                let svg = Arc::make_mut(&mut style.svg);
+                if property == Longhand::Fill {
+                    svg.fill = paint.clone();
+                } else {
+                    svg.stroke = paint.clone();
+                }
+            }
+        }
+        Longhand::StrokeWidth | Longhand::StrokeDashoffset => {
+            if let Value::Length(l) = &decl.value {
+                let px = length_px(*l, fs, cx).resolve(0.0).unwrap_or(0.0);
+                let svg = Arc::make_mut(&mut style.svg);
+                if property == Longhand::StrokeWidth {
+                    svg.stroke_width = px.max(0.0);
+                } else {
+                    svg.dash_offset = px;
+                }
+            }
+        }
+        Longhand::FillOpacity | Longhand::StrokeOpacity | Longhand::StrokeMiterlimit => {
+            if let Value::Number(n) = &decl.value {
+                let svg = Arc::make_mut(&mut style.svg);
+                match property {
+                    Longhand::FillOpacity => svg.fill_opacity = *n,
+                    Longhand::StrokeOpacity => svg.stroke_opacity = *n,
+                    _ => svg.miter_limit = *n,
+                }
+            }
+        }
+        Longhand::FillRule => Arc::make_mut(&mut style.svg).even_odd = ident == "evenodd",
+        Longhand::StrokeLinecap => {
+            Arc::make_mut(&mut style.svg).line_cap = match ident {
+                "round" => SvgLineCap::Round,
+                "square" => SvgLineCap::Square,
+                _ => SvgLineCap::Butt,
+            };
+        }
+        Longhand::StrokeLinejoin => {
+            Arc::make_mut(&mut style.svg).line_join = match ident {
+                "round" => SvgLineJoin::Round,
+                "bevel" => SvgLineJoin::Bevel,
+                _ => SvgLineJoin::Miter,
+            };
+        }
+        Longhand::StrokeDasharray => {
+            if let Value::Numbers(list) = &decl.value {
+                Arc::make_mut(&mut style.svg).dash_array = list.as_slice().into();
+            }
+        }
+        Longhand::Translate | Longhand::Rotate | Longhand::Scale => {
+            if let Value::Transform(list) = &decl.value {
+                let value = list
+                    .first()
+                    .map(|function| function.map(|length| length_px(length, fs, cx)));
+                match property {
+                    Longhand::Translate => style.translate = value,
+                    Longhand::Rotate => style.rotate = value,
+                    _ => style.scale = value,
+                }
+            }
+        }
+        Longhand::TransformOriginX | Longhand::TransformOriginY => {
+            if let Value::Length(l) = &decl.value {
+                let size = length_px(*l, fs, cx);
+                if property == Longhand::TransformOriginX {
+                    style.transform_origin.0 = size;
+                } else {
+                    style.transform_origin.1 = size;
+                }
+            }
+        }
+        Longhand::AspectRatio => {
+            style.aspect_ratio = match &decl.value {
+                Value::Number(ratio) if *ratio > 0.0 => Some(*ratio),
+                _ => None,
+            };
+        }
+        Longhand::Height => style.height = size_of(&decl.value, fs, cx),
+        Longhand::MinWidth => style.min_width = size_of(&decl.value, fs, cx),
+        Longhand::MaxWidth => style.max_width = size_of(&decl.value, fs, cx),
+        Longhand::MinHeight => style.min_height = size_of(&decl.value, fs, cx),
+        Longhand::MaxHeight => style.max_height = size_of(&decl.value, fs, cx),
+        Longhand::BoxSizing => style.border_box = ident == "border-box",
+        Longhand::Position => {
+            style.position = match ident {
+                "relative" => Position::Relative,
+                "absolute" => Position::Absolute,
+                "fixed" => Position::Fixed,
+                "sticky" => Position::Sticky,
+                _ => Position::Static,
+            };
+        }
+        Longhand::Inset(side) => style.inset.set(side, size_of(&decl.value, fs, cx)),
+        Longhand::Float => {
+            style.float = match ident {
+                "left" | "inline-start" => Float::Left,
+                "right" | "inline-end" => Float::Right,
+                _ => Float::None,
+            };
+        }
+        Longhand::Clear => {
+            style.clear = match ident {
+                "left" | "inline-start" => Clear::Left,
+                "right" | "inline-end" => Clear::Right,
+                "both" => Clear::Both,
+                _ => Clear::None,
+            };
+        }
+        Longhand::ZIndex => {
+            style.z_index = match &decl.value {
+                #[expect(clippy::cast_possible_truncation, reason = "entier validé à l'analyse")]
+                Value::Number(n) => Some(*n as i32),
+                _ => None,
+            };
+        }
+        Longhand::Order => {
+            if let Value::Number(n) = &decl.value {
+                #[expect(clippy::cast_possible_truncation, reason = "entier validé à l'analyse")]
+                {
+                    style.order = *n as i32;
+                }
+            }
+        }
+        Longhand::OverscrollX | Longhand::OverscrollY => {
+            let overscroll = match ident {
+                "contain" => Overscroll::Contain,
+                "none" => Overscroll::None,
+                _ => Overscroll::Auto,
+            };
+            if property == Longhand::OverscrollX {
+                style.overscroll_x = overscroll;
+            } else {
+                style.overscroll_y = overscroll;
+            }
+        }
+        Longhand::OverflowX | Longhand::OverflowY => {
+            let overflow = match ident {
+                "hidden" => Overflow::Hidden,
+                "clip" => Overflow::Clip,
+                "scroll" => Overflow::Scroll,
+                "auto" => Overflow::Auto,
+                _ => Overflow::Visible,
+            };
+            if property == Longhand::OverflowX {
+                style.overflow_x = overflow;
+            } else {
+                style.overflow_y = overflow;
+            }
+        }
+        Longhand::Visibility => {
+            style.visibility = match ident {
+                "hidden" => Visibility::Hidden,
+                "collapse" => Visibility::Collapse,
+                _ => Visibility::Visible,
+            };
+        }
+        Longhand::Opacity => {
+            if let Value::Number(n) = &decl.value {
+                style.opacity = *n;
+            }
+        }
+        Longhand::FlexDirection => {
+            style.flex_direction = match ident {
+                "row-reverse" => FlexDirection::RowReverse,
+                "column" => FlexDirection::Column,
+                "column-reverse" => FlexDirection::ColumnReverse,
+                _ => FlexDirection::Row,
+            };
+        }
+        Longhand::FlexWrap => {
+            style.flex_wrap = match ident {
+                "wrap" => FlexWrap::Wrap,
+                "wrap-reverse" => FlexWrap::WrapReverse,
+                _ => FlexWrap::NoWrap,
+            };
+        }
+        Longhand::FlexGrow => {
+            if let Value::Number(n) = &decl.value {
+                style.flex_grow = *n;
+            }
+        }
+        Longhand::FlexShrink => {
+            if let Value::Number(n) = &decl.value {
+                style.flex_shrink = *n;
+            }
+        }
+        Longhand::FlexBasis => {
+            style.flex_basis = match ident {
+                "content" => None,
+                _ => Some(size_of(&decl.value, fs, cx)),
+            };
+        }
+        Longhand::JustifyContent => style.justify_content = Alignment::parse(ident),
+        Longhand::AlignItems => style.align_items = Alignment::parse(ident),
+        Longhand::AlignSelf => style.align_self = Alignment::parse(ident),
+        Longhand::AlignContent => style.align_content = Alignment::parse(ident),
+        Longhand::RowGap => style.row_gap = size_of(&decl.value, fs, cx),
+        Longhand::ColumnGap => style.column_gap = size_of(&decl.value, fs, cx),
+        Longhand::GridTemplateColumns | Longhand::GridTemplateRows => {
+            if let Value::Tracks(list) = &decl.value {
+                let computed = Arc::new(list.map(|l| length_px(l, fs, cx)));
+                if property == Longhand::GridTemplateColumns {
+                    style.grid_template_columns = computed;
+                } else {
+                    style.grid_template_rows = computed;
+                }
+            }
+        }
+        Longhand::GridAutoColumns | Longhand::GridAutoRows => {
+            if let Value::TrackSizes(sizes) = &decl.value {
+                let list = TrackList {
+                    entries: sizes
+                        .iter()
+                        .map(|t| crate::grid::TrackEntry::Track(*t))
+                        .collect(),
+                }
+                .map(|l| length_px(l, fs, cx));
+                let computed: Arc<[TrackSize<Size>]> = list
+                    .entries
+                    .into_iter()
+                    .filter_map(|entry| match entry {
+                        crate::grid::TrackEntry::Track(track) => Some(track),
+                        _ => None,
+                    })
+                    .collect();
+                if property == Longhand::GridAutoColumns {
+                    style.grid_auto_columns = computed;
+                } else {
+                    style.grid_auto_rows = computed;
+                }
+            }
+        }
+        Longhand::GridAutoFlow => {
+            style.grid_auto_flow_column = ident.starts_with("column");
+            style.grid_auto_flow_dense = ident.ends_with("dense");
+        }
+        Longhand::GridRowStart
+        | Longhand::GridRowEnd
+        | Longhand::GridColumnStart
+        | Longhand::GridColumnEnd => {
+            if let Value::Line(line) = &decl.value {
+                let target = match property {
+                    Longhand::GridRowStart => &mut style.grid_row_start,
+                    Longhand::GridRowEnd => &mut style.grid_row_end,
+                    Longhand::GridColumnStart => &mut style.grid_column_start,
+                    _ => &mut style.grid_column_end,
+                };
+                *target = line.clone();
+            }
+        }
+        Longhand::GridTemplateAreas => {
+            if let Value::Areas(areas) = &decl.value {
+                style.grid_template_areas = Arc::new(areas.clone());
+            }
+        }
+        Longhand::JustifyItems => style.justify_items = Alignment::parse(ident),
+        Longhand::JustifySelf => style.justify_self = Alignment::parse(ident),
+        Longhand::BorderSpacingH | Longhand::BorderSpacingV => {
+            if let Value::Length(l) = &decl.value
+                && let Size::Px(v) = length_px(*l, fs, cx)
+            {
+                if property == Longhand::BorderSpacingH {
+                    style.border_spacing.0 = v;
+                } else {
+                    style.border_spacing.1 = v;
+                }
+            }
+        }
+        Longhand::BorderCollapse => style.border_collapse = ident == "collapse",
+        Longhand::TableLayout => style.table_layout_fixed = ident == "fixed",
+        Longhand::CaptionSide => style.caption_bottom = ident == "bottom",
+        Longhand::VerticalAlign => {
+            style.vertical_align = match (ident, &decl.value) {
+                ("top" | "text-top", _) => VerticalAlign::Top,
+                ("middle", _) => VerticalAlign::Middle,
+                ("bottom" | "text-bottom", _) => VerticalAlign::Bottom,
+                ("sub", _) => VerticalAlign::Sub,
+                ("super", _) => VerticalAlign::Super,
+                (_, Value::Length(l)) => match length_px(*l, fs, cx) {
+                    Size::Px(v) => VerticalAlign::Offset(v),
+                    // Un pourcentage se rapporte à la hauteur de ligne.
+                    other => {
+                        VerticalAlign::Offset(other.resolve(style.line_height_px()).unwrap_or(0.0))
+                    }
+                },
+                _ => VerticalAlign::Baseline,
+            };
+        }
+        Longhand::ListStyleType => {
+            style.list_style = match ident {
+                "none" => ListStyle::None,
+                "circle" => ListStyle::Circle,
+                "square" => ListStyle::Square,
+                "decimal" => ListStyle::Decimal,
+                _ => ListStyle::Disc,
+            };
+        }
+    }
+}
+
+static UA_SHEET: LazyLock<Stylesheet> = LazyLock::new(|| parse_stylesheet(include_str!("ua.css")));
+
+/// Attributs de présentation SVG repris tels quels comme déclarations.
+const SVG_PRESENTATION: [&str; 18] = [
+    "font-family",
+    "font-weight",
+    "font-style",
+    "fill",
+    "stroke",
+    "stroke-width",
+    "fill-opacity",
+    "stroke-opacity",
+    "fill-rule",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "opacity",
+    "color",
+    "display",
+    "visibility",
+];
+
+/// Indications de présentation issues des attributs HTML (`bgcolor`, `align`…).
+///
+/// `table` : le tableau auquel appartient une cellule, dont dépend sa marge
+/// intérieure (`cellpadding`).
+fn presentational_hints(el: &ElementData, table: Option<&ElementData>) -> Vec<Declaration> {
+    let mut css = String::new();
+    let mut push = |property: &str, value: &str| {
+        // Les valeurs passent par l'analyseur CSS : rien d'invalide n'est accepté.
+        if !value.contains([';', '{', '}']) {
+            css.push_str(property);
+            css.push(':');
+            css.push_str(value);
+            css.push(';');
+        }
+    };
+    let dimension = |v: &str| {
+        let v = v.trim();
+        if v.ends_with('%') {
+            v.to_owned()
+        } else {
+            format!("{}px", v.trim_end_matches("px"))
+        }
+    };
+    if el.ns == rutilium_dom::Namespace::Svg {
+        // Attributs de présentation SVG : chacun vaut la propriété de même nom.
+        for name in SVG_PRESENTATION {
+            if let Some(v) = el.attr(name) {
+                push(name, v.trim());
+            }
+        }
+        // Un corps sans unité compte en pixels.
+        if let Some(v) = el.attr("font-size") {
+            let v = v.trim();
+            if v.parse::<f32>().is_ok() {
+                push("font-size", &format!("{v}px"));
+            } else {
+                push("font-size", v);
+            }
+        }
+        // L'origine des transformations d'un élément SVG est celle de son
+        // repère, pas son centre.
+        if el.name != "svg" {
+            push("transform-origin", "0 0");
+        }
+        if let Some(v) = el.attr("transform-origin") {
+            // Un nombre sans unité compte en unités de l'utilisateur.
+            let value: Vec<String> = v
+                .split_whitespace()
+                .map(|part| {
+                    if part.parse::<f32>().is_ok() {
+                        format!("{part}px")
+                    } else {
+                        part.to_owned()
+                    }
+                })
+                .collect();
+            push("transform-origin", &value.join(" "));
+        }
+        // Un `<svg>` sans largeur ni hauteur n'a pas de taille propre,
+        // mais son `viewBox` lui donne des proportions.
+        if el.name == "svg"
+            && !(el.attr("width").is_some() && el.attr("height").is_some())
+            && let Some(v) = el.attr("viewBox")
+        {
+            let numbers: Vec<f32> = v
+                .split(|c: char| c == ',' || c.is_whitespace())
+                .filter(|part| !part.is_empty())
+                .filter_map(|part| part.parse().ok())
+                .collect();
+            if let [_, _, w, h] = numbers[..]
+                && w > 0.0
+                && h > 0.0
+            {
+                push("aspect-ratio", &format!("{w} / {h}"));
+            }
+        }
+        if el.name == "svg" {
+            for name in ["width", "height"] {
+                if let Some(v) = el.attr(name) {
+                    let v = v.trim();
+                    // Un nombre sans unité compte en pixels.
+                    if v.parse::<f32>().is_ok() {
+                        push(name, &format!("{v}px"));
+                    } else {
+                        push(name, v);
+                    }
+                }
+            }
+        }
+    }
+    if let Some(v) = el.attr("bgcolor") {
+        push("background-color", v);
+    }
+    match el.name.as_str() {
+        "font" => {
+            if let Some(v) = el.attr("color") {
+                push("color", v);
+            }
+        }
+        "body" => {
+            if let Some(v) = el.attr("text") {
+                push("color", v);
+            }
+        }
+        "img" | "table" | "td" | "th" | "canvas" | "video" | "iframe" | "hr" | "col"
+        | "colgroup" => {
+            if let Some(v) = el.attr("width") {
+                push("width", &dimension(v));
+            }
+            if let Some(v) = el.attr("height") {
+                push("height", &dimension(v));
+            }
+        }
+        _ => {}
+    }
+    if el.name == "table" {
+        if let Some(v) = el.attr("cellspacing") {
+            push("border-spacing", &dimension(v));
+        }
+        if let Some(v) = el.attr("border") {
+            // `border` sans valeur vaut 1.
+            let width = v.trim().parse::<f32>().unwrap_or(1.0).max(0.0);
+            push("border-width", &format!("{width}px"));
+            push("border-style", "outset");
+        }
+        if el
+            .attr("align")
+            .is_some_and(|v| v.eq_ignore_ascii_case("center"))
+        {
+            push("margin-left", "auto");
+            push("margin-right", "auto");
+        }
+    }
+    if matches!(el.name.as_str(), "td" | "th") {
+        if let Some(v) = table.and_then(|t| t.attr("cellpadding")) {
+            push("padding", &dimension(v));
+        }
+        if el.attr("nowrap").is_some() {
+            push("white-space", "nowrap");
+        }
+    }
+    if el.name == "tr"
+        && let Some(v) = el.attr("height")
+    {
+        push("height", &dimension(v));
+    }
+    if matches!(
+        el.name.as_str(),
+        "td" | "th" | "tr" | "tbody" | "thead" | "tfoot"
+    ) && let Some(v) = el.attr("valign")
+    {
+        push("vertical-align", &v.to_ascii_lowercase());
+    }
+    if matches!(
+        el.name.as_str(),
+        "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "td" | "th"
+    ) && let Some(v) = el.attr("align")
+    {
+        push("text-align", &v.to_ascii_lowercase());
+    }
+    if css.is_empty() {
+        Vec::new()
+    } else {
+        parse_declarations(&tokenize(&css))
+    }
+}
+
+/// Entrée de cascade : (rang d'origine, spécificité, ordre, déclaration).
+type Matched<'a> = (u8, u32, u32, &'a Declaration);
+
+/// Ajoute à `out` les déclarations des règles actives de `rules` qui
+/// s'appliquent à `node`.
+/// Index des règles actives d'une feuille, par exigence du sujet de leurs
+/// sélecteurs : un élément n'essaie que les règles rangées sous son
+/// identifiant, ses classes et son nom, et celles sans exigence simple.
+///
+/// Sans index, chaque élément essaie chaque règle : des milliers de règles
+/// par des milliers d'éléments, à chaque calcul des styles.
+#[derive(Default)]
+struct RuleIndex<'a> {
+    ids: HashMap<&'a str, Vec<usize>>,
+    classes: HashMap<&'a str, Vec<usize>>,
+    tags: HashMap<&'a str, Vec<usize>>,
+    any: Vec<usize>,
+    /// Toutes les règles actives, pour les contextes (`:host`,
+    /// `::slotted()`) où le sujet ne dit rien de l'élément visé.
+    all: Vec<usize>,
+}
+
+impl<'a> RuleIndex<'a> {
+    /// Range les règles `active` de `rules`.
+    fn new(rules: &'a [crate::stylesheet::Rule], active: &[usize]) -> Self {
+        use crate::selector::SubjectKey;
+        let mut index = Self {
+            all: active.to_vec(),
+            ..Self::default()
+        };
+        for &at in active {
+            let Some(rule) = rules.get(at) else {
+                continue;
+            };
+            for selector in &rule.selectors {
+                let bucket = match selector.subject_key() {
+                    SubjectKey::Id(id) => index.ids.entry(id).or_default(),
+                    SubjectKey::Class(class) => index.classes.entry(class).or_default(),
+                    SubjectKey::Tag(tag) => index.tags.entry(tag).or_default(),
+                    SubjectKey::Any => &mut index.any,
+                };
+                // Une règle à plusieurs sélecteurs de même exigence n'entre
+                // qu'une fois (les règles arrivent dans l'ordre).
+                if bucket.last() != Some(&at) {
+                    bucket.push(at);
+                }
+            }
+        }
+        index
+    }
+
+    /// Rangs des règles qui peuvent correspondre à `element`, dans l'ordre
+    /// de la feuille.
+    fn candidates(&self, element: &rutilium_dom::ElementData, out: &mut Vec<usize>) {
+        out.clear();
+        out.extend_from_slice(&self.any);
+        if let Some(rules) = element.id().and_then(|id| self.ids.get(id)) {
+            out.extend_from_slice(rules);
+        }
+        for class in element.classes() {
+            if let Some(rules) = self.classes.get(class) {
+                out.extend_from_slice(rules);
+            }
+        }
+        // Les noms des sélecteurs sont en minuscules.
+        let rules = if element.name.bytes().any(|b| b.is_ascii_uppercase()) {
+            self.tags.get(element.name.to_ascii_lowercase().as_str())
+        } else {
+            self.tags.get(element.name.as_str())
+        };
+        if let Some(rules) = rules {
+            out.extend_from_slice(rules);
+        }
+        out.sort_unstable();
+        out.dedup();
+    }
+}
+
+/// Ce qu'un élément est pour la feuille dont on essaie les règles.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Role {
+    /// Feuille du navigateur.
+    Agent,
+    /// Élément de l'arbre de la feuille.
+    Member,
+    /// Hôte de l'arbre fantôme de la feuille : seul `:host` le désigne.
+    Host,
+    /// Nœud distribué dans cet emplacement de l'arbre fantôme de la
+    /// feuille : seul `::slotted()` le désigne.
+    Slotted(NodeId),
+}
+
+/// Rang d'une déclaration dans la cascade, du plus faible au plus fort :
+/// navigateur, arbre fantôme vu de l'extérieur (`:host`, `::slotted()`),
+/// auteur, puis les mêmes en `!important` dans l'ordre inverse.
+const RANK_INNER: u8 = 1;
+const RANK_AUTHOR: u8 = 2;
+const RANK_AUTHOR_IMPORTANT: u8 = 3;
+const RANK_INNER_IMPORTANT: u8 = 4;
+const RANK_AGENT_IMPORTANT: u8 = 5;
+
+fn collect_matching<'a>(
+    doc: &Document,
+    node: NodeId,
+    rules: &'a [crate::stylesheet::Rule],
+    candidates: &[usize],
+    (role, pseudo): (Role, Option<PseudoElement>),
+    order: &mut u32,
+    out: &mut Vec<Matched<'a>>,
+) {
+    for rule in candidates.iter().filter_map(|i| rules.get(*i)) {
+        let Some(spec) = rule
+            .selectors
+            .iter()
+            .filter(|s| match (role, pseudo) {
+                (Role::Agent | Role::Member, None) => s.matches(doc, node),
+                (Role::Agent | Role::Member, Some(which)) => s.matches_pseudo(doc, node, which),
+                (Role::Host, None) => s.matches_host(doc, node),
+                (Role::Slotted(slot), None) => s.matches_slotted(doc, node, slot),
+                // Le contenu généré ne se règle pas de l'extérieur d'un arbre fantôme.
+                (Role::Host | Role::Slotted(_), Some(_)) => false,
+            })
+            .map(crate::selector::Selector::specificity)
+            .max()
+        else {
+            continue;
+        };
+        for d in &rule.declarations {
+            *order = order.saturating_add(1);
+            let rank = match (role, d.important) {
+                (Role::Agent, false) => 0,
+                (Role::Host | Role::Slotted(_), false) => RANK_INNER,
+                (Role::Member, false) => RANK_AUTHOR,
+                (Role::Member, true) => RANK_AUTHOR_IMPORTANT,
+                (Role::Host | Role::Slotted(_), true) => RANK_INNER_IMPORTANT,
+                (Role::Agent, true) => RANK_AGENT_IMPORTANT,
+            };
+            out.push((rank, spec, *order, d));
+        }
+    }
+}
+
+/// Styles calculés de tous les éléments d'un document.
+#[derive(Clone, Debug, Default)]
+pub struct StyleMap {
+    styles: Vec<Option<Arc<ComputedStyle>>>,
+    /// Style des pseudo-éléments qui ont un contenu, par index de nœud de
+    /// leur élément.
+    pseudo: HashMap<(usize, PseudoElement), Arc<ComputedStyle>>,
+}
+
+impl StyleMap {
+    /// Style de l'élément `id` (`None` pour un nœud qui n'est pas un élément).
+    #[must_use]
+    pub fn get(&self, id: NodeId) -> Option<&Arc<ComputedStyle>> {
+        self.styles.get(id.index()).and_then(Option::as_ref)
+    }
+
+    /// Style du pseudo-élément `which` de l'élément `id`, s'il a un contenu.
+    #[must_use]
+    pub fn pseudo(&self, id: NodeId, which: PseudoElement) -> Option<&Arc<ComputedStyle>> {
+        self.pseudo.get(&(id.index(), which))
+    }
+
+    /// Vrai si au moins un pseudo-élément a un contenu.
+    #[must_use]
+    pub fn has_pseudo(&self) -> bool {
+        !self.pseudo.is_empty()
+    }
+
+    /// Ces styles, pour un document de `len` nœuds auquel on a ajouté les
+    /// éléments `added` : chacun reçoit le style donné. Sert à mettre en
+    /// page une copie du document où le contenu généré est matérialisé.
+    #[must_use]
+    pub fn with_nodes(&self, len: usize, added: &[(NodeId, Arc<ComputedStyle>)]) -> Self {
+        let mut styles = self.styles.clone();
+        styles.resize(len.max(styles.len()), None);
+        for (node, style) in added {
+            if let Some(slot) = styles.get_mut(node.index()) {
+                *slot = Some(Arc::clone(style));
+            }
+        }
+        Self {
+            styles,
+            pseudo: HashMap::new(),
+        }
+    }
+}
+
+/// Vrai pour un élément `<style>`, HTML ou SVG.
+#[must_use]
+pub fn is_style_element(el: &ElementData) -> bool {
+    el.name == "style" && (el.is_html("style") || el.ns == rutilium_dom::Namespace::Svg)
+}
+
+/// Feuilles d'auteur contenues dans les éléments `<style>` du document.
+#[must_use]
+pub fn collect_style_elements(doc: &Document) -> Vec<Stylesheet> {
+    let styles_in = |root: NodeId, scope: Option<NodeId>| {
+        doc.descendants(root)
+            .filter(|n| doc.element(*n).is_some_and(is_style_element))
+            .map(move |n| Stylesheet {
+                scope,
+                ..parse_stylesheet(&doc.text_content(n))
+            })
+    };
+    let mut sheets: Vec<Stylesheet> = styles_in(doc.root(), None).collect();
+    // Les feuilles d'un arbre fantôme ne valent que pour lui.
+    for root in doc.shadow_root_list() {
+        sheets.extend(styles_in(root, Some(root)));
+    }
+    sheets
+}
+
+/// Calcule le style de chaque élément de `doc`.
+///
+/// `author_sheets` : feuilles d'auteur dans l'ordre du document.
+#[must_use]
+pub fn compute_styles(
+    doc: &Document,
+    author_sheets: &[Stylesheet],
+    viewport: Viewport,
+) -> StyleMap {
+    cascade(doc, author_sheets, viewport, None)
+}
+
+/// Comme [`compute_styles`], animations et transitions comprises : le style
+/// rendu est celui de l'instant `now` (en millisecondes), et `animator`
+/// garde l'état des effets d'un calcul à l'autre.
+#[must_use]
+pub fn compute_styles_at(
+    doc: &Document,
+    author_sheets: &[Stylesheet],
+    viewport: Viewport,
+    animator: &mut Animator,
+    now: f64,
+) -> StyleMap {
+    animator.begin(doc.len());
+    let map = cascade(doc, author_sheets, viewport, Some((animator, now)));
+    animator.end();
+    map
+}
+
+fn cascade(
+    doc: &Document,
+    author_sheets: &[Stylesheet],
+    viewport: Viewport,
+    mut animation: Option<(&mut Animator, f64)>,
+) -> StyleMap {
+    let initial = ComputedStyle::initial();
+    let mut map = StyleMap {
+        styles: vec![None; doc.len()],
+        pseudo: HashMap::new(),
+    };
+    let mut root_font_size = initial.font_size;
+
+    // Règles actives, avec leur rang d'origine (0 = navigateur, 1 = auteur).
+    let active = |sheet: &'_ Stylesheet| -> Vec<usize> {
+        sheet
+            .rules
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.media.iter().all(|m| m.matches(viewport)))
+            .map(|(i, _)| i)
+            .collect()
+    };
+    let ua_index = RuleIndex::new(&UA_SHEET.rules, &active(&UA_SHEET));
+    let author_indexes: Vec<RuleIndex<'_>> = author_sheets
+        .iter()
+        .map(|sheet| RuleIndex::new(&sheet.rules, &active(sheet)))
+        .collect();
+    let mut candidates = Vec::new();
+    // Sans règle de pseudo-élément, rien à chercher pour chaque élément.
+    let pseudo_rules = author_sheets
+        .iter()
+        .chain(std::iter::once(&*UA_SHEET))
+        .flat_map(|sheet| &sheet.rules)
+        .flat_map(|rule| &rule.selectors)
+        .any(|selector| selector.pseudo_element().is_some());
+
+    // Avec des arbres fantômes, c'est l'arbre aplati qui hérite et qui
+    // s'affiche ; sans eux, c'est l'arbre du document.
+    let flat = doc.has_shadow_roots();
+    let nodes: Vec<NodeId> = if flat {
+        doc.flat_descendants(doc.root())
+    } else {
+        doc.descendants(doc.root()).collect()
+    };
+    for node in nodes {
+        let Some(el) = doc.element(node) else {
+            continue;
+        };
+        let parent_node = if flat {
+            doc.flat_parent(node)
+        } else {
+            doc.node(node).parent
+        };
+        let parent_style = parent_node.and_then(|p| map.get(p)).cloned();
+        // Arbre de l'élément, arbre fantôme qu'il porte, emplacement où il
+        // est distribué : chacun dit quelles feuilles le concernent.
+        let (tree, own_shadow, slot) = if flat {
+            (
+                doc.containing_shadow_root(node),
+                doc.shadow_root(node),
+                doc.assigned_slot(node),
+            )
+        } else {
+            (None, None, None)
+        };
+        let slot_tree = slot.and_then(|slot| doc.containing_shadow_root(slot));
+        let is_root = parent_style.is_none();
+        let parent = parent_style.as_deref().unwrap_or(&initial);
+
+        // (rang, spécificité, ordre, déclaration)
+        let mut matched: Vec<(u8, u32, u32, &Declaration)> = Vec::new();
+        let mut order = 0u32;
+        ua_index.candidates(el, &mut candidates);
+        collect_matching(
+            doc,
+            node,
+            &UA_SHEET.rules,
+            &candidates,
+            (Role::Agent, None),
+            &mut order,
+            &mut matched,
+        );
+        // Tableau d'une cellule : au plus trois niveaux au-dessus d'elle.
+        let table = matches!(el.name.as_str(), "td" | "th")
+            .then(|| {
+                doc.ancestors(node)
+                    .take(3)
+                    .filter_map(|a| doc.element(a))
+                    .find(|a| a.name == "table")
+            })
+            .flatten();
+        let hints = presentational_hints(el, table);
+        let hint_base = order;
+        for (sheet, index) in author_sheets.iter().zip(&author_indexes) {
+            // Une feuille ne vaut que dans son arbre ; celle d'un arbre
+            // fantôme atteint aussi son hôte et ce qu'il y distribue.
+            let role = if sheet.scope == tree {
+                Role::Member
+            } else if sheet.scope.is_some() && sheet.scope == own_shadow {
+                Role::Host
+            } else if let (true, Some(slot)) =
+                (sheet.scope.is_some() && sheet.scope == slot_tree, slot)
+            {
+                Role::Slotted(slot)
+            } else {
+                continue;
+            };
+            if role == Role::Member {
+                index.candidates(el, &mut candidates);
+            } else {
+                candidates.clone_from(&index.all);
+            }
+            collect_matching(
+                doc,
+                node,
+                &sheet.rules,
+                &candidates,
+                (role, None),
+                &mut order,
+                &mut matched,
+            );
+        }
+        // Indications de présentation : origine auteur, spécificité nulle, avant toute règle.
+        for d in &hints {
+            matched.push((RANK_AUTHOR, 0, hint_base, d));
+        }
+        let inline = el
+            .attr("style")
+            .map(|s| parse_declarations(&tokenize(s)))
+            .unwrap_or_default();
+        for d in &inline {
+            order = order.saturating_add(1);
+            let rank = if d.important {
+                RANK_AUTHOR_IMPORTANT
+            } else {
+                RANK_AUTHOR
+            };
+            matched.push((rank, u32::MAX, order, d));
+        }
+        matched.sort_by_key(|(rank, spec, ord, _)| (*rank, *spec, *ord));
+
+        let (style, important) =
+            style_from(&matched, parent, &mut root_font_size, is_root, viewport);
+        let cx = Context {
+            parent,
+            root_font_size,
+            viewport,
+        };
+        // Le style d'un élément sans `animation` ni `transition` n'a pas
+        // d'entrée dans ces listes : les mots-clés seuls n'en créent pas.
+        let style = match animation.as_mut() {
+            Some((animator, now)) => {
+                animator.animate(node, style, author_sheets, &cx, &important, *now)
+            }
+            None => Arc::new(style),
+        };
+        // Contenu généré : le style de `::before` et de `::after`, s'ils ont
+        // un contenu. Ils héritent de l'élément.
+        if pseudo_rules {
+            for which in [PseudoElement::Before, PseudoElement::After] {
+                let mut matched: Vec<Matched<'_>> = Vec::new();
+                let mut order = 0u32;
+                ua_index.candidates(el, &mut candidates);
+                collect_matching(
+                    doc,
+                    node,
+                    &UA_SHEET.rules,
+                    &candidates,
+                    (Role::Agent, Some(which)),
+                    &mut order,
+                    &mut matched,
+                );
+                for (sheet, index) in author_sheets.iter().zip(&author_indexes) {
+                    if sheet.scope != tree {
+                        continue;
+                    }
+                    index.candidates(el, &mut candidates);
+                    collect_matching(
+                        doc,
+                        node,
+                        &sheet.rules,
+                        &candidates,
+                        (Role::Member, Some(which)),
+                        &mut order,
+                        &mut matched,
+                    );
+                }
+                if matched.is_empty() {
+                    continue;
+                }
+                matched.sort_by_key(|(rank, spec, ord, _)| (*rank, *spec, *ord));
+                let mut size = root_font_size;
+                let (generated, _) = style_from(&matched, &style, &mut size, false, viewport);
+                if generated.content.is_some() {
+                    map.pseudo
+                        .insert((node.index(), which), Arc::new(generated));
+                }
+            }
+        }
+        if let Some(slot) = map.styles.get_mut(node.index()) {
+            *slot = Some(style);
+        }
+    }
+    map
+}
+
+/// Style que les déclarations `matched`, triées dans l'ordre de la cascade,
+/// donnent à un élément (ou à un pseudo-élément) dont le parent a le style
+/// `parent`, et les propriétés qu'elles déclarent `!important`. La taille
+/// de police de l'élément racine devient celle de référence des `rem`.
+fn style_from(
+    matched: &[Matched<'_>],
+    parent: &ComputedStyle,
+    root_font_size: &mut f32,
+    is_root: bool,
+    viewport: Viewport,
+) -> (ComputedStyle, Vec<Longhand>) {
+    // Propriétés personnalisées d'abord : les `var()` des autres
+    // déclarations en dépendent.
+    let own_custom: Vec<(&Arc<str>, &crate::custom::Tokens)> = matched
+        .iter()
+        .filter_map(|(.., declaration)| match &declaration.value {
+            Value::Custom { name, tokens } => Some((name, tokens)),
+            _ => None,
+        })
+        .collect();
+    let custom = crate::custom::resolve(&own_custom, &parent.custom);
+    // Les déclarations en attente sont substituées, puis analysées à la
+    // place qu'elles occupent dans la cascade.
+    let expanded: Vec<(u8, Declaration)>;
+    let list: Vec<(u8, &Declaration)> = if matched
+        .iter()
+        .any(|(.., declaration)| declaration.property == Longhand::Pending)
+    {
+        let mut out = Vec::with_capacity(matched.len());
+        for (rank, .., declaration) in matched {
+            match &declaration.value {
+                Value::Custom { .. } => {}
+                Value::Pending { name, tokens } => {
+                    let mut value = Vec::new();
+                    let valid = crate::custom::substitute(
+                        tokens,
+                        &mut |wanted| custom.get(wanted).cloned(),
+                        0,
+                        &mut value,
+                    );
+                    if valid {
+                        let mut parsed = Vec::new();
+                        crate::properties::parse_value(
+                            name,
+                            crate::syntax::trim(&value),
+                            declaration.important,
+                            &mut parsed,
+                        );
+                        out.extend(parsed.into_iter().map(|d| (*rank, d)));
+                    }
+                }
+                _ => out.push((*rank, (*declaration).clone())),
+            }
+        }
+        expanded = out;
+        expanded
+            .iter()
+            .map(|(rank, declaration)| (*rank, declaration))
+            .collect()
+    } else {
+        matched
+            .iter()
+            .filter(|(.., declaration)| declaration.property != Longhand::Custom)
+            .map(|(rank, .., declaration)| (*rank, *declaration))
+            .collect()
+    };
+
+    let mut style = ComputedStyle::inherit_from(parent);
+    style.custom = custom;
+    let cx = Context {
+        parent,
+        root_font_size: *root_font_size,
+        viewport,
+    };
+    // La taille de police d'abord : les unités `em` des autres propriétés en dépendent.
+    for (_, d) in list.iter().filter(|m| m.1.property == Longhand::FontSize) {
+        apply(&mut style, d, &cx);
+    }
+    if is_root {
+        *root_font_size = style.font_size;
+    }
+    let cx = Context {
+        parent,
+        root_font_size: *root_font_size,
+        viewport,
+    };
+    // La couleur ensuite : `currentcolor` des autres propriétés en dépend.
+    for (_, d) in list.iter().filter(|m| m.1.property == Longhand::Color) {
+        apply(&mut style, d, &cx);
+    }
+    for (_, d) in list
+        .iter()
+        .filter(|m| !matches!(m.1.property, Longhand::FontSize | Longhand::Color))
+    {
+        apply(&mut style, d, &cx);
+    }
+    let important = list
+        .iter()
+        .filter(|(rank, _)| *rank >= RANK_AUTHOR_IMPORTANT)
+        .map(|(_, declaration)| declaration.property)
+        .collect();
+    (style, important)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VIEWPORT: Viewport = Viewport {
+        width: 1000.0,
+        height: 800.0,
+    };
+
+    fn styled(html: &str) -> (Document, StyleMap) {
+        let doc = rutilium_html::parse_document(html);
+        let sheets = collect_style_elements(&doc);
+        let map = compute_styles(&doc, &sheets, VIEWPORT);
+        (doc, map)
+    }
+
+    fn style_of(doc: &Document, map: &StyleMap, tag: &str) -> Arc<ComputedStyle> {
+        let node = doc
+            .find_html_element(doc.root(), tag)
+            .expect("élément présent");
+        Arc::clone(map.get(node).expect("style calculé"))
+    }
+
+    #[test]
+    fn comparison_functions_compute() {
+        let (doc, map) = styled(
+            "<style>
+               html { font-size: 20px }
+               p { width: min(100%, 600px); font-size: clamp(1rem, 2.5vw, 2rem);
+                   margin-left: max(1em, 5vw); padding-left: min(10%, 2em);
+                   height: calc(100% - min(50%, 2rem)) }
+             </style><p>t</p>",
+        );
+        let p = style_of(&doc, &map, "p");
+        // 2,5 % de 1000 px, entre 20 px et 40 px.
+        assert_eq!(p.font_size, 25.0);
+        // Sans pourcentage, la valeur calculée est en pixels.
+        assert_eq!(p.margin.left, Size::Px(50.0));
+        // Avec un pourcentage, elle attend le bloc conteneur.
+        assert_eq!(p.width.resolve(1000.0), Some(600.0));
+        assert_eq!(p.width.resolve(300.0), Some(300.0));
+        assert_eq!(p.padding.left.resolve(1000.0), Some(50.0));
+        assert_eq!(p.padding.left.resolve(200.0), Some(20.0));
+        assert_eq!(p.height.resolve(1000.0), Some(960.0));
+        assert_eq!(p.height.resolve(40.0), Some(20.0));
+    }
+
+    #[test]
+    fn ua_defaults() {
+        let (doc, map) = styled("<h1>t</h1><p>a <b>b</b> <a href=x>l</a></p><script>x</script>");
+        let h1 = style_of(&doc, &map, "h1");
+        assert_eq!(h1.display, Display::Block);
+        assert_eq!(h1.font_size, 32.0);
+        assert_eq!(h1.font_weight, 700.0);
+        assert_eq!(h1.margin.top, Size::Px(32.0 * 0.67));
+        assert_eq!(style_of(&doc, &map, "body").margin.left, Size::Px(8.0));
+        assert_eq!(style_of(&doc, &map, "b").font_weight, 700.0);
+        let a = style_of(&doc, &map, "a");
+        assert_eq!(a.color, Color::rgb(0, 0, 238));
+        assert!(a.underline);
+        assert_eq!(style_of(&doc, &map, "script").display, Display::None);
+    }
+
+    #[test]
+    fn cascade_order() {
+        let (doc, map) = styled(
+            "<style>
+               p { color: red; margin: 10px }
+               #x { color: green }
+               .c { color: blue !important }
+               p { margin-left: 2em; font-size: 20px }
+             </style>
+             <p id=x class=c style='color: black; padding: 1em'>t</p>",
+        );
+        let p = style_of(&doc, &map, "p");
+        assert_eq!(
+            p.color,
+            Color::rgb(0, 0, 255),
+            "!important l'emporte sur le style en ligne"
+        );
+        assert_eq!(p.margin.top, Size::Px(10.0));
+        assert_eq!(
+            p.margin.left,
+            Size::Px(40.0),
+            "em relatif à la taille de police de l'élément"
+        );
+        assert_eq!(p.padding.top, Size::Px(20.0));
+    }
+
+    #[test]
+    fn custom_properties_feed_var_through_the_cascade() {
+        let (doc, map) = styled(
+            "<style>
+               :root { --main: #102030; --Pad: 4px; --size: calc(2 * var(--Pad)); --border: 2px solid var(--main) }
+               div { color: var(--main); padding: var(--Pad) var(--size); font-size: var(--absent, 20px);
+                     border: var(--border); width: calc(var(--size) * 10) }
+               span { --main: red; background: var(--main); color: var(--pad); margin-left: var(--nope) }
+               em { color: blue; color: var(--nope) }
+               p { margin: 1px; margin: var(--Pad) !important; margin-top: 7px }
+             </style>
+             <div><span>a</span><em>b</em><p style='--Pad: 3px; height: var(--Pad)'>c</p></div>",
+        );
+        let div = style_of(&doc, &map, "div");
+        let dark = Color::rgb(0x10, 0x20, 0x30);
+        assert_eq!(div.color, dark);
+        assert_eq!(div.font_size, 20.0, "repli d'une propriété absente");
+        assert_eq!(
+            (div.padding.top, div.padding.right),
+            (Size::Px(4.0), Size::Px(8.0))
+        );
+        assert_eq!(div.border_width.get(Side::Top), 2.0);
+        assert_eq!(div.border_color_of(Side::Top), dark);
+        assert_eq!(div.width, Size::Px(80.0));
+        // Redéfinie plus bas, la propriété vaut pour le sous-arbre ; son nom
+        // est sensible à la casse ; une référence sans valeur invalide la
+        // déclaration, pas celles d'avant.
+        let span = style_of(&doc, &map, "span");
+        assert_eq!(span.background_color, Color::rgb(255, 0, 0));
+        assert_eq!(
+            span.color, dark,
+            "`--pad` n'est pas `--Pad` : la couleur est héritée"
+        );
+        assert_eq!(span.margin.left, Size::Px(0.0));
+        let em = style_of(&doc, &map, "em");
+        assert_eq!(em.color, Color::rgb(0, 0, 255));
+        // L'ordre et `!important` valent pour une déclaration substituée ;
+        // l'attribut `style` déclare et lit des propriétés.
+        let p = style_of(&doc, &map, "p");
+        assert_eq!(
+            (p.margin.top, p.margin.left),
+            (Size::Px(3.0), Size::Px(3.0))
+        );
+        assert_eq!(p.height, Size::Px(3.0));
+        assert_eq!(
+            p.custom.get("--Pad").map(|t| crate::custom::serialize(t)),
+            Some("3px".to_owned())
+        );
+        assert_eq!(
+            div.custom
+                .get("--size")
+                .map(|t| crate::custom::serialize(t)),
+            Some("calc(2 * 4px)".to_owned())
+        );
+    }
+
+    #[test]
+    fn generated_content_has_its_own_style() {
+        let (doc, map) = styled(
+            "<style>
+               p { font-size: 10px; color: blue; --mot: 'z' }
+               p::before { content: 'a' attr(title) open-quote var(--mot); color: red; font-size: 2em }
+               p:after { content: '' }
+               em::before { color: red }
+               b::after { content: none }
+               i::after { content: url(x.png) }
+             </style>
+             <p title=T>x</p><em>e</em><b>b</b><i>i</i>",
+        );
+        let node = |tag: &str| doc.find_html_element(doc.root(), tag).expect("élément");
+        let before = map
+            .pseudo(node("p"), PseudoElement::Before)
+            .expect("::before");
+        // Le pseudo-élément hérite de son élément, puis ses règles valent.
+        assert_eq!(before.color, Color::rgb(255, 0, 0));
+        assert_eq!(before.font_size, 20.0);
+        assert_eq!(before.display, Display::Inline);
+        assert_eq!(
+            before.content.as_deref(),
+            Some(
+                &[
+                    ContentItem::Text("a".to_owned()),
+                    ContentItem::Attr("title".to_owned()),
+                    ContentItem::Text("\u{201c}".to_owned()),
+                    ContentItem::Text("z".to_owned()),
+                ][..]
+            )
+        );
+        // Un contenu vide donne une boîte ; pas de contenu, pas de boîte.
+        let after = map
+            .pseudo(node("p"), PseudoElement::After)
+            .expect("::after");
+        assert_eq!(
+            after.content.as_deref(),
+            Some(&[ContentItem::Text(String::new())][..])
+        );
+        assert_eq!(after.color, Color::rgb(0, 0, 255));
+        assert!(map.pseudo(node("em"), PseudoElement::Before).is_none());
+        assert!(map.pseudo(node("b"), PseudoElement::After).is_none());
+        assert!(map.pseudo(node("i"), PseudoElement::After).is_none());
+        // Le style de l'élément lui-même n'en est pas touché, et un
+        // sélecteur de pseudo-élément ne désigne aucun élément.
+        assert_eq!(style_of(&doc, &map, "p").color, Color::rgb(0, 0, 255));
+        let selectors =
+            crate::selector::parse_selector_list(&tokenize("p::before")).expect("sélecteur");
+        assert!(!selectors[0].matches(&doc, node("p")));
+        assert!(selectors[0].matches_pseudo(&doc, node("p"), PseudoElement::Before));
+        assert!(map.has_pseudo());
+    }
+
+    #[test]
+    fn text_properties_are_inherited() {
+        let (doc, map) = styled(
+            "<style>
+               div { text-transform: uppercase; letter-spacing: 0.5em; word-spacing: 3px;
+                     word-break: break-word; font-size: 10px }
+               em { letter-spacing: normal; word-wrap: break-word; text-transform: full-width }
+             </style><div><span>a</span><em>b</em></div>",
+        );
+        let span = style_of(&doc, &map, "span");
+        assert_eq!(span.text_transform, TextTransform::Uppercase);
+        assert_eq!((span.letter_spacing, span.word_spacing), (5.0, 3.0));
+        // `word-break: break-word` est l'ancienne écriture d'`overflow-wrap: anywhere`.
+        assert_eq!(
+            (span.word_break, span.overflow_wrap),
+            (WordBreak::Normal, OverflowWrap::Anywhere)
+        );
+        let em = style_of(&doc, &map, "em");
+        assert_eq!(em.letter_spacing, 0.0);
+        assert_eq!(em.overflow_wrap, OverflowWrap::BreakWord);
+        assert_eq!(em.text_transform, TextTransform::None);
+        assert_eq!(
+            TextTransform::Capitalize.apply("été d'or", false),
+            "Été D'or"
+        );
+        assert_eq!(TextTransform::Capitalize.apply("tit", true), "tit");
+        assert_eq!(TextTransform::Uppercase.apply("straße", false), "STRASSE");
+    }
+
+    #[test]
+    fn inheritance_and_keywords() {
+        let (doc, map) = styled(
+            "<style>
+               div { color: #123456; font-size: 10px; border: 1px solid; background: red }
+               span { font-size: 150%; border-top: inherit; background: inherit }
+               em { color: initial; font-size: 2rem }
+             </style>
+             <div><span>a<em>b</em></span></div>",
+        );
+        let div = style_of(&doc, &map, "div");
+        let span = style_of(&doc, &map, "span");
+        let em = style_of(&doc, &map, "em");
+        assert_eq!(span.color, div.color);
+        assert_eq!(span.font_size, 15.0);
+        assert_eq!(span.background_color, Color::rgb(255, 0, 0));
+        assert_eq!(span.border_widths().top, 1.0);
+        assert_eq!(span.border_widths().left, 0.0);
+        assert_eq!(span.border_color_of(Side::Top), div.color);
+        assert_eq!(em.color, Color::BLACK);
+        assert_eq!(em.font_size, 32.0);
+        assert!(em.italic);
+    }
+
+    #[test]
+    fn calc_and_new_properties() {
+        let (doc, map) = styled(
+            "<style>
+               p { width: calc(100% - 20px); margin-left: calc(2 * 5px + 1em);
+                   padding-top: calc((10px + 6px) / 4); height: calc(1px + ); }
+               div { position: absolute; inset: 1px 2px; float: right; flex: 2 1 0;
+                     z-index: 3; overflow: hidden auto; gap: 4px 8px; }
+             </style><p>a</p><div>b</div>",
+        );
+        let p = style_of(&doc, &map, "p");
+        assert_eq!(
+            p.width,
+            Size::Calc {
+                px: -20.0,
+                percent: 100.0
+            }
+        );
+        assert_eq!(p.width.resolve(300.0), Some(280.0));
+        assert_eq!(p.margin.left, Size::Px(26.0));
+        assert_eq!(p.padding.top, Size::Px(4.0));
+        // Une expression invalide écarte la déclaration.
+        assert_eq!(p.height, Size::Auto);
+        let div = style_of(&doc, &map, "div");
+        assert_eq!(div.position, Position::Absolute);
+        assert_eq!(div.inset.top, Size::Px(1.0));
+        assert_eq!(div.inset.left, Size::Px(2.0));
+        assert_eq!(div.float, Float::Right);
+        assert_eq!((div.flex_grow, div.flex_shrink), (2.0, 1.0));
+        assert_eq!(div.flex_basis, Some(Size::Px(0.0)));
+        assert_eq!(div.z_index, Some(3));
+        assert_eq!(
+            (div.overflow_x, div.overflow_y),
+            (Overflow::Hidden, Overflow::Auto)
+        );
+        assert_eq!(
+            (div.row_gap, div.column_gap),
+            (Size::Px(4.0), Size::Px(8.0))
+        );
+    }
+
+    #[test]
+    fn media_and_hints() {
+        let (doc, map) = styled(
+            "<style>
+               @media (max-width: 500px) { p { color: red } }
+               @media (min-width: 500px) { p { color: green } }
+             </style>
+             <p align=CENTER>t</p><table bgcolor='#ff0000' width=50%></table>",
+        );
+        let p = style_of(&doc, &map, "p");
+        assert_eq!(p.color, Color::rgb(0, 128, 0));
+        assert_eq!(p.text_align, TextAlign::Center);
+        let table = style_of(&doc, &map, "table");
+        assert_eq!(table.background_color, Color::rgb(255, 0, 0));
+        assert_eq!(table.width, Size::Percent(50.0));
+    }
+
+    #[test]
+    fn shadow_trees_scope_their_styles() {
+        use rutilium_dom::Namespace;
+        let mut doc = rutilium_html::parse_document(
+            "<style>p { color: rgb(5, 5, 5) } span { color: rgb(7, 7, 7) }
+                    #hote { font-size: 20px }</style>
+             <p id=dehors>dehors</p>\
+             <div id=hote class=on><span slot=a id=distribue>A</span><i id=oublie slot=nulle>x</i>texte</div>",
+        );
+        let by_id = |doc: &Document, id: &str| {
+            doc.descendants(doc.root())
+                .find(|n| doc.element(*n).is_some_and(|e| e.id() == Some(id)))
+                .expect("élément")
+        };
+        let host = by_id(&doc, "hote");
+        let root = doc.attach_shadow(host, true).expect("racine fantôme");
+        assert_eq!(
+            doc.attach_shadow(host, true),
+            None,
+            "un seul arbre par hôte"
+        );
+        let add = |doc: &mut Document, parent: NodeId, name: &str, text: &str| {
+            let element = doc.create_element(name, Namespace::Html, Vec::new());
+            if !text.is_empty() {
+                let content = doc.create_text(text);
+                doc.append_child(element, content);
+            }
+            doc.append_child(parent, element);
+            element
+        };
+        add(
+            &mut doc,
+            root,
+            "style",
+            ":host { color: rgb(1, 2, 3); font-size: 30px }
+             :host(.on) p { font-weight: 700 }
+             :host(.off) p { opacity: 0.5 }
+             p { color: rgb(9, 9, 9) }
+             ::slotted(span) { text-decoration: underline; color: rgb(4, 4, 4) }
+             div ::slotted(span) { opacity: 0.5 }",
+        );
+        let inner = add(&mut doc, root, "p", "dedans");
+        let named = add(&mut doc, root, "slot", "");
+        doc.set_attr(named, "name", "a");
+        let default = add(&mut doc, root, "slot", "repli");
+        let (outside, slotted, forgotten) = (
+            by_id(&doc, "dehors"),
+            by_id(&doc, "distribue"),
+            by_id(&doc, "oublie"),
+        );
+
+        // L'arbre aplati : l'hôte montre son arbre fantôme, les emplacements
+        // ce qui y est distribué.
+        assert_eq!(doc.flat_children(host).len(), 4);
+        assert_eq!(doc.flat_children(named), [slotted]);
+        assert_eq!(doc.assigned_slot(slotted), Some(named));
+        assert_eq!(doc.flat_parent(slotted), Some(named));
+        assert_eq!(doc.flat_parent(inner), Some(host));
+        // Le texte de l'hôte va dans l'emplacement sans nom, à la place du repli.
+        let text = doc.flat_children(default);
+        assert_eq!(text.len(), 1);
+        assert_eq!(doc.text(text[0]), Some("texte"));
+        // Un enfant qui demande un emplacement absent n'est pas affiché.
+        assert_eq!(doc.flat_parent(forgotten), None);
+        assert!(doc.is_connected(inner) && doc.containing_shadow_root(inner) == Some(root));
+
+        let sheets = collect_style_elements(&doc);
+        assert_eq!(sheets.len(), 2);
+        let map = compute_styles(&doc, &sheets, VIEWPORT);
+        let style = |node: NodeId| Arc::clone(map.get(node).expect("style calculé"));
+        // Les règles du document n'entrent pas dans l'arbre fantôme, et les
+        // siennes n'en sortent pas.
+        assert_eq!(style(inner).color, Color::rgb(9, 9, 9));
+        assert_eq!(style(outside).color, Color::rgb(5, 5, 5));
+        // `:host` désigne l'hôte, mais le document l'emporte sur lui.
+        assert_eq!(style(host).color, Color::rgb(1, 2, 3));
+        assert_eq!(style(host).font_size, 20.0);
+        // `:host(.on) p` : depuis l'arbre fantôme, à travers sa racine.
+        assert_eq!(style(inner).font_weight, 700.0);
+        assert_eq!(style(inner).opacity, 1.0);
+        // Le paragraphe hérite de l'hôte, son parent dans l'arbre aplati.
+        assert_eq!(style(inner).font_size, 20.0);
+        // `::slotted(span)` atteint le nœud distribué ; la règle du document
+        // l'emporte ; `div ::slotted()` ne correspond à rien.
+        assert!(style(slotted).underline);
+        assert_eq!(style(slotted).color, Color::rgb(7, 7, 7));
+        assert_eq!(style(slotted).opacity, 1.0);
+        // Un emplacement ne crée pas de boîte ; un enfant non distribué n'a
+        // pas de style.
+        assert_eq!(style(named).display, Display::Contents);
+        assert!(map.get(forgotten).is_none());
+    }
+}

@@ -202,6 +202,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "683d7910e743518b0e34f1186f92494becacb047c7b6bf616c96772180fef923"
 
 [[package]]
+name = "anatase"
+version = "0.1.0"
+dependencies = [
+ "foldhash 0.2.0",
+ "icu_normalizer",
+ "icu_properties",
+ "indexmap",
+ "unicode-ident",
+]
+
+[[package]]
+name = "anatase-test262"
+version = "0.1.0"
+dependencies = [
+ "anatase",
+]
+
+[[package]]
 name = "android-activity"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -549,6 +567,14 @@ dependencies = [
  "futures-io",
  "futures-lite",
  "piper",
+]
+
+[[package]]
+name = "brookite"
+version = "0.1.0"
+dependencies = [
+ "rutilium-dom",
+ "rutilium-html",
 ]
 
 [[package]]
@@ -2584,236 +2610,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "oxyde"
-version = "0.1.0"
-dependencies = [
- "accesskit",
- "accesskit_winit",
- "anyhow",
- "arboard",
- "base64",
- "oxyde_compositor",
- "oxyde_content",
- "oxyde_css",
- "oxyde_gpu",
- "oxyde_ipc",
- "oxyde_net",
- "oxyde_paint",
- "oxyde_platform",
- "oxyde_sandbox",
- "oxyde_storage",
- "oxyde_text",
- "oxyde_ui",
- "percent-encoding",
- "png",
- "url",
- "winit",
-]
-
-[[package]]
-name = "oxyde_bench"
-version = "0.1.0"
-dependencies = [
- "oxyde_content",
- "oxyde_css",
- "oxyde_dom",
- "oxyde_ext",
- "oxyde_html",
- "oxyde_net",
- "oxyde_text",
- "wat",
-]
-
-[[package]]
-name = "oxyde_bindings"
-version = "0.1.0"
-
-[[package]]
-name = "oxyde_compositor"
-version = "0.1.0"
-dependencies = [
- "oxyde_paint",
-]
-
-[[package]]
-name = "oxyde_content"
-version = "0.1.0"
-dependencies = [
- "aes-gcm",
- "getrandom 0.3.4",
- "hmac",
- "image",
- "oxyde_bindings",
- "oxyde_compositor",
- "oxyde_css",
- "oxyde_dom",
- "oxyde_ext",
- "oxyde_html",
- "oxyde_ipc",
- "oxyde_js",
- "oxyde_layout",
- "oxyde_paint",
- "oxyde_text",
- "sha2",
- "skrifa",
- "tiny-skia",
- "url",
- "wat",
-]
-
-[[package]]
-name = "oxyde_css"
-version = "0.1.0"
-dependencies = [
- "oxyde_dom",
- "oxyde_html",
-]
-
-[[package]]
-name = "oxyde_dom"
-version = "0.1.0"
-
-[[package]]
-name = "oxyde_ext"
-version = "0.1.0"
-dependencies = [
- "oxyde_dom",
- "wasmi",
- "wat",
- "wit-parser",
-]
-
-[[package]]
-name = "oxyde_gpu"
-version = "0.1.0"
-dependencies = [
- "oxyde_css",
- "oxyde_paint",
- "pollster",
- "thiserror 2.0.21",
- "vello",
-]
-
-[[package]]
-name = "oxyde_html"
-version = "0.1.0"
-dependencies = [
- "oxyde_dom",
-]
-
-[[package]]
-name = "oxyde_ipc"
-version = "0.1.0"
-
-[[package]]
-name = "oxyde_js"
-version = "0.1.0"
-dependencies = [
- "foldhash 0.2.0",
- "icu_normalizer",
- "icu_properties",
- "indexmap",
- "unicode-ident",
-]
-
-[[package]]
-name = "oxyde_layout"
-version = "0.1.0"
-dependencies = [
- "oxyde_css",
- "oxyde_dom",
- "oxyde_html",
- "oxyde_text",
-]
-
-[[package]]
-name = "oxyde_net"
-version = "0.1.0"
-dependencies = [
- "brotli-decompressor",
- "bytes",
- "flate2",
- "getrandom 0.3.4",
- "http-body-util",
- "hyper",
- "hyper-util",
- "idna",
- "rustls",
- "rustls-rustcrypto",
- "thiserror 2.0.21",
- "tokio",
- "tokio-rustls",
- "url",
- "webpki-roots",
-]
-
-[[package]]
-name = "oxyde_paint"
-version = "0.1.0"
-dependencies = [
- "kurbo",
- "oxyde_css",
- "oxyde_dom",
- "oxyde_html",
- "oxyde_ipc",
- "oxyde_layout",
- "oxyde_text",
- "peniko",
-]
-
-[[package]]
-name = "oxyde_platform"
-version = "0.1.0"
-dependencies = [
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "oxyde_sandbox"
-version = "0.1.0"
-dependencies = [
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "oxyde_storage"
-version = "0.1.0"
-
-[[package]]
-name = "oxyde_test262"
-version = "0.1.0"
-dependencies = [
- "oxyde_js",
-]
-
-[[package]]
-name = "oxyde_text"
-version = "0.1.0"
-dependencies = [
- "parley",
-]
-
-[[package]]
-name = "oxyde_ui"
-version = "0.1.0"
-dependencies = [
- "kurbo",
- "oxyde_css",
- "oxyde_paint",
- "oxyde_text",
-]
-
-[[package]]
-name = "oxyde_wpt"
-version = "0.1.0"
-dependencies = [
- "oxyde_content",
- "oxyde_gpu",
- "oxyde_platform",
- "oxyde_text",
-]
-
-[[package]]
 name = "p256"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3492,6 +3288,210 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "rutilium"
+version = "0.1.0"
+dependencies = [
+ "accesskit",
+ "accesskit_winit",
+ "anyhow",
+ "arboard",
+ "base64",
+ "brookite",
+ "percent-encoding",
+ "png",
+ "rutilium-compositor",
+ "rutilium-content",
+ "rutilium-gpu",
+ "rutilium-ipc",
+ "rutilium-paint",
+ "rutilium-platform",
+ "rutilium-sandbox",
+ "rutilium-storage",
+ "rutilium-text",
+ "rutilium-ui",
+ "sagenite",
+ "url",
+ "winit",
+]
+
+[[package]]
+name = "rutilium-bench"
+version = "0.1.0"
+dependencies = [
+ "brookite",
+ "rutilium-content",
+ "rutilium-dom",
+ "rutilium-ext",
+ "rutilium-html",
+ "rutilium-text",
+ "sagenite",
+ "wat",
+]
+
+[[package]]
+name = "rutilium-bindings"
+version = "0.1.0"
+
+[[package]]
+name = "rutilium-compositor"
+version = "0.1.0"
+dependencies = [
+ "rutilium-paint",
+]
+
+[[package]]
+name = "rutilium-content"
+version = "0.1.0"
+dependencies = [
+ "aes-gcm",
+ "anatase",
+ "brookite",
+ "getrandom 0.3.4",
+ "hmac",
+ "image",
+ "rutilium-bindings",
+ "rutilium-compositor",
+ "rutilium-dom",
+ "rutilium-ext",
+ "rutilium-html",
+ "rutilium-ipc",
+ "rutilium-layout",
+ "rutilium-paint",
+ "rutilium-text",
+ "sha2",
+ "skrifa",
+ "tiny-skia",
+ "url",
+ "wat",
+]
+
+[[package]]
+name = "rutilium-dom"
+version = "0.1.0"
+
+[[package]]
+name = "rutilium-ext"
+version = "0.1.0"
+dependencies = [
+ "rutilium-dom",
+ "wasmi",
+ "wat",
+ "wit-parser",
+]
+
+[[package]]
+name = "rutilium-gpu"
+version = "0.1.0"
+dependencies = [
+ "brookite",
+ "pollster",
+ "rutilium-paint",
+ "thiserror 2.0.21",
+ "vello",
+]
+
+[[package]]
+name = "rutilium-html"
+version = "0.1.0"
+dependencies = [
+ "rutilium-dom",
+]
+
+[[package]]
+name = "rutilium-ipc"
+version = "0.1.0"
+
+[[package]]
+name = "rutilium-layout"
+version = "0.1.0"
+dependencies = [
+ "brookite",
+ "rutilium-dom",
+ "rutilium-html",
+ "rutilium-text",
+]
+
+[[package]]
+name = "rutilium-paint"
+version = "0.1.0"
+dependencies = [
+ "brookite",
+ "kurbo",
+ "peniko",
+ "rutilium-dom",
+ "rutilium-html",
+ "rutilium-ipc",
+ "rutilium-layout",
+ "rutilium-text",
+]
+
+[[package]]
+name = "rutilium-platform"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rutilium-sandbox"
+version = "0.1.0"
+dependencies = [
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "rutilium-storage"
+version = "0.1.0"
+
+[[package]]
+name = "rutilium-text"
+version = "0.1.0"
+dependencies = [
+ "parley",
+]
+
+[[package]]
+name = "rutilium-ui"
+version = "0.1.0"
+dependencies = [
+ "brookite",
+ "kurbo",
+ "rutilium-paint",
+ "rutilium-text",
+]
+
+[[package]]
+name = "rutilium-wpt"
+version = "0.1.0"
+dependencies = [
+ "rutilium-content",
+ "rutilium-gpu",
+ "rutilium-platform",
+ "rutilium-text",
+]
+
+[[package]]
+name = "sagenite"
+version = "0.1.0"
+dependencies = [
+ "brotli-decompressor",
+ "bytes",
+ "flate2",
+ "getrandom 0.3.4",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "idna",
+ "rustls",
+ "rustls-rustcrypto",
+ "thiserror 2.0.21",
+ "tokio",
+ "tokio-rustls",
+ "url",
+ "webpki-roots",
+]
 
 [[package]]
 name = "same-file"

@@ -11,8 +11,8 @@ Aucun compilateur C ou C++ n'est nécessaire : le projet n'a pas de dépendance 
 ## Construire et lancer
 
 ```bash
-cargo build --release -p oxyde
-cargo run --release -p oxyde -- https://example.com
+cargo build --release -p rutilium
+cargo run --release -p rutilium -- https://example.com
 ```
 
 ## Vérifications
@@ -34,11 +34,11 @@ Les suites ne sont pas versionnées dans le dépôt : elles se clonent dans `ven
 
 ```bash
 # test262, cloné dans vendor/test262
-cargo run -p oxyde_test262 --release -- --publier
+cargo run -p anatase-test262 --release -- --publier
 
 # Web Platform Tests, clonés dans vendor/wpt
-cargo run -p oxyde_wpt --release -- --publier dom
-cargo run -p oxyde_wpt --release -- --ref --publier css
+cargo run -p rutilium-wpt --release -- --publier dom
+cargo run -p rutilium-wpt --release -- --ref --publier css
 ```
 
 `--publier` réécrit le rapport correspondant dans `conformance/`. Les dossiers de WPT
@@ -48,7 +48,7 @@ nécessaires et l'option `--journal`, qui sert à comparer deux exécutions, son
 ## Bancs d'essai
 
 ```bash
-cargo run -p oxyde_bench --release -- tout --publier
+cargo run -p rutilium-bench --release -- tout --publier
 ```
 
 Le rapport est écrit dans `docs/BANCS.md`, les mesures brutes dans `bench/resultats/`.

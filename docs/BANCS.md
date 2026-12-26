@@ -1,10 +1,10 @@
-# Bancs d'essai d'Oxyde
+# Bancs d'essai de Rutilium
 
-Rapport généré par `oxyde-bench` le 2026-12-26 (Oxyde 0.1.0, 16 cœurs logiques, windows).
+Rapport généré par `rutilium-bench` le 2026-12-26 (Rutilium 0.1.0, 16 cœurs logiques, windows).
 Pour le reproduire :
 
 ```bash
-cargo run -p oxyde_bench --release -- tout --publier
+cargo run -p rutilium-bench --release -- tout --publier
 ```
 
 Les mesures brutes sont dans [`bench/resultats/`](../bench/resultats/). Aucun score n'est estimé : un banc qui ne peut pas encore tourner est marqué comme tel.
@@ -24,7 +24,7 @@ Temps d'une exécution complète, après échauffement ; médiane et minimum. Pl
 
 ## Sécurité — TLS et certificats
 
-Comportement de `oxyde_net` face aux serveurs de test de badssl.com.
+Comportement de `sagenite` face aux serveurs de test de badssl.com.
 
 **19 / 19 conformes**
 
@@ -63,7 +63,7 @@ En-têtes d'une requête réelle, capturés par un serveur local.
 | ✅ | En-tête `x-client-data` — en-tête d'expérimentation propre à Chrome | absent | absent |
 | ✅ | En-tête `x-requested-with` — identifiant d'application | absent | absent |
 | ✅ | En-tête `sec-ch-ua-full-version-list` — empreinte détaillée par Client Hints | absent | absent |
-| ✅ | User-Agent sans version détaillée du système ni identifiant unique | chaîne courte et commune | `Mozilla/5.0 (Windows NT 10.0; Win64; x64) Oxyde/0.1` |
+| ✅ | User-Agent sans version détaillée du système ni identifiant unique | chaîne courte et commune | `Mozilla/5.0 (Windows NT 10.0; Win64; x64) Rutilium/0.1` |
 | ✅ | Global Privacy Control (`Sec-GPC: 1`) | envoyé | 1 |
 | ✅ | Nombre total d'en-têtes envoyés (surface d'empreinte) | ≤ 6 | 6 (accept-encoding, host, user-agent, accept, sec-gpc, accept-language) |
 
@@ -75,7 +75,7 @@ En-têtes d'une requête réelle, capturés par un serveur local.
 | [JetStream 2.2](https://browserbench.org/JetStream2.2/) | JavaScript et WebAssembly | bloqué — JavaScript (jalon 4), WebAssembly (jalon 8) |
 | [MotionMark 1.3](https://browserbench.org/MotionMark1.3/) | rendu graphique animé | bloqué — JavaScript (jalon 4), canvas et compositeur (jalon 6) |
 | [APEXMark](https://apexmark.tech/) | banc navigateur | bloqué — JavaScript (jalon 4) |
-| [test262](https://github.com/tc39/test262) | conformité ECMAScript | bloqué — moteur `oxyde_js` (jalon 4, en cours) |
+| [test262](https://github.com/tc39/test262) | conformité ECMAScript | bloqué — moteur `anatase` (jalon 4, en cours) |
 | [Web Platform Tests](https://wpt.fyi/) | conformité des standards du web | bloqué — lanceur de tests de référence + testharness.js (jalon 4) |
 | [html5lib-tests](https://github.com/html5lib/html5lib-tests) | analyse HTML | bloqué — à brancher : `--dump-dom` produit déjà le format |
 | [Acid3](http://acid3.acidtests.org/) | conformité historique DOM/CSS | bloqué — JavaScript (jalon 4) |
@@ -86,4 +86,4 @@ En-têtes d'une requête réelle, capturés par un serveur local.
 | [Cover Your Tracks (EFF)](https://coveryourtracks.eff.org/) | pistage et empreinte | bloqué — JavaScript (jalon 4) |
 | [BrowserLeaks](https://browserleaks.com/) | fuites d'empreinte | bloqué — JavaScript (jalon 4) |
 
-Les scores de ces bancs seront ajoutés ici dès qu'Oxyde pourra les exécuter, avec la version de Chromium mesurée sur la même machine comme référence.
+Les scores de ces bancs seront ajoutés ici dès que Rutilium pourra les exécuter, avec la version de Chromium mesurée sur la même machine comme référence.

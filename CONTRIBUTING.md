@@ -1,6 +1,6 @@
-# Contribuer à Oxyde
+# Contribuer à Rutilium
 
-Merci de vouloir aider. Oxyde est un projet jeune, tenu en français : code commenté, messages
+Merci de vouloir aider. Rutilium est un projet jeune, tenu en français : code commenté, messages
 de commit, documentation et discussions.
 
 ## Avant de commencer
@@ -17,14 +17,14 @@ Windows, Rust 1.90 ou plus récent, et `cargo-deny` (`cargo install cargo-deny`)
 compilateur C n'est nécessaire.
 
 ```bash
-cargo run -p oxyde -- tests/pages/demo.html
+cargo run -p rutilium -- tests/pages/demo.html
 ```
 
 ## Règles du code
 
 - **100 % Rust** : aucune dépendance qui compile du C ou du C++. `cargo deny check` refuse les
   autres ; une nouvelle dépendance se justifie dans la PR.
-- **Pas d'`unsafe`**, sauf dans `oxyde_sandbox` et `oxyde_platform`, qui appellent Win32 et où
+- **Pas d'`unsafe`**, sauf dans `rutilium-sandbox` et `rutilium-platform`, qui appellent Win32 et où
   chaque bloc porte sa justification.
 - **Ce qui vient du réseau ou d'un autre processus est hostile** : longueurs vérifiées avant
   d'allouer, pas de panique sur une entrée mal formée, récursions bornées.
@@ -49,10 +49,10 @@ de `conformance/` :
 
 | Domaine | Commande |
 |---|---|
-| `oxyde_js` | `cargo run -p oxyde_test262 --release -- --publier` |
-| DOM, HTML | `cargo run -p oxyde_wpt --release -- --publier dom` (ou `html`, `url`, `encoding`) |
-| CSS, mise en page, peinture | `cargo run -p oxyde_wpt --release -- --ref --publier css` |
-| performances | `cargo run -p oxyde_bench --release -- tout --publier` |
+| `anatase` | `cargo run -p anatase-test262 --release -- --publier` |
+| DOM, HTML | `cargo run -p rutilium-wpt --release -- --publier dom` (ou `html`, `url`, `encoding`) |
+| CSS, mise en page, peinture | `cargo run -p rutilium-wpt --release -- --ref --publier css` |
+| performances | `cargo run -p rutilium-bench --release -- tout --publier` |
 
 Les suites se clonent dans `vendor/` (non versionné), comme l'explique
 [conformance/README.md](conformance/README.md). Deux règles :

@@ -2,7 +2,7 @@
 
 Issue #76, suivi #64. Proposition : ce qu'une extension peut demander, à
 quel moment c'est contrôlé, ce que l'utilisateur accepte et comment il
-revient dessus. La partie « DOM » est implémentée dans `oxyde_ext` ; le
+revient dessus. La partie « DOM » est implémentée dans `rutilium-ext` ; le
 reste est décrit pour être discuté.
 
 ## Deux niveaux
@@ -25,12 +25,12 @@ document seulement ce que son origine autorise.
 
 | Capacité | Granularité | Interface WIT | État |
 |---|---|---|---|
-| Lire le DOM | par origine (motifs d'hôtes) | `oxyde:dom/read`, écoute de `events` | implémentée pour `document` |
-| Modifier le DOM | par origine ; suppose la lecture sur les mêmes origines | `oxyde:dom/write`, émission de `events` | implémentée pour quatre fonctions |
-| Réseau | par origine de destination, indépendante des origines de pages | `oxyde:net/fetch` | à concevoir |
-| Stockage | un espace par extension, quota fixe ; pas d'accès au stockage des pages | `oxyde:storage/kv` | à concevoir |
+| Lire le DOM | par origine (motifs d'hôtes) | `rutilium:dom/read`, écoute de `events` | implémentée pour `document` |
+| Modifier le DOM | par origine ; suppose la lecture sur les mêmes origines | `rutilium:dom/write`, émission de `events` | implémentée pour quatre fonctions |
+| Réseau | par origine de destination, indépendante des origines de pages | `rutilium:net/fetch` | à concevoir |
+| Stockage | un espace par extension, quota fixe ; pas d'accès au stockage des pages | `rutilium:storage/kv` | à concevoir |
 | Shadow DOM fermé | tout ou rien, s'ajoute à la lecture | fonction `shadow-root` de `read`, liée à part | à concevoir |
-| Pont JavaScript | par origine, s'ajoute à l'écriture | `oxyde:js/bridge` | à concevoir, voir le modèle de menace |
+| Pont JavaScript | par origine, s'ajoute à l'écriture | `rutilium:js/bridge` | à concevoir, voir le modèle de menace |
 
 Motifs d'hôtes : `exemple.fr` (cet hôte), `*.exemple.fr` (ses
 sous-domaines), `*` (tous). Schémas `https` et `http` seulement ; jamais

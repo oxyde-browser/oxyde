@@ -1,0 +1,26 @@
+[package]
+name = "rutilium-bench"
+description = "Bancs d'essai de Rutilium : performances, sécurité, vie privée, compatibilité."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "rutilium-bench"
+path = "src/main.rs"
+
+[dependencies]
+rutilium-content.workspace = true
+brookite.workspace = true
+rutilium-dom.workspace = true
+rutilium-ext.workspace = true
+rutilium-html.workspace = true
+sagenite.workspace = true
+rutilium-text.workspace = true
+# Assemble les modules WebAssembly du banc des extensions.
+wat = "1"
+
+[lints]
+workspace = true

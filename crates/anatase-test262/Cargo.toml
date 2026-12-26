@@ -1,0 +1,14 @@
+[package]
+name = "anatase-test262"
+description = "Lanceur de la suite de conformité test262 (ECMAScript) pour anatase."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+anatase.workspace = true
+
+[lints]
+workspace = true

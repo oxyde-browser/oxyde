@@ -1,6 +1,6 @@
 # Web Platform Tests
 
-Produit par `cargo run --release -p oxyde_wpt -- --publier encoding`, sur la suite
+Produit par `cargo run --release -p rutilium-wpt -- --publier encoding`, sur la suite
 `web-platform-tests/wpt` déposée dans `vendor/wpt`. Seuls les tests `testharness.js`
 destinés à une fenêtre sont exécutés ; un fichier est « entièrement réussi » quand le
 harnais va au bout et que tous ses sous-tests passent.

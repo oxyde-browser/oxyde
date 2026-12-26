@@ -14,6 +14,6 @@ Adresse ou page d'essai minimale, et étapes.
 
 **Version**
 
-Commit ou version d'Oxyde, version de Windows, carte graphique si le rendu est en cause.
+Commit ou version de Rutilium, version de Windows, carte graphique si le rendu est en cause.
 
-**Captures ou journal** (`OXYDE_JOURNAL=1`)
+**Captures ou journal** (`RUTILIUM_JOURNAL=1`)
