@@ -616,6 +616,6 @@ pub(super) fn default_key(vm: &mut Vm, input: &crate::KeyInput<'_>) {
     } else if name == "textarea" {
         edit_input(vm, node, input);
     } else if activates {
-        super::activate(vm, node, None);
+        super::activate(vm, node, None, true);
     }
 }

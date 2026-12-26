@@ -57,6 +57,11 @@ pub struct HostEvent<'a> {
     pub phase: u8,
     /// Vrai si `prevent_default` peut avoir un effet.
     pub cancelable: bool,
+    /// Vrai si le navigateur a émis l'événement lui-même (`isTrusted`),
+    /// faux s'il vient d'un script de la page ou d'une extension. Lu dans
+    /// l'état interne de l'événement : rien de ce qu'un script écrit sur
+    /// l'objet ne le change.
+    pub is_trusted: bool,
 }
 
 /// Réponse d'un écouteur de l'hôte.
@@ -113,6 +118,7 @@ fn call_host(vm: &mut Vm, event: ObjId, id: u64, kind: &str, item: Target, phase
     let Target::Node(index) = item else { return };
     let target = vm.slot(event, TARGET).and_then(|value| node_of(vm, &value));
     let cancelable = flag(vm, event, CANCELABLE);
+    let is_trusted = flag(vm, event, TRUSTED);
     let Some(h) = host(vm) else { return };
     let Some(current_target) = h.doc.id_from_index(index as usize) else {
         return;
@@ -132,6 +138,7 @@ fn call_host(vm: &mut Vm, event: ObjId, id: u64, kind: &str, item: Target, phase
         // Les phases valent 1, 2 ou 3.
         phase: phase as u8,
         cancelable,
+        is_trusted,
     };
     let reply = super::reactions::with_queue(vm, |vm| {
         host(vm).map_or_else(EventReply::default, |h| listener(&info, &mut h.doc))
@@ -1009,15 +1016,20 @@ pub(super) fn dispatch_simple(vm: &mut Vm, node: NodeId, kind: &str, bubbles: bo
     fire(vm, target, event);
 }
 
-/// Distribue comme un événement du navigateur (`isTrusted`) l'événement
-/// `event`, construit par le prélude, sur `target` (la fenêtre si `None`).
-/// Renvoie `true` si `preventDefault()` a été appelé.
-pub(super) fn fire_built(vm: &mut Vm, target: Option<NodeId>, event: &Value) -> bool {
+/// Distribue l'événement `event`, construit par le prélude, sur `target`
+/// (la fenêtre si `None`) ; `trusted` : comme un événement du navigateur
+/// (`isTrusted`) ou non. Renvoie `true` si `preventDefault()` a été appelé.
+pub(super) fn fire_built(
+    vm: &mut Vm,
+    target: Option<NodeId>,
+    event: &Value,
+    trusted: bool,
+) -> bool {
     let Value::Object(event) = event else {
         return false;
     };
     let event = *event;
-    set_flag(vm, event, TRUSTED, true);
+    set_flag(vm, event, TRUSTED, trusted);
     let target = match target {
         Some(node) => Target::Node(u32::try_from(node.index()).unwrap_or(u32::MAX)),
         None => target_of(vm, &Value::Undefined),

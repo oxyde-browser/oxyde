@@ -5215,6 +5215,70 @@ mod tests {
     }
 
     #[test]
+    fn host_listeners_tell_browser_events_from_forged_ones() {
+        use std::sync::{Arc, Mutex};
+        let mut p = page(
+            "<body><p id='p'></p><button>ok</button><script>
+               const sortie = document.getElementById('p');
+               const noter = texte => { sortie.textContent += texte + ';'; };
+               const bouton = document.querySelector('button');
+               // La page espionne les API d'écoute : l'hôte n'y passe pas.
+               const poser = EventTarget.prototype.addEventListener;
+               EventTarget.prototype.addEventListener = function (...a) {
+                 noter('écoute ' + a[0]);
+                 return poser.apply(this, a);
+               };
+               bouton.addEventListener('click', e => noter('page ' + e.isTrusted));
+               // Trois façons de forger un clic, sur demande de l'hôte.
+               document.addEventListener('forger', () => {
+                 bouton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+                 bouton.click();
+                 const faux = new MouseEvent('click', { bubbles: true });
+                 try { Object.defineProperty(faux, 'isTrusted', { value: true }); } catch (e) {}
+                 try { faux.isTrusted = true; } catch (e) {}
+                 bouton.dispatchEvent(faux);
+               });
+             </script>",
+        );
+        p.run_scripts();
+        assert_eq!(body_text(&p), "écoute click;écoute forger;ok");
+        let (bouton, corps) = {
+            let doc = p.document();
+            (
+                doc.find_html_element(doc.root(), "button").expect("bouton"),
+                doc.find_html_element(doc.root(), "body").expect("corps"),
+            )
+        };
+        let vus = Arc::new(Mutex::new(Vec::new()));
+        let journal = Arc::clone(&vus);
+        p.add_event_listener(bouton, "click", false, move |event, _| {
+            journal.lock().expect("journal").push(event.is_trusted);
+            EventReply::default()
+        })
+        .expect("moteur");
+        // L'écouteur de l'hôte n'est pas passé par l'API que la page espionne.
+        assert_eq!(body_text(&p), "écoute click;écoute forger;ok");
+
+        // Clic du navigateur : fiable pour la page comme pour l'hôte.
+        p.click_node(bouton);
+        assert_eq!(*vus.lock().expect("journal"), [true]);
+        assert!(body_text(&p).ends_with("page true;ok"));
+
+        // Clics forgés par la page : jamais fiables, quoi qu'elle écrive
+        // sur l'objet.
+        vus.lock().expect("journal").clear();
+        p.dispatch_event(corps, "forger", true, false);
+        assert_eq!(*vus.lock().expect("journal"), [false, false, false]);
+
+        // Clic simulé par l'hôte (demain, par une extension) : la page le
+        // voit comme un événement forgé, l'hôte aussi.
+        vus.lock().expect("journal").clear();
+        p.dispatch_event(bouton, "click", true, true);
+        assert_eq!(*vus.lock().expect("journal"), [false]);
+        assert!(body_text(&p).ends_with("page false;ok"));
+    }
+
+    #[test]
     fn streams_and_element_from_point() {
         let mut text = TextContext::new();
         let mut p = page(
