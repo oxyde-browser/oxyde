@@ -591,7 +591,7 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
         NetworkRequest::Get {
             url,
             initiator: Some(initiator),
-            strict,
+            kind,
         } => {
             let (Ok(target), Ok(initiator)) = (Url::parse(&url), Url::parse(&initiator)) else {
                 return invalid(&url);
@@ -607,8 +607,12 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
                 }
             }
             NetworkReply::Resource(
-                loader::fetch_resource(&target, Some(&initiator), strict)
-                    .map(|(final_url, bytes)| (final_url.to_string(), Bytes(bytes))),
+                loader::fetch_resource(
+                    &target,
+                    Some(&initiator),
+                    loader::Resource::from_code(kind),
+                )
+                .map(|(final_url, bytes)| (final_url.to_string(), Bytes(bytes))),
             )
         }
         NetworkRequest::Post { url, form } => {
@@ -1123,7 +1127,7 @@ mod tests {
         let get = |initiator: &str| NetworkRequest::Get {
             url: file.clone(),
             initiator: Some(initiator.to_owned()),
-            strict: false,
+            kind: 0,
         };
         // Une page du web : refus, sans toucher au disque.
         let web = lock_on(Some("https://exemple.test/"), None);
@@ -1150,7 +1154,7 @@ mod tests {
         let garbage = NetworkRequest::Get {
             url: "pas une adresse".to_owned(),
             initiator: None,
-            strict: false,
+            kind: 0,
         };
         assert_eq!(refusal(&answer(garbage, &local)), Some("ERR_INVALID_URL"));
     }
@@ -1164,7 +1168,7 @@ mod tests {
             NetworkRequest::Get {
                 url: "https://banque.test/compte".to_owned(),
                 initiator: Some("https://banque.test/".to_owned()),
-                strict: false,
+                kind: 0,
             },
             &site,
         );
@@ -1199,7 +1203,7 @@ mod tests {
             NetworkRequest::Get {
                 url: "https://exemple.test/a.css".to_owned(),
                 initiator: Some("https://exemple.test/".to_owned()),
-                strict: false,
+                kind: 0,
             },
             &fresh,
         );
@@ -1212,7 +1216,7 @@ mod tests {
         let navigation = || NetworkRequest::Get {
             url: page.to_owned(),
             initiator: None,
-            strict: false,
+            kind: 0,
         };
         // Sans navigation confiée : refus.
         let idle = lock_on(None, None);

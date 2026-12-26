@@ -98,14 +98,14 @@ impl Link {
         &self,
         url: &Url,
         initiator: Option<&Url>,
-        strict: bool,
+        kind: crate::loader::Resource,
     ) -> Result<(Url, Vec<u8>), LoadError> {
         self.resource(
             url,
             NetworkRequest::Get {
                 url: url.to_string(),
                 initiator: initiator.map(Url::to_string),
-                strict,
+                kind: kind.code(),
             },
         )
     }
@@ -116,7 +116,7 @@ impl Link {
         &self,
         urls: &[Url],
         initiator: &Url,
-        strict: bool,
+        kind: crate::loader::Resource,
     ) -> Vec<Result<(Url, Vec<u8>), LoadError>> {
         let broken = |url: &Url, detail: &dyn std::fmt::Display| {
             LoadError::other(
@@ -132,7 +132,7 @@ impl Link {
                 self.post(NetworkRequest::Get {
                     url: url.to_string(),
                     initiator: Some(initiator.to_string()),
-                    strict,
+                    kind: kind.code(),
                 })
             })
             .collect();
