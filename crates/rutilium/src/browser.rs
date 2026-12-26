@@ -603,9 +603,20 @@ impl Browser {
             Some(tab) if !tab.pinned => tab.space,
             _ => session.space.min(SPACES.len() - 1),
         };
+        browser.restore_closed(session);
+        browser.refresh_address();
+        Some(browser)
+    }
+
+    /// Reprend de `session` les onglets fermés récemment, à la place des
+    /// siens. Une session sans onglet ouvert ne fait pas renaître de
+    /// navigateur (voir [`Browser::from_session`]) : ses onglets fermés
+    /// restent rouvrables par cet appel.
+    pub(crate) fn restore_closed(&mut self, session: &Session) {
+        self.closed.clear();
         for saved in session.closed.iter().take(MAX_CLOSED) {
             if let Ok(url) = Url::parse(&saved.url) {
-                browser.closed.push(Closed {
+                self.closed.push(Closed {
                     host: url.host_str().unwrap_or("").to_owned(),
                     url,
                     title: saved.title.clone(),
@@ -613,8 +624,6 @@ impl Browser {
                 });
             }
         }
-        browser.refresh_address();
-        Some(browser)
     }
 
     /// Ouvre `loaded` dans un nouvel onglet de l'espace courant et l'active.
@@ -3441,6 +3450,43 @@ mod tests {
             Some("https://b.test/".into())
         );
         assert!(Browser::from_session(&Session::default()).is_none());
+    }
+
+    #[test]
+    fn closed_tabs_survive_a_session_without_open_tabs() {
+        // Tous les onglets ont été fermés avant de quitter : la session
+        // n'a plus que des onglets fermés.
+        let session = Session {
+            closed: vec![
+                SessionTab {
+                    url: "https://a.test/".into(),
+                    title: "A".into(),
+                    pinned: false,
+                    space: 1,
+                },
+                SessionTab {
+                    url: "https://b.test/".into(),
+                    title: "B".into(),
+                    pinned: false,
+                    space: 0,
+                },
+            ],
+            ..Session::default()
+        };
+        assert!(Browser::from_session(&session).is_none());
+        // Le navigateur démarre sur un onglet neuf, les onglets fermés en
+        // mémoire : le prochain enregistrement ne les efface pas.
+        let mut b = browser();
+        b.restore_closed(&session);
+        assert_eq!(b.session().closed, session.closed);
+        // Ctrl Maj T rouvre le plus récent, dans son espace.
+        let reopened = b.reopen(0);
+        assert_eq!(
+            load_target(&reopened).map(|(_, url, _)| url),
+            Some("https://a.test/".into())
+        );
+        assert_eq!(b.space, 1);
+        assert_eq!(b.session().closed.len(), 1);
     }
 
     #[test]
