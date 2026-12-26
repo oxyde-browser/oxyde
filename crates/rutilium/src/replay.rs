@@ -7,6 +7,16 @@
 //! network. This is what lets a defect seen on a real site be studied, and
 //! reduced to a test, on a machine that cannot reach that site.
 //!
+//! A recording comes from another machine and is not trusted: a line of the
+//! log may only name files of the recording itself (see [`plain_name`]), and
+//! sockets (`WebSocket`, `EventSource`) are refused while a replay is active
+//! (see [`refuses_socket`]), so a recorded page cannot read a local file nor
+//! send anything out.
+//!
+//! All network access of the browser goes through `network::send` and
+//! `network::open_socket`, which both run in the browser process, also with
+//! `--multi-process`: enabling the replay there covers every renderer.
+//!
 //! LIMIT: bodies that were not kept (images, fonts, anything over the size
 //! cap) come back empty. A recording made before response headers were kept
 //! (no `entetes/` folder) is replayed with the `content-type` alone, plus
@@ -42,12 +52,38 @@ struct Recording {
 
 static RECORDING: OnceLock<Recording> = OnceLock::new();
 
+/// Whether `name` is a plain file name, as `--diagnostic` writes them:
+/// ASCII letters, digits, `.`, `-` and `_` only, and not made of dots alone.
+/// Anything else (a path separator, `..`, a drive letter) is refused, so a
+/// log line cannot point outside the recording.
+fn plain_name(name: &str) -> bool {
+    !name.is_empty()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && name.bytes().any(|b| b != b'.')
+}
+
+/// Whether a replay is active and therefore refuses to open the socket
+/// (`WebSocket` or `EventSource`) to `url`; says so on standard error.
+pub(crate) fn refuses_socket(url: &url::Url) -> bool {
+    if RECORDING.get().is_none() {
+        return false;
+    }
+    eprintln!("[replay] socket refused: {url}");
+    true
+}
+
 /// Parses one line of `reseau.log`:
 /// `NNNN METHOD URL[ -> FINAL] : STATUS [TYPE] N octets[ (recu/NAME)]`.
-/// Failed requests (`ÉCHEC`) are skipped: they fail again on replay.
+/// Failed requests (`ÉCHEC`) are skipped: they fail again on replay. So is
+/// a line whose number or body name is not a plain file name.
 fn parse_line(dir: &Path, line: &str) -> Option<((String, String), Entry)> {
     let mut parts = line.splitn(3, ' ');
     let number = parts.next()?;
+    if number.is_empty() || !number.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
     let method = parts.next()?.to_owned();
     let rest = parts.next()?;
     // The status follows the last " : " that is itself followed by " [".
@@ -69,10 +105,17 @@ fn parse_line(dir: &Path, line: &str) -> Option<((String, String), Entry)> {
     let (status, after) = answer.split_once(' ')?;
     let status = status.parse().ok()?;
     let content_type = after.strip_prefix('[')?.split_once(']')?.0.to_owned();
-    let body = after
+    let body = match after
         .rsplit_once(" (recu/")
         .and_then(|(_, name)| name.strip_suffix(')'))
-        .map(|name| dir.join("recu").join(name));
+    {
+        Some(name) if plain_name(name) => Some(dir.join("recu").join(name)),
+        Some(name) => {
+            eprintln!("[replay] line {number} skipped, unsafe body name: {name}");
+            return None;
+        }
+        None => None,
+    };
     Some((
         (method, url.to_owned()),
         Entry {
@@ -158,6 +201,30 @@ pub(crate) fn answer(request: &HttpRequest) -> Option<Result<NetResponse, NetFai
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_log_line_cannot_name_a_file_outside_the_recording() {
+        let dir = Path::new("/enregistrement");
+        for name in [
+            "../../secret.txt",
+            "..",
+            "a/b.html",
+            "a\\b.html",
+            "C:secret.txt",
+            "/etc/passwd",
+            "",
+        ] {
+            let line =
+                format!("0001 GET https://exemple.test/ : 200 [text/html] 5 octets (recu/{name})");
+            assert!(parse_line(dir, &line).is_none(), "{name}");
+        }
+        // The number names the headers file: digits only.
+        for number in ["../0001", "..", "1/2", "x"] {
+            let line = format!("{number} GET https://exemple.test/ : 200 [text/html] 5 octets");
+            assert!(parse_line(dir, &line).is_none(), "{number}");
+        }
+        assert!(plain_name("0001-www.exemple.test_a.html"));
+    }
 
     #[test]
     fn a_log_line_gives_the_request_and_its_answer() {

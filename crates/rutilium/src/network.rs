@@ -845,12 +845,17 @@ pub(crate) fn open_socket(
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .insert(id, Box::new(on_event));
-    let opened = call(Call::SocketOpen {
-        socket: id,
-        url: url.to_string(),
-        document: document.to_string(),
-        protocols: protocols.to_vec(),
-    });
+    // A replay never touches the network: the connection fails at once.
+    let opened = if crate::replay::refuses_socket(url) {
+        Err(NetFailure::other("socket refused during a replay"))
+    } else {
+        call(Call::SocketOpen {
+            socket: id,
+            url: url.to_string(),
+            document: document.to_string(),
+            protocols: protocols.to_vec(),
+        })
+    };
     if opened.is_err() {
         deliver(
             id,
