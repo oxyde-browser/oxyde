@@ -23,7 +23,9 @@ use crate::heap::{
     Closure, CoKind, CoState, Coroutine, Heap, IterState, Kind, Object, Property, SavedFrame, Slot,
     UpId, Upvalue,
 };
-use crate::value::{Concat, JsStr, ObjId, Symbol, Value, number_to_string, to_int32, to_uint32};
+use crate::value::{
+    Concat, JsStr, ObjId, Symbol, Value, number_to_string, remainder, to_int32, to_uint32,
+};
 
 /// Résultat d'une opération qui peut lever une exception JavaScript.
 pub type JsResult<T = Value> = Result<T, Value>;
@@ -2279,7 +2281,7 @@ impl Vm {
                         BinaryOp::Sub => Value::Number(x - y),
                         BinaryOp::Mul => Value::Number(x * y),
                         BinaryOp::Div => Value::Number(x / y),
-                        BinaryOp::Rem => Value::Number(x % y),
+                        BinaryOp::Rem => Value::Number(remainder(x, y)),
                         BinaryOp::Lt => Value::Bool(x < y),
                         BinaryOp::Le => Value::Bool(x <= y),
                         BinaryOp::Gt => Value::Bool(x > y),
@@ -3542,7 +3544,9 @@ impl Vm {
                     src,
                     increment,
                 } => {
-                    let value = match self.reg(src) {
+                    // `ToNumeric` d'abord : un objet peut se convertir en BigInt.
+                    let operand = self.reg(src);
+                    let value = match self.to_numeric(&operand)? {
                         Value::BigInt(big) => {
                             let one =
                                 crate::bigint::BigInt::from_i64(if increment { 1 } else { -1 });
@@ -3611,9 +3615,36 @@ impl Vm {
                 } => {
                     let callee_reg = callee;
                     let (callee, this) = (self.reg(callee), self.reg(this));
-                    let args: Vec<Value> = (0..argc).map(|i| self.reg(first + i)).collect();
-                    self.check_called(callee_reg, &callee)?;
-                    self.call_from_loop(dst, &callee, this, args)?;
+                    // Fonction ordinaire qui ne lit ses arguments que par
+                    // ses paramètres : ils passent d'un registre à l'autre,
+                    // sans liste intermédiaire.
+                    let params = callee
+                        .as_object()
+                        .and_then(|id| match &self.heap.get(id).kind {
+                            Kind::Closure(c) if !c.proto.needs_args && !c.proto.is_coroutine() => {
+                                Some((id, c.proto.param_count))
+                            }
+                            _ => None,
+                        });
+                    if let Some((id, params)) = params {
+                        let caller = self.base();
+                        let ret = caller + usize::from(dst);
+                        self.push_frame(id, this, Vec::new(), Value::Undefined, Some(ret), false)?;
+                        let callee_base = self.base();
+                        for i in 0..usize::from(argc.min(params)) {
+                            let value = self
+                                .stack
+                                .get(caller + usize::from(first) + i)
+                                .map_or(Value::Undefined, Value::settled);
+                            if let Some(slot) = self.stack.get_mut(callee_base + i) {
+                                *slot = value;
+                            }
+                        }
+                    } else {
+                        let args: Vec<Value> = (0..argc).map(|i| self.reg(first + i)).collect();
+                        self.check_called(callee_reg, &callee)?;
+                        self.call_from_loop(dst, &callee, this, args)?;
+                    }
                 }
                 Op::TailCall {
                     dst,

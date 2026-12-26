@@ -46,7 +46,12 @@ passage).
   3 087 ms à 38 ms ; la colonne « Oxyde » ci-dessus date d'avant et reste à remesurer sur
   la machine de référence. Une chaîne bâtie dans une propriété ou une variable globale est
   encore recopiée à chaque ajout.
-- **Appels** : chaque appel alloue la liste de ses arguments et un cadre complet.
+- **Appels** : chaque appel allouait la liste de ses arguments et un cadre complet. Depuis
+  le 26 décembre 2026, la liste n'est bâtie que si la fonction lit `arguments`, un paramètre
+  de reste ou appelle `eval` ; le cadre reste lourd. Mesuré sous Linux, sur une autre machine
+  que celle du tableau, avec les mises à jour sur place de `i++` et `s += x` : appels de
+  fonction 614 → 485 ms (V8 sans JIT : 51 ms), lecture de propriété 307 → 156 ms (46 ms),
+  appel de méthode 680 → 570 ms (80 ms), `try`/`catch` 215 → 92 ms (39 ms).
 - **Objets** : chaque objet porte sa propre table de hachage ; il n'y a ni formes partagées
   ni cache d'accès aux propriétés.
 - **Compilateur** : le code produit est naïf (une boucle `for` vide exécute huit
