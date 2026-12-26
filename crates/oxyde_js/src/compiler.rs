@@ -227,6 +227,9 @@ pub(crate) struct Compiler {
     /// Module dont les fonctions de premier niveau sont créées à part.
     functions_done: bool,
     field_init_next: bool,
+    /// La valeur de l'affectation ou de l'incrémentation que l'on s'apprête
+    /// à compiler ne sert pas (voir [`Compiler::effect`]).
+    discard: bool,
 }
 
 /// Compile un script en une fonction sans paramètre dont la valeur de retour
@@ -280,6 +283,7 @@ fn compile_script_part(
         direct_eval: false,
         eval_vars: None,
         field_init_next: false,
+        discard: false,
     };
     compiler.push_function(FunctionKind::Normal, Arc::from("<script>"), true);
     compiler.f().strict = strict;
@@ -412,6 +416,7 @@ pub(crate) fn compile_direct_eval(
         direct_eval: true,
         eval_vars: eval_vars.filter(|_| !strict),
         field_init_next: false,
+        discard: false,
     };
     // Appelant synthétique : seules ses liaisons comptent.
     compiler.push_function(FunctionKind::Normal, Arc::from("<appelant>"), false);
@@ -822,7 +827,13 @@ impl Compiler {
         let Some(state) = self.funcs.pop() else {
             return error("pile de fonctions vide");
         };
+        let needs_args = !state.eval_sites.is_empty()
+            || state
+                .code
+                .iter()
+                .any(|op| matches!(op, Op::Arguments { .. } | Op::RestArgs { .. }));
         Ok(FunctionProto {
+            needs_args,
             source: state.source,
             name: state.name,
             param_count: state.param_count,
@@ -841,6 +852,29 @@ impl Compiler {
             mapped_arguments: state.mapped_arguments,
             arguments_callee: state.arguments_callee,
         })
+    }
+
+    /// Compile `expr` pour ses seuls effets : sa valeur ne sert pas. `i++`
+    /// se compile alors comme `++i`, et ni lui ni une affectation ne copient
+    /// leur résultat dans un registre que personne ne lira.
+    fn effect(&mut self, expr: &Expr) -> CResult<()> {
+        match expr {
+            Expr::Update {
+                increment,
+                prefix: false,
+                target,
+            } => {
+                self.discard = true;
+                self.update(*increment, true, target, None)?
+            }
+            Expr::Update { .. } | Expr::Assign { .. } => {
+                self.discard = true;
+                self.expr(expr, None)?
+            }
+            other => self.expr(other, None)?,
+        };
+        self.discard = false;
+        Ok(())
     }
 
     fn emit(&mut self, op: Op) -> usize {
@@ -2565,7 +2599,9 @@ impl Compiler {
                 if self.f().is_script {
                     self.expr(expr, Some(0))?;
                 } else {
-                    self.expr(expr, None)?;
+                    let mark = self.mark();
+                    self.effect(expr)?;
+                    self.free_to(mark);
                 }
             }
             Stmt::VarDecl(kind, decls) => self.var_declaration(*kind, decls)?,
@@ -2825,7 +2861,7 @@ impl Compiler {
         }
         if let Some(update) = update {
             let mark = self.mark();
-            self.expr(update, None)?;
+            self.effect(update)?;
             self.free_to(mark);
         }
         self.emit(Op::Jump { target: head });
@@ -4654,6 +4690,7 @@ impl Compiler {
         target: &Expr,
         dst: Option<Reg>,
     ) -> CResult<Reg> {
+        let discard = std::mem::take(&mut self.discard);
         let dst = self.dst_or_alloc(dst)?;
         let mark = self.mark();
         let (old, new) = (self.alloc()?, self.alloc()?);
@@ -4726,10 +4763,12 @@ impl Compiler {
             }
             _ => return error("cible d'incrémentation invalide"),
         }
-        self.emit(Op::Move {
-            dst,
-            src: if prefix { new } else { old },
-        });
+        if !discard {
+            self.emit(Op::Move {
+                dst,
+                src: if prefix { new } else { old },
+            });
+        }
         self.free_to(mark);
         Ok(dst)
     }
@@ -4741,6 +4780,7 @@ impl Compiler {
         value: &Expr,
         dst: Option<Reg>,
     ) -> CResult<Reg> {
+        let discard = std::mem::take(&mut self.discard);
         let dst = self.dst_or_alloc(dst)?;
         let mark = self.mark();
         match (op, target) {
@@ -4749,32 +4789,42 @@ impl Compiler {
                 let src = self.alloc()?;
                 self.expr_named(value, name, Some(src))?;
                 self.store_ref(name, base, src)?;
-                self.emit(Op::Move { dst, src });
+                if !discard {
+                    self.emit(Op::Move { dst, src });
+                }
             }
             (AssignOp::Assign, Pattern::Expr(Expr::Member { object, name, .. })) => {
                 let obj = self.expr_to_temp(object)?;
                 let src = self.expr_to_temp(value)?;
                 let name = self.string(name);
                 self.emit(Op::SetProp { obj, name, src });
-                self.emit(Op::Move { dst, src });
+                if !discard {
+                    self.emit(Op::Move { dst, src });
+                }
             }
             (AssignOp::Assign, Pattern::Expr(Expr::Index { object, index, .. })) => {
                 let obj = self.expr_to_temp(object)?;
                 let key = self.expr_to_temp(index)?;
                 let src = self.expr_to_temp(value)?;
                 self.emit(Op::SetElem { obj, key, src });
-                self.emit(Op::Move { dst, src });
+                if !discard {
+                    self.emit(Op::Move { dst, src });
+                }
             }
             (AssignOp::Assign, Pattern::Expr(Expr::SuperMember(key))) => {
                 let (base, key) = self.super_ref(key)?;
                 let src = self.expr_to_temp(value)?;
                 self.emit(Op::SetSuper { base, key, src });
-                self.emit(Op::Move { dst, src });
+                if !discard {
+                    self.emit(Op::Move { dst, src });
+                }
             }
             (AssignOp::Assign, pattern) => {
                 let src = self.expr_to_temp(value)?;
                 self.assign_pattern(pattern, src, false)?;
-                self.emit(Op::Move { dst, src });
+                if !discard {
+                    self.emit(Op::Move { dst, src });
+                }
             }
             (_, Pattern::Expr(Expr::SuperMember(key))) => {
                 let (base, key) = self.super_ref(key)?;
@@ -4793,7 +4843,9 @@ impl Compiler {
                 if let Some(skip) = skip {
                     self.patch(skip);
                 }
-                self.emit(Op::Move { dst, src: current });
+                if !discard {
+                    self.emit(Op::Move { dst, src: current });
+                }
             }
             (_, Pattern::Ident(name)) => {
                 let base = self.with_base(name)?;
@@ -4804,7 +4856,9 @@ impl Compiler {
                 if let Some(skip) = skip {
                     self.patch(skip);
                 }
-                self.emit(Op::Move { dst, src: current });
+                if !discard {
+                    self.emit(Op::Move { dst, src: current });
+                }
             }
             (_, Pattern::Expr(Expr::Member { object, name, .. })) => {
                 let obj = self.expr_to_temp(object)?;
@@ -4824,7 +4878,9 @@ impl Compiler {
                 if let Some(skip) = skip {
                     self.patch(skip);
                 }
-                self.emit(Op::Move { dst, src: current });
+                if !discard {
+                    self.emit(Op::Move { dst, src: current });
+                }
             }
             (_, Pattern::Expr(Expr::Index { object, index, .. })) => {
                 let obj = self.expr_to_temp(object)?;
@@ -4845,7 +4901,9 @@ impl Compiler {
                 if let Some(skip) = skip {
                     self.patch(skip);
                 }
-                self.emit(Op::Move { dst, src: current });
+                if !discard {
+                    self.emit(Op::Move { dst, src: current });
+                }
             }
             _ => return error("cible d'affectation invalide"),
         }

@@ -552,10 +552,17 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       pour une variable locale ou capturée d'une fonction. LIMITE : une chaîne bâtie dans
       une propriété (`this.html += …`) ou dans une variable globale est encore recopiée
       à chaque ajout.
+- [x] Moteur JavaScript, premiers allègements de l'interpréteur : un appel ne bâtit plus
+      la liste de ses arguments quand la fonction ne les lit que par ses paramètres ;
+      `|`, `&`, `>>>` et `%` entre entiers ne passent plus par le reste d'une division
+      flottante ; une affectation ou un `i++` dont la valeur ne sert pas ne la copie plus.
+      Sur les essais de `bench/moteur-js` : appels de fonction −14 %, lecture de
+      propriété −18 %, boucle arithmétique −15 %.
 - [ ] Moteur JavaScript, ce qui reste avant le JIT du jalon 8 : concaténation dans une
-      propriété ou une variable globale (encore quadratique), coût des appels (allocation
-      des arguments), formes d'objets et cache d'accès aux propriétés, compilateur moins
-      naïf. Objectif : l'ordre de grandeur de l'interpréteur de V8.
+      propriété ou une variable globale (encore quadratique), cadre d'appel plus léger,
+      formes d'objets et cache d'accès aux propriétés (une lecture de propriété est une
+      recherche dans une table de hachage), compilateur moins naïf. Objectif : l'ordre de
+      grandeur de l'interpréteur de V8 ; on en est à dix fois plus lent sur les appels.
 - [x] **Saisie dans les pages** : focus (`focus()`, `blur()`, `document.activeElement`,
       `:focus`, `:checked`, `:disabled`, tabulation), champs de texte éditables avec curseur
       (flèches, Début, Fin, Retour arrière, Suppr, `maxlength`, `readonly`, mot de passe

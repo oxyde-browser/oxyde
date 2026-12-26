@@ -3836,3 +3836,57 @@ fn long_string_concatenation_appends_in_place() {
         "y10"
     );
 }
+
+#[test]
+fn int32_conversion_wraps_like_the_specification() {
+    assert_eq!(
+        eval(
+            "[-1 >>> 0, 4294967296 | 0, 4294967297 | 0, -4294967297 | 0, 2147483648 | 0, -2147483649 | 0,
+              1.9 | 0, -1.9 | 0, 2 ** 53 | 0, (2 ** 53 + 2) | 0, 2 ** 64 | 0, -(2 ** 63) | 0, 1e21 | 0,
+              NaN | 0, Infinity | 0, -0.5 >>> 0, 9007199254740991 >>> 0, -9007199254740991 | 0,
+              (2 ** 32 + 5) >>> 0, 1 << 33, 0xffffffff & 0xff00].join()"
+        ),
+        "4294967295,0,1,-1,-2147483648,2147483647,1,-1,0,2,0,0,-559939584,0,0,0,4294967295,1,5,2,65280"
+    );
+}
+#[test]
+fn remainder_matches_the_specification() {
+    assert_eq!(
+        eval(
+            "const z = (v) => Object.is(v, -0) ? '-0' : String(v);
+             [7 % 3, -7 % 3, 7 % -3, -7 % -3, -4 % 2, 4 % -2, 0 % 5, -0 % 5, 5 % 0, 0 % 0, 5.5 % 2, -5.5 % 2,
+              5 % 2.5, 5 % Infinity, -5 % Infinity, Infinity % 5, NaN % 5, 5 % NaN, 2 ** 53 % 3, 2 ** 64 % 7,
+              -(2 ** 63) % -1, 9007199254740991 % 10, 1e300 % 7, '7' % 3, 7n % 3n, 1 % 1e-7].map(z).join()"
+        ),
+        "1,-1,1,-1,-0,0,0,-0,NaN,NaN,1.5,-1.5,0,5,-5,NaN,NaN,NaN,2,2,-0,1,1,1,1,4.525188817411374e-17"
+    );
+}
+
+#[test]
+fn calls_pass_arguments_without_a_list_when_unused() {
+    // Trop ou trop peu d'arguments, `arguments`, reste et `eval` direct.
+    assert_eq!(
+        eval(
+            "function deux(a, b) { return [a, b].join('/'); }
+             function tous() { return arguments.length; }
+             function reste(a, ...r) { return a + ':' + r.join('+'); }
+             function parEval(a) { return eval('arguments.length + a'); }
+             const fleche = (a, b = 5) => a + b;
+             function interne() { const f = () => arguments[1]; return f(); }
+             let long = 'x'.repeat(300); long += 'y';
+             [deux(1), deux(1, 2, 3), tous(1, 2, 3), reste(1, 2, 3), parEval(4, 0, 0), fleche(1), fleche(1, 2),
+              interne(7, 8), deux(long, 1).length, typeof ((s) => s)(long)].join()"
+        ),
+        "1/,1/2,3,1:2+3,7,6,3,8,303,string"
+    );
+    // Une valeur qui ne sert pas n'est pas gardée, mais les effets restent.
+    assert_eq!(
+        eval(
+            "(() => { let n = 0, journal = []; const o = { get v() { journal.push('lu'); return 1; }, set v(x) { journal.push('écrit ' + x); } };
+               let i = 5; i++; i--; i++; for (let k = 0; k < 3; k++) n += k; o.v++; o.v += 2; let t = '3'; t++; let b = 1n; b++;
+               let a; a = i++; const c = (i++, i);
+               return [i, n, journal.join('|'), t, typeof t, b, a, c].join(); })()"
+        ),
+        "8,3,lu|écrit 2|lu|écrit 3,4,number,2,6,8"
+    );
+}
