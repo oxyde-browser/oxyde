@@ -1,67 +1,67 @@
-# Vitesse du moteur JavaScript
+# Speed of the JavaScript engine
 
-Quatorze boucles élémentaires, les mêmes pour chaque moteur
-([moteur-js/essais.js](moteur-js/essais.js)). Elles ne disent pas la vitesse d'un site, mais
-où le moteur perd son temps.
+Fourteen elementary loops, the same for each engine
+([moteur-js/essais.js](moteur-js/essais.js)). They do not tell the speed of a site, but
+where the engine loses its time.
 
 ```
-rutilium --dump-dom bench/moteur-js/rutilium.html      # Rutilium (lire la sortie d'erreur)
-node bench/moteur-js/node.js                     # V8 complet
-node --jitless bench/moteur-js/node.js           # interpréteur de V8 seul
+rutilium --dump-dom bench/moteur-js/rutilium.html      # Rutilium (read the error output)
+node bench/moteur-js/node.js                     # full V8
+node --jitless bench/moteur-js/node.js           # V8's interpreter alone
 ```
 
-Mesures du 14 novembre 2026, en millisecondes, sur la même machine (Windows 11, compilation
-`--release`). Pour Rutilium, le plus petit de trois passages ; pour Node, un passage. Chaque
-essai de Rutilium tourne dans sa propre tâche de script.
+Measurements of 14 November 2026, in milliseconds, on the same machine (Windows 11,
+`--release` build). For Rutilium, the smallest of three runs; for Node, one run. Each
+Rutilium test runs in its own script task.
 
-| Essai | Rutilium, avant | Rutilium | V8 sans JIT | V8 |
+| Test | Rutilium, before | Rutilium | V8 without JIT | V8 |
 |---|---|---|---|---|
-| boucle arithmétique (5 M) | 1000 | 291 | 57 | 16 |
-| appels de fonction (2 M) | 692 | 384 | 40 | 2 |
-| lecture de propriété (3 M) | 560 | 168 | 32 | 1 |
-| appel de méthode (2 M) | 815 | 484 | 51 | 1 |
-| allocation d'objets (500 k) | 351 | 295 | 29 | 3 |
-| fermetures (1 M) | 424 | 311 | 68 | 11 |
-| tableau : `push` puis somme (1 M) | 678 | 505 | 48 | 17 |
+| arithmetic loop (5 M) | 1000 | 291 | 57 | 16 |
+| function calls (2 M) | 692 | 384 | 40 | 2 |
+| property read (3 M) | 560 | 168 | 32 | 1 |
+| method call (2 M) | 815 | 484 | 51 | 1 |
+| object allocation (500 k) | 351 | 295 | 29 | 3 |
+| closures (1 M) | 424 | 311 | 68 | 11 |
+| array: `push` then sum (1 M) | 678 | 505 | 48 | 17 |
 | `map` / `filter` / `reduce` (300 k) | 212 | 184 | 21 | 15 |
-| concaténation de chaînes (200 k) | 3056 | 2733 | 4 | 2 |
-| `Map` : `set` puis `get` (300 k) | 480 | 430 | 144 | 130 |
-| variables globales (2 M) | 534 | 266 | 22 | 2 |
-| `try` / `catch` sans erreur (2 M) | 310 | 130 | 26 | 4 |
-| expression rationnelle (100 k) | 100 | 86 | 12 | 2 |
-| JSON aller-retour (20 k) | 96 | 83 | 8 | 7 |
+| string concatenation (200 k) | 3056 | 2733 | 4 | 2 |
+| `Map`: `set` then `get` (300 k) | 480 | 430 | 144 | 130 |
+| global variables (2 M) | 534 | 266 | 22 | 2 |
+| `try` / `catch` without error (2 M) | 310 | 130 | 26 | 4 |
+| regular expression (100 k) | 100 | 86 | 12 | 2 |
+| JSON round trip (20 k) | 96 | 83 | 8 | 7 |
 | **Total** | **9308** | **6350** | **562** | **213** |
 
-« Rutilium, avant » : état de la branche principale avant le travail du 14 novembre (un seul
-passage).
+"Rutilium, before": state of the main branch before the work of 14 November (a single
+run).
 
-## Lecture
+## Reading
 
-- Hors concaténation de chaînes, Rutilium est passé de 6,3 s à 3,6 s ; il reste **6 à 7 fois
-  plus lent que l'interpréteur de V8** et 17 fois plus lent que V8 complet.
-- **Concaténation de chaînes** : `s += "ab"` recopiait toute la chaîne à chaque tour (coût
-  quadratique). Corrigé le 26 décembre 2026 pour les variables locales et capturées : les
-  ajouts s'écrivent à la suite dans un tampon partagé, et la chaîne n'est produite qu'à sa
-  première lecture. Sur une autre machine que celle du tableau (Linux), l'essai passe de
-  3 087 ms à 38 ms ; la colonne « Rutilium » ci-dessus date d'avant et reste à remesurer sur
-  la machine de référence. Une chaîne bâtie dans une propriété ou une variable globale est
-  encore recopiée à chaque ajout.
-- **Appels** : chaque appel allouait la liste de ses arguments et un cadre complet. Depuis
-  le 26 décembre 2026, la liste n'est bâtie que si la fonction lit `arguments`, un paramètre
-  de reste ou appelle `eval` ; le cadre reste lourd. Mesuré sous Linux, sur une autre machine
-  que celle du tableau, avec les mises à jour sur place de `i++` et `s += x` : appels de
-  fonction 614 → 485 ms (V8 sans JIT : 51 ms), lecture de propriété 307 → 156 ms (46 ms),
-  appel de méthode 680 → 570 ms (80 ms), `try`/`catch` 215 → 92 ms (39 ms).
-- **Objets** : chaque objet porte sa propre table de hachage ; il n'y a ni formes partagées
-  ni cache d'accès aux propriétés.
-- **Compilateur** : le code produit est naïf (une boucle `for` vide exécute huit
-  instructions par tour).
-- Pas de compilation à la volée (jalon 8).
+- Apart from string concatenation, Rutilium went from 6.3 s to 3.6 s; it remains **6 to 7
+  times slower than V8's interpreter** and 17 times slower than full V8.
+- **String concatenation**: `s += "ab"` copied the whole string again at each turn
+  (quadratic cost). Fixed on 26 December 2026 for local and captured variables: additions
+  are written one after another in a shared buffer, and the string is only produced at its
+  first read. On another machine than that of the table (Linux), the test goes from
+  3,087 ms to 38 ms; the "Rutilium" column above dates from before and remains to be
+  measured again on the reference machine. A string built in a property or a global
+  variable is still copied at each addition.
+- **Calls**: each call allocated the list of its arguments and a full frame. Since
+  26 December 2026, the list is only built if the function reads `arguments`, a rest
+  parameter or calls `eval`; the frame remains heavy. Measured on Linux, on another machine
+  than that of the table, with the in-place updates of `i++` and `s += x`: function calls
+  614 → 485 ms (V8 without JIT: 51 ms), property read 307 → 156 ms (46 ms), method call
+  680 → 570 ms (80 ms), `try`/`catch` 215 → 92 ms (39 ms).
+- **Objects**: each object carries its own hash table; there are neither shared shapes nor
+  a property access cache.
+- **Compiler**: the code produced is naive (an empty `for` loop runs eight instructions per
+  turn).
+- No just-in-time compilation (milestone 8).
 
-Deux défauts trouvés le même jour ne se voient pas dans ce tableau, parce qu'ils rendaient
-des programmes entiers inutilisables plutôt que lents ; ils sont corrigés :
+Two defects found the same day do not show in this table, because they made whole programs
+unusable rather than slow; they are fixed:
 
-- lire une chaîne caractère par caractère (`length`, `charCodeAt`, `s[i]`, `slice`,
-  `indexOf`) coûtait le carré de sa longueur : 200 000 caractères ne finissaient pas en deux
-  minutes, 63 ms à présent ;
-- chaque retour de fonction parcourait toutes les variables capturées encore ouvertes.
+- reading a string character by character (`length`, `charCodeAt`, `s[i]`, `slice`,
+  `indexOf`) cost the square of its length: 200,000 characters did not finish in two
+  minutes, 63 ms now;
+- each function return walked all the captured variables still open.

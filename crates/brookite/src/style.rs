@@ -2311,7 +2311,7 @@ pub fn collect_style_elements(doc: &Document) -> Vec<Stylesheet> {
             .filter(|n| doc.element(*n).is_some_and(is_style_element))
             .map(move |n| Stylesheet {
                 scope,
-                ..parse_stylesheet(&doc.text_content(n))
+                ..parse_stylesheet(&doc.sheet_text(n))
             })
     };
     let mut sheets: Vec<Stylesheet> = styles_in(doc.root(), None).collect();
@@ -2738,6 +2738,33 @@ mod tests {
         assert_eq!(p.padding.left.resolve(200.0), Some(20.0));
         assert_eq!(p.height.resolve(1000.0), Some(960.0));
         assert_eq!(p.height.resolve(40.0), Some(20.0));
+    }
+
+    #[test]
+    fn invalid_var_fallbacks_drop_the_declaration() {
+        for bad in [
+            "var(--a,;)",
+            "var(--a,!)",
+            "var(--a, \"\n",
+            "var(--a, url(\"\n",
+        ] {
+            let (doc, map) = styled(&format!(
+                "<style>p {{ --a: red; color: green; color: {bad} }}</style><p>t</p>"
+            ));
+            assert_eq!(
+                style_of(&doc, &map, "p").color,
+                Color::rgb(0, 128, 0),
+                "{bad}"
+            );
+        }
+        let (doc, map) =
+            styled("<style>p {\n color: red;\n --a: green;\n color: var(--a , </style><p>t</p>");
+        assert_eq!(style_of(&doc, &map, "p").color, Color::rgb(0, 128, 0));
+        // Dans un bloc imbriqué, « ; » et « ! » restent permis.
+        let (doc, map) = styled(
+            "<style>p { --a: red; --b: { x; y! }; color: green; color: var(--a, [;]) }</style><p>t</p>",
+        );
+        assert_eq!(style_of(&doc, &map, "p").color, Color::rgb(255, 0, 0));
     }
 
     #[test]

@@ -98,12 +98,14 @@ impl Link {
         &self,
         url: &Url,
         initiator: Option<&Url>,
+        kind: crate::loader::Resource,
     ) -> Result<(Url, Vec<u8>), LoadError> {
         self.resource(
             url,
             NetworkRequest::Get {
                 url: url.to_string(),
                 initiator: initiator.map(Url::to_string),
+                kind: kind.code(),
             },
         )
     }
@@ -114,6 +116,7 @@ impl Link {
         &self,
         urls: &[Url],
         initiator: &Url,
+        kind: crate::loader::Resource,
     ) -> Vec<Result<(Url, Vec<u8>), LoadError>> {
         let broken = |url: &Url, detail: &dyn std::fmt::Display| {
             LoadError::other(
@@ -129,6 +132,7 @@ impl Link {
                 self.post(NetworkRequest::Get {
                     url: url.to_string(),
                     initiator: Some(initiator.to_string()),
+                    kind: kind.code(),
                 })
             })
             .collect();
@@ -205,6 +209,19 @@ impl Link {
             Ok(NetworkReply::Resource(Err(error))) => Err(error),
             Ok(_) => Err(broken(format!("{url} — réponse inattendue du navigateur"))),
             Err(error) => Err(broken(format!("{url} — {error}"))),
+        }
+    }
+
+    /// Sends a script's request through the browser and waits for the
+    /// answer. The browser checks it against the site lock like any `fetch`.
+    pub(crate) fn script(
+        &self,
+        request: &rutilium_content::FetchRequest,
+    ) -> Result<rutilium_content::FetchResponse, String> {
+        match self.call(NetworkRequest::Script(Box::new(request.clone()))) {
+            Ok(NetworkReply::Script(answer)) => answer,
+            Ok(_) => Err("unexpected answer from the browser".to_owned()),
+            Err(error) => Err(error.to_string()),
         }
     }
 

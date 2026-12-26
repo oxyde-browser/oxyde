@@ -613,10 +613,7 @@ impl Client {
                 builder = builder.header(header::USER_AGENT, USER_AGENT);
             }
             if !has("accept") {
-                builder = builder.header(
-                    header::ACCEPT,
-                    "text/html,application/xhtml+xml,text/css,*/*;q=0.8",
-                );
+                builder = builder.header(header::ACCEPT, "*/*");
             }
             // Global Privacy Control : refus de la vente et du partage des
             // données personnelles. LIMITE : toujours actif, sans réglage.
@@ -630,6 +627,25 @@ impl Client {
             for (name, value) in &request.headers {
                 if !reserved(name) {
                     builder = builder.header(name.as_str(), value.as_str());
+                }
+            }
+            // Métadonnées de requête (Fetch Metadata) : l'appelant dit la
+            // destination et le mode ; le rapport entre le demandeur et la
+            // cible se déduit ici. Une navigation sans document demandeur
+            // vient de l'utilisateur.
+            if has("sec-fetch-dest") && !has("sec-fetch-site") {
+                let site = match &request.initiator {
+                    None => "none",
+                    Some(initiator) if initiator.origin() == url.origin() => "same-origin",
+                    Some(initiator) if same_site(initiator, url) => "same-site",
+                    Some(_) => "cross-site",
+                };
+                builder = builder.header("sec-fetch-site", site);
+                let navigation = request.headers.iter().any(|(name, value)| {
+                    name.eq_ignore_ascii_case("sec-fetch-mode") && value == "navigate"
+                });
+                if navigation && request.initiator.is_none() {
+                    builder = builder.header("sec-fetch-user", "?1");
                 }
             }
             if let Some(cookie) = &cookie {
@@ -1110,6 +1126,63 @@ mod tests {
         let response = client.send(&request).expect("réponse");
         let text = String::from_utf8_lossy(&response.body).into_owned();
         assert_eq!(text, "GET /suite HTTP/1.1|sec-gpc: 1|");
+    }
+
+    #[test]
+    fn fetch_metadata_tells_how_requester_and_target_relate() {
+        // Le serveur renvoie les en-têtes reçus, en minuscules.
+        let listener = TcpListener::bind("127.0.0.1:0").expect("écoute locale");
+        let port = listener.local_addr().expect("adresse locale").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(4) {
+                let Ok(mut stream) = stream else { continue };
+                let mut buffer = [0u8; 4096];
+                let n = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..n]).into_owned();
+                let head = request
+                    .split("\r\n\r\n")
+                    .next()
+                    .unwrap_or("")
+                    .to_ascii_lowercase()
+                    .replace("\r\n", "|");
+                let reply = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{head}",
+                    head.len()
+                );
+                let _ = stream.write_all(reply.as_bytes());
+            }
+        });
+        let client = Client::new().expect("client");
+        let target = Url::parse(&format!("http://127.0.0.1:{port}/page")).expect("url");
+        let ask = |mode: Option<&str>, initiator: Option<&str>| {
+            let headers = mode.map_or_else(Vec::new, |mode| {
+                vec![
+                    ("Sec-Fetch-Dest".to_owned(), "document".to_owned()),
+                    ("Sec-Fetch-Mode".to_owned(), mode.to_owned()),
+                ]
+            });
+            let request = HttpRequest {
+                headers,
+                initiator: initiator.map(|text| Url::parse(text).expect("url")),
+                ..HttpRequest::get(&target)
+            };
+            let response = client.send(&request).expect("réponse");
+            String::from_utf8_lossy(&response.body).into_owned()
+        };
+        // Navigation demandée par l'utilisateur.
+        let typed = ask(Some("navigate"), None);
+        assert!(typed.contains("|sec-fetch-site: none"), "{typed}");
+        assert!(typed.contains("|sec-fetch-user: ?1"), "{typed}");
+        // Ressource du même document, puis d'un autre site.
+        let own = ask(Some("no-cors"), Some(&format!("http://127.0.0.1:{port}/")));
+        assert!(own.contains("|sec-fetch-site: same-origin"), "{own}");
+        assert!(!own.contains("sec-fetch-user"), "{own}");
+        let foreign = ask(Some("no-cors"), Some("https://ailleurs.test/"));
+        assert!(foreign.contains("|sec-fetch-site: cross-site"), "{foreign}");
+        // Sans destination annoncée, aucune métadonnée, et `Accept` vaut « */* ».
+        let bare = ask(None, None);
+        assert!(!bare.contains("sec-fetch"), "{bare}");
+        assert!(bare.contains("|accept: */*"), "{bare}");
     }
 
     #[test]

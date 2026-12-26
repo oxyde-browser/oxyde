@@ -11,9 +11,7 @@
 
 use rutilium_paint::Rect;
 
-use crate::{
-    ChromeState, DISPLAY_FONT, Hit, ICON_LOGO, Label, OnboardingView, Painter, Role, rect, theme,
-};
+use crate::{ChromeState, DISPLAY_FONT, Hit, Label, OnboardingView, Painter, Role, rect, theme};
 
 const STEPS: [&str; 2] = ["Reprendre vos favoris", "Choisir la couleur d'accent"];
 
@@ -41,8 +39,7 @@ fn button(p: &mut Painter<'_>, right: f32, y: f32, text: &str, hit: Hit, primary
 
 /// Colonne de gauche : logo, titre, étapes.
 fn introduction(p: &mut Painter<'_>, view: &OnboardingView<'_>, x: f32, y: f32, w: f32) {
-    p.stroke_path(ICON_LOGO, x, y, p.accent, 2.5);
-    p.dot(x + 13.6, y + 4.4, 1.6, theme::AMBER);
+    p.logo(x, y, 18.0);
     let title = "Bienvenue dans Rutilium";
     let heading = Label::new(title, 48.0, theme::TEXT)
         .weight(600.0)

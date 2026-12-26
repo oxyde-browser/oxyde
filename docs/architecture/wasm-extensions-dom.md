@@ -1,39 +1,39 @@
-# Extensions Wasm et API DOM native
+# Wasm extensions and native DOM API
 
-Spécification d'architecture : comment les extensions de Rutilium, écrites en WebAssembly, lisent et
-modifient le DOM des pages sans passer par JavaScript, et ce que cela impose au DOM, à la boucle
-d'événements et aux liaisons.
+Architecture specification: how Rutilium's extensions, written in WebAssembly, read and modify
+the DOM of pages without going through JavaScript, and what this imposes on the DOM, the event
+loop and the bindings.
 
-Le suivi du travail se fait dans les issues GitHub listées en [partie 4](#4-travail-à-faire).
-L'état du dépôt au moment de la rédaction, et ce qui le sépare de cette cible, est en
-[partie 5](#5-point-de-départ-dans-le-dépôt).
+The work is tracked in the GitHub issues listed in [part 4](#4-work-to-do). The state of the
+repository at the time of writing, and what separates it from this target, is in
+[part 5](#5-starting-point-in-the-repository).
 
-## 1. Décisions actées
+## 1. Decisions made
 
-- Extensions écrites en **WebAssembly** (modèle Zed), pas en JS comme Chrome/Edge.
-- Runtime Wasm embarqué, avec une préférence pour **wasmi** côté extensions.
-- **Moteur JS maison** (`anatase`, réécriture de V8 en Rust), nécessaire pour la compatibilité
-  avec le web existant.
-- DOM = **arbre en Rust**, propriété du navigateur, avec **deux points d'entrée** : JS (pages) et
-  Wasm (extensions), plus le parseur HTML et l'éditeur.
-- Les extensions peuvent lire et modifier le DOM de **n'importe quel site JS**, comme les content
-  scripts de Chrome, sans couche JS intermédiaire.
+- Extensions written in **WebAssembly** (Zed's model), not in JS as in Chrome/Edge.
+- Embedded Wasm runtime, with a preference for **wasmi** on the extension side.
+- **Home-made JS engine** (`anatase`, a rewrite of V8 in Rust), needed for compatibility with
+  the existing web.
+- DOM = **tree in Rust**, owned by the browser, with **two entry points**: JS (pages) and Wasm
+  (extensions), plus the HTML parser and the editor.
+- Extensions can read and modify the DOM of **any JS site**, like Chrome's content scripts,
+  without an intermediate JS layer.
 
-## 2. Fonctionnalités cibles
+## 2. Target features
 
-### 2.1 API DOM native pour Wasm
+### 2.1 Native DOM API for Wasm
 
-- Appel direct `Wasm → fonction hôte Rust → DOM`, sans glue JS (contrairement à wasm-bindgen dans
+- Direct call `Wasm → Rust host function → DOM`, without JS glue (unlike wasm-bindgen in
   Chrome/Firefox).
-- Chaînes **UTF-8** sans transcodage si le DOM stocke de l'UTF-8.
-- **Handles** `NodeId` (`u32` + génération) dans un slab côté hôte : pas de GC partagé, handle
-  périmé détectable.
-- Interface en **WIT / Component Model** (`resource node`, `borrow<node>`), avec bindings générés
-  pour plusieurs langages.
-- **API par lots** : command buffer en mémoire linéaire, appliqué en un seul appel.
-- Erreurs exposées en `result<_, dom-error>`.
+- **UTF-8** strings without transcoding if the DOM stores UTF-8.
+- `NodeId` **handles** (`u32` + generation) in a slab on the host side: no shared GC, stale
+  handle detectable.
+- Interface in **WIT / Component Model** (`resource node`, `borrow<node>`), with bindings
+  generated for several languages.
+- **Batch API**: command buffer in linear memory, applied in a single call.
+- Errors exposed as `result<_, dom-error>`.
 
-Exemple WIT :
+WIT example:
 
 ```wit
 interface dom {
@@ -47,109 +47,110 @@ interface dom {
 }
 ```
 
-### 2.2 Sécurité par capacités
+### 2.2 Capability-based security
 
-- Une extension n'accède qu'aux interfaces fournies à l'instanciation : sans `network`, aucune
-  requête n'est possible, par construction.
-- Permissions fines, par exemple « lecture du DOM du domaine X, sans écriture ». C'est plus strict
-  que le Manifest V3.
-- **Pont Wasm ↔ moteur JS** (`window.*`, fonctions de la page) : capacité **séparée**, opt-in.
-- **Shadow DOM fermé** accessible aux extensions (équivalent de
-  `chrome.dom.openOrClosedShadowRoot`), derrière une permission.
-- Isolation de type *isolated world* ; les événements reçus exposent `isTrusted`.
-- Installation depuis un lien de dépôt public.
+- An extension only accesses the interfaces provided at instantiation: without `network`, no
+  request is possible, by construction.
+- Fine-grained permissions, for example "read the DOM of domain X, without writing". This is
+  stricter than Manifest V3.
+- **Wasm ↔ JS engine bridge** (`window.*`, functions of the page): **separate** capability,
+  opt-in.
+- **Closed shadow DOM** accessible to extensions (equivalent of
+  `chrome.dom.openOrClosedShadowRoot`), behind a permission.
+- *Isolated world* style isolation; received events expose `isTrusted`.
+- Installation from a public repository link.
 
-### 2.3 Cohérence JS + Wasm
+### 2.3 JS + Wasm consistency
 
-**Règle d'or : un seul chemin de mutation.** JS, Wasm, le parseur et l'éditeur passent par les
-mêmes fonctions du core (`insert`, `remove`, `set_attribute`…), qui implémentent les algorithmes
-de la spec DOM. Les bindings ne touchent jamais l'arbre.
+**Golden rule: a single mutation path.** JS, Wasm, the parser and the editor go through the
+same functions of the core (`insert`, `remove`, `set_attribute`…), which implement the
+algorithms of the DOM spec. Bindings never touch the tree.
 
-| Couche | Garantit |
+| Layer | Guarantees |
 |---|---|
-| DOM core | Invariants de l'arbre (`HierarchyRequestError`…), file des `MutationRecord`, mise à jour des `Range` / `NodeList` / `HTMLCollection` live / `NodeIterator`, réactions des custom elements, invalidation style/layout, dispatch des événements |
-| Event loop | Ordre et atomicité ; une tâche Wasm = une tâche ; microtask checkpoint après chaque tâche ; un seul thread modifie le DOM |
-| Bindings JS | Cache de wrappers (un nœud = un objet JS), intégration au GC JS, exceptions |
-| Bindings Wasm | Slab de handles + générations, permissions par extension et par domaine, conversion des erreurs |
+| DOM core | Tree invariants (`HierarchyRequestError`…), `MutationRecord` queue, updating of `Range` / `NodeList` / live `HTMLCollection` / `NodeIterator`, custom element reactions, style/layout invalidation, event dispatch |
+| Event loop | Order and atomicity; one Wasm task = one task; microtask checkpoint after each task; a single thread modifies the DOM |
+| JS bindings | Wrapper cache (one node = one JS object), integration with the JS GC, exceptions |
+| Wasm bindings | Handle slab + generations, permissions per extension and per domain, error conversion |
 
-Test d'architecture : si un binding contient de la logique DOM, quelque chose a fui du core.
+Architecture test: if a binding contains DOM logic, something has leaked from the core.
 
 ### 2.4 Runtimes
 
-- **wasmi** (interpréteur) pour les extensions : démarrage instantané, léger.
-- Le **Wasm des pages web** demande un runtime JIT/AOT (type Wasmtime/Cranelift) ou un runtime à
-  paliers.
+- **wasmi** (interpreter) for extensions: instant startup, lightweight.
+- The **Wasm of web pages** requires a JIT/AOT runtime (Wasmtime/Cranelift style) or a tiered
+  runtime.
 
-## 3. Risques
+## 3. Risks
 
-| Risque | Parade |
+| Risk | Countermeasure |
 |---|---|
-| **Réentrance / panic `RefCell`** : une mutation déclenche du code utilisateur (`connectedCallback`…) qui modifie le DOM | Aucun emprunt actif pendant un appel utilisateur : muter, relâcher, mettre en file, exécuter (*custom element reaction stack*). Étudier `script` de Servo |
-| Courses JS/Wasm hors de l'event loop | Toutes les tâches Wasm passent par l'event loop, un seul thread DOM |
-| Mutations invisibles pour la page (`MutationObserver` muets) | Chemin de mutation unique dans le core |
-| Identité des wrappers JS (`a !== a`) | Cache de wrappers indexé par `NodeId` |
-| Frameworks à DOM virtuel qui écrasent les modifications | Simuler de vrais événements ; insérer à côté des nœuds gérés ; documenter pour les développeurs d'extensions |
-| Coût des traversées de frontière | API par lots |
-| Performance de wasmi | wasmi réservé aux extensions ; JIT/AOT pour les pages |
-| Pont vers le moteur JS = surface d'attaque | Capacité séparée, opt-in, auditée |
-| Événements forgés par la page | `isTrusted` |
-| API DOM propriétaire | Les pages restent sur les API Web IDL standard via le moteur JS |
+| **Reentrancy / `RefCell` panic**: a mutation triggers user code (`connectedCallback`…) that modifies the DOM | No active borrow during a user call: mutate, release, enqueue, run (*custom element reaction stack*). Study Servo's `script` |
+| JS/Wasm races outside the event loop | All Wasm tasks go through the event loop, a single DOM thread |
+| Mutations invisible to the page (silent `MutationObserver`s) | Single mutation path in the core |
+| Identity of JS wrappers (`a !== a`) | Wrapper cache indexed by `NodeId` |
+| Virtual DOM frameworks that overwrite modifications | Simulate real events; insert next to managed nodes; document for extension developers |
+| Cost of boundary crossings | Batch API |
+| Performance of wasmi | wasmi reserved for extensions; JIT/AOT for pages |
+| Bridge to the JS engine = attack surface | Separate capability, opt-in, audited |
+| Events forged by the page | `isTrusted` |
+| Proprietary DOM API | Pages stay on the standard Web IDL APIs through the JS engine |
 
-## 4. Travail à faire
+## 4. Work to do
 
-Issue de suivi : [#64](https://github.com/rutilium/oxyde/issues/64). Les cases sont cochées là-bas ; cette liste sert de table des matières.
+Tracking issue: [#64](https://github.com/rutilium/oxyde/issues/64). Boxes are ticked there; this list serves as a table of contents.
 
-**Architecture DOM**
+**DOM architecture**
 
-- [ ] [#65](https://github.com/rutilium/oxyde/issues/65) Concevoir le DOM core comme seul chemin de mutation
-- [ ] [#66](https://github.com/rutilium/oxyde/issues/66) Choisir la représentation des chaînes du DOM (UTF-8 natif, interop UTF-16 pour JS)
-- [ ] [#67](https://github.com/rutilium/oxyde/issues/67) Modèle de propriété de l'arbre sans emprunt actif pendant les callbacks (réentrance)
-- [ ] [#68](https://github.com/rutilium/oxyde/issues/68) Implémenter la custom element reaction stack et la file des MutationRecord
-- [ ] [#69](https://github.com/rutilium/oxyde/issues/69) Étudier l'architecture `script` de Servo
+- [ ] [#65](https://github.com/rutilium/oxyde/issues/65) Design the DOM core as the only mutation path
+- [ ] [#66](https://github.com/rutilium/oxyde/issues/66) Choose the representation of DOM strings (native UTF-8, UTF-16 interop for JS)
+- [ ] [#67](https://github.com/rutilium/oxyde/issues/67) Ownership model of the tree with no active borrow during callbacks (reentrancy)
+- [ ] [#68](https://github.com/rutilium/oxyde/issues/68) Implement the custom element reaction stack and the MutationRecord queue
+- [ ] [#69](https://github.com/rutilium/oxyde/issues/69) Study Servo's `script` architecture
 
 **Event loop**
 
-- [ ] [#70](https://github.com/rutilium/oxyde/issues/70) Event loop unique (tâches, microtâches, checkpoint) commune à JS et Wasm
-- [ ] [#71](https://github.com/rutilium/oxyde/issues/71) Modèle de thread des extensions (instance isolée + appels vers le thread principal, ou messages)
+- [ ] [#70](https://github.com/rutilium/oxyde/issues/70) Single event loop (tasks, microtasks, checkpoint) shared by JS and Wasm
+- [ ] [#71](https://github.com/rutilium/oxyde/issues/71) Thread model of extensions (isolated instance + calls to the main thread, or messages)
 
 **Bindings**
 
-- [ ] [#72](https://github.com/rutilium/oxyde/issues/72) Bindings JS : cache de wrappers par NodeId, intégration au GC
-- [ ] [#73](https://github.com/rutilium/oxyde/issues/73) Bindings Wasm : slab de handles u32 + génération, conversion des erreurs
-- [ ] [#74](https://github.com/rutilium/oxyde/issues/74) Rédiger l'interface WIT `dom` (node, document, events)
-- [ ] [#75](https://github.com/rutilium/oxyde/issues/75) Concevoir l'API par lots (format du command buffer)
+- [ ] [#72](https://github.com/rutilium/oxyde/issues/72) JS bindings: wrapper cache per NodeId, GC integration
+- [ ] [#73](https://github.com/rutilium/oxyde/issues/73) Wasm bindings: slab of u32 handles + generation, error conversion
+- [ ] [#74](https://github.com/rutilium/oxyde/issues/74) Write the `dom` WIT interface (node, document, events)
+- [ ] [#75](https://github.com/rutilium/oxyde/issues/75) Design the batch API (command buffer format)
 
-**Extensions & sécurité**
+**Extensions & security**
 
-- [ ] [#76](https://github.com/rutilium/oxyde/issues/76) Modèle de capacités (DOM lecture/écriture par domaine, network, storage, pont JS, shadow DOM fermé)
-- [ ] [#77](https://github.com/rutilium/oxyde/issues/77) Format du manifeste + installation depuis un dépôt public
-- [ ] [#78](https://github.com/rutilium/oxyde/issues/78) Isolation : isTrusted, événements simulés par l'extension
-- [ ] [#79](https://github.com/rutilium/oxyde/issues/79) Guide des bonnes pratiques face aux frameworks à DOM virtuel
+- [ ] [#76](https://github.com/rutilium/oxyde/issues/76) Capability model (DOM read/write per domain, network, storage, JS bridge, closed shadow DOM)
+- [ ] [#77](https://github.com/rutilium/oxyde/issues/77) Manifest format + installation from a public repository
+- [ ] [#78](https://github.com/rutilium/oxyde/issues/78) Isolation: isTrusted, events simulated by the extension
+- [ ] [#79](https://github.com/rutilium/oxyde/issues/79) Best practices guide for virtual DOM frameworks
 
 **Runtimes**
 
-- [ ] [#80](https://github.com/rutilium/oxyde/issues/80) Intégrer wasmi pour les extensions
-- [ ] [#81](https://github.com/rutilium/oxyde/issues/81) Choisir le runtime du Wasm des pages web (JIT/AOT ou à paliers)
+- [ ] [#80](https://github.com/rutilium/oxyde/issues/80) Integrate wasmi for extensions
+- [ ] [#81](https://github.com/rutilium/oxyde/issues/81) Choose the runtime for the Wasm of web pages (JIT/AOT or tiered)
 
 **Tests**
 
-- [ ] [#82](https://github.com/rutilium/oxyde/issues/82) Brancher les web-platform-tests (WPT) sur le core via le moteur JS
-- [ ] [#83](https://github.com/rutilium/oxyde/issues/83) Tests des bindings Wasm : handles périmés, permissions, erreurs
-- [ ] [#84](https://github.com/rutilium/oxyde/issues/84) Tests de réentrance et de cohérence croisée (mutation Wasm → MutationObserver JS, identité des wrappers)
+- [ ] [#82](https://github.com/rutilium/oxyde/issues/82) Wire the web-platform-tests (WPT) to the core through the JS engine
+- [ ] [#83](https://github.com/rutilium/oxyde/issues/83) Tests of Wasm bindings: stale handles, permissions, errors
+- [ ] [#84](https://github.com/rutilium/oxyde/issues/84) Reentrancy and cross-consistency tests (Wasm mutation → JS MutationObserver, wrapper identity)
 
-## 5. Point de départ dans le dépôt
+## 5. Starting point in the repository
 
-Relevé du 16 décembre 2026, pour situer chaque tâche par rapport au code existant.
+Reading of 16 December 2026, to place each task relative to the existing code.
 
-| Sujet | Aujourd'hui | Écart avec la cible |
+| Topic | Today | Gap with the target |
 |---|---|---|
-| Arbre | `rutilium-dom` : arène `Vec<Node>`, liens par `NodeId`, pas de `Rc<RefCell<_>>` | Le risque de panic `RefCell` ne se pose pas sous cette forme ; la réentrance reste à traiter (appel utilisateur pendant qu'un `&mut Document` est tenu) |
-| `NodeId` | `u32` seul ; les nœuds ne quittent jamais l'arène, donc un identifiant ne périme pas | La génération se joue dans le slab de handles des bindings Wasm, pas forcément dans `NodeId` |
-| Chaînes | `String` UTF-8 dans le core ; les décalages UTF-16 (`substringData`, `Range`) sont convertis à la volée | Conforme à la cible ; reste à trancher le coût des conversions côté JS |
-| Chemin de mutation | `rutilium-dom` consigne déjà les `Mutation` et tient à jour `LiveRange` et itérateurs | Les contrôles de la spec (`HierarchyRequestError`…) sont dans `rutilium-content/src/script/` : de la logique DOM vit dans le binding JS |
-| Custom elements | Réactions écrites en JS (`script/components.js`), déclenchées par un observateur en fin de tâche | À descendre dans le core, avec une vraie pile de réactions |
-| Wrappers JS | Cache `HashMap<u32, ObjId>` par nœud | Les enveloppes ne sont jamais libérées tant que la page vit : intégration au GC à faire |
-| Event loop | Tâches et micro-tâches pilotées depuis `rutilium-content` (`run_microtasks` après chaque tâche) | À isoler pour qu'une tâche Wasm y entre au même titre qu'une tâche JS |
-| WPT | `rutilium-wpt` tourne déjà sur `dom/` à travers `anatase` ([conformance/wpt.md](../../conformance/wpt.md)) | Sert de filet pendant le déplacement de la logique vers le core |
-| WebAssembly | Aucun runtime dans le workspace | Tout est à faire ; toute dépendance doit passer `cargo deny check` (règle « 100 % Rust ») |
-| Feuille de route | L'étape P prévoit « Extensions (WebExtensions, Manifest V3) », l'étape L « WebAssembly » | La décision 1 remplace le modèle WebExtensions : [FEUILLE-DE-ROUTE.md](../FEUILLE-DE-ROUTE.md) est à aligner |
+| Tree | `rutilium-dom`: `Vec<Node>` arena, links by `NodeId`, no `Rc<RefCell<_>>` | The `RefCell` panic risk does not arise in this form; reentrancy remains to be handled (user call while a `&mut Document` is held) |
+| `NodeId` | `u32` alone; nodes never leave the arena, so an identifier never goes stale | The generation belongs in the handle slab of the Wasm bindings, not necessarily in `NodeId` |
+| Strings | UTF-8 `String` in the core; UTF-16 offsets (`substringData`, `Range`) are converted on the fly | Matches the target; the cost of conversions on the JS side remains to be settled |
+| Mutation path | `rutilium-dom` already records `Mutation`s and keeps `LiveRange` and iterators up to date | The checks of the spec (`HierarchyRequestError`…) are in `rutilium-content/src/script/`: DOM logic lives in the JS binding |
+| Custom elements | Reactions written in JS (`script/components.js`), triggered by an observer at the end of the task | To be moved down into the core, with a real reaction stack |
+| JS wrappers | `HashMap<u32, ObjId>` cache per node | Wrappers are never freed as long as the page lives: GC integration to be done |
+| Event loop | Tasks and microtasks driven from `rutilium-content` (`run_microtasks` after each task) | To be isolated so that a Wasm task enters it on the same footing as a JS task |
+| WPT | `rutilium-wpt` already runs on `dom/` through `anatase` ([conformance/wpt.md](../../conformance/wpt.md)) | Serves as a safety net while logic moves to the core |
+| WebAssembly | No runtime in the workspace | Everything is to be done; every dependency must pass `cargo deny check` ("100% Rust" rule) |
+| Roadmap | Step P plans "Extensions (WebExtensions, Manifest V3)", step L "WebAssembly" | Decision 1 replaces the WebExtensions model: [FEUILLE-DE-ROUTE.md](../FEUILLE-DE-ROUTE.md) is to be aligned |

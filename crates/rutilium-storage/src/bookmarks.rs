@@ -2,7 +2,7 @@
 
 use crate::record;
 
-const MAGIC: &str = "oxyde favoris 1";
+const MAGIC: &str = "rutilium favoris 1";
 
 /// Nombre maximal de favoris conservés.
 const MAX_BOOKMARKS: usize = 10_000;
