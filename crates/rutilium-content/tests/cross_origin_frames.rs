@@ -1,0 +1,221 @@
+//! Frames of another origin than their page: they are loaded when the
+//! embedder's filter accepts them, and each window only sees an opaque
+//! object in place of the other.
+
+use std::time::{Duration, Instant};
+
+use rutilium_content::{Navigation, Page};
+use url::Url;
+
+const PAGE: &str = "https://www.exemple.test/page.html";
+
+/// Stands for the browser's rule: the frames of the page's site.
+fn same_site(frame: &Url, page: &Url) -> bool {
+    let site = |url: &Url| {
+        url.host_str()
+            .map(|host| host.rsplit('.').take(2).collect::<Vec<_>>().join("."))
+    };
+    site(frame) == site(page)
+}
+
+/// Loads `html` as the page, serves `frames` (address, document) to the
+/// frames that ask for them, lets tasks run, and returns the page.
+fn load(html: &str, frames: &[(&str, &str)]) -> Page {
+    rutilium_content::set_frame_filter(same_site);
+    let mut page = Page::from_html(Url::parse(PAGE).expect("url"), html);
+    let serve = |page: &mut Page| {
+        for url in page.pending_frames() {
+            let document = frames
+                .iter()
+                .find(|(address, _)| *address == url.as_str())
+                .map(|(_, document)| *document);
+            page.set_frame(&url, document);
+        }
+    };
+    serve(&mut page);
+    page.run_scripts();
+    for _ in 0..3 {
+        serve(&mut page);
+        page.load_ready_frames();
+    }
+    for round in 1..8 {
+        let _ = page.tick(Instant::now() + Duration::from_secs(round));
+    }
+    page
+}
+
+fn journal(page: &Page) -> String {
+    let doc = page.document();
+    let node = doc
+        .descendants(doc.root())
+        .find(|n| doc.get_attribute(*n, "id") == Some("journal"))
+        .expect("journal");
+    doc.text_content(node)
+}
+
+const NOTE: &str = "const note = (...words) => {
+    document.getElementById('journal').textContent += words.map(String).join(' ') + ';';
+  };
+  const attempt = (action) => { try { return String(action()); } catch (error) { return error.name; } };";
+
+#[test]
+fn a_frame_of_the_same_site_is_loaded_and_one_of_another_site_is_not() {
+    let page = load(
+        &format!(
+            "<body><p id='journal'></p>
+             <script>{NOTE} addEventListener('message', (e) => note(e.data, e.origin));</script>
+             <iframe id='a' src='https://consent.exemple.test/a.html'></iframe>
+             <iframe id='b' src='https://ailleurs.test/b.html'></iframe>"
+        ),
+        &[
+            (
+                "https://consent.exemple.test/a.html",
+                "<script>parent.postMessage('a', '*')</script>",
+            ),
+            (
+                "https://ailleurs.test/b.html",
+                "<script>parent.postMessage('b', '*')</script>",
+            ),
+        ],
+    );
+    assert_eq!(journal(&page), "a https://consent.exemple.test;");
+}
+
+#[test]
+fn windows_of_two_origins_only_exchange_messages() {
+    let page = load(
+        &format!(
+            "<body><p id='journal'></p>
+             <iframe id='cadre' src='https://consent.exemple.test/a.html'></iframe>
+             <script>{NOTE}
+               const cadre = document.getElementById('cadre');
+               const secret = 'page secret';
+               addEventListener('message', (e) => {{
+                 note('page got', JSON.stringify(e.data), e.origin, e.source === cadre.contentWindow,
+                   attempt(() => e.source.document), attempt(() => e.source.constructor));
+                 if (e.data.ask) e.source.postMessage({{ answer: [1, undefined, new Date(5), new Map([[1, 'un']])] }},
+                   'https://consent.exemple.test');
+               }});
+             </script>"
+        ),
+        &[(
+            "https://consent.exemple.test/a.html",
+            "<body><script>
+               const attempt = (action) => { try { return String(action()); } catch (error) { return error.name; } };
+               const seen = [
+                 attempt(() => parent.document), attempt(() => parent.secret), attempt(() => parent.location.href),
+                 attempt(() => top === parent), attempt(() => parent.length), attempt(() => frameElement),
+                 attempt(() => parent[0] === window), attempt(() => parent.frames === parent),
+                 attempt(() => Object.keys(parent).length), attempt(() => { parent.secret = 1; }),
+                 attempt(() => Object.getPrototypeOf(parent)), attempt(() => parent.postMessage.constructor === Function),
+                 attempt(() => parent.postMessage(() => 1, '*')), attempt(() => parent.postMessage('x', 'not an origin')),
+               ];
+               addEventListener('message', (e) => {
+                 const [one, hole, date, map] = e.data.answer;
+                 parent.postMessage({ back: [one, hole === undefined, date.getTime(), map.get(1),
+                   e.data instanceof Object, e.origin, e.source === parent] }, '*');
+               });
+               parent.postMessage({ ask: true, seen }, 'https://www.exemple.test');
+               // Aimed at another origin than the page's: dropped.
+               parent.postMessage('lost', 'https://autre.exemple.test');
+             </script>",
+        )],
+    );
+    let journal = journal(&page);
+    let seen = "[\"SecurityError\",\"SecurityError\",\"SecurityError\",\"true\",\"1\",\"null\",\
+                \"true\",\"true\",\"0\",\"SecurityError\",\"null\",\"true\",\"DataCloneError\",\"SyntaxError\"]";
+    assert_eq!(
+        journal,
+        format!(
+            "page got {{\"ask\":true,\"seen\":{seen}}} https://consent.exemple.test true SecurityError SecurityError;\
+             page got {{\"back\":[1,true,5,\"un\",true,\"https://www.exemple.test\",true]}} \
+             https://consent.exemple.test true SecurityError SecurityError;"
+        )
+    );
+}
+
+#[test]
+fn the_page_cannot_reach_into_a_frame_of_another_origin() {
+    let page = load(
+        &format!(
+            "<body><p id='journal'></p>
+             <iframe id='cadre' src='https://consent.exemple.test/a.html'></iframe>
+             <iframe id='meme' src='/b.html'></iframe>
+             <script>{NOTE}
+               const cadre = document.getElementById('cadre');
+               const early = cadre.contentWindow;
+               early.marque = 1;
+               addEventListener('load', () => {{
+                 const w = cadre.contentWindow;
+                 note(cadre.contentDocument, attempt(() => w.document), attempt(() => w.secret),
+                   attempt(() => w.eval), w === window[0], w === early, attempt(() => early.secret),
+                   w.closed, w.length, w.parent === window, w.top === window, w.window === w,
+                   attempt(() => w.location.href), 'then' in w, typeof w.postMessage);
+                 // The frame of the page's own origin is still an ordinary window.
+                 const meme = document.getElementById('meme');
+                 note(meme.contentDocument.body.textContent, meme.contentWindow.secret,
+                   meme.contentWindow.parent === window, meme.contentWindow.frameElement === meme);
+               }});
+             </script>"
+        ),
+        &[
+            (
+                "https://consent.exemple.test/a.html",
+                "<script>var secret = 'frame secret';</script>",
+            ),
+            (
+                "https://www.exemple.test/b.html",
+                "<body>meme<script>var secret = 'same origin';</script>",
+            ),
+        ],
+    );
+    assert_eq!(
+        journal(&page),
+        "null SecurityError SecurityError SecurityError true false undefined \
+         false 0 true true true SecurityError false function;\
+         memevar secret = 'same origin'; same origin true true;"
+    );
+}
+
+#[test]
+fn a_frame_of_another_origin_can_navigate_its_page() {
+    let mut page = load(
+        "<body><p id='journal'></p><iframe src='https://consent.exemple.test/a.html'></iframe>",
+        &[(
+            "https://consent.exemple.test/a.html",
+            "<script>top.location.href = '/suite.html';</script>",
+        )],
+    );
+    let navigations = page.take_navigations();
+    assert!(
+        matches!(navigations.as_slice(), [Navigation::Load { url, .. }]
+            if url.as_str() == "https://consent.exemple.test/suite.html"),
+        "{navigations:?}"
+    );
+}
+
+#[test]
+fn an_error_thrown_in_a_frame_of_another_origin_stays_there() {
+    let page = load(
+        &format!(
+            "<body><p id='journal'></p>
+             <script>{NOTE}
+               addEventListener('error', (e) => note('page saw', e.message));
+               addEventListener('message', (e) => note(e.data));
+             </script>
+             <iframe src='https://consent.exemple.test/a.html'></iframe>"
+        ),
+        &[(
+            "https://consent.exemple.test/a.html",
+            "<script>
+               addEventListener('error', (e) => parent.postMessage('frame saw ' + e.error.message, '*'));
+               setTimeout(() => { throw new Error('frame error'); }, 0);
+               throw new Error('first error');
+             </script>",
+        )],
+    );
+    assert_eq!(
+        journal(&page),
+        "frame saw first error;frame saw frame error;"
+    );
+}

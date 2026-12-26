@@ -868,6 +868,36 @@ pub(crate) fn same_origin(a: &Url, b: &Url) -> bool {
     (a.scheme() == "file" && b.scheme() == "file") || a.origin() == b.origin()
 }
 
+/// Decides whether the document at `frame` may be loaded in a frame of the
+/// page at `page`, beyond those of the page's own origin.
+pub type FrameFilter = fn(frame: &Url, page: &Url) -> bool;
+
+static FRAME_FILTER: std::sync::RwLock<Option<FrameFilter>> = std::sync::RwLock::new(None);
+
+/// Sets, for the whole process, which frames of another origin than their
+/// page are loaded. Without it only same-origin frames are.
+///
+/// A frame shares the process and the memory of its page, and only the
+/// script engine keeps their origins apart: the embedder should accept no
+/// more than what its process model already puts together — the frames of
+/// the page's site, for a renderer process locked to a site.
+pub fn set_frame_filter(filter: FrameFilter) {
+    *FRAME_FILTER
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(filter);
+}
+
+/// True if the page at `page` may load the document at `frame` in a frame.
+pub(crate) fn frame_allowed(frame: &Url, page: &Url) -> bool {
+    if same_origin(frame, page) {
+        return true;
+    }
+    let filter = *FRAME_FILTER
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    filter.is_some_and(|filter| filter(frame, page))
+}
+
 /// Nombre maximal de cadres chargés par page.
 const MAX_FRAMES: usize = 50;
 
@@ -1466,7 +1496,7 @@ impl Page {
                     .filter(|s| !s.trim().is_empty())
                     .and_then(|s| base.join(s.trim()).ok())
                     .filter(|u| matches!(u.scheme(), "http" | "https" | "file"))
-                    .filter(|u| same_origin(u, &url))
+                    .filter(|u| frame_allowed(u, &url))
                 {
                     slot.url = target;
                     frames.push(slot);

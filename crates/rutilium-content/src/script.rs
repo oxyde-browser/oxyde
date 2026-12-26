@@ -1850,19 +1850,37 @@ fn report(vm: &mut Vm, thrown: &Value) {
         message.push_str("\n    dans ");
         message.push_str(&site);
     }
+    // An exception is an object of the window whose code threw it: it is
+    // reported there, never to a window of another origin, which would
+    // receive one of that window's objects.
+    let current = vm.realm();
+    let home = match thrown {
+        Value::Object(_) => vm.realm_of(thrown),
+        _ => current,
+    };
+    let foreign = home != current && !frames::same_origin_realms(vm, current, home);
+    if foreign {
+        vm.set_realm(home);
+    }
     // Une interruption (script trop long) n'est pas une exception de la page.
     let hooks = if vm.was_interrupted() {
         None
     } else {
         host(vm).and_then(|h| h.hooks.clone())
     };
-    if let Some(hooks) = hooks
+    let reported = if let Some(hooks) = hooks
         && let Ok(report) = vm.get(&hooks, "report")
         && report.as_object().is_some()
-        && vm
-            .call(&report, &hooks, &[thrown.clone(), Value::string(&message)])
-            .is_ok()
     {
+        vm.call(&report, &hooks, &[thrown.clone(), Value::string(&message)])
+            .is_ok()
+    } else {
+        false
+    };
+    if foreign {
+        vm.set_realm(current);
+    }
+    if reported {
         // La page a reçu l'exception (`window.onerror`) et peut l'avoir
         // tue : le diagnostic la montre quand même.
         if crate::diagnostics() {
@@ -2818,6 +2836,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("encodingName", 1, encoding_name)),
         Value::Object(vm.new_function("decodeBytes", 4, decode_bytes)),
         Value::Object(vm.new_function("callerWindow", 0, caller_window)),
+        Value::Object(vm.new_function("foreign", 4, frames::foreign)),
     ];
     let hooks = vm.call(&prelude, &Value::Undefined, &helpers)?;
     vm.add_root(hooks.clone());

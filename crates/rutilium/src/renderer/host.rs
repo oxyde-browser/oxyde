@@ -141,7 +141,10 @@ pub(crate) fn disable_sandbox() {
 /// désactivé ou si le système le refuse — ce qui est alors signalé.
 fn launch() -> std::io::Result<rutilium_sandbox::Spawned> {
     let executable = std::env::current_exe()?;
-    let arguments = ["--type=renderer"];
+    let mut arguments = vec!["--type=renderer"];
+    if super::cross_site_frames() {
+        arguments.push("--cross-site-frames");
+    }
     if SANDBOX.load(Ordering::Relaxed) {
         match rutilium_sandbox::spawn(&executable, &arguments, rutilium_sandbox::Policy::Locked) {
             Ok(spawned) => return Ok(spawned),
@@ -598,7 +601,9 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
             };
             {
                 let lock = locked(lock);
-                if !lock.allows(&initiator) {
+                // With `--cross-site-frames`, the process also holds frames
+                // of other sites, which ask for their own resources.
+                if !lock.allows(&initiator) && !super::cross_site_frames() {
                     return refused(&target, "ressource demandée au nom d'un autre site.");
                 }
                 // Un fichier local n'est lu que pour un document local.
@@ -628,7 +633,7 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
             commit(&target, loader::post_http(&target, &form))
         }
         NetworkRequest::Script(request) => {
-            if !locked(lock).allows(&request.initiator) {
+            if !locked(lock).allows(&request.initiator) && !super::cross_site_frames() {
                 return NetworkReply::Script(
                     Err("requête émise au nom d'un autre site".to_owned()),
                 );

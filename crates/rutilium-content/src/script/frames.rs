@@ -6,9 +6,20 @@
 //! `contentDocument`, chargement de son `src`) : un document vide
 //! (`about:blank`) que le chargement remplace ensuite.
 //!
-//! LIMITES CONNUES : un cadre n'est pas dessiné ; faute d'isolation entre
-//! processus, seul un cadre de même origine que la page est chargé — un
-//! cadre d'une autre origine reste vide ; un document XML est analysé comme
+//! Frames of another origin (`consent.example.com` in `www.example.com`):
+//! their window is only ever handed to other origins as an opaque object,
+//! built by the prelude from the number of the browsing context, and
+//! messages cross as text (see [`foreign`]). No object of one origin is
+//! given to the scripts of another. Which frames are loaded at all is the
+//! embedder's decision ([`crate::set_frame_filter`]): by default only those
+//! of the page's own origin, and the browser adds those of its site, which
+//! the renderer process is locked to anyway.
+//!
+//! LIMITES CONNUES : la protection entre origines d'un même processus
+//! repose sur ce module et sur le moteur ; un script qui a gardé la fenêtre
+//! d'un cadre avant qu'il ne charge un document d'une autre origine garde
+//! l'ancienne fenêtre, vide ; `sandbox` ne donne pas d'origine opaque ; un
+//! objet transférable (port, tampon) ne passe pas entre origines ; un document XML est analysé comme
 //! du HTML ; un cadre retiré du
 //! document garde son royaume en mémoire jusqu'à la fin de la page ; les
 //! cadres d'un cadre ne sont pas chargés depuis leur `src`.
@@ -31,6 +42,9 @@ pub(super) struct FrameContext {
     pub(super) document: NodeId,
     /// Royaume du document qui contient le cadre.
     pub(super) parent_realm: usize,
+    /// Rank of the frame among those of its parent: `parent[position]` is
+    /// its window.
+    pub(super) position: usize,
 }
 
 fn index(node: NodeId) -> u32 {
@@ -90,13 +104,26 @@ pub(super) fn ensure(vm: &mut Vm, element: NodeId) -> Option<FrameContext> {
         doc.ancestors(element).last().unwrap_or(element)
     };
     let parent_realm = realm_of_document(vm, parent_document);
-    let parent_global = Value::Object(vm.realm_global(parent_realm)?);
-    let element_wrapper = wrap(vm, element);
     let position = host(vm)?
         .frames
         .values()
         .filter(|frame| frame.parent_realm == parent_realm)
         .count();
+    let context = create(vm, element, parent_realm, position)?;
+    link(vm, element, context);
+    Some(context)
+}
+
+/// Creates the browsing context of the frame `element`: a new realm and an
+/// empty document. The windows are not linked to each other yet, see
+/// [`link`].
+fn create(
+    vm: &mut Vm,
+    element: NodeId,
+    parent_realm: usize,
+    position: usize,
+) -> Option<FrameContext> {
+    let key = index(element);
     let realm = vm.create_realm()?;
     let document = {
         let h = host(vm)?;
@@ -117,29 +144,292 @@ pub(super) fn ensure(vm: &mut Vm, element: NodeId) -> Option<FrameContext> {
         let wrapper = wrap(vm, document);
         vm.define_hidden(global, "document", wrapper);
         super::install_accessors(vm);
-        vm.define_hidden(global, "parent", parent_global.clone());
-        let top = vm.get(&parent_global, "top")?;
-        vm.define_hidden(global, "top", top);
-        vm.define_hidden(global, "frameElement", element_wrapper);
         Ok(Value::Object(global))
     })();
     vm.set_realm(previous);
-    let window = match installed {
-        Ok(window) => window,
-        Err(thrown) => {
-            report(vm, &thrown);
-            return None;
-        }
-    };
-    // `window[rang]` désigne la fenêtre du cadre.
-    let _ = vm.set(&parent_global, &position.to_string(), window);
+    if let Err(thrown) = installed {
+        report(vm, &thrown);
+        return None;
+    }
     let context = FrameContext {
         realm,
         document,
         parent_realm,
+        position,
     };
     host(vm)?.frames.insert(key, context);
     Some(context)
+}
+
+/// Links the window of the frame `element` to its parent, as each side is
+/// allowed to see the other: `parent`, `top` and `frameElement` in the frame,
+/// `window[position]` in its parent. To be called again once the address of
+/// the frame's document is known, since the origin decides what is exposed.
+fn link(vm: &mut Vm, element: NodeId, context: FrameContext) {
+    let (Some(global), Some(parent_global)) = (
+        vm.realm_global(context.realm),
+        vm.realm_global(context.parent_realm),
+    ) else {
+        return;
+    };
+    let parent = window_for(vm, context.realm, context.parent_realm);
+    let top = window_for(vm, context.realm, 0);
+    let same = same_origin_realms(vm, context.realm, context.parent_realm);
+    let frame_element = if same {
+        let previous = vm.realm();
+        vm.set_realm(context.parent_realm);
+        let wrapper = wrap(vm, element);
+        vm.set_realm(previous);
+        wrapper
+    } else {
+        Value::Null
+    };
+    vm.define_hidden(global, "parent", parent);
+    vm.define_hidden(global, "top", top);
+    vm.define_hidden(global, "frameElement", frame_element);
+    // `window[position]` is the window of the frame.
+    let child = window_for(vm, context.parent_realm, context.realm);
+    let _ = vm.set(
+        &Value::Object(parent_global),
+        &context.position.to_string(),
+        child,
+    );
+}
+
+/// Address of the document of the realm `realm`.
+fn realm_url(vm: &mut Vm, realm: usize) -> Option<Url> {
+    let h = host(vm)?;
+    if realm == h.realm {
+        Some(h.url.clone())
+    } else {
+        h.parked.get(&realm).map(|parked| parked.url.clone())
+    }
+}
+
+/// Address that gives the realm `realm` its origin: its own, or that of the
+/// nearest ancestor with a real address for `about:blank` and `about:srcdoc`
+/// documents, which inherit the origin of their creator.
+fn origin_url(vm: &mut Vm, realm: usize) -> Option<Url> {
+    let mut current = realm;
+    for _ in 0..=MAX_FRAMES {
+        let url = realm_url(vm, current)?;
+        if url.scheme() != "about" {
+            return Some(url);
+        }
+        let parent = host(vm)?
+            .frames
+            .values()
+            .find(|frame| frame.realm == current)
+            .map(|frame| frame.parent_realm);
+        match parent {
+            Some(parent) if parent != current => current = parent,
+            _ => return Some(url),
+        }
+    }
+    None
+}
+
+/// True if the documents of the realms `a` and `b` have the same origin.
+pub(super) fn same_origin_realms(vm: &mut Vm, a: usize, b: usize) -> bool {
+    if a == b {
+        return true;
+    }
+    match (origin_url(vm, a), origin_url(vm, b)) {
+        (Some(a), Some(b)) => crate::same_origin(&a, &b),
+        _ => false,
+    }
+}
+
+/// Serialized origin of the realm `realm`, as `location.origin` and
+/// `MessageEvent.origin` give it.
+fn origin_text(vm: &mut Vm, realm: usize) -> String {
+    origin_url(vm, realm).map_or_else(
+        || "null".to_owned(),
+        |url| url.origin().ascii_serialization(),
+    )
+}
+
+/// Number of the browsing context whose current window is the global of
+/// `realm`: 0 for the page, the rank of the `<iframe>` element plus one for
+/// a frame. Scripts of another origin only ever hold this number, never the
+/// window itself. `None` for a realm that is no longer (or was never) the
+/// window of a browsing context: a worker, a frame that has since loaded
+/// another document.
+fn context_of_realm(vm: &mut Vm, realm: usize) -> Option<u32> {
+    if realm == 0 {
+        return Some(0);
+    }
+    host(vm)?
+        .frames
+        .iter()
+        .find(|(_, frame)| frame.realm == realm)
+        .map(|(key, _)| key.saturating_add(1))
+}
+
+/// Realm of the current window of the browsing context `context`.
+fn realm_of_context(vm: &mut Vm, context: u32) -> Option<usize> {
+    if context == 0 {
+        return Some(0);
+    }
+    host(vm)?
+        .frames
+        .get(&(context - 1))
+        .map(|frame| frame.realm)
+}
+
+/// Prelude hooks of the realm `realm`.
+fn hooks_of(vm: &mut Vm, realm: usize) -> Option<Value> {
+    let h = host(vm)?;
+    if realm == h.realm {
+        h.hooks.clone()
+    } else {
+        h.parked.get(&realm).and_then(|parked| parked.hooks.clone())
+    }
+}
+
+/// The window of the realm `target`, as scripts of the realm `viewer` may
+/// hold it: the window itself for the same origin, an opaque object
+/// otherwise (`postMessage`, `parent`, `top`, `frames`, `closed`, `length`,
+/// navigation, and nothing else). `null` if `target` is not a window.
+pub(super) fn window_for(vm: &mut Vm, viewer: usize, target: usize) -> Value {
+    if same_origin_realms(vm, viewer, target) {
+        return vm.realm_global(target).map_or(Value::Null, Value::Object);
+    }
+    let Some(context) = context_of_realm(vm, target) else {
+        return Value::Null;
+    };
+    let Some(hooks) = hooks_of(vm, viewer) else {
+        return Value::Null;
+    };
+    let Ok(opaque) = vm.get(&hooks, "opaque") else {
+        return Value::Null;
+    };
+    vm.call(
+        &opaque,
+        &Value::Undefined,
+        &[Value::Number(f64::from(context))],
+    )
+    .unwrap_or(Value::Null)
+}
+
+/// `foreign(op, …)`: what the prelude may do with a window of another
+/// origin, named by the number of its browsing context. No object of that
+/// window ever comes back: only strings, numbers and windows as the calling
+/// realm may see them.
+///
+/// - `"origin"`: serialized origin of the calling realm;
+/// - `"view", context`: the window of `context` as seen from here;
+/// - `"parent" | "top", context`: its parent or top window, as seen from here;
+/// - `"count", context`: number of frames of that window;
+/// - `"child", context, rank`: its frame of that rank, or `undefined`;
+/// - `"post", context, text, wanted`: delivers a message packed as text;
+///   returns `undefined`, or `"Name\nmessage"` for the exception to throw;
+/// - `"navigate", context, url`: navigates that browsing context.
+pub(super) fn foreign(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let op = vm.to_string(&super::arg(args, 0))?;
+    let viewer = vm.realm();
+    if &*op == "origin" {
+        return Ok(Value::string(&origin_text(vm, viewer)));
+    }
+    let number = vm.to_number(&super::arg(args, 1))?;
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "checked just above: a small non-negative integer"
+    )]
+    let context = if number >= 0.0 && number <= f64::from(u32::MAX) && number.fract() == 0.0 {
+        number as u32
+    } else {
+        return Ok(Value::Undefined);
+    };
+    let Some(target) = realm_of_context(vm, context) else {
+        return Ok(Value::Undefined);
+    };
+    match &*op {
+        "view" => Ok(window_for(vm, viewer, target)),
+        "top" => Ok(window_for(vm, viewer, 0)),
+        "parent" => {
+            let parent = host(vm)
+                .and_then(|h| h.frames.values().find(|frame| frame.realm == target))
+                .map_or(target, |frame| frame.parent_realm);
+            Ok(window_for(vm, viewer, parent))
+        }
+        "count" => {
+            let count = host(vm).map_or(0, |h| {
+                h.frames
+                    .values()
+                    .filter(|frame| frame.parent_realm == target)
+                    .count()
+            });
+            Ok(Value::Number(f64::from(
+                u32::try_from(count).unwrap_or(u32::MAX),
+            )))
+        }
+        "child" => {
+            let rank = vm.to_number(&super::arg(args, 2))?;
+            let child = host(vm).and_then(|h| {
+                h.frames
+                    .values()
+                    .find(|frame| {
+                        frame.parent_realm == target
+                            && u32::try_from(frame.position).is_ok_and(|p| f64::from(p) == rank)
+                    })
+                    .map(|frame| frame.realm)
+            });
+            Ok(child.map_or(Value::Undefined, |child| window_for(vm, viewer, child)))
+        }
+        "post" => {
+            let text = super::arg(args, 2);
+            let wanted = super::arg(args, 3);
+            let (Value::String(_), Value::String(_)) = (&text, &wanted) else {
+                return Ok(Value::Undefined);
+            };
+            let Some(source) = context_of_realm(vm, viewer) else {
+                return Ok(Value::Undefined);
+            };
+            let origin = Value::string(&origin_text(vm, viewer));
+            let receive = hooks_of(vm, target).and_then(|hooks| vm.get(&hooks, "receiveText").ok());
+            let Some(receive) = receive else {
+                return Ok(Value::Undefined);
+            };
+            let source = Value::Number(f64::from(source));
+            // Whatever the other window throws is its own object: only a
+            // string may come back.
+            Ok(
+                match vm.call(&receive, &Value::Undefined, &[text, wanted, source, origin]) {
+                    Ok(Value::String(failure)) => Value::String(failure),
+                    Ok(_) => Value::Undefined,
+                    Err(_) => Value::string("DataCloneError\nthe message could not be delivered"),
+                },
+            )
+        }
+        "navigate" => {
+            let text = vm.to_string(&super::arg(args, 2))?;
+            let Ok(url) = Url::parse(&text) else {
+                return Ok(Value::Undefined);
+            };
+            if !matches!(url.scheme(), "http" | "https") {
+                return Ok(Value::Undefined);
+            }
+            let Some(h) = host(vm) else {
+                return Ok(Value::Undefined);
+            };
+            if context == 0 {
+                h.navigations.push(crate::Navigation::Load {
+                    url,
+                    replace: false,
+                    post: None,
+                });
+            } else if let Some(element) = h.doc.id_from_index((context - 1) as usize) {
+                let page = h.parked.get(&0).map_or(&h.url, |parked| &parked.url);
+                if crate::frame_allowed(&url, page) {
+                    h.frame_requests.push((element, url));
+                }
+            }
+            Ok(Value::Undefined)
+        }
+        _ => Ok(Value::Undefined),
+    }
 }
 
 /// Empreinte de la source d'un `<iframe>` : son `srcdoc`, son `src`, ou
@@ -228,7 +518,7 @@ pub(super) fn scan(vm: &mut Vm) -> bool {
                 .or_else(|_| page.join(src))
                 .ok()
                 .filter(|url| matches!(url.scheme(), "http" | "https" | "file"))
-                .filter(|url| crate::same_origin(url, page))
+                .filter(|url| crate::frame_allowed(url, page))
         });
         match target {
             Some(url) => {
@@ -252,11 +542,16 @@ pub(super) fn property(vm: &mut Vm, element: NodeId, key: &str) -> JsResult {
     let Some(context) = ensure(vm, element) else {
         return Ok(Value::Null);
     };
+    let viewer = vm.realm();
     Ok(if key == "contentDocument" {
-        wrap(vm, context.document)
+        // The document of another origin is out of reach.
+        if same_origin_realms(vm, viewer, context.realm) {
+            wrap(vm, context.document)
+        } else {
+            Value::Null
+        }
     } else {
-        vm.realm_global(context.realm)
-            .map_or(Value::Null, Value::Object)
+        window_for(vm, viewer, context.realm)
     })
 }
 
@@ -271,9 +566,27 @@ pub(super) fn load(
     scripts: &[String],
     xml: Option<&'static str>,
 ) {
-    let Some(context) = ensure(vm, element) else {
+    let Some(mut context) = ensure(vm, element) else {
         return;
     };
+    // A document of another origin than the one the window held gets a new
+    // window and a new document: what scripts kept of the old ones must not
+    // reach it.
+    let inherits = url.scheme() == "about";
+    let crosses = match (origin_url(vm, context.realm), inherits) {
+        (_, true) => !same_origin_realms(vm, context.realm, context.parent_realm),
+        (Some(current), false) => !crate::same_origin(&current, url),
+        (None, false) => true,
+    };
+    if crosses {
+        if let Some(h) = host(vm) {
+            h.frames.remove(&index(element));
+        }
+        let Some(fresh) = create(vm, element, context.parent_realm, context.position) else {
+            return;
+        };
+        context = fresh;
+    }
     super::documents::set_windowed_kind(vm, context.document, xml);
     if let Some(h) = host(vm) {
         h.doc.remove_children(context.document);
@@ -289,6 +602,11 @@ pub(super) fn load(
     if let Some(h) = host(vm) {
         h.url = url.clone();
     }
+    vm.set_realm(previous);
+    // The address decides the origin, hence what each window sees of the
+    // other.
+    link(vm, element, context);
+    vm.set_realm(context.realm);
     for script in scripts {
         if let Err(thrown) = vm.eval_script(script) {
             report(vm, &thrown);
