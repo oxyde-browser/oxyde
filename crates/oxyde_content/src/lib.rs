@@ -686,7 +686,13 @@ fn parse_typed(source: &str, content_type: Option<&str>) -> (Document, Option<&'
         return (oxyde_html::parse_document(source), None);
     };
     match oxyde_html::parse_xml(source) {
-        Ok(document) => (document, Some(xml)),
+        Ok(mut document) => {
+            // Le document sait lui-même qu'il est en XML : les noms
+            // d'attributs y gardent leur casse.
+            let root = document.root();
+            document.set_html_document(root, false);
+            (document, Some(xml))
+        }
         Err(error) => {
             let message = error.to_string().replace('&', "&amp;").replace('<', "&lt;");
             let page = format!(

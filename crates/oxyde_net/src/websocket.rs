@@ -206,6 +206,7 @@ impl Client {
             protocols: protocols.to_vec(),
             cookie,
             tls: self.tls_http1.clone(),
+            revocation: self.revocation.clone(),
         };
         let sender = commands.clone();
         self.runtime.spawn(async move {
@@ -238,6 +239,7 @@ struct Handshake {
     protocols: Vec<String>,
     cookie: Option<String>,
     tls: tokio_rustls::TlsConnector,
+    revocation: std::sync::Arc<crate::revocation::Revocation>,
 }
 
 impl Handshake {
@@ -261,12 +263,17 @@ impl Handshake {
         let _ = tcp.set_nodelay(true);
         let mut stream: Box<dyn Stream> = if secure {
             let name = ServerName::try_from(connect_host).map_err(|e| e.to_string())?;
-            Box::new(
-                self.tls
-                    .connect(name, tcp)
-                    .await
-                    .map_err(|e| e.to_string())?,
-            )
+            let tls = self
+                .tls
+                .connect(name.clone(), tcp)
+                .await
+                .map_err(|e| e.to_string())?;
+            let chain = tls.get_ref().1.peer_certificates().unwrap_or_default();
+            self.revocation
+                .check(&name, chain)
+                .await
+                .map_err(|e| e.to_string())?;
+            Box::new(tls)
         } else {
             Box::new(tcp)
         };
@@ -285,7 +292,7 @@ impl Handshake {
         let mut request = format!(
             "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUpgrade: websocket\r\n\
              Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\
-             Origin: {}\r\nUser-Agent: {USER_AGENT}\r\n",
+             Origin: {}\r\nUser-Agent: {USER_AGENT}\r\nSec-GPC: 1\r\n",
             self.origin
         );
         if !self.protocols.is_empty() {
