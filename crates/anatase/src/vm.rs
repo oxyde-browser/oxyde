@@ -183,6 +183,19 @@ impl StringCursor {
     }
 }
 
+/// Vrai quand chaque erreur levée par le moteur est notée dans la console.
+static ERROR_TRACING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Demande que chaque erreur levée par le moteur (`TypeError`,
+/// `ReferenceError`…) soit notée dans la console avec le niveau « levée »,
+/// même si le script la rattrape : c'est ce qui montre, devant une page qui
+/// ne dit rien, quelle fonction manquante elle a contournée. Vaut pour
+/// toutes les machines du processus ; chaque ligne n'est écrite qu'une fois
+/// par machine.
+pub fn set_error_tracing(enabled: bool) {
+    ERROR_TRACING.store(enabled, std::sync::atomic::Ordering::Relaxed);
+}
+
 struct Frame {
     closure: ObjId,
     proto: Arc<FunctionProto>,
@@ -334,6 +347,8 @@ pub struct Vm {
     string_cursors: Vec<StringCursor>,
     /// Compteur d'instructions et dernière ligne du journal des scripts longs.
     watch_count: u32,
+    /// Erreurs déjà notées par [`Vm::trace_error`].
+    traced_errors: std::collections::HashSet<String>,
     watch_last: Option<std::time::Instant>,
     /// Dernières exceptions levées, avec les fonctions alors en cours
     /// (la plus profonde d'abord) : pour dire où une erreur non rattrapée
@@ -620,6 +635,7 @@ impl Vm {
             pending_throw: None,
             string_cursors: Vec::new(),
             watch_count: 0,
+            traced_errors: std::collections::HashSet::new(),
             watch_last: None,
             throw_sites: VecDeque::new(),
             jobs: VecDeque::new(),
@@ -1164,6 +1180,9 @@ impl Vm {
 
     /// Nouvelle erreur de la classe `class` (`"TypeError"`…), à lever avec `Err`.
     pub fn error(&mut self, class: &str, message: &str) -> Value {
+        if ERROR_TRACING.load(std::sync::atomic::Ordering::Relaxed) {
+            self.trace_error(class, message);
+        }
         let proto = self
             .error_protos
             .get(class)
@@ -1175,6 +1194,32 @@ impl Vm {
             Property::hidden(Value::string(message)),
         );
         Value::Object(self.heap.alloc(object))
+    }
+
+    /// Note dans la console, une fois par message et par fonction, l'erreur
+    /// que le moteur s'apprête à lever (voir [`set_error_tracing`]).
+    fn trace_error(&mut self, class: &str, message: &str) {
+        /// Nombre de lignes distinctes gardées par machine.
+        const MAX_TRACED: usize = 400;
+        let site = self.frames.last().map_or_else(String::new, |frame| {
+            let proto = &frame.proto;
+            let name = if proto.name.is_empty() {
+                "(anonyme)"
+            } else {
+                &*proto.name
+            };
+            let position = proto.source.as_ref().and_then(|span| {
+                let before = span.text.get(..span.start)?;
+                let line = before.iter().filter(|c| **c == '\n').count() + 1;
+                let column = before.iter().rev().take_while(|c| **c != '\n').count() + 1;
+                Some(format!(" [{line}:{column}]"))
+            });
+            format!(" (dans {name}{})", position.unwrap_or_default())
+        });
+        let text = format!("{class}: {message}{site}");
+        if self.traced_errors.len() < MAX_TRACED && self.traced_errors.insert(text.clone()) {
+            crate::builtins::console_message(self, "levée", text);
+        }
     }
 
     pub(crate) fn type_error(&mut self, message: &str) -> Value {

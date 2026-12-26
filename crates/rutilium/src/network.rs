@@ -866,6 +866,14 @@ pub(crate) fn open_socket(
 
 /// Envoie une requête HTTP et suit ses redirections.
 pub(crate) fn send(request: &HttpRequest) -> Result<NetResponse, NetFailure> {
+    let result = send_unrecorded(request);
+    if crate::diagnostic::enabled() {
+        crate::diagnostic::record(request, &result);
+    }
+    result
+}
+
+fn send_unrecorded(request: &HttpRequest) -> Result<NetResponse, NetFailure> {
     let wire = WireRequest {
         method: request.method.clone(),
         url: request.url.to_string(),
