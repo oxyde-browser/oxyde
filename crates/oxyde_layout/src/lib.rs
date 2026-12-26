@@ -791,6 +791,18 @@ fn text_style<'f>(
             WhiteSpace::Pre | WhiteSpace::PreWrap => WhiteSpaceCollapse::Preserve,
             WhiteSpace::PreLine => WhiteSpaceCollapse::PreserveBreaks,
         },
+        letter_spacing: style.letter_spacing,
+        word_spacing: style.word_spacing,
+        word_break: match style.word_break {
+            oxyde_css::WordBreak::Normal => oxyde_text::parley::WordBreak::Normal,
+            oxyde_css::WordBreak::BreakAll => oxyde_text::parley::WordBreak::BreakAll,
+            oxyde_css::WordBreak::KeepAll => oxyde_text::parley::WordBreak::KeepAll,
+        },
+        overflow_wrap: match style.overflow_wrap {
+            oxyde_css::OverflowWrap::Normal => oxyde_text::parley::OverflowWrap::Normal,
+            oxyde_css::OverflowWrap::Anywhere => oxyde_text::parley::OverflowWrap::Anywhere,
+            oxyde_css::OverflowWrap::BreakWord => oxyde_text::parley::OverflowWrap::BreakWord,
+        },
         ..TextStyle::default()
     }
 }
@@ -1813,7 +1825,19 @@ impl Engine<'_> {
             return;
         }
         if let Some(text) = self.doc.text(node) {
-            items.push(InlineItem::Text(text.to_owned()));
+            // `text-transform` : celui de l'élément qui porte le texte.
+            let transform = self
+                .doc
+                .node(node)
+                .parent
+                .and_then(|parent| self.style(parent))
+                .map_or(oxyde_css::TextTransform::None, |style| style.text_transform);
+            let after_letter = items.iter().rev().find_map(|item| match item {
+                InlineItem::Text(before) => before.chars().next_back(),
+                _ => None,
+            });
+            let text = transform.apply(text, after_letter.is_some_and(char::is_alphanumeric));
+            items.push(InlineItem::Text(text.into_owned()));
             return;
         }
         let Some(el) = self.doc.element(node) else {
@@ -2731,6 +2755,44 @@ mod tests {
         // Sans flottant à dépasser, un bloc vide reste sans effet.
         assert_eq!(rect(&doc, &tree, "c").h, 0.0);
         assert_eq!(rect(&doc, &tree, "d").y, 80.0);
+    }
+
+    #[test]
+    fn text_is_transformed_spaced_and_broken() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} span{display:inline-block}</style>\
+             <p style='text-transform:uppercase'>bon<b>jour</b> l'été</p>\
+             <p style='text-transform:capitalize'>le <i>pe</i>tit o'neil <b style='text-transform:none'>reste</b></p>\
+             <p style='text-transform:lowercase'>CRIS</p>\
+             <span id=a>abc def</span><span id=b style='letter-spacing:5px'>abc def</span>\
+             <span id=c style='word-spacing:20px'>abc def</span>\
+             <div id=d style='width:50px'>abcdefghijklmnopqrstuvwxyz</div>\
+             <div id=e style='width:50px;overflow-wrap:anywhere'>abcdefghijklmnopqrstuvwxyz</div>\
+             <div id=f style='width:50px;word-break:break-all'>abcdefghijklmnopqrstuvwxyz</div>",
+            800.0,
+        );
+        let text = select_all(&tree).text;
+        assert!(text.contains("BONJOUR L'ÉTÉ"), "{text}");
+        // Chaque mot prend une capitale, même coupé par un élément ; une
+        // apostrophe ne commence pas un mot.
+        assert!(text.contains("Le Petit O'neil"), "{text}");
+        assert!(text.contains("reste") && text.contains("cris"), "{text}");
+        // Sept caractères espacés de cinq pixels ; un blanc entre deux mots.
+        let width = |id: &str| rect(&doc, &tree, id).w;
+        assert!(
+            (width("b") - width("a") - 35.0).abs() < 0.5,
+            "{}",
+            width("b")
+        );
+        assert!(
+            (width("c") - width("a") - 20.0).abs() < 0.5,
+            "{}",
+            width("c")
+        );
+        // Un mot trop long déborde sur une ligne, ou se coupe si on le permet.
+        let height = |id: &str| rect(&doc, &tree, id).h;
+        assert!(height("e") > height("d") * 2.0);
+        assert!(height("f") > height("d") * 2.0);
     }
 
     #[test]

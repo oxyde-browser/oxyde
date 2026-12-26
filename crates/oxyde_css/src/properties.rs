@@ -120,6 +120,11 @@ pub enum Longhand {
     /// Déclaration qui contient `var()` : sa propriété, pas encore
     /// analysée, est dans la valeur.
     Pending,
+    TextTransform,
+    LetterSpacing,
+    WordSpacing,
+    WordBreak,
+    OverflowWrap,
     Content,
     BackgroundImage,
     BackgroundPosition,
@@ -738,6 +743,20 @@ fn parse_content(tokens: &[Token]) -> Option<Value> {
     Some(Value::Content(Some(items)))
 }
 
+/// `letter-spacing` ou `word-spacing` : `normal` ou une longueur, qui
+/// peut être négative.
+fn spacing(token: &Token) -> Option<Value> {
+    if let Token::Ident(word) = token {
+        return word
+            .eq_ignore_ascii_case("normal")
+            .then_some(Value::Length(Length::Px(0.0)));
+    }
+    match parse_length(token)? {
+        Length::Percent(_) => None,
+        length => Some(Value::Length(length)),
+    }
+}
+
 fn non_negative_number(token: &Token) -> Option<Value> {
     match token {
         Token::Number(v) if *v >= 0.0 => Some(Value::Number(*v)),
@@ -1007,6 +1026,41 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                     "-webkit-center",
                 ],
             ),
+        ),
+        "text-transform" => single(
+            Longhand::TextTransform,
+            keyword(
+                tokens,
+                &[
+                    "none",
+                    "uppercase",
+                    "lowercase",
+                    "capitalize",
+                    "full-width",
+                    "full-size-kana",
+                ],
+            ),
+        ),
+        "letter-spacing" => single(Longhand::LetterSpacing, one().and_then(spacing)),
+        "word-spacing" => single(Longhand::WordSpacing, one().and_then(spacing)),
+        "word-break" => {
+            // `break-word`, ancienne valeur : c'est `overflow-wrap: anywhere`.
+            if let [Token::Ident(word)] = tokens
+                && word.eq_ignore_ascii_case("break-word")
+            {
+                return Some(vec![
+                    (Longhand::WordBreak, Value::Ident("normal".to_owned())),
+                    (Longhand::OverflowWrap, Value::Ident("anywhere".to_owned())),
+                ]);
+            }
+            single(
+                Longhand::WordBreak,
+                keyword(tokens, &["normal", "break-all", "keep-all"]),
+            )
+        }
+        "overflow-wrap" | "word-wrap" => single(
+            Longhand::OverflowWrap,
+            keyword(tokens, &["normal", "anywhere", "break-word"]),
         ),
         "white-space" => single(
             Longhand::WhiteSpace,

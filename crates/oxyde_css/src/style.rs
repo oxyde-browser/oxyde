@@ -329,6 +329,69 @@ pub enum TextAlign {
     Justify,
 }
 
+/// Valeur calculée de `text-transform`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum TextTransform {
+    #[default]
+    None,
+    Uppercase,
+    Lowercase,
+    Capitalize,
+}
+
+impl TextTransform {
+    /// `text` transformé ; `after_letter` dit si le caractère qui le
+    /// précède dans la ligne est une lettre (pour `capitalize`).
+    #[must_use]
+    pub fn apply(self, text: &str, after_letter: bool) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::None => text.into(),
+            Self::Uppercase => text.to_uppercase().into(),
+            Self::Lowercase => text.to_lowercase().into(),
+            Self::Capitalize => {
+                let mut out = String::with_capacity(text.len());
+                let mut inside = after_letter;
+                for c in text.chars() {
+                    if c.is_alphanumeric() {
+                        if inside {
+                            out.push(c);
+                        } else {
+                            out.extend(c.to_uppercase());
+                        }
+                        inside = true;
+                    } else {
+                        out.push(c);
+                        // Une apostrophe ne commence pas un mot.
+                        inside = inside && matches!(c, '\'' | '\u{2019}');
+                    }
+                }
+                out.into()
+            }
+        }
+    }
+}
+
+/// Valeur calculée de `word-break`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum WordBreak {
+    #[default]
+    Normal,
+    BreakAll,
+    KeepAll,
+}
+
+/// Valeur calculée de `overflow-wrap`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
+pub enum OverflowWrap {
+    #[default]
+    Normal,
+    Anywhere,
+    BreakWord,
+}
+
 /// Valeur calculée de `white-space`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(missing_docs, reason = "les variantes portent le nom de la valeur CSS")]
@@ -404,6 +467,16 @@ pub struct ComputedStyle {
     pub text_align: TextAlign,
     /// `white-space`
     pub white_space: WhiteSpace,
+    /// `text-transform`
+    pub text_transform: TextTransform,
+    /// `letter-spacing`, en pixels ajoutés entre deux caractères.
+    pub letter_spacing: f32,
+    /// `word-spacing`, en pixels ajoutés entre deux mots.
+    pub word_spacing: f32,
+    /// `word-break`
+    pub word_break: WordBreak,
+    /// `overflow-wrap`
+    pub overflow_wrap: OverflowWrap,
     /// `text-decoration-line: underline`
     pub underline: bool,
     /// `text-decoration-line: line-through`
@@ -595,6 +668,11 @@ impl ComputedStyle {
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
             white_space: WhiteSpace::Normal,
+            text_transform: TextTransform::None,
+            letter_spacing: 0.0,
+            word_spacing: 0.0,
+            word_break: WordBreak::Normal,
+            overflow_wrap: OverflowWrap::Normal,
             underline: false,
             line_through: false,
             margin: Edges::all(Size::Px(0.0)),
@@ -768,6 +846,11 @@ impl ComputedStyle {
             line_height: parent.line_height,
             text_align: parent.text_align,
             white_space: parent.white_space,
+            text_transform: parent.text_transform,
+            letter_spacing: parent.letter_spacing,
+            word_spacing: parent.word_spacing,
+            word_break: parent.word_break,
+            overflow_wrap: parent.overflow_wrap,
             // `text-decoration` n'est pas hérité mais se propage aux boîtes
             // descendantes ; on modélise cette propagation par un héritage.
             underline: parent.underline,
@@ -876,6 +959,11 @@ fn is_inherited(property: Longhand) -> bool {
             | Longhand::LineHeight
             | Longhand::TextAlign
             | Longhand::WhiteSpace
+            | Longhand::TextTransform
+            | Longhand::LetterSpacing
+            | Longhand::WordSpacing
+            | Longhand::WordBreak
+            | Longhand::OverflowWrap
             | Longhand::ListStyleType
             | Longhand::Visibility
             | Longhand::BorderSpacingH
@@ -931,6 +1019,11 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         Longhand::LineHeight => style.line_height = from.line_height,
         Longhand::TextAlign => style.text_align = from.text_align,
         Longhand::WhiteSpace => style.white_space = from.white_space,
+        Longhand::TextTransform => style.text_transform = from.text_transform,
+        Longhand::LetterSpacing => style.letter_spacing = from.letter_spacing,
+        Longhand::WordSpacing => style.word_spacing = from.word_spacing,
+        Longhand::WordBreak => style.word_break = from.word_break,
+        Longhand::OverflowWrap => style.overflow_wrap = from.overflow_wrap,
         Longhand::TextDecorationLine => {
             style.underline = from.underline;
             style.line_through = from.line_through;
@@ -1206,6 +1299,38 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 "justify" => TextAlign::Justify,
                 "end" => TextAlign::End,
                 _ => TextAlign::Start,
+            };
+        }
+        Longhand::TextTransform => {
+            style.text_transform = match ident {
+                "uppercase" => TextTransform::Uppercase,
+                "lowercase" => TextTransform::Lowercase,
+                "capitalize" => TextTransform::Capitalize,
+                _ => TextTransform::None,
+            };
+        }
+        Longhand::LetterSpacing | Longhand::WordSpacing => {
+            if let Value::Length(l) = &decl.value {
+                let px = length_px(*l, fs, cx).resolve(0.0).unwrap_or(0.0);
+                if property == Longhand::LetterSpacing {
+                    style.letter_spacing = px;
+                } else {
+                    style.word_spacing = px;
+                }
+            }
+        }
+        Longhand::WordBreak => {
+            style.word_break = match ident {
+                "break-all" => WordBreak::BreakAll,
+                "keep-all" => WordBreak::KeepAll,
+                _ => WordBreak::Normal,
+            };
+        }
+        Longhand::OverflowWrap => {
+            style.overflow_wrap = match ident {
+                "anywhere" => OverflowWrap::Anywhere,
+                "break-word" => OverflowWrap::BreakWord,
+                _ => OverflowWrap::Normal,
             };
         }
         Longhand::WhiteSpace => {
@@ -2652,6 +2777,35 @@ mod tests {
         assert!(!selectors[0].matches(&doc, node("p")));
         assert!(selectors[0].matches_pseudo(&doc, node("p"), PseudoElement::Before));
         assert!(map.has_pseudo());
+    }
+
+    #[test]
+    fn text_properties_are_inherited() {
+        let (doc, map) = styled(
+            "<style>
+               div { text-transform: uppercase; letter-spacing: 0.5em; word-spacing: 3px;
+                     word-break: break-word; font-size: 10px }
+               em { letter-spacing: normal; word-wrap: break-word; text-transform: full-width }
+             </style><div><span>a</span><em>b</em></div>",
+        );
+        let span = style_of(&doc, &map, "span");
+        assert_eq!(span.text_transform, TextTransform::Uppercase);
+        assert_eq!((span.letter_spacing, span.word_spacing), (5.0, 3.0));
+        // `word-break: break-word` est l'ancienne écriture d'`overflow-wrap: anywhere`.
+        assert_eq!(
+            (span.word_break, span.overflow_wrap),
+            (WordBreak::Normal, OverflowWrap::Anywhere)
+        );
+        let em = style_of(&doc, &map, "em");
+        assert_eq!(em.letter_spacing, 0.0);
+        assert_eq!(em.overflow_wrap, OverflowWrap::BreakWord);
+        assert_eq!(em.text_transform, TextTransform::None);
+        assert_eq!(
+            TextTransform::Capitalize.apply("été d'or", false),
+            "Été D'or"
+        );
+        assert_eq!(TextTransform::Capitalize.apply("tit", true), "tit");
+        assert_eq!(TextTransform::Uppercase.apply("straße", false), "STRASSE");
     }
 
     #[test]
