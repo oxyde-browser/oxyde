@@ -4164,11 +4164,11 @@ mod tests {
             report.contains("| `Node` | `EventTarget` | 18 / 18 |"),
             "{report}"
         );
-        assert!(report.contains("## Membres absents"));
+        assert!(report.contains("## Missing members"));
         // La couverture ne doit pas régresser : 125 membres au moment où le
         // rapport a été branché.
         let done: usize = report
-            .split("**Total : ")
+            .split("**Total: ")
             .nth(1)
             .and_then(|rest| rest.split(' ').next())
             .and_then(|n| n.parse().ok())

@@ -30,9 +30,9 @@ const WIDTH: u32 = 800;
 const HEIGHT: u32 = 600;
 /// Message d'une réussite où la page du test est d'une seule couleur : la
 /// comparaison ne prouve alors presque rien.
-pub(crate) const UNIFORM: &str = "page unie";
+pub(crate) const UNIFORM: &str = "single-color page";
 /// Fin du message d'un échec dû à une page absente de la suite.
-pub(crate) const UNREADABLE: &str = "fichier illisible";
+pub(crate) const UNREADABLE: &str = "unreadable file";
 
 /// Vrai si le fichier `name`, de contenu `bytes`, déclare une référence.
 pub(crate) fn is_reftest(name: &str, bytes: &[u8]) -> bool {
@@ -207,7 +207,7 @@ fn shoot(suite: &Path, rel: &str, renderer: &mut Renderer) -> Result<Shot, Strin
         let spent =
             rutilium_platform::thread_cpu_time().unwrap_or_else(|| renderer.started.elapsed());
         if spent > CHILD_BUDGET {
-            return Err("temps d'exécution dépassé".to_owned());
+            return Err("run time exceeded".to_owned());
         }
         if loaded
             || served
@@ -225,11 +225,11 @@ fn shoot(suite: &Path, rel: &str, renderer: &mut Renderer) -> Result<Shot, Strin
             Some(due) => {
                 page.tick(due);
             }
-            None => return Err("`reftest-wait` jamais retiré".to_owned()),
+            None => return Err("`reftest-wait` never removed".to_owned()),
         }
     }
     if waiting(&page) {
-        return Err("`reftest-wait` jamais retiré".to_owned());
+        return Err("`reftest-wait` never removed".to_owned());
     }
     // Le calcul des styles peut demander des images de fond et des polices.
     for _ in 0..4 {
@@ -306,7 +306,7 @@ fn rel_of(url: &Url) -> Option<String> {
 fn verdict(suite: &Path, rel: &str, renderer: &mut Renderer) -> Result<String, String> {
     let test = shoot(suite, rel, renderer)?;
     if test.links.is_empty() {
-        return Err("aucune référence déclarée".to_owned());
+        return Err("no reference declared".to_owned());
     }
     let url = Url::parse(&format!("{ORIGIN}/{rel}")).map_err(|e| e.to_string())?;
     let mut matched: Option<bool> = None;
@@ -316,7 +316,7 @@ fn verdict(suite: &Path, rel: &str, renderer: &mut Renderer) -> Result<String, S
         let reference = rel_of(target)
             .ok_or_else(|| "hors de la suite".to_owned())
             .and_then(|path| shoot(suite, &path, renderer))
-            .map_err(|e| format!("référence `{name}` : {e}"))?;
+            .map_err(|e| format!("reference `{name}`: {e}"))?;
         let diff = compare(&test.pixels, &reference.pixels);
         if *must_match {
             let fuzzy = test
@@ -330,13 +330,15 @@ fn verdict(suite: &Path, rel: &str, renderer: &mut Renderer) -> Result<String, S
                 matched.get_or_insert(false);
                 if cause.is_empty() {
                     cause = format!(
-                        "{} points diffèrent de `{name}` (écart maximal {})",
+                        "{} pixels differ from `{name}` (maximum difference {})",
                         diff.count, diff.max
                     );
                 }
             }
         } else if diff.count == 0 {
-            return Err(format!("identique à `{name}`, dont elle devait différer"));
+            return Err(format!(
+                "identical to `{name}`, from which it had to differ"
+            ));
         }
     }
     // Plusieurs références `match` sont des variantes : une seule suffit.

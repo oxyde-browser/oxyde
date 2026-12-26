@@ -1,32 +1,32 @@
 # Web Platform Tests
 
-Produit par `cargo run --release -p rutilium-wpt -- --publier css/css-transforms css/css-transitions css/css-animations`, sur la suite
-`web-platform-tests/wpt` déposée dans `vendor/wpt`. Seuls les tests `testharness.js`
-destinés à une fenêtre sont exécutés ; un fichier est « entièrement réussi » quand le
-harnais va au bout et que tous ses sous-tests passent.
+Produced by `cargo run --release -p rutilium-wpt -- --publier css/css-transforms css/css-transitions css/css-animations`, on the
+`web-platform-tests/wpt` suite placed in `vendor/wpt`. Only the `testharness.js` tests
+meant for a window are run; a file is "fully passing" when the harness
+completes and all its subtests pass.
 
-**Sous-tests réussis : 1335 / 4344 (30,7 %)** — fichiers entièrement réussis : 70 / 363 (19,3 %).
+**Subtests passed: 1335 / 4344 (30.7%)** — fully passing files: 70 / 363 (19.3%).
 
-Le taux en sous-tests surestime la conformité : un fichier qui plante ou que le harnais
-abandonne ne rapporte aucun sous-test, donc n'en fait échouer aucun. Le taux en fichiers
-est le plus honnête des deux.
+The subtest rate overestimates conformance: a file that crashes or that the harness
+gives up on reports no subtest, so it makes none fail. The file rate is the more
+honest of the two.
 
-| Dossier | Fichiers réussis | Sous-tests réussis |
+| Directory | Files passing | Subtests passed |
 |---|---:|---:|
-| `css/css-animations` | 14 / 82 | 80 / 399 (20,1 %) |
-| `css/css-animations/parsing` | 10 / 41 | 150 / 574 (26,1 %) |
-| `css/css-animations/responsive` | 1 / 4 | 1 / 7 (14,3 %) |
-| `css/css-animations/stability` | 0 / 1 | 0 / 1 (0,0 %) |
-| `css/css-transforms` | 17 / 43 | 68 / 199 (34,2 %) |
-| `css/css-transforms/animation` | 1 / 37 | 1 / 126 (0,8 %) |
-| `css/css-transforms/parsing` | 2 / 28 | 113 / 389 (29,0 %) |
-| `css/css-transitions` | 22 / 98 | 848 / 2386 (35,5 %) |
-| `css/css-transitions/animations` | 1 / 11 | 1 / 11 (9,1 %) |
-| `css/css-transitions/parsing` | 2 / 18 | 73 / 252 (29,0 %) |
+| `css/css-animations` | 14 / 82 | 80 / 399 (20.1%) |
+| `css/css-animations/parsing` | 10 / 41 | 150 / 574 (26.1%) |
+| `css/css-animations/responsive` | 1 / 4 | 1 / 7 (14.3%) |
+| `css/css-animations/stability` | 0 / 1 | 0 / 1 (0.0%) |
+| `css/css-transforms` | 17 / 43 | 68 / 199 (34.2%) |
+| `css/css-transforms/animation` | 1 / 37 | 1 / 126 (0.8%) |
+| `css/css-transforms/parsing` | 2 / 28 | 113 / 389 (29.0%) |
+| `css/css-transitions` | 22 / 98 | 848 / 2386 (35.5%) |
+| `css/css-transitions/animations` | 1 / 11 | 1 / 11 (9.1%) |
+| `css/css-transitions/parsing` | 2 / 18 | 73 / 252 (29.0%) |
 
-## Fichiers non entièrement réussis
+## Files not fully passing
 
-| Fichier | Sous-tests | Cause |
+| File | Subtests | Cause |
 |---|---:|---|
 | `css/css-animations/AnimationEffect-getComputedTiming.tentative.html` | 0 / 43 |  |
 | `css/css-animations/AnimationEffect-updateTiming.tentative.html` | 0 / 5 |  |
@@ -60,28 +60,28 @@ est le plus honnête des deux.
 | `css/css-animations/animation-css-variable-in-keyframe-adjusted.html` | 0 / 2 |  |
 | `css/css-animations/animation-important-001.html` | 1 / 7 |  |
 | `css/css-animations/animation-important-with-transition.html` | 1 / 5 |  |
-| `css/css-animations/animation-in-offscreen-iframe.html` | 0 / 2 | harnais : Uncaught TypeError: impossible de lire la propriété « ready » de undefined |
-| `css/css-animations/animation-iteration-event-001.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `css/css-animations/animation-iteration-event-002.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `css/css-animations/animation-play-state-005.tentative.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `css/css-animations/animation-in-offscreen-iframe.html` | 0 / 2 | harness: Uncaught TypeError: impossible de lire la propriété « ready » de undefined |
+| `css/css-animations/animation-iteration-event-001.html` | 0 / 1 | harness: harness timeout exceeded |
+| `css/css-animations/animation-iteration-event-002.html` | 0 / 1 | harness: harness timeout exceeded |
+| `css/css-animations/animation-play-state-005.tentative.html` | 0 / 1 | harness: harness timeout exceeded |
 | `css/css-animations/animation-restarted-after-changing-iteration-count-after-completion.html` | 0 / 1 |  |
 | `css/css-animations/animationevent-interface.html` | 34 / 42 |  |
-| `css/css-animations/animationevent-marker-pseudoelement.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `css/css-animations/animationevent-pseudoelement.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `css/css-animations/animationevent-types.html` | 0 / 3 | harnais : délai du harnais dépassé |
-| `css/css-animations/cancel-events-on-remove.html` | 0 / 5 | harnais : délai du harnais dépassé |
+| `css/css-animations/animationevent-marker-pseudoelement.html` | 0 / 1 | harness: harness timeout exceeded |
+| `css/css-animations/animationevent-pseudoelement.html` | 0 / 1 | harness: harness timeout exceeded |
+| `css/css-animations/animationevent-types.html` | 0 / 3 | harness: harness timeout exceeded |
+| `css/css-animations/cancel-events-on-remove.html` | 0 / 5 | harness: harness timeout exceeded |
 | `css/css-animations/computed-style-animation-parsing.html` | 0 / 7 |  |
 | `css/css-animations/dialog-animation.html` | 0 / 1 |  |
 | `css/css-animations/dialog-backdrop-animation.html` | 0 / 1 |  |
 | `css/css-animations/display-contents-animates.html` | 0 / 1 |  |
-| `css/css-animations/display-interpolation.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `css/css-animations/display-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
 | `css/css-animations/display-none-dont-cancel-pseudo.tentative.html` | 0 / 1 |  |
 | `css/css-animations/display-none-dont-cancel.tentative.html` | 0 / 5 |  |
 | `css/css-animations/display-none-prevents-starting-in-subtree.html` | 0 / 1 |  |
 | `css/css-animations/display-none-to-display-block-dont-cancel.tentative.html` | 0 / 1 |  |
 | `css/css-animations/display-none-to-display-block-while-running.tentative.html` | 0 / 1 |  |
-| `css/css-animations/event-dispatch.tentative.html` | 0 / 32 | harnais : Unhandled rejection: impossible de lire la propriété « pending » de undefined |
-| `css/css-animations/event-order.tentative.html` | 0 / 6 | harnais : délai du harnais dépassé |
+| `css/css-animations/event-dispatch.tentative.html` | 0 / 32 | harness: Unhandled rejection: impossible de lire la propriété « pending » de undefined |
+| `css/css-animations/event-order.tentative.html` | 0 / 6 | harness: harness timeout exceeded |
 | `css/css-animations/idlharness.html` | 0 / 1 |  |
 | `css/css-animations/keyframes-rule-caching.html` | 0 / 1 |  |
 | `css/css-animations/keyframes-unrelated-custom-property.html` | 0 / 1 |  |
@@ -125,11 +125,11 @@ est le plus honnête des deux.
 | `css/css-animations/revert-rule-keyframes-dynamic.html` | 0 / 2 |  |
 | `css/css-animations/revert-rule-keyframes.html` | 0 / 2 |  |
 | `css/css-animations/sample-on-last-keyframe.html` | 0 / 1 |  |
-| `css/css-animations/stability/animation-event-destroy-renderer.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `css/css-animations/stability/animation-event-destroy-renderer.html` | 0 / 1 | harness: harness timeout exceeded |
 | `css/css-animations/style-animation-parsing.html` | 1 / 5 |  |
 | `css/css-animations/svg-color-visited-currentcolor.html` | 0 / 3 |  |
 | `css/css-animations/text-decoration-inset-auto.html` | 0 / 1 |  |
-| `css/css-animations/transition-properties-not-animatable.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `css/css-animations/transition-properties-not-animatable.html` | 0 / 0 | harness: harness timeout exceeded |
 | `css/css-animations/transition-ready-time-offscreen.html` | 0 / 1 |  |
 | `css/css-transforms/2d-rotate-js.html` | 0 / 1 |  |
 | `css/css-transforms/2d-transform-inline-js.html` | 0 / 1 |  |
@@ -140,45 +140,45 @@ est le plus honnête des deux.
 | `css/css-transforms/3d-point-mapping-preserve-3d.html` | 5 / 20 |  |
 | `css/css-transforms/3d-point-mapping.html` | 4 / 12 |  |
 | `css/css-transforms/3d-rendering-context-behavior.html` | 3 / 12 |  |
-| `css/css-transforms/animation/backface-visibility-no-interpolation.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `css/css-transforms/animation/backface-visibility-no-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
 | `css/css-transforms/animation/composited-transform.html` | 0 / 1 |  |
-| `css/css-transforms/animation/list-interpolation.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/matrix-interpolation.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/perspective-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/perspective-interpolation.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/perspective-origin-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/perspective-origin-interpolation.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/rotate-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/rotate-interpolation-math-functions-tentative.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/rotate-interpolation.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/scale-animation-math-functions-tentative.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/scale-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/scale-interpolation.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-interpolation-001.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-interpolation-002.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-interpolation-003.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-interpolation-004.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-interpolation-005.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-interpolation-006.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-interpolation-007.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `css/css-transforms/animation/list-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/matrix-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/perspective-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/perspective-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/perspective-origin-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/perspective-origin-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/rotate-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/rotate-interpolation-math-functions-tentative.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/rotate-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/scale-animation-math-functions-tentative.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/scale-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/scale-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-interpolation-001.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-interpolation-002.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-interpolation-003.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-interpolation-004.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-interpolation-005.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-interpolation-006.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-interpolation-007.html` | 0 / 0 | harness: harness timeout exceeded |
 | `css/css-transforms/animation/transform-interpolation-computed-value.html` | 0 / 82 |  |
 | `css/css-transforms/animation/transform-interpolation-inline-value.html` | 0 / 41 |  |
 | `css/css-transforms/animation/transform-interpolation-rotate3d-180deg-near-x-axis.html` | 0 / 1 |  |
-| `css/css-transforms/animation/transform-interpolation-verify-reftests.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-matrix-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-origin-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-origin-interpolation.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-perspective-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-rotate-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-scale-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-skew-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/transform-translate-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/translate-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transforms/animation/translate-interpolation.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `css/css-transforms/animation/transform-interpolation-verify-reftests.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-matrix-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-origin-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-origin-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-perspective-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-rotate-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-scale-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-skew-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/transform-translate-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/translate-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transforms/animation/translate-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
 | `css/css-transforms/css-transform-style-evaluation-validation.html` | 11 / 13 |  |
-| `css/css-transforms/hittest-preserve-3d-2.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `css/css-transforms/hittest-preserve-3d.html` | 0 / 2 | harnais : Uncaught { message: 'assert_equals: Click should be on parent expected "parent" but got "child1"', stack: 'Error' } |
+| `css/css-transforms/hittest-preserve-3d-2.html` | 0 / 1 | harness: harness timeout exceeded |
+| `css/css-transforms/hittest-preserve-3d.html` | 0 / 2 | harness: Uncaught { message: 'assert_equals: Click should be on parent expected "parent" but got "child1"', stack: 'Error' } |
 | `css/css-transforms/inheritance.html` | 4 / 20 |  |
 | `css/css-transforms/parsing/backface-visibility-computed.html` | 0 / 2 |  |
 | `css/css-transforms/parsing/backface-visibility-invalid.html` | 0 / 2 |  |
@@ -240,32 +240,32 @@ est le plus honnête des deux.
 | `css/css-transitions/animations/animate-with-color-mix.html` | 0 / 6 |  |
 | `css/css-transitions/animations/change-duration-during-transition.html` | 0 / 1 |  |
 | `css/css-transitions/animations/move-after-transition.html` | 0 / 1 |  |
-| `css/css-transitions/animations/text-shadow-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transitions/animations/text-shadow-interpolation.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `css/css-transitions/animations/text-shadow-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transitions/animations/text-shadow-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
 | `css/css-transitions/animations/transition-end-event-shorthands.html` | 0 / 1 |  |
 | `css/css-transitions/animations/transition-timing-function.html` | 0 / 1 |  |
-| `css/css-transitions/animations/vertical-align-composition.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transitions/animations/vertical-align-interpolation.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transitions/animations/z-index-interpolation.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `css/css-transitions/before-load-001.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `css/css-transitions/animations/vertical-align-composition.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transitions/animations/vertical-align-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transitions/animations/z-index-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-transitions/before-load-001.html` | 0 / 1 | harness: harness timeout exceeded |
 | `css/css-transitions/changing-while-transition-004.html` | 0 / 1 |  |
 | `css/css-transitions/currentcolor-animation-001.html` | 0 / 1 |  |
 | `css/css-transitions/custom-property-and-allow-discrete.html` | 0 / 2 |  |
-| `css/css-transitions/disconnected-element-001.html` | 3 / 6 | harnais : délai du harnais dépassé |
+| `css/css-transitions/disconnected-element-001.html` | 3 / 6 | harness: harness timeout exceeded |
 | `css/css-transitions/dynamic-root-element.html` | 0 / 1 |  |
 | `css/css-transitions/event-dispatch.tentative.html` | 0 / 30 |  |
-| `css/css-transitions/events-001.html` | 0 / 9 | harnais : délai du harnais dépassé |
-| `css/css-transitions/events-002.html` | 0 / 2 | harnais : délai du harnais dépassé |
-| `css/css-transitions/events-003.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `css/css-transitions/events-004.html` | 0 / 2 | harnais : délai du harnais dépassé |
-| `css/css-transitions/events-005.html` | 0 / 3 | harnais : délai du harnais dépassé |
-| `css/css-transitions/events-006.html` | 0 / 2 | harnais : délai du harnais dépassé |
-| `css/css-transitions/events-008.html` | 0 / 3 | harnais : délai du harnais dépassé |
+| `css/css-transitions/events-001.html` | 0 / 9 | harness: harness timeout exceeded |
+| `css/css-transitions/events-002.html` | 0 / 2 | harness: harness timeout exceeded |
+| `css/css-transitions/events-003.html` | 0 / 1 | harness: harness timeout exceeded |
+| `css/css-transitions/events-004.html` | 0 / 2 | harness: harness timeout exceeded |
+| `css/css-transitions/events-005.html` | 0 / 3 | harness: harness timeout exceeded |
+| `css/css-transitions/events-006.html` | 0 / 2 | harness: harness timeout exceeded |
+| `css/css-transitions/events-008.html` | 0 / 3 | harness: harness timeout exceeded |
 | `css/css-transitions/idlharness-2.html` | 0 / 1 |  |
 | `css/css-transitions/idlharness.html` | 0 / 1 |  |
 | `css/css-transitions/inert-while-transitioning-to-display-none.html` | 0 / 1 |  |
-| `css/css-transitions/inherit-height-transition.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `css/css-transitions/non-rendered-element-001.html` | 3 / 4 | harnais : délai du harnais dépassé |
+| `css/css-transitions/inherit-height-transition.html` | 0 / 1 | harness: harness timeout exceeded |
+| `css/css-transitions/non-rendered-element-001.html` | 3 / 4 | harness: harness timeout exceeded |
 | `css/css-transitions/non-rendered-element-002.html` | 0 / 1 |  |
 | `css/css-transitions/non-rendered-element-004.tentative.html` | 0 / 1 |  |
 | `css/css-transitions/parsing/starting-style-parsing.html` | 0 / 5 |  |
@@ -294,11 +294,11 @@ est le plus honnête des deux.
 | `css/css-transitions/pseudo-elements-001.html` | 0 / 4 |  |
 | `css/css-transitions/pseudo-elements-002.html` | 0 / 1 |  |
 | `css/css-transitions/retargetted-transition-with-box-sizing.html` | 0 / 1 |  |
-| `css/css-transitions/starting-style-cascade.html` | 0 / 0 | harnais : ReferenceError: CSSStyleSheet n'est pas défini |
+| `css/css-transitions/starting-style-cascade.html` | 0 / 0 | harness: ReferenceError: CSSStyleSheet n'est pas défini |
 | `css/css-transitions/starting-style-name-defining-rules.html` | 0 / 2 |  |
-| `css/css-transitions/starting-style-revert-layer-cascade.html` | 0 / 0 | harnais : ReferenceError: CSSStyleSheet n'est pas défini |
+| `css/css-transitions/starting-style-revert-layer-cascade.html` | 0 / 0 | harness: ReferenceError: CSSStyleSheet n'est pas défini |
 | `css/css-transitions/starting-style-rule-basic.html` | 0 / 3 |  |
-| `css/css-transitions/starting-style-rule-none.html` | 0 / 0 | harnais : ReferenceError: CSSStyleSheet n'est pas défini |
+| `css/css-transitions/starting-style-rule-none.html` | 0 / 0 | harness: ReferenceError: CSSStyleSheet n'est pas défini |
 | `css/css-transitions/starting-style-rule-pseudo-elements.html` | 0 / 3 |  |
 | `css/css-transitions/starting-style-size-container.html` | 0 / 2 |  |
 | `css/css-transitions/transition-001.html` | 12 / 13 |  |
@@ -309,12 +309,12 @@ est le plus honnête des deux.
 | `css/css-transitions/transition-behavior.html` | 1 / 6 |  |
 | `css/css-transitions/transition-cancel-elapsed-time-on-removal.html` | 0 / 1 |  |
 | `css/css-transitions/transition-events-with-document-change.html` | 0 / 1 |  |
-| `css/css-transitions/transition-in-iframe-001.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `css/css-transitions/transition-remove-and-change-immediate.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `css/css-transitions/transition-in-iframe-001.html` | 0 / 1 | harness: harness timeout exceeded |
+| `css/css-transitions/transition-remove-and-change-immediate.html` | 0 / 1 | harness: harness timeout exceeded |
 | `css/css-transitions/transition-reparented.html` | 0 / 1 |  |
-| `css/css-transitions/transition-zero-duration-with-delay.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `css/css-transitions/transition-zero-duration-with-delay.html` | 0 / 1 | harness: harness timeout exceeded |
 | `css/css-transitions/transitioncancel-001.html` | 0 / 1 |  |
-| `css/css-transitions/transitioncancel-003.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `css/css-transitions/transitioncancel-003.html` | 0 / 1 | harness: harness timeout exceeded |
 | `css/css-transitions/transitionevent-interface.html` | 34 / 42 |  |
 | `css/css-transitions/transitions-retarget.html` | 0 / 1 |  |
 | `css/css-transitions/ua-important-001.tentative.html` | 0 / 1 |  |
