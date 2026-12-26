@@ -375,7 +375,7 @@ pub(crate) fn load_late_resources(page: &mut Page) -> bool {
         let css = fetched.map(|(_, bytes)| decode(&bytes)).unwrap_or_default();
         page.set_stylesheet(sheet_url, &css);
     }
-    for (image_url, fetched) in images.iter().zip(fetch_many(&images, &document, true)) {
+    for (image_url, fetched) in images.iter().zip(fetch_many(&images, &document, false)) {
         let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
         page.set_image(image_url, image);
     }
@@ -561,9 +561,11 @@ pub(crate) fn fetch_from(url: &Url, initiator: Option<&Url>) -> Result<(Url, Vec
 
 /// Comme [`fetch_from`]. `strict` : une réponse HTTP en erreur (code 400 ou
 /// plus) est un échec même si elle a un corps. C'est ce qu'il faut pour un
-/// script, un module, une feuille de style, une police ou une image : le
-/// corps est alors la page d'erreur du serveur, pas la ressource. Un
-/// document ou un cadre affiche au contraire cette page.
+/// script, un module, une feuille de style ou une police : le corps est
+/// alors la page d'erreur du serveur, pas la ressource. Un document ou un
+/// cadre affiche au contraire cette page, et une image servie avec un code
+/// d'erreur est affichée si son corps se décode, comme dans les autres
+/// navigateurs.
 pub(crate) fn fetch_resource(
     url: &Url,
     initiator: Option<&Url>,
@@ -831,7 +833,7 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
         page.set_font(font_url, fetched.ok().map(|(_, bytes)| bytes));
     }
     let images = page.pending_images();
-    for (image_url, fetched) in images.iter().zip(fetch_many(&images, &document, true)) {
+    for (image_url, fetched) in images.iter().zip(fetch_many(&images, &document, false)) {
         // Une image indisponible ou illisible laisse place à son texte alternatif.
         let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
         page.set_image(image_url, image);
