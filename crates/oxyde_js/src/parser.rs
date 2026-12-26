@@ -2350,17 +2350,10 @@ impl Parser {
         })))
     }
 
-    /// Tente de lire `async x =>` ou `async (params) =>` ; restaure l'état et
-    /// renvoie `None` si ce n'en est pas un (`async` est alors un identifiant).
-    fn try_async_arrow(&mut self) -> PResult<Option<Expr>> {
-        if self.peek()?.newline_before {
-            return Ok(None);
-        }
-        let saved = (self.lexer.clone(), self.tok.clone(), self.cover_init);
-        let start = self.tok.start;
-        self.advance()?;
-        let outer_eval = std::mem::replace(&mut self.saw_eval, false);
-        let attempt: PResult<Option<(Vec<Param>, Option<Pattern>)>> = match &self.tok.tok {
+    /// Paramètres d'une flèche async, le jeton courant suivant `async` ;
+    /// `None` si ce qui suit n'est pas une flèche.
+    fn async_arrow_params(&mut self) -> PResult<Option<(Vec<Param>, Option<Pattern>)>> {
+        match &self.tok.tok {
             Tok::Ident(name) if !RESERVED.contains(&name.as_str()) => {
                 match self.peek_is_punct("=>") {
                     Ok(true) => self.binding_ident().map(|name| {
@@ -2380,7 +2373,24 @@ impl Parser {
                 .params()
                 .map(|parsed| (self.is_punct("=>") && !self.tok.newline_before).then_some(parsed)),
             _ => Ok(None),
-        };
+        }
+    }
+
+    /// Tente de lire `async x =>` ou `async (params) =>` ; restaure l'état et
+    /// renvoie `None` si ce n'en est pas un (`async` est alors un identifiant).
+    fn try_async_arrow(&mut self) -> PResult<Option<Expr>> {
+        if self.peek()?.newline_before {
+            return Ok(None);
+        }
+        let saved = (self.lexer.clone(), self.tok.clone(), self.cover_init);
+        let start = self.tok.start;
+        self.advance()?;
+        let outer_eval = std::mem::replace(&mut self.saw_eval, false);
+        // Les paramètres d'une flèche async se lisent comme son corps :
+        // `await` n'y est ni un identifiant ni une expression permise.
+        let outer_async = std::mem::replace(&mut self.in_async, true);
+        let attempt = self.async_arrow_params();
+        self.in_async = outer_async;
         match attempt {
             Ok(Some((params, rest))) => {
                 self.advance()?;
@@ -3007,6 +3017,14 @@ impl Parser {
                 // Une expression rationnelle mal formée est une erreur
                 // précoce ; ce que le moteur ne sait pas encore traiter n'est
                 // signalé qu'à l'exécution.
+                let known = |flag: char| "dgimsuvy".contains(flag);
+                if flags.chars().any(|flag| !known(flag))
+                    || flags
+                        .char_indices()
+                        .any(|(at, flag)| flags.get(..at).is_some_and(|seen| seen.contains(flag)))
+                {
+                    return self.error(format!("drapeaux « {flags} » invalides"));
+                }
                 if let Err(message) = crate::regexp::compile(pattern, flags)
                     && !message.contains("non pris en charge")
                 {

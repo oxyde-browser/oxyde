@@ -3640,3 +3640,60 @@ fn module_functions_exist_before_evaluation() {
         .starts_with("ERREUR SyntaxError")
     );
 }
+
+#[test]
+fn for_await_closes_its_iterator() {
+    let mut vm = Vm::new();
+    let source = "var log = [];
+        function make(name, ret) {
+          return { [Symbol.asyncIterator]() { var i = 0; return {
+            next() { if (name === 'next-lève') throw 'N'; return Promise.resolve({ value: i++, done: i > 3 }); },
+            return() { log.push(name); return ret === undefined ? Promise.resolve({}) : ret; } }; } };
+        }
+        async function* gen() { try { yield 1; yield 2; } finally { log.push('finally'); } }
+        (async function () {
+          for await (var x of make('break')) { break; }
+          // Épuisé, ou `next()` en échec : rien à fermer.
+          for await (var x of make('épuisé')) { }
+          try { for await (var x of make('next-lève')) { } } catch (e) { log.push('reçu ' + e); }
+          try { for await (var x of make('throw')) { throw 'E'; } } catch (e) { log.push('reçu ' + e); }
+          // `return()` doit rendre un objet.
+          try { for await (var x of make('pas-objet', 5)) { break; } } catch (e) { log.push(e.name); }
+          await (async function () { for await (var x of make('return')) { return 1; } })();
+          externe: for (var k of [1, 2]) { for await (var x of make('continue' + k)) { continue externe; } }
+          // Le `finally` d'un générateur asynchrone abandonné s'exécute.
+          for await (var x of gen()) { break; }
+          for await (var x of make('tour-suivant')) { continue; }
+          globalThis.out = log.join();
+        })().catch(e => { globalThis.out = 'ERREUR ' + e; });";
+    assert!(vm.eval(source).is_ok());
+    vm.run_microtasks();
+    let out = vm.eval("out").map(|v| vm.display(&v)).unwrap_or_default();
+    assert_eq!(
+        out,
+        "break,reçu N,throw,reçu E,pas-objet,TypeError,return,continue1,continue2,finally"
+    );
+}
+
+#[test]
+fn test262_seventh_batch() {
+    assert_eq!(
+        eval(
+            "var out = [];
+             // `Array.isArray` d'un mandataire révoqué est une erreur.
+             var r = Proxy.revocable([], {}); r.revoke();
+             try { Array.isArray(r.proxy); } catch (e) { out.push(e.name); }
+             try { [].concat(r.proxy); } catch (e) { out.push(e.name); }
+             out.push(Array.isArray(new Proxy([], {})));
+             // Affecter un `let` capturé avant son initialisation est une erreur.
+             { function f() { x = 1; } try { f(); } catch (e) { out.push(e.name); } let x; f(); out.push(x); }
+             // `await` n'est pas permis dans les paramètres d'une flèche async.
+             for (var source of ['async (await) => 1', 'async (a = await 1) => 1', 'async (a = (await) => 1) => 1', '/./gg', '/./z'])
+               try { eval(source); out.push('accepté'); } catch (e) { out.push(e.name); }
+             var await = 2, async = (n) => n + 1;
+             out.push(async(await), typeof (async (a) => a));
+             out.join()"
+        ),
+        "TypeError,TypeError,true,ReferenceError,1,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,3,function"
+    );
+}

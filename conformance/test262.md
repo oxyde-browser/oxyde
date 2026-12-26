@@ -4,7 +4,7 @@ Suite [tc39/test262](https://github.com/tc39/test262), révision `102924a26277`,
 
 Un test n'est réussi que s'il passe dans tous ses modes (strict et non strict). Aucun test n'est écarté : ceux qui demandent une fonctionnalité absente échouent.
 
-**Total : 48476 réussis sur 48795 (99.3 %).**
+**Total : 48493 réussis sur 48795 (99.4 %).**
 
 | Dossier | Tests | Réussis | Taux |
 |---|---:|---:|---:|
@@ -12,11 +12,11 @@ Un test n'est réussi que s'il passe dans tous ses modes (strict et non strict).
 | `annexB/language` | 845 | 827 | 97.9 % |
 | `built-ins/AbstractModuleSource` | 8 | 0 | 0.0 % |
 | `built-ins/AggregateError` | 25 | 25 | 100.0 % |
-| `built-ins/Array` | 3083 | 3056 | 99.1 % |
+| `built-ins/Array` | 3083 | 3058 | 99.2 % |
 | `built-ins/ArrayBuffer` | 221 | 221 | 100.0 % |
 | `built-ins/ArrayIteratorPrototype` | 27 | 27 | 100.0 % |
 | `built-ins/AsyncDisposableStack` | 104 | 104 | 100.0 % |
-| `built-ins/AsyncFromSyncIteratorPrototype` | 38 | 32 | 84.2 % |
+| `built-ins/AsyncFromSyncIteratorPrototype` | 38 | 34 | 89.5 % |
 | `built-ins/AsyncFunction` | 18 | 18 | 100.0 % |
 | `built-ins/AsyncGeneratorFunction` | 23 | 22 | 95.7 % |
 | `built-ins/AsyncGeneratorPrototype` | 48 | 45 | 93.8 % |
@@ -34,7 +34,7 @@ Un test n'est réussi que s'il passe dans tous ses modes (strict et non strict).
 | `built-ins/GeneratorPrototype` | 61 | 61 | 100.0 % |
 | `built-ins/Infinity` | 6 | 6 | 100.0 % |
 | `built-ins/Iterator` | 684 | 681 | 99.6 % |
-| `built-ins/JSON` | 166 | 163 | 98.2 % |
+| `built-ins/JSON` | 166 | 165 | 99.4 % |
 | `built-ins/Map` | 204 | 204 | 100.0 % |
 | `built-ins/MapIteratorPrototype` | 11 | 11 | 100.0 % |
 | `built-ins/Math` | 327 | 327 | 100.0 % |
@@ -83,7 +83,7 @@ Un test n'est réussi que s'il passe dans tous ses modes (strict et non strict).
 | `language/directive-prologue` | 62 | 62 | 100.0 % |
 | `language/eval-code` | 347 | 344 | 99.1 % |
 | `language/export` | 3 | 3 | 100.0 % |
-| `language/expressions` | 11156 | 11118 | 99.7 % |
+| `language/expressions` | 11156 | 11123 | 99.7 % |
 | `language/function-code` | 217 | 217 | 100.0 % |
 | `language/future-reserved-words` | 55 | 55 | 100.0 % |
 | `language/global-code` | 42 | 42 | 100.0 % |
@@ -92,13 +92,13 @@ Un test n'est réussi que s'il passe dans tous ses modes (strict et non strict).
 | `language/import` | 129 | 121 | 93.8 % |
 | `language/keywords` | 25 | 25 | 100.0 % |
 | `language/line-terminators` | 41 | 41 | 100.0 % |
-| `language/literals` | 536 | 535 | 99.8 % |
+| `language/literals` | 536 | 536 | 100.0 % |
 | `language/module-code` | 599 | 589 | 98.3 % |
 | `language/punctuators` | 11 | 11 | 100.0 % |
 | `language/reserved-words` | 27 | 27 | 100.0 % |
 | `language/rest-parameters` | 11 | 11 | 100.0 % |
 | `language/source-text` | 1 | 1 | 100.0 % |
 | `language/statementList` | 80 | 80 | 100.0 % |
-| `language/statements` | 9399 | 9360 | 99.6 % |
+| `language/statements` | 9399 | 9365 | 99.6 % |
 | `language/types` | 113 | 113 | 100.0 % |
 | `language/white-space` | 67 | 67 | 100.0 % |

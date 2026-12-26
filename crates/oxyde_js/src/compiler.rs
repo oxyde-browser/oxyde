@@ -102,6 +102,8 @@ enum Exit {
     Finally(Arc<Vec<Stmt>>),
     /// Itérateur d'un `for…of` à fermer quand on sort de la boucle.
     IterClose(Reg),
+    /// Itérateur d'un `for await…of` à fermer, en attendant son `return()`.
+    AsyncIterClose(Reg),
     /// Ressources `using` d'une portée, à libérer quand on en sort : le
     /// registre de leur pile, et si la libération s'attend.
     Dispose(Reg, bool),
@@ -1349,6 +1351,19 @@ impl Compiler {
                     let name = self.string(name);
                     self.emit(Op::ThrowConstAssign { name });
                 } else {
+                    // Affecter un `let` capturé avant son initialisation est
+                    // une erreur, comme le lire.
+                    if kind == BindKind::Let && !init {
+                        let mark = self.mark();
+                        let current = self.alloc()?;
+                        self.emit(Op::GetUpvalue {
+                            dst: current,
+                            index,
+                        });
+                        let name = self.string(name);
+                        self.emit(Op::CheckInit { src: current, name });
+                        self.free_to(mark);
+                    }
                     self.emit(Op::SetUpvalue { index, src });
                 }
             }
@@ -2308,6 +2323,14 @@ impl Compiler {
                 Some(Exit::IterClose(iter)) => {
                     self.emit(Op::IterClose { iter, quiet: false });
                 }
+                Some(Exit::AsyncIterClose(iter)) => {
+                    // Pendant la fermeture, la boucle n'est plus active : une
+                    // erreur de `return()` ne la referme pas.
+                    let saved = self.f().exits.split_off(index);
+                    let result = self.async_iter_close(iter, false);
+                    self.f().exits.extend(saved);
+                    result?;
+                }
                 Some(Exit::Dispose(stack, is_async)) => {
                     self.emit_dispose(stack, None, is_async)?;
                 }
@@ -2855,6 +2878,25 @@ impl Compiler {
         // épuisement, par un saut ou par une exception.
         let closing = of && !is_await;
         let mut on_throw = None;
+        // `for await…of` : même règle, mais `return()` est attendu. `active`
+        // dit si l'on est dans le corps : une erreur de `next()` lui-même ne
+        // ferme pas l'itérateur.
+        let mut async_close = None;
+        if of && is_await {
+            let active = self.alloc()?;
+            self.emit(Op::LoadBool {
+                dst: active,
+                value: false,
+            });
+            let exception = self.alloc()?;
+            let handler = self.emit(Op::PushHandler {
+                target: 0,
+                reg: exception,
+            });
+            self.f().exits.push(Exit::Handler);
+            self.f().exits.push(Exit::AsyncIterClose(iter));
+            async_close = Some((handler, exception, active));
+        }
         if closing {
             let exception = self.alloc()?;
             let handler = self.emit(Op::PushHandler {
@@ -2869,7 +2911,20 @@ impl Compiler {
         let head = self.here();
         let value = self.alloc()?;
         let exit = if is_await {
-            self.async_iter_next(iter, value)?
+            if let Some((_, _, active)) = async_close {
+                self.emit(Op::LoadBool {
+                    dst: active,
+                    value: false,
+                });
+            }
+            let exit = self.async_iter_next(iter, value)?;
+            if let Some((_, _, active)) = async_close {
+                self.emit(Op::LoadBool {
+                    dst: active,
+                    value: true,
+                });
+            }
+            exit
         } else {
             self.emit(Op::IterNext {
                 dst: value,
@@ -2912,6 +2967,31 @@ impl Compiler {
         }
         self.pop_scope();
         self.emit(Op::Jump { target: head });
+        if let Some((handler, exception, active)) = async_close {
+            // Arrivée d'un `break` : fermer l'itérateur.
+            self.pop_target(head);
+            self.f().exits.pop();
+            self.f().exits.pop();
+            self.emit(Op::PopHandler);
+            self.async_iter_close(iter, false)?;
+            let after_break = self.emit(Op::Jump { target: 0 });
+            // Itérateur épuisé : rien à fermer.
+            self.patch(exit);
+            self.emit(Op::PopHandler);
+            let after_done = self.emit(Op::Jump { target: 0 });
+            // Exception levée dans le corps : fermer, puis la relancer.
+            self.patch(handler);
+            let rethrow = self.emit(Op::JumpIfFalse {
+                src: active,
+                target: 0,
+            });
+            self.async_iter_close(iter, true)?;
+            self.patch(rethrow);
+            self.emit(Op::Throw { src: exception });
+            self.patch(after_break);
+            self.patch(after_done);
+            return Ok(());
+        }
         let Some((handler, exception)) = on_throw else {
             self.patch(exit);
             self.pop_target(head);
@@ -2934,6 +3014,55 @@ impl Compiler {
         self.emit(Op::Throw { src: exception });
         self.patch(after_break);
         self.patch(after_done);
+        Ok(())
+    }
+
+    /// `AsyncIteratorClose` (ECMA-262 §7.4.13) : appelle et attend
+    /// `iter.return()` s'il existe. `quiet` : une exception est déjà en
+    /// route, les erreurs de la fermeture sont ignorées.
+    fn async_iter_close(&mut self, iter: Reg, quiet: bool) -> CResult<()> {
+        let mark = self.mark();
+        let method = self.alloc()?;
+        let result = self.alloc()?;
+        let handler = if quiet {
+            let ignored = self.alloc()?;
+            Some(self.emit(Op::PushHandler {
+                target: 0,
+                reg: ignored,
+            }))
+        } else {
+            None
+        };
+        let name = self.string(&Arc::from("return"));
+        self.emit(Op::GetProp {
+            dst: method,
+            obj: iter,
+            name,
+        });
+        let absent = self.emit(Op::JumpIfNullish {
+            src: method,
+            target: 0,
+        });
+        self.emit(Op::Call {
+            dst: result,
+            callee: method,
+            this: iter,
+            first: result,
+            argc: 0,
+        });
+        self.emit(Op::Await {
+            dst: result,
+            src: result,
+        });
+        if !quiet {
+            self.emit(Op::RequireObject { src: result });
+        }
+        self.patch(absent);
+        if let Some(handler) = handler {
+            self.emit(Op::PopHandler);
+            self.patch(handler);
+        }
+        self.free_to(mark);
         Ok(())
     }
 

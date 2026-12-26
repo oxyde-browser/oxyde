@@ -609,6 +609,7 @@ fn object_proto_property_is_enumerable(vm: &mut Vm, this: &Value, args: &[Value]
 }
 
 pub(super) fn object_proto_to_string(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
+    let proxied_array = array::is_array(vm, this)?;
     let tag = match this {
         Value::Undefined | Value::Hole => "Undefined",
         Value::Null => "Null",
@@ -619,7 +620,7 @@ pub(super) fn object_proto_to_string(vm: &mut Vm, this: &Value, _args: &[Value])
         Value::Symbol(_) | Value::BigInt(_) => "Object",
         Value::Object(id) => match &vm.heap.get(*id).kind {
             Kind::Array(_) => "Array",
-            Kind::Proxy(_) if array::is_array(vm, this) => "Array",
+            Kind::Proxy(_) if proxied_array => "Array",
             Kind::Proxy(proxy) if proxy.callable => "Function",
             Kind::Closure(_)
             | Kind::Native { .. }
