@@ -1991,14 +1991,16 @@ impl Engine<'_> {
             .tree_builder(&mut self.text.fonts, 1.0, true, &root);
         let mut source = String::new();
         // Cale de fin de chaque élément en ligne ouvert.
-        let mut closing: Vec<f32> = Vec::new();
+        let mut closing: Vec<(f32, bool)> = Vec::new();
         // `text-indent` : une cale de `indent` pixels en tête de la première
         // ligne et, avec `each-line`, après chaque `<br>`. Un retrait négatif
         // n'est pas rendu.
-        let mut trim_start = false;
+        // A spacer hides the start of the line from the white space
+        // collapsing, so the spaces that open the first line are dropped
+        // here, until the first text or box.
+        let mut trim_start = style.white_space.collapses();
         if indent > 0.0 && !items.is_empty() {
             builder.push_inline_box(spacer(indent));
-            trim_start = style.white_space.collapses();
         }
         for (item, family) in items.iter().zip(&families) {
             match item {
@@ -2008,10 +2010,10 @@ impl Engine<'_> {
                     if before > 0.0 {
                         builder.push_inline_box(spacer(before));
                     }
-                    closing.push(after);
+                    closing.push((after, style.white_space.collapses()));
                 }
                 InlineItem::End => {
-                    if let Some(after) = closing.pop()
+                    if let Some((after, _)) = closing.pop()
                         && after > 0.0
                     {
                         builder.push_inline_box(spacer(after));
@@ -2019,8 +2021,10 @@ impl Engine<'_> {
                     builder.pop_style_span();
                 }
                 InlineItem::Text(text) => {
-                    // The indent spacer hides the start of the line from the
-                    // white space collapsing: drop the leading spaces here.
+                    let collapses = closing
+                        .last()
+                        .map_or(style.white_space.collapses(), |(_, collapses)| *collapses);
+                    trim_start &= collapses;
                     let text = if trim_start {
                         let rest = text.trim_start_matches([' ', '\t', '\n', '\r']);
                         trim_start = rest.is_empty();
@@ -2047,6 +2051,7 @@ impl Engine<'_> {
                     let Some(Fragment::Box(b)) = boxes.get(*index) else {
                         continue;
                     };
+                    trim_start = false;
                     let margin = edges_px(b.style.margin, width);
                     // Ligne de base d'une boîte en ligne-bloc : celle de sa dernière
                     // ligne de texte (CSS 2 §10.8.1) ; à défaut, son bord inférieur.
