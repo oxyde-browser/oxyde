@@ -1,87 +1,86 @@
-# Extensions : modèle de thread
+# Extensions: thread model
 
-Issue #71 (suivi : #64). Un seul thread modifie le DOM d'une page. Reste à dire où s'exécute
-l'instance Wasm d'une extension qui agit sur cette page. Cette note porte la décision ;
-elle s'appuie sur ce qui existe depuis les issues #68 et #70 (file de tâches de la page,
-tâches et écouteurs de l'hôte).
+Issue #71 (tracking: #64). A single thread modifies the DOM of a page. What remains to be
+said is where the Wasm instance of an extension acting on that page runs. This note carries
+the decision; it builds on what exists since issues #68 and #70 (task queue of the page, host
+tasks and listeners).
 
-## 1. Décision
+## 1. Decision
 
-Validée le 26 décembre 2026.
+Validated on 26 December 2026.
 
-**L'instance d'une extension s'exécute sur le thread de la page, dans le processus de rendu
-de cette page, à l'intérieur d'une tâche de sa boucle d'événements.** Une instance par couple
-(extension, page). Son temps est borné par un budget de carburant par tâche.
+**The instance of an extension runs on the page's thread, in the rendering process of that
+page, inside a task of its event loop.** One instance per (extension, page) pair. Its time is
+bounded by a fuel budget per task.
 
-## 2. Les options
+## 2. The options
 
-| | A. Sur le thread de la page | B. Thread isolé, appels synchrones vers le thread de la page | C. Thread ou processus isolé, messages |
+| | A. On the page's thread | B. Isolated thread, synchronous calls to the page's thread | C. Isolated thread or process, messages |
 |---|---|---|---|
-| Latence d'un appel DOM | Un appel de fonction hôte. | Un aller-retour entre threads par appel : réveil, attente, réveil. | Pas d'appel synchrone : toute lecture devient une question et une réponse différée. |
-| Atomicité d'une tâche | Acquise : la tâche tient le document du début à la fin (`ScriptEngine::run`). | À construire : le thread de la page doit rester bloqué pendant toute la tâche de l'extension, sinon JS s'intercale. | Perdue : entre deux messages, la page a pu changer. L'extension travaille sur une vue périmée. |
-| Extension lente | Bloque la page. Paré par le budget (partie 3). | Bloque la page aussi, puisqu'elle doit rester bloquée pour l'atomicité. | Ne bloque pas la page. |
-| Multi-processus | L'instance vit dans le processus de rendu et hérite de son bac à sable. Rien ne traverse `rutilium-ipc`. | Idem, avec un thread de plus par instance. | L'instance peut vivre ailleurs ; chaque opération traverse `rutilium-ipc`, qui copie tout (pas de mémoire partagée). |
-| API DOM | Celle de la spécification : handles, lectures et écritures synchrones. | La même. | Une autre API, asynchrone, à concevoir. |
-| Réentrance | Celle du document `dom-reentrance.md` : le core n'appelle jamais de code utilisateur, la tâche emprunte le document. | La même règle, plus la synchronisation entre threads. | Sans objet. |
+| Latency of a DOM call | One host function call. | One round trip between threads per call: wake-up, wait, wake-up. | No synchronous call: every read becomes a question and a deferred answer. |
+| Atomicity of a task | Given: the task holds the document from start to finish (`ScriptEngine::run`). | To be built: the page's thread must stay blocked during the whole task of the extension, otherwise JS slips in. | Lost: between two messages, the page may have changed. The extension works on a stale view. |
+| Slow extension | Blocks the page. Countered by the budget (part 3). | Blocks the page too, since it must stay blocked for atomicity. | Does not block the page. |
+| Multi-process | The instance lives in the rendering process and inherits its sandbox. Nothing crosses `rutilium-ipc`. | Same, with one more thread per instance. | The instance can live elsewhere; every operation crosses `rutilium-ipc`, which copies everything (no shared memory). |
+| DOM API | That of the specification: handles, synchronous reads and writes. | The same. | Another API, asynchronous, to be designed. |
+| Reentrancy | That of the `dom-reentrance.md` document: the core never calls user code, the task borrows the document. | The same rule, plus synchronization between threads. | Not applicable. |
 
-**B n'apporte rien** : pour garder l'atomicité il doit bloquer la page comme A, et il paie en
-plus un changement de thread par appel. **C change la nature du produit** : l'API DOM native et
-synchrone est la raison d'être des extensions Wasm de Rutilium ; une API par messages redonnerait
-le modèle des scripts de contenu qu'on a voulu quitter.
+**B brings nothing**: to keep atomicity it must block the page as A does, and it pays a
+thread switch per call on top. **C changes the nature of the product**: the native,
+synchronous DOM API is the reason Rutilium's Wasm extensions exist; a message-based API would
+bring back the content script model we wanted to leave.
 
-A a un seul défaut, l'extension lente, et il se traite par un budget. C'est déjà ce que fait
-le moteur JavaScript pour les scripts de la page.
+A has a single flaw, the slow extension, and it is handled by a budget. This is already what
+the JavaScript engine does for the page's scripts.
 
-## 3. Budget d'une tâche d'extension
+## 3. Budget of an extension task
 
-- **Mesure** : le carburant de wasmi (comptage des instructions exécutées), remis à sa valeur
-  à chaque tâche. Pas d'horloge : un budget en instructions est déterministe et ne dépend pas
-  de la charge de la machine. À vérifier à l'intégration de wasmi (#80) : le nom exact des
-  réglages et le coût du comptage.
-- **Valeur de départ** : à étalonner par #80 pour viser le même ordre de temps que le budget
-  d'une tâche de script, qui est de 200 millions d'instructions du moteur JavaScript
-  (`TASK_BUDGET`, `rutilium-content/src/script.rs`). Aucune valeur n'est fixée ici : il n'y a pas
-  encore de runtime pour la mesurer.
-- **Au dépassement** :
-  1. L'appel en cours est interrompu ; la tâche de l'extension s'arrête là.
-  2. Ce qu'elle a déjà modifié reste : chaque opération du core est atomique et laisse le
-     document cohérent, il n'y a donc rien à défaire, et défaire demanderait un journal que
-     rien d'autre ne justifie.
-  3. La tâche se termine comme toute autre, par le point de contrôle des micro-tâches : les
-     observateurs de la page voient les modifications faites avant l'arrêt.
-  4. L'instance est tenue pour corrompue (son état interne s'est arrêté au milieu d'un
-     calcul) : elle est détruite, ses handles avec elle, et recréée à la prochaine navigation
-     de la page.
-  5. Le dépassement est compté par extension. Au troisième sur une même page, l'extension n'y
-     est plus relancée et l'interface le signale.
-- **Mémoire** : une limite par instance, fixée à la création. Le dépassement se traite comme
-  un dépassement de carburant.
+- **Measure**: wasmi's fuel (count of executed instructions), reset to its value at each
+  task. No clock: a budget in instructions is deterministic and does not depend on the load
+  of the machine. To be checked when integrating wasmi (#80): the exact name of the settings
+  and the cost of counting.
+- **Starting value**: to be calibrated by #80 to aim for the same order of time as the budget
+  of a script task, which is 200 million instructions of the JavaScript engine
+  (`TASK_BUDGET`, `rutilium-content/src/script.rs`). No value is set here: there is no
+  runtime yet to measure it.
+- **When exceeded**:
+  1. The call in progress is interrupted; the extension's task stops there.
+  2. What it has already modified stays: every operation of the core is atomic and leaves the
+     document consistent, so there is nothing to undo, and undoing would require a journal
+     that nothing else justifies.
+  3. The task ends like any other, with the microtask checkpoint: the page's observers see
+     the modifications made before the stop.
+  4. The instance is considered corrupted (its internal state stopped in the middle of a
+     computation): it is destroyed, its handles with it, and recreated at the next navigation
+     of the page.
+  5. Overruns are counted per extension. At the third on the same page, the extension is no
+     longer restarted there and the interface reports it.
+- **Memory**: a limit per instance, set at creation. Exceeding it is handled like running out
+  of fuel.
 
-## 4. Compatibilité
+## 4. Compatibility
 
-- **Boucle d'événements unique** (#70) : une tâche d'extension est une tâche de l'hôte.
-  `Page::queue_task` la met dans la file de la page, à son rang ; elle se termine par le
-  point de contrôle. Un écouteur d'extension est un écouteur de l'hôte
-  (`Page::add_event_listener`), appelé pendant la distribution, au même rang que ceux des
-  scripts. Dans les deux cas le budget s'applique à l'appel.
-- **API par lots** (#75) : elle reste utile. Avec A, une traversée de frontière coûte un appel
-  de fonction hôte d'un interpréteur, pas un changement de thread ; le lot sert à réduire le
-  nombre de ces appels, pas à cacher une latence. Son format peut donc rester simple.
-- **Handles** (#73) : un slab par instance, détruit avec elle. Comme l'instance vit dans le
-  processus de la page, un handle ne traverse jamais `rutilium-ipc`.
-- **Capacités** (#76) : vérifiées dans la liaison Wasm, dans le processus de rendu. Ce
-  processus est celui qu'on suppose pouvoir être pris : une capacité qui protège autre chose
-  que la page elle-même (réseau, stockage, autres onglets) doit être vérifiée de l'autre côté
-  d'`rutilium-ipc`, par le processus du navigateur.
+- **Single event loop** (#70): an extension task is a host task. `Page::queue_task` puts it
+  in the page's queue, at its rank; it ends with the checkpoint. An extension listener is a
+  host listener (`Page::add_event_listener`), called during dispatch, at the same rank as
+  those of scripts. In both cases the budget applies to the call.
+- **Batch API** (#75): it remains useful. With A, a boundary crossing costs one host function
+  call of an interpreter, not a thread switch; the batch serves to reduce the number of these
+  calls, not to hide a latency. Its format can therefore stay simple.
+- **Handles** (#73): one slab per instance, destroyed with it. Since the instance lives in
+  the page's process, a handle never crosses `rutilium-ipc`.
+- **Capabilities** (#76): checked in the Wasm binding, in the rendering process. This process
+  is the one we assume can be compromised: a capability that protects something other than
+  the page itself (network, storage, other tabs) must be checked on the other side of
+  `rutilium-ipc`, by the browser process.
 
-## 5. Ce que cette décision ne couvre pas
+## 5. What this decision does not cover
 
-- **Le code d'extension qui ne tient à aucune page** (tâche de fond, état partagé entre
-  onglets). Il ne peut pas vivre dans un processus de rendu. S'il existe un jour, il vivra
-  dans un processus à part et parlera aux instances des pages par messages : c'est l'option C,
-  mais entre deux morceaux d'une même extension, pas entre l'extension et le DOM.
-- **Les cadres** : une instance par document de cadre, ou une instance qui voit les cadres de
-  même origine. À trancher avec le modèle de capacités (#76).
-- **Les pages sans moteur de scripts** : `Page::queue_task` y fonctionne, mais aucun événement
-  n'y est distribué aujourd'hui. Une extension doit pouvoir écouter une page sans script ; la
-  distribution des événements devra cesser de dépendre du moteur JavaScript.
+- **Extension code that belongs to no page** (background task, state shared between tabs). It
+  cannot live in a rendering process. If it exists one day, it will live in a separate
+  process and talk to the page instances through messages: this is option C, but between two
+  parts of the same extension, not between the extension and the DOM.
+- **Frames**: one instance per frame document, or one instance that sees same-origin frames.
+  To be settled with the capability model (#76).
+- **Pages without a script engine**: `Page::queue_task` works there, but no event is
+  dispatched there today. An extension must be able to listen to a page without scripts;
+  event dispatch will have to stop depending on the JavaScript engine.

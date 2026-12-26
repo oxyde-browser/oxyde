@@ -1,20 +1,20 @@
-## Ce qui change
+## What changes
 
-<!-- En quelques lignes : quoi, et pourquoi. Étape de la feuille de route ou issue concernée. -->
+<!-- In a few lines: what, and why. Roadmap step or issue concerned. -->
 
-## Mesures
+## Measurements
 
-<!-- Suites relancées et résultat avant -> après (test262, WPT, sites, bancs). « Sans objet » si rien de mesuré n'est touché. -->
+<!-- Suites re-run and result before -> after (test262, WPT, sites, benchmarks). "Not applicable" if nothing measured is touched. -->
 
-## Vérifications
+## Checks
 
 - [ ] `cargo fmt --all -- --check`
 - [ ] `cargo clippy --workspace --all-targets -- -D warnings`
 - [ ] `cargo test --workspace`
 - [ ] `cargo deny check`
-- [ ] Aucun test de conformité réussi n'est perdu
-- [ ] Feuille de route et `CHANGELOG.md` mis à jour si besoin
+- [ ] No passing conformance test is lost
+- [ ] Roadmap and `CHANGELOG.md` updated if needed
 
-## Ce qui reste
+## What remains
 
-<!-- Limites connues de cette PR, travail reporté. -->
+<!-- Known limitations of this PR, deferred work. -->

@@ -1,113 +1,112 @@
-# Extensions : intégration de wasmi
+# Extensions: wasmi integration
 
-Issue #80, suivi #64. Ce document dit ce qui est intégré, ce que wasmi ne
-fait pas, le repli retenu pour le Component Model, et ce que mesure le banc.
+Issue #80, tracking #64. This document says what is integrated, what wasmi
+does not do, the fallback chosen for the Component Model, and what the
+bench measures.
 
-## Ce qui est intégré
+## What is integrated
 
-Le crate `rutilium-ext` embarque wasmi 2.0.6, sans ses fonctionnalités par
-défaut. Trois sont activées :
+The `rutilium-ext` crate embeds wasmi 2.0.6, without its default
+features. Three are enabled:
 
-| Fonctionnalité | Pourquoi |
+| Feature | Why |
 |---|---|
-| `std` | Rutilium ne vise pas de plateforme sans bibliothèque standard. |
-| `validate` | Sans elle, wasmi n'offre que `Module::new_unchecked`, qui est `unsafe` : un module reçu d'un tiers doit être validé. |
-| `auto-dispatch` | Sans elle, wasmi enchaîne ses instructions par appels terminaux même dans une compilation de débogage, où le compilateur ne les élimine pas : une boucle Wasm fait alors déborder la pile de l'hôte. Avec elle, wasmi se replie sur une boucle dans ce cas. |
+| `std` | Rutilium does not target platforms without a standard library. |
+| `validate` | Without it, wasmi only offers `Module::new_unchecked`, which is `unsafe`: a module received from a third party must be validated. |
+| `auto-dispatch` | Without it, wasmi chains its instructions through tail calls even in a debug build, where the compiler does not eliminate them: a Wasm loop then overflows the host's stack. With it, wasmi falls back to a loop in that case. |
 
-Laissées de côté : `wat` (le texte WebAssembly ne sert qu'aux tests, par le
-crate `wat` en dépendance de développement), `memory64`, `simd`.
+Left aside: `wat` (WebAssembly text is only used in tests, through the
+`wat` crate as a development dependency), `memory64`, `simd`.
 
-Dépendances que wasmi apporte à `rutilium-ext` : `wasmi_core`, `wasmi_ir`,
-`wasmi_collections`, `wasmparser`, `spin`, `libm`, `bitflags`. Toutes en
-Rust ; `cargo deny check` les accepte (interdits, licences, sources).
+Dependencies wasmi brings to `rutilium-ext`: `wasmi_core`, `wasmi_ir`,
+`wasmi_collections`, `wasmparser`, `spin`, `libm`, `bitflags`. All in
+Rust; `cargo deny check` accepts them (bans, licenses, sources).
 
-Une `Extension` est une instance : un magasin wasmi, une table de handles,
-des limites.
+An `Extension` is an instance: a wasmi store, a handle table, limits.
 
-- **Carburant.** Chaque appel (`Extension::call`) repart avec
-  `Limits::fuel_per_call` (50 millions par défaut). À l'épuisement, l'appel
-  s'arrête avec `ExtensionError::OutOfFuel` ; l'instance reste utilisable.
-- **Mémoire.** La mémoire linéaire ne grandit pas au-delà de
-  `Limits::memory_bytes` (16 Mio par défaut) : `memory.grow` rend -1.
-  Une seule mémoire, une seule instance par magasin.
-- **Document.** L'hôte prête le document le temps de l'appel, comme le
-  moteur de scripts : l'extension ne garde aucune référence, seulement des
-  handles, refusés après une navigation.
-- **Arrêt en cours de route.** Ce qu'une extension a modifié avant de
-  s'arrêter reste dans le document : chaque fonction hôte est une
-  opération entière du DOM core, donc l'arbre reste cohérent.
+- **Fuel.** Each call (`Extension::call`) starts again with
+  `Limits::fuel_per_call` (50 million by default). When it runs out, the
+  call stops with `ExtensionError::OutOfFuel`; the instance stays usable.
+- **Memory.** Linear memory does not grow beyond `Limits::memory_bytes`
+  (16 MiB by default): `memory.grow` returns -1. A single memory, a
+  single instance per store.
+- **Document.** The host lends the document for the duration of the call,
+  like the script engine: the extension keeps no reference, only handles,
+  refused after a navigation.
+- **Stopping midway.** What an extension modified before stopping stays
+  in the document: each host function is a whole operation of the DOM
+  core, so the tree stays consistent.
 
-Le budget de carburant par tâche et ce qui suit un dépassement relèvent du
-modèle de thread (`extensions-modele-thread.md`, issue #71) : ici, le budget
-est par appel.
+The fuel budget per task and what follows an overrun belong to the thread
+model (`extensions-modele-thread.md`, issue #71): here, the budget is per
+call.
 
-## Component Model et WIT
+## Component Model and WIT
 
-**État.** wasmi exécute des modules WebAssembly, pas des composants. Sa
-liste de propositions prises en charge (README de la version 2.0.6) ne
-cite pas le Component Model, ni comme fait ni comme prévu, et un composant
-est refusé au chargement (test `a_component_is_refused_at_load`). Les
-types d'interface (`resource`, `borrow<node>`, `string`, `result`)
-n'existent donc pas à la frontière : seuls passent des entiers et des
-flottants.
+**Status.** wasmi runs WebAssembly modules, not components. Its list of
+supported proposals (README of version 2.0.6) does not mention the
+Component Model, neither as done nor as planned, and a component is
+refused at load (test `a_component_is_refused_at_load`). Interface types
+(`resource`, `borrow<node>`, `string`, `result`) therefore do not exist
+at the boundary: only integers and floats cross.
 
-**Repli retenu.** WIT reste la description de l'interface (issue #74),
-mais l'extension est un module, et la frontière est écrite à la main dans
-les termes que le Component Model utiliserait lui-même une fois abaissé :
+**Chosen fallback.** WIT remains the description of the interface (issue
+#74), but the extension is a module, and the boundary is written by hand
+in the terms the Component Model itself would use once lowered:
 
-| Type WIT | À la frontière |
+| WIT type | At the boundary |
 |---|---|
-| `resource node`, `borrow<node>` | handle, un `i64` positif (index et génération) |
-| `string` | adresse et longueur en octets, UTF-8, dans la mémoire `memory` |
-| `result<_, error>` | `i32` : 0, ou le code d'erreur |
-| `result<node, error>` | `i64` : le handle, ou l'opposé du code d'erreur |
+| `resource node`, `borrow<node>` | handle, a positive `i64` (index and generation) |
+| `string` | address and length in bytes, UTF-8, in the `memory` memory |
+| `result<_, error>` | `i32`: 0, or the error code |
+| `result<node, error>` | `i64`: the handle, or the negated error code |
 
-Deux écarts avec l'abaissement canonique, voulus : le handle porte une
-génération (un handle rendu ne désigne jamais un autre nœud), et les
-résultats reviennent dans la valeur de retour plutôt que par une zone de
-retour en mémoire, ce qui évite une écriture par appel.
+Two deliberate deviations from the canonical lowering: the handle carries
+a generation (a released handle never designates another node), and
+results come back in the return value rather than through a return area
+in memory, which avoids one write per call.
 
-Conséquences : les liaisons côté extension (Rust, puis d'autres langages)
-sont à écrire ou à générer depuis le WIT par un outil du projet, et un
-composant produit par `wit-bindgen` ne se charge pas tel quel. Si wasmi
-prend un jour les composants en charge, ou si un autre runtime est retenu,
-le WIT ne change pas : seule la couche de liaison est remplacée.
+Consequences: the bindings on the extension side (Rust, then other
+languages) are to be written or generated from the WIT by a tool of the
+project, and a component produced by `wit-bindgen` does not load as is.
+If wasmi supports components one day, or if another runtime is chosen,
+the WIT does not change: only the binding layer is replaced.
 
-## Mesures
+## Measurements
 
-`cargo run --release -p rutilium-bench -- extensions`, hors du rapport
-publié. Relevé du 2026-12-26 sur une machine de développement (4 cœurs,
-Linux) ; les ordres de grandeur comptent, pas les chiffres.
+`cargo run --release -p rutilium-bench -- extensions`, outside the
+published report. Reading of 2026-12-26 on a development machine
+(4 cores, Linux); orders of magnitude matter, not the figures.
 
-| Démarrage (des octets à l'instance prête) | Taille | Temps |
+| Startup (from bytes to the ready instance) | Size | Time |
 |---|---|---|
-| Module du banc, 5 imports, 6 fonctions | 608 octets | 13 µs |
-| 1 000 fonctions | 20 Ko | 0,25 ms |
-| 10 000 fonctions | 211 Ko | 2,6 ms |
+| Bench module, 5 imports, 6 functions | 608 bytes | 13 µs |
+| 1,000 functions | 20 kB | 0.25 ms |
+| 10,000 functions | 211 kB | 2.6 ms |
 
-| Passage de la frontière | Par passage | Par seconde |
+| Boundary crossing | Per crossing | Per second |
 |---|---|---|
-| `release` d'un handle refusé (l'appel le plus court) | 19 ns | 53 millions |
-| `document` puis `release` (deux appels) | 43 ns | 23 millions |
-| `set_attribute`, deux chaînes lues | 67 ns | 15 millions |
-| `create_element`, `append_child`, `release` (trois appels) | 147 ns | 7 millions |
+| `release` of a refused handle (the shortest call) | 19 ns | 53 million |
+| `document` then `release` (two calls) | 43 ns | 23 million |
+| `set_attribute`, two strings read | 67 ns | 15 million |
+| `create_element`, `append_child`, `release` (three calls) | 147 ns | 7 million |
 
-Le démarrage est proportionnel à la taille du module, autour de 12 ns par
-octet. Un passage de frontière coûte une vingtaine de nanosecondes avant
-tout travail sur le DOM.
+Startup is proportional to the size of the module, around 12 ns per
+byte. A boundary crossing costs about twenty nanoseconds before any work
+on the DOM.
 
-## Limites connues
+## Known limitations
 
-- Six fonctions hôtes, de quoi prouver le chemin ; le reste de
-  l'interface est décrit dans `crates/rutilium-ext/wit/dom.wit` (issue #74).
-- Capacités et droit par document : voir `extensions-capacites.md`
-  (#76). Pas d'API par lots (#75), pas d'événements vers l'extension.
-- Le moteur wasmi est créé par instance ; le partager entre extensions
-  est à mesurer quand il y en aura plusieurs.
-- Les réactions des éléments personnalisés et les observateurs s'exécutent
-  quand l'appel de l'extension passe par une tâche de la page
-  (`Page::queue_task`), à son point de contrôle ; les tests croisés de
-  `crates/rutilium-content/tests/extensions.rs` le vérifient (issue #84).
-  Les rappels ne s'exécutent donc pas entre deux fonctions hôtes d'un même
-  appel, comme ils le feraient entre deux opérations d'un script.
-- Aucune mesure sous Windows, la cible du navigateur.
+- Six host functions, enough to prove the path; the rest of the
+  interface is described in `crates/rutilium-ext/wit/dom.wit` (issue #74).
+- Capabilities and per-document right: see `extensions-capacites.md`
+  (#76). No batch API (#75), no events towards the extension.
+- The wasmi engine is created per instance; sharing it between
+  extensions is to be measured when there are several.
+- Custom element reactions and observers run when the extension's call
+  goes through a task of the page (`Page::queue_task`), at its
+  checkpoint; the cross tests of
+  `crates/rutilium-content/tests/extensions.rs` check it (issue #84).
+  Callbacks therefore do not run between two host functions of the same
+  call, as they would between two operations of a script.
+- No measurement on Windows, the browser's target.

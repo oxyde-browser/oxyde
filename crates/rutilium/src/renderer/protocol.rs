@@ -13,9 +13,13 @@ use crate::loader::LoadError;
 #[derive(Debug)]
 pub(crate) enum NetworkRequest {
     /// Récupérer une ressource pour le document `initiator`.
+    /// `kind` : code de la nature de la ressource
+    /// ([`crate::loader::Resource::code`]). Elle décide des en-têtes de la
+    /// requête et de ce qu'une réponse en erreur devient.
     Get {
         url: String,
         initiator: Option<String>,
+        kind: u8,
     },
     /// Demander une page par `POST` (soumission d'un formulaire).
     Post { url: String, form: FormPost },
@@ -27,7 +31,7 @@ pub(crate) enum NetworkRequest {
     SetCookie { document: String, text: String },
 }
 ipc_enum!(NetworkRequest {
-    0 => Get { url, initiator },
+    0 => Get { url, initiator, kind },
     1 => Post { url, form },
     2 => Script(request),
     3 => Cookies { document },

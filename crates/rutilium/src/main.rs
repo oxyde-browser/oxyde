@@ -8,6 +8,13 @@
 //!         rend la fenêtre (ou la page seule) dans un fichier
 //! rutilium --dump-dom ADRESSE
 //!         affiche l'arbre DOM (format html5lib)
+//! rutilium --diagnostic DOSSIER [--screenshot SORTIE.png --page-only] ADRESSE
+//!         charge la page et range dans DOSSIER de quoi comprendre un
+//!         défaut : requêtes et réponses reçues, console, erreurs de script
+//!         même rattrapées, arbre DOM final
+//! rutilium --replay DOSSIER …
+//!         replays offline a page recorded by --diagnostic: every request
+//!         is answered from DOSSIER instead of the network
 //! rutilium --profile DOSSIER …
 //!         range la session, l'historique et les favoris dans DOSSIER plutôt
 //!         que dans le profil de l'utilisateur
@@ -35,10 +42,12 @@
 mod a11y;
 mod app;
 mod browser;
+mod diagnostic;
 mod frame;
 mod loader;
 mod network;
 mod renderer;
+mod replay;
 
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -63,6 +72,8 @@ struct Args {
     screenshot: Option<PathBuf>,
     page_only: bool,
     dump_dom: bool,
+    /// Dossier du diagnostic, s'il est demandé.
+    diagnostic: Option<PathBuf>,
     /// Affiche le rapport de couverture du DOM et quitte.
     dom_coverage: bool,
     /// Garde toutes les pages dans le processus du navigateur.
@@ -96,6 +107,7 @@ fn parse_args() -> Result<Args> {
         screenshot: None,
         page_only: false,
         dump_dom: false,
+        diagnostic: None,
         dom_coverage: false,
         single_process: false,
         multi_process: false,
@@ -141,6 +153,15 @@ fn parse_args() -> Result<Args> {
             },
             "--page-only" => args.page_only = true,
             "--dump-dom" => args.dump_dom = true,
+            "--replay" => {
+                let dir = it.next().context("--replay attend un dossier")?;
+                crate::replay::enable(Path::new(&dir))
+                    .with_context(|| format!("enregistrement {dir} illisible"))?;
+            }
+            "--diagnostic" => {
+                let dir = it.next().context("--diagnostic attend un dossier")?;
+                args.diagnostic = Some(PathBuf::from(dir));
+            }
             "--dom-coverage" => args.dom_coverage = true,
             "--single-process" => args.single_process = true,
             "--multi-process" => args.multi_process = true,
@@ -228,9 +249,15 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
                 "échec du chargement : {} — {} ({})",
                 error.title, error.detail, error.code
             );
+            diagnostic::note(&format!(
+                "échec du chargement : {} — {} ({})",
+                error.title, error.detail, error.code
+            ));
         }
+        let mut loaded = loaded;
+        loader::settle(&mut loaded);
         let mut page = loaded.page;
-        loader::settle_fetches(&mut page);
+        diagnostic::write_dom(&page.document().dump());
         let before = std::time::Instant::now();
         page.update(
             &mut text,
@@ -391,18 +418,36 @@ pub(crate) fn import_bookmarks(file: &Path) -> Vec<(String, String)> {
 /// Profil de la fenêtre : celui de `--profile`, sinon celui de
 /// l'utilisateur ; aucun avec `--no-profile` ou si son dossier ne peut pas
 /// être créé.
+///
+/// Le profil de l'utilisateur reprend, à sa première ouverture, celui que
+/// le navigateur tenait sous son ancien nom (voir [`Profile::adopt`]). Si la
+/// reprise échoue, la fenêtre s'ouvre sans profil, comme avec
+/// `--no-profile` : rien ne s'écrit ni dans l'ancien dossier, qui doit
+/// rester tel quel, ni dans le nouveau, ce qui empêcherait de la retenter
+/// au lancement suivant.
 fn open_profile(args: &Args) -> Option<Profile> {
     if args.no_profile {
         return None;
     }
     let dir = args.profile.clone().or_else(Profile::default_dir)?;
-    match Profile::open(&dir) {
-        Ok(profile) => Some(profile),
+    let profile = match Profile::open(&dir) {
+        Ok(profile) => profile,
         Err(error) => {
             eprintln!("profil indisponible ({}) : {error}", dir.display());
-            None
+            return None;
         }
+    };
+    if args.profile.is_none()
+        && let Some(old) = Profile::legacy_default_dir()
+        && let Err(error) = profile.adopt(&old)
+    {
+        eprintln!(
+            "reprise de l'ancien profil impossible ({}) : {error} ; fenêtre ouverte sans profil",
+            old.display()
+        );
+        return None;
     }
+    Some(profile)
 }
 
 fn main() -> Result<ExitCode> {
@@ -425,9 +470,27 @@ fn run() -> Result<()> {
         }
         return Ok(());
     }
+    if let Some(dir) = &args.diagnostic {
+        diagnostic::enable(dir)
+            .with_context(|| format!("dossier de diagnostic {} inutilisable", dir.display()))?;
+        // Sans capture, le diagnostic charge la page lui-même.
+        if args.screenshot.is_none() && !args.dump_dom {
+            let mut loaded = loader::load_input(args.target.as_deref().unwrap_or("about:newtab"));
+            if let Some(error) = &loaded.error {
+                diagnostic::note(&format!(
+                    "échec du chargement : {} — {} ({})",
+                    error.title, error.detail, error.code
+                ));
+            }
+            loader::settle(&mut loaded);
+            diagnostic::write_dom(&loaded.page.document().dump());
+            return Ok(());
+        }
+    }
     if args.dump_dom {
         let mut loaded = loader::load_input(args.target.as_deref().unwrap_or("about:newtab"));
-        loader::settle_fetches(&mut loaded.page);
+        loader::settle(&mut loaded);
+        diagnostic::write_dom(&loaded.page.document().dump());
         #[expect(clippy::print_stdout, reason = "sortie demandée par --dump-dom")]
         {
             print!("{}", loaded.page.document().dump());
@@ -446,10 +509,11 @@ fn run() -> Result<()> {
         .as_ref()
         .map(Profile::load_settings)
         .unwrap_or_default();
-    let restored = profile
+    let session = profile
         .as_ref()
         .filter(|_| !args.private && settings.flag(browser::KEY_RESTORE, true))
-        .and_then(|p| Browser::from_session(&p.load_session()));
+        .map(Profile::load_session);
+    let restored = session.as_ref().and_then(Browser::from_session);
     let mut browser = match restored {
         // Une session attend : elle revient, et les adresses de la ligne de
         // commande s'y ajoutent.
@@ -472,7 +536,15 @@ fn run() -> Result<()> {
             }
             browser
         }
-        None => open_browser(&args, multi_process),
+        None => {
+            let mut browser = open_browser(&args, multi_process);
+            // Une session sans onglet ouvert garde ses onglets fermés :
+            // sans cela ils seraient effacés au premier enregistrement.
+            if let Some(session) = &session {
+                browser.restore_closed(session);
+            }
+            browser
+        }
     };
     if let Some(profile) = &profile {
         // Une fenêtre privée ne lit pas l'historique : elle n'y écrira pas.

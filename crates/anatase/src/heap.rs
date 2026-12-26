@@ -1104,6 +1104,18 @@ impl Heap {
         }
     }
 
+    /// Classe et donnée de chaque objet de l'hôte présent dans le tas.
+    pub(crate) fn host_objects(&self) -> Vec<(u32, u64)> {
+        self.objects
+            .iter()
+            .flatten()
+            .filter_map(|object| match object.kind {
+                Kind::Host { class, data } => Some((class, data)),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Nombre d'objets vivants.
     pub(crate) fn live_objects(&self) -> usize {
         self.objects.len() - self.free.len()

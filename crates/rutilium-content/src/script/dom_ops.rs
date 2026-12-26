@@ -88,6 +88,22 @@ pub(super) fn set_element_state(vm: &mut Vm, _this: &Value, args: &[Value]) -> J
     Ok(Value::Undefined)
 }
 
+/// `setSheetText(élément, css)` : le CSS que le style lit pour cet élément
+/// `<style>` à la place de son texte, quand un script a modifié sa feuille
+/// par le CSSOM ; `null` rend la main au texte.
+pub(super) fn set_sheet_text(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let node = node_of(vm, &arg(args, 0));
+    let css = match arg(args, 1) {
+        Value::Null | Value::Undefined => None,
+        other => Some(vm.to_string(&other)?),
+    };
+    if let (Some(node), Some(h)) = (node, host(vm)) {
+        h.doc.set_sheet_text(node, css.as_deref());
+        h.dirty = true;
+    }
+    Ok(Value::Undefined)
+}
+
 /// `shadowRootList()` : les racines fantômes du document, chacune suivie
 /// de `true` si elle est ouverte aux scripts : `[racine, ouverte, …]`.
 pub(super) fn shadow_root_list(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {

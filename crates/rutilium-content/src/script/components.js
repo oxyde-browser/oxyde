@@ -48,7 +48,7 @@
 //   sans retirer ses écouteurs ni relancer `load`.
 (function (parseHtmlDocument, attachShadowRoot, shadowRootOf, shadowHostOf, assignedSlotOf,
   assignedNodesOf, deepFocused, shadowRootList, parseXmlDocument, defineCustomElement,
-  markCustomElement, setReactionHandler) {
+  markCustomElement, setReactionHandler, setSheetText, hostServes, hostGet, hostSet) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -142,6 +142,222 @@
       expose(name, Interface);
     }
   }
+  // ---- Listes que les pages parcourent sans attendre de contenu ------------------------------------------
+  // Une bibliothèque lit `input.files.length`, `video.textTracks.length` ou
+  // `event.dataTransfer.types` sans vérifier que la liste existe : chacune
+  // doit être un objet, même vide.
+  const indexed = (list, items) => {
+    items.forEach((item, rank) => {
+      define(list, rank, { value: item, enumerable: true, configurable: true });
+    });
+  };
+  // `FileList` (File API §5). LIMITE : aucun sélecteur de fichiers, la liste
+  // d'un champ est toujours vide ; seul `DataTransfer` en remplit une.
+  const fileLists = new WeakMap();
+  const newFileList = (files) => {
+    const list = Object.create(FileList.prototype);
+    fileLists.set(list, files);
+    indexed(list, files);
+    return list;
+  };
+  class FileList {
+    constructor() { throw new TypeError("constructeur illégal"); }
+    get length() { return fileLists.get(this).length; }
+    item(rank) { return fileLists.get(this)[rank >>> 0] ?? null; }
+    [Symbol.iterator]() { return fileLists.get(this)[Symbol.iterator](); }
+  }
+  tag(FileList, "FileList");
+  expose("FileList", FileList);
+  const inputFiles = new WeakMap();
+  define(global.HTMLInputElement.prototype, "files", {
+    get() {
+      if (this.type !== "file") return null;
+      if (!inputFiles.has(this)) inputFiles.set(this, newFileList([]));
+      return inputFiles.get(this);
+    },
+    set(value) {
+      if (this.type === "file" && value instanceof FileList) inputFiles.set(this, value);
+    },
+    enumerable: true,
+    configurable: true,
+  });
+
+  // `DataTransfer` (HTML §6.11.3). LIMITE : pas de glisser-déposer ni de
+  // presse-papiers pilotés par le navigateur ; l'objet sert aux pages qui
+  // en construisent un et aux événements qu'elles fabriquent.
+  class DataTransferItem {
+    #kind; #type; #data;
+    constructor(kind, type, data) {
+      if (!creatingItem) throw new TypeError("constructeur illégal");
+      this.#kind = kind; this.#type = type; this.#data = data;
+    }
+    get kind() { return this.#kind; }
+    get type() { return this.#type; }
+    getAsFile() { return this.#kind === "file" ? this.#data : null; }
+    getAsString(callback) {
+      if (this.#kind !== "string" || typeof callback !== "function") return;
+      const data = this.#data;
+      queueMicrotask(() => callback(data));
+    }
+  }
+  let creatingItem = false;
+  const newItem = (kind, type, data) => {
+    creatingItem = true;
+    try {
+      const item = new DataTransferItem(kind, type, data);
+      itemData.set(item, data);
+      return item;
+    } finally { creatingItem = false; }
+  };
+  const itemData = new WeakMap();
+  tag(DataTransferItem, "DataTransferItem");
+  expose("DataTransferItem", DataTransferItem);
+  class DataTransferItemList {
+    #items;
+    constructor(items) {
+      if (!Array.isArray(items) || !itemLists.has(items)) throw new TypeError("constructeur illégal");
+      this.#items = items;
+    }
+    // Rangs lisibles (`items[0]`) : reposés après chaque changement.
+    #renumber(before) {
+      for (let rank = 0; rank < before; rank += 1) delete this[rank];
+      indexed(this, this.#items);
+    }
+    get length() { return this.#items.length; }
+    add(data, type) {
+      if (data instanceof global.File) {
+        const item = newItem("file", data.type, data);
+        this.#items.push(item);
+        this.#renumber(this.#items.length - 1);
+        return item;
+      }
+      if (arguments.length < 2) throw new TypeError("add attend une donnée et un type");
+      const format = String(type).toLowerCase();
+      if (this.#items.some((item) => item.kind === "string" && item.type === format)) {
+        throw new DOMException("ce type est déjà présent", "NotSupportedError");
+      }
+      const item = newItem("string", format, String(data));
+      this.#items.push(item);
+      this.#renumber(this.#items.length - 1);
+      return item;
+    }
+    remove(rank) {
+      const before = this.#items.length;
+      this.#items.splice(rank >>> 0, 1);
+      this.#renumber(before);
+    }
+    clear() {
+      const before = this.#items.length;
+      this.#items.length = 0;
+      this.#renumber(before);
+    }
+    [Symbol.iterator]() { return this.#items[Symbol.iterator](); }
+  }
+  const itemLists = new WeakSet();
+  tag(DataTransferItemList, "DataTransferItemList");
+  expose("DataTransferItemList", DataTransferItemList);
+  const format = (name) => {
+    const lower = String(name).toLowerCase();
+    return lower === "text" ? "text/plain" : lower === "url" ? "text/uri-list" : lower;
+  };
+  class DataTransfer {
+    #items = [];
+    #list;
+    dropEffect = "none";
+    effectAllowed = "none";
+    constructor() {
+      itemLists.add(this.#items);
+      this.#list = new DataTransferItemList(this.#items);
+    }
+    get items() { return this.#list; }
+    get types() {
+      const types = this.#items.filter((item) => item.kind === "string").map((item) => item.type);
+      if (this.#items.some((item) => item.kind === "file")) types.push("Files");
+      return Object.freeze(types);
+    }
+    get files() {
+      return newFileList(this.#items.filter((item) => item.kind === "file").map((item) => item.getAsFile()));
+    }
+    getData(name) {
+      const wanted = format(name);
+      const item = this.#items.find((entry) => entry.kind === "string" && entry.type === wanted);
+      return item ? itemData.get(item) : "";
+    }
+    setData(name, data) {
+      const wanted = format(name);
+      const rank = this.#items.findIndex((item) => item.kind === "string" && item.type === wanted);
+      if (rank >= 0) this.#list.remove(rank);
+      this.#list.add(String(data), wanted);
+    }
+    clearData(name) {
+      const wanted = name === undefined ? null : format(name);
+      for (let rank = this.#items.length - 1; rank >= 0; rank -= 1) {
+        const item = this.#items[rank];
+        if (item.kind === "string" && (wanted === null || item.type === wanted)) this.#list.remove(rank);
+      }
+    }
+    setDragImage() {}
+  }
+  tag(DataTransfer, "DataTransfer");
+  expose("DataTransfer", DataTransfer);
+
+  // Pistes et plages d'un média (HTML §4.8.11). LIMITE : pas de lecture, donc
+  // aucune piste et aucune plage ; les listes existent et restent vides.
+  const emptyList = (name, Parent, members = {}) => {
+    const Interface = illegal(name);
+    if (Parent) {
+      Object.setPrototypeOf(Interface.prototype, Parent.prototype);
+      Object.setPrototypeOf(Interface, Parent);
+    }
+    define(Interface.prototype, "length", { get() { return 0; }, enumerable: true, configurable: true });
+    for (const [key, value] of Object.entries(members)) {
+      define(Interface.prototype, key, { value, writable: true, enumerable: true, configurable: true });
+    }
+    define(Interface.prototype, Symbol.iterator, {
+      value: function values() { return [][Symbol.iterator](); }, writable: true, configurable: true,
+    });
+    tag(Interface, name);
+    expose(name, Interface);
+    return Interface;
+  };
+  const trackMembers = {
+    getTrackById() { return null; }, onchange: null, onaddtrack: null, onremovetrack: null,
+  };
+  const TextTrackList = emptyList("TextTrackList", global.EventTarget, trackMembers);
+  const AudioTrackList = emptyList("AudioTrackList", global.EventTarget, trackMembers);
+  const VideoTrackList = emptyList("VideoTrackList", global.EventTarget, trackMembers);
+  const outOfRange = () => { throw new DOMException("rang hors de la plage", "IndexSizeError"); };
+  const TimeRanges = emptyList("TimeRanges", null, { start: outOfRange, end: outOfRange });
+  const mediaLists = new WeakMap();
+  const mediaList = (name, Interface) => ({
+    get() {
+      let lists = mediaLists.get(this);
+      if (!lists) mediaLists.set(this, lists = {});
+      // Une piste garde son identité ; une plage est un instantané neuf.
+      if (Interface === TimeRanges) return Object.create(Interface.prototype);
+      return lists[name] ??= Object.create(Interface.prototype);
+    },
+    enumerable: true,
+    configurable: true,
+  });
+  for (const Media of [global.HTMLVideoElement, global.HTMLAudioElement]) {
+    if (!Media) continue;
+    define(Media.prototype, "textTracks", mediaList("textTracks", TextTrackList));
+    define(Media.prototype, "audioTracks", mediaList("audioTracks", AudioTrackList));
+    define(Media.prototype, "videoTracks", mediaList("videoTracks", VideoTrackList));
+    define(Media.prototype, "buffered", mediaList("buffered", TimeRanges));
+    define(Media.prototype, "played", mediaList("played", TimeRanges));
+    define(Media.prototype, "seekable", mediaList("seekable", TimeRanges));
+  }
+
+  // `item(rang)` d'un style : le nom de la propriété à ce rang, sinon "".
+  if (global.CSSStyleDeclaration) {
+    define(global.CSSStyleDeclaration.prototype, "item", {
+      value: function item(rank) { return this[rank >>> 0] ?? ""; },
+      writable: true, enumerable: true, configurable: true,
+    });
+  }
+
   // ---- Élément sous un point ------------------------------------------------------------------------------
   // LIMITE : le dernier élément du document dont la boîte contient le point,
   // sans tenir compte de l'ordre d'empilement (`z-index`) ni de
@@ -742,8 +958,8 @@
   // par un élément `<style data-rutilium-adopted>` ajouté en fin d'arbre, que le
   // moteur de style traite comme tout autre.
   // LIMITES : ces éléments `<style>` sont visibles de la page (`querySelector`,
-  // `childNodes`) ; `cssRules` ne donne que `cssText` et `type` ; ni
-  // `document.styleSheets` ni `sheet` d'un élément ; `media` est retenu sans effet.
+  // `childNodes`) ; `cssRules` ne donne que `cssText`, `type` et
+  // `selectorText` ; `media` est retenu sans effet.
   const splitRules = (text) => {
     const rules = [];
     const keep = (from, to) => {
@@ -779,31 +995,73 @@
       this.#text = text;
     }
     get cssText() { return this.#text; }
-    get type() { return this.#text.startsWith("@") ? 0 : 1; }
+    get type() {
+      const at = /^@([a-z-]+)/i.exec(this.#text)?.[1].toLowerCase();
+      if (at === undefined) return 1;
+      return { charset: 2, import: 3, media: 4, "font-face": 5, page: 6, keyframes: 7,
+        "-webkit-keyframes": 7, namespace: 10, supports: 12 }[at] ?? 0;
+    }
+    // Le sélecteur d'une règle de style : ce qui précède son bloc.
+    get selectorText() {
+      const brace = this.#text.indexOf("{");
+      return this.type === 1 && brace >= 0 ? this.#text.slice(0, brace).trim() : undefined;
+    }
+  }
+  for (const [name, value] of [["STYLE_RULE", 1], ["CHARSET_RULE", 2], ["IMPORT_RULE", 3],
+    ["MEDIA_RULE", 4], ["FONT_FACE_RULE", 5], ["PAGE_RULE", 6], ["KEYFRAMES_RULE", 7],
+    ["NAMESPACE_RULE", 10], ["SUPPORTS_RULE", 12]]) {
+    define(CSSRule, name, { value, enumerable: true });
+    define(CSSRule.prototype, name, { value, enumerable: true });
   }
   tag(CSSRule, "CSSRule");
   expose("CSSRule", CSSRule);
   // Éléments `<style>` qui rendent chaque feuille adoptée.
   const rendered = new WeakMap();
+  // Propriétaire de la feuille en cours de création par `sheetOf`, et pour
+  // un `<link>`, vrai : ses règles ne sont pas lisibles des scripts.
+  let pendingOwner = null;
   class CSSStyleSheet {
-    #rules = []; #disabled; #media;
+    #rules = []; #disabled; #media; #owner = null; #opaque = false;
     constructor(options = undefined) {
+      if (pendingOwner !== null) {
+        const { element, source } = pendingOwner;
+        pendingOwner = null;
+        this.#owner = element;
+        this.#opaque = source === null;
+        this.#rules = source === null ? [] : splitRules(source);
+        this.#disabled = false;
+        this.#media = element.getAttribute("media") ?? "";
+        return;
+      }
       this.#disabled = Boolean(options?.disabled);
       this.#media = String(options?.media ?? "");
     }
     get type() { return "text/css"; }
-    get href() { return null; }
-    get ownerNode() { return null; }
+    get href() { return this.#opaque ? this.#owner.href : null; }
+    get ownerNode() { return this.#owner; }
     get parentStyleSheet() { return null; }
     get title() { return null; }
     get media() { return { mediaText: this.#media, length: this.#media === "" ? 0 : 1 }; }
     get disabled() { return this.#disabled; }
     set disabled(value) { this.#disabled = Boolean(value); this.#refresh(); }
-    get cssRules() { return Object.freeze(this.#rules.map((text) => new CSSRule(splitRules, text))); }
+    get cssRules() {
+      this.#readable();
+      const rules = this.#rules.map((text) => new CSSRule(splitRules, text));
+      define(rules, "item", { value: (index) => rules[index] ?? null });
+      return Object.freeze(rules);
+    }
+    // Les règles d'une feuille chargée par `<link>` ne sont pas tenues côté
+    // scripts : elle répond comme une feuille d'une autre origine.
+    #readable() {
+      if (this.#opaque) throw new DOMException("les règles de cette feuille ne sont pas lisibles", "SecurityError");
+    }
     get rules() { return this.cssRules; }
     get cssText() { return this.#disabled ? "" : this.#rules.join("\n"); }
     #refresh() {
       for (const element of rendered.get(this) ?? []) element.textContent = this.cssText;
+      // La feuille d'un élément `<style>` : le style lit ces règles à la
+      // place du texte de l'élément, que le CSSOM ne change pas.
+      if (this.#owner !== null && !this.#opaque) setSheetText(this.#owner, this.cssText);
     }
     replaceSync(text) {
       // Les règles `@import` d'une feuille construite sont ignorées.
@@ -819,6 +1077,7 @@
       return Promise.resolve(this);
     }
     insertRule(rule, index = 0) {
+      this.#readable();
       const at = Number(index) >>> 0;
       if (at > this.#rules.length) throw new DOMException("insertRule : rang hors de la feuille", "IndexSizeError");
       const parsed = splitRules(String(rule));
@@ -828,6 +1087,7 @@
       return at;
     }
     deleteRule(index) {
+      this.#readable();
       const at = Number(index) >>> 0;
       if (at >= this.#rules.length) throw new DOMException("deleteRule : rang hors de la feuille", "IndexSizeError");
       this.#rules.splice(at, 1);
@@ -842,6 +1102,60 @@
   tag(CSSStyleSheet, "CSSStyleSheet");
   expose("CSSStyleSheet", CSSStyleSheet);
   expose("StyleSheet", CSSStyleSheet);
+
+  // ---- Feuilles des éléments (`sheet`) et `styleSheets` (CSSOM §6.2) ---------------------------------
+  // La feuille d'un élément `<style>` naît de son texte ; modifiée par le
+  // CSSOM, elle est rendue par `setSheetText`. Elle est refaite si le texte
+  // de l'élément change. Celle d'un `<link rel=stylesheet>` existe mais ses
+  // règles ne sont pas lisibles.
+  // LIMITES : la feuille d'un `<link>` existe avant la fin de son
+  // chargement ; `media` et `title` de l'élément sont repris sans effet.
+  const elementSheets = new WeakMap(); // élément -> { sheet, source }
+  const isSheetLink = (element) => element.localName === "link"
+    && /(^|\s)stylesheet(\s|$)/i.test(element.getAttribute("rel") ?? "")
+    && element.hasAttribute("href");
+  function sheetOf(element) {
+    if (!element.isConnected || element.hasAttribute("data-rutilium-adopted")) return null;
+    const link = element.localName === "link";
+    if (link && !isSheetLink(element)) return null;
+    const source = link ? element.getAttribute("href") : element.textContent;
+    const known = elementSheets.get(element);
+    if (known !== undefined && known.source === source) return known.sheet;
+    pendingOwner = { element, source: link ? null : source };
+    const sheet = new CSSStyleSheet();
+    elementSheets.set(element, { sheet, source });
+    return sheet;
+  }
+  define(global.HTMLStyleElement.prototype, "sheet", {
+    get() { return sheetOf(this); }, enumerable: true, configurable: true,
+  });
+  define(global.HTMLLinkElement.prototype, "sheet", {
+    get() { return sheetOf(this); }, enumerable: true, configurable: true,
+  });
+  class StyleSheetList {
+    constructor(key, sheets) {
+      if (key !== splitRules) throw new TypeError("constructeur illégal");
+      sheets.forEach((sheet, index) => { this[index] = sheet; });
+      define(this, "length", { value: sheets.length });
+    }
+    item(index) { return this[index] ?? null; }
+    [Symbol.iterator]() { return Array.prototype.values.call(this); }
+  }
+  tag(StyleSheetList, "StyleSheetList");
+  expose("StyleSheetList", StyleSheetList);
+  const sheetsIn = (tree) => {
+    const sheets = [];
+    for (const element of tree.querySelectorAll("style, link")) {
+      const sheet = sheetOf(element);
+      if (sheet !== null) sheets.push(sheet);
+    }
+    return new StyleSheetList(splitRules, sheets);
+  };
+  for (const owner of [global.Document.prototype, ShadowRoot.prototype]) {
+    define(owner, "styleSheets", {
+      get() { return sheetsIn(this); }, enumerable: true, configurable: true,
+    });
+  }
 
   // Feuilles adoptées par arbre : la liste, et les éléments qui la rendent.
   const adopted = new WeakMap();
@@ -897,4 +1211,76 @@
       enumerable: true, configurable: true,
     });
   }
+
+  // ---- Node attributes as prototype accessors --------------------------------------------------------------
+  // The host serves a node's attributes on the object itself. Libraries
+  // take them through their descriptor as soon as they load
+  // (`Object.getOwnPropertyDescriptor(Node.prototype, "firstChild").get`,
+  // Svelte 5): each prototype therefore carries the accessor of its
+  // attributes. Only attributes the host really serves are installed, so
+  // that a `"x" in Element.prototype` test does not lie; a capitalized name
+  // is a read-only attribute.
+  // KNOWN LIMIT: `[PutForwards]` (`classList`, `style`) and `[Replaceable]`
+  // are not told apart from an ordinary attribute.
+  const attributes = {
+    Node: "NodeType NodeName BaseURI IsConnected OwnerDocument ParentNode ParentElement ChildNodes "
+      + "FirstChild LastChild PreviousSibling NextSibling nodeValue textContent",
+    Element: "NamespaceURI Prefix LocalName TagName id className classList slot Attributes ShadowRoot "
+      + "innerHTML outerHTML scrollTop scrollLeft ScrollWidth ScrollHeight ClientTop ClientLeft "
+      + "ClientWidth ClientHeight Children FirstElementChild LastElementChild ChildElementCount "
+      + "PreviousElementSibling NextElementSibling AssignedSlot",
+    CharacterData: "data Length PreviousElementSibling NextElementSibling",
+    Text: "WholeText AssignedSlot",
+    HTMLElement: "title lang translate dir hidden inert accessKey AccessKeyLabel draggable spellcheck "
+      + "innerText outerText style Dataset nonce autofocus tabIndex OffsetParent OffsetTop OffsetLeft "
+      + "OffsetWidth OffsetHeight contentEditable IsContentEditable",
+    SVGElement: "style Dataset nonce autofocus tabIndex",
+    Document: "URL DocumentURI CompatMode CharacterSet Charset InputEncoding ContentType Doctype "
+      + "DocumentElement Implementation domain Referrer cookie ReadyState title dir body Head Images "
+      + "Embeds Plugins Links Forms Scripts CurrentScript DefaultView designMode Hidden VisibilityState "
+      + "ActiveElement Children FirstElementChild LastElementChild ChildElementCount",
+    DocumentType: "Name PublicId SystemId",
+    DocumentFragment: "Children FirstElementChild LastElementChild ChildElementCount",
+    Attr: "NamespaceURI Prefix LocalName Name value OwnerElement Specified",
+  };
+  const probes = {
+    Node: () => [global.document.createElement("div"), global.document.createTextNode("")],
+    Element: () => [global.document.createElement("div")],
+    CharacterData: () => [global.document.createTextNode("")],
+    Text: () => [global.document.createTextNode("")],
+    HTMLElement: () => [global.document.createElement("div")],
+    SVGElement: () => [global.document.createElementNS(SVG_NS, "g")],
+    Document: () => [global.document],
+    DocumentType: () => [global.document.implementation.createDocumentType("html", "", "")],
+    DocumentFragment: () => [global.document.createDocumentFragment()],
+    Attr: () => [global.document.createAttribute("a")],
+  };
+  // The probes need a document: installation waits for the window's first
+  // task, when `document` exists (see `install_accessors`).
+  return () => {
+  for (const [interfaceName, names] of Object.entries(attributes)) {
+    const Interface = global[interfaceName];
+    if (typeof Interface !== "function") continue;
+    let samples;
+    try { samples = probes[interfaceName](); } catch { continue; }
+    for (const listed of names.split(" ")) {
+      const readOnly = listed[0] !== listed[0].toLowerCase() && listed !== "URL";
+      const name = listed === "URL" ? listed : listed[0].toLowerCase() + listed.slice(1);
+      if (Object.prototype.hasOwnProperty.call(Interface.prototype, name)) continue;
+      if (!samples.some((sample) => hostServes(sample, name))) continue;
+      const accessor = {
+        get [name]() { return hostGet(this, name); },
+        set [name](value) {
+          if (hostSet(this, name, value)) return;
+          // The host does not keep this write: as before, the value becomes
+          // a property of the object.
+          define(this, name, { value, writable: true, enumerable: true, configurable: true });
+        },
+      };
+      const descriptor = Object.getOwnPropertyDescriptor(accessor, name);
+      if (readOnly || name === "URL") descriptor.set = undefined;
+      define(Interface.prototype, name, descriptor);
+    }
+  }
+  };
 })

@@ -177,6 +177,12 @@ impl HandleTable {
         Ok(())
     }
 
+    /// Nœuds que désignent les handles vivants.
+    #[must_use]
+    pub fn nodes(&self) -> Vec<NodeId> {
+        self.slots.iter().filter_map(|slot| slot.node).collect()
+    }
+
     /// Navigation : tous les handles donnés jusqu'ici sont refusés.
     pub fn clear(&mut self) {
         for index in 0..self.slots.len() {

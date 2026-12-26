@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use crate::record;
 
-const MAGIC: &str = "oxyde reglages 1";
+const MAGIC: &str = "rutilium reglages 1";
 
 /// Nombre maximal de réglages conservés.
 const MAX_SETTINGS: usize = 1_000;
