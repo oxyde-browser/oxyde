@@ -58,6 +58,32 @@ impl CustomProperties {
     }
 }
 
+/// Vrai si `tokens` peut être la valeur d'une propriété personnalisée ou
+/// d'une déclaration à `var()` : pas de chaîne ni d'`url()` non terminée,
+/// et ni « ; » ni « ! » au premier niveau de la valeur ou du repli d'un
+/// `var()`.
+pub(crate) fn is_valid_value(tokens: &[Token]) -> bool {
+    // Pour chaque bloc ouvert : vrai s'il est un `var()`, dont le repli suit
+    // la même règle que la valeur entière.
+    let mut blocks: Vec<bool> = Vec::new();
+    for token in tokens {
+        match token {
+            // Jeton laissé par une chaîne non terminée.
+            Token::Delim('\u{fffd}') => return false,
+            Token::Function(name) => blocks.push(name.eq_ignore_ascii_case("var")),
+            Token::OpenParen | Token::OpenBracket | Token::OpenBrace => blocks.push(false),
+            Token::CloseParen | Token::CloseBracket | Token::CloseBrace => {
+                blocks.pop();
+            }
+            Token::Semicolon | Token::Delim('!') if blocks.last().copied().unwrap_or(true) => {
+                return false;
+            }
+            _ => {}
+        }
+    }
+    true
+}
+
 /// Vrai si `tokens` contient un appel à `var()`.
 #[must_use]
 pub fn has_var(tokens: &[Token]) -> bool {
