@@ -343,6 +343,17 @@ impl Vm {
                 return Ok(Some(Descriptor::data(value?, false, enumerable, true)));
             }
         }
+        // Espace de noms de module : une liaison exportée se présente comme
+        // une donnée inscriptible ; la lire avant son initialisation échoue.
+        if let PropertyKey::String(name) = key
+            && matches!(self.heap.get(id).kind, Kind::Namespace)
+        {
+            if !self.heap.get(id).props.contains_key(&**name) {
+                return Ok(None);
+            }
+            let value = self.get(&Value::Object(id), name)?;
+            return Ok(Some(Descriptor::data(value, true, true, false)));
+        }
         Ok(self.ordinary_get_own(id, key))
     }
 
@@ -505,6 +516,27 @@ impl Vm {
             {
                 return Ok(false);
             }
+        }
+        // Espace de noms de module (ECMA-262 §10.4.6.6) : rien ne change,
+        // la définition n'est acceptée que si elle décrit la liaison telle
+        // qu'elle est.
+        if let PropertyKey::String(_) = key
+            && matches!(self.heap.get(id).kind, Kind::Namespace)
+        {
+            let Some(current) = self.get_own_property(id, key)? else {
+                return Ok(false);
+            };
+            if desc.configurable == Some(true)
+                || desc.enumerable == Some(false)
+                || desc.is_accessor()
+                || desc.writable == Some(false)
+            {
+                return Ok(false);
+            }
+            return Ok(match (&desc.value, &current.value) {
+                (Some(wanted), Some(actual)) => same_value(wanted, actual),
+                _ => true,
+            });
         }
         if let PropertyKey::String(name) = key
             && let Some(cell) = self.mapped_argument(id, name)
@@ -1068,7 +1100,9 @@ impl Vm {
     pub(crate) fn enumerable_own_keys(&mut self, id: ObjId) -> JsResult<Vec<JsStr>> {
         // Un objet hôte annonce lui-même ses clés et dit lesquelles
         // s'énumèrent : il prend le chemin général.
-        if !self.is_proxy(id) && !matches!(self.heap.get(id).kind, Kind::Host { .. }) {
+        if !self.is_proxy(id)
+            && !matches!(self.heap.get(id).kind, Kind::Host { .. } | Kind::Namespace)
+        {
             self.touch_deferred(id, None)?;
             return Ok(self.own_keys(id, true));
         }

@@ -817,6 +817,9 @@ pub(crate) enum Kind {
         args: Vec<Value>,
     },
     Error,
+    /// Espace de noms d'un module (ECMA-262 §10.4.6) : ses propriétés de
+    /// clé chaîne sont les liaisons exportées, vues comme des données.
+    Namespace,
     /// Objet enveloppe de `Boolean`, `Number` ou `String`.
     Primitive(Value),
     Map(IndexMap<MapKey, (Value, Value)>),
@@ -1169,6 +1172,7 @@ impl Heap {
             match &object.kind {
                 Kind::Arguments(map) => pending_upvalues.extend(map.iter().flatten().copied()),
                 Kind::Ordinary
+                | Kind::Namespace
                 | Kind::Native { .. }
                 | Kind::Error
                 | Kind::RawJson

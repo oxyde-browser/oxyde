@@ -166,6 +166,8 @@ enum ModuleState {
 pub(crate) struct ModuleRecord {
     scope: ObjId,
     info: Arc<ModuleInfo>,
+    /// Création des fonctions de premier niveau ; consommée par la liaison.
+    functions: Option<Arc<FunctionProto>>,
     /// Code du module ; consommé par son évaluation.
     proto: Option<Arc<FunctionProto>>,
     /// Identifiants des modules demandés, dans l'ordre de `info.requests`.
@@ -204,6 +206,16 @@ pub fn module_requests(source: &str) -> Result<Vec<String>, SyntaxError> {
         }
     }
     Ok(requests)
+}
+
+/// Ce que désigne un nom exporté (`ResolveExport`, ECMA-262 §16.2.1.7.3.2).
+enum Resolved {
+    /// Liaison : portée du module qui la déclare et nom local.
+    Binding(ObjId, JsStr),
+    /// Aucun export de ce nom.
+    Missing,
+    /// Deux `export *` fournissent ce nom avec des liaisons différentes.
+    Ambiguous,
 }
 
 /// Accesseur d'une liaison importée : lit `data[1]` dans la portée `data[0]`.
@@ -443,6 +455,7 @@ impl Vm {
             ModuleRecord {
                 scope,
                 info: Arc::new(info),
+                functions: None,
                 proto: None,
                 deps: Vec::new(),
                 state: ModuleState::Loaded,
@@ -582,10 +595,10 @@ impl Vm {
             compiler::lexical_names(&body, &mut lexical);
             let mut vars = Vec::new();
             compiler::var_names(&body, &mut vars);
-            compiler::compile_script(&body, true, info.has_top_level_await, true, false)
-                .map(|proto| (proto, info, lexical, vars))
+            compiler::compile_module(&body, info.has_top_level_await)
+                .map(|(functions, proto)| (functions, proto, info, lexical, vars))
         });
-        let (proto, info, lexical, vars) = match parsed {
+        let (functions, proto, info, lexical, vars) = match parsed {
             Ok(parsed) => parsed,
             Err(error) => {
                 return Err(self.error("SyntaxError", &format!("module {id} : {}", error.message)));
@@ -611,6 +624,7 @@ impl Vm {
             ModuleRecord {
                 scope,
                 info: Arc::clone(&info),
+                functions: Some(functions),
                 proto: Some(proto),
                 deps: Vec::new(),
                 state: ModuleState::Loaded,
@@ -661,17 +675,21 @@ impl Vm {
                         enumerable: true,
                         configurable: false,
                     },
-                    Some(name) => {
-                        let Some((source, local)) =
-                            self.resolve_export(dep, name, &mut Vec::new())?
-                        else {
+                    Some(name) => match self.resolve_export(dep, name, &mut Vec::new())? {
+                        Resolved::Binding(source, local) => self.live_binding(source, &local),
+                        Resolved::Missing => {
                             return Err(self.error(
                                 "SyntaxError",
                                 &format!("le module « {dep} » n'exporte pas « {name} »"),
                             ));
-                        };
-                        self.live_binding(source, &local)
-                    }
+                        }
+                        Resolved::Ambiguous => {
+                            return Err(self.error(
+                                "SyntaxError",
+                                &format!("le module « {dep} » exporte « {name} » de deux façons"),
+                            ));
+                        }
+                    },
                 };
                 self.heap
                     .get_mut(scope)
@@ -680,15 +698,26 @@ impl Vm {
             }
             // Les réexportations doivent aussi désigner un export existant.
             for (exported, _, _) in &info.indirect_exports {
-                if self
-                    .resolve_export(id, exported, &mut Vec::new())?
-                    .is_none()
-                {
+                if !matches!(
+                    self.resolve_export(id, exported, &mut Vec::new())?,
+                    Resolved::Binding(..)
+                ) {
                     return Err(self.error(
                         "SyntaxError",
-                        &format!("le module « {id} » réexporte « {exported} », qui n'existe pas"),
+                        &format!("le module « {id} » réexporte « {exported} », absent ou ambigu"),
                     ));
                 }
+            }
+        }
+        // Les fonctions de premier niveau existent dès la liaison
+        // (ECMA-262 §16.2.1.7.3.4, InitializeEnvironment).
+        for id in &pending {
+            let Some(record) = self.modules.get_mut(id) else {
+                continue;
+            };
+            let scope = record.scope;
+            if let Some(functions) = record.functions.take() {
+                self.run_top_level(functions, Some(scope), Value::Undefined)?;
             }
         }
         for id in &pending {
@@ -723,47 +752,81 @@ impl Vm {
         id: &JsStr,
         name: &JsStr,
         seen: &mut Vec<(JsStr, JsStr)>,
-    ) -> JsResult<Option<(ObjId, JsStr)>> {
+    ) -> JsResult<Resolved> {
         if seen.iter().any(|(i, n)| i == id && n == name) {
-            return Ok(None);
+            return Ok(Resolved::Missing);
         }
         seen.push((Arc::clone(id), Arc::clone(name)));
         let Some(record) = self.modules.get(id) else {
-            return Ok(None);
+            return Ok(Resolved::Missing);
         };
         let (scope, info, deps) = (record.scope, Arc::clone(&record.info), record.deps.clone());
         if let Some((_, local)) = info.local_exports.iter().find(|(n, _)| n == name) {
-            return Ok(Some((scope, Arc::clone(local))));
+            // `import { a } from …; export { a }` désigne la liaison
+            // d'origine, comme une réexportation.
+            if let Some(import) = info.imports.iter().find(|i| i.local == *local)
+                && import.phase == 0
+                && let Some(dep) = deps.get(import.request)
+            {
+                return match &import.name {
+                    Some(imported) => self.resolve_export(dep, imported, seen),
+                    None => self.namespace_binding(dep),
+                };
+            }
+            return Ok(Resolved::Binding(scope, Arc::clone(local)));
         }
         if let Some((_, request, imported)) =
             info.indirect_exports.iter().find(|(n, _, _)| n == name)
         {
             let Some(dep) = deps.get(*request) else {
-                return Ok(None);
+                return Ok(Resolved::Missing);
             };
             return match imported {
                 Some(imported) => self.resolve_export(dep, imported, seen),
-                None => {
-                    // `export * as ns from` : l'espace de noms est rangé dans
-                    // la portée du module sous un nom qu'un script ne peut écrire.
-                    let namespace = self.module_namespace(dep)?;
-                    let key: JsStr = Arc::from(format!("*ns*{name}"));
-                    self.define_hidden(scope, &key, Value::Object(namespace));
-                    Ok(Some((scope, key)))
-                }
+                None => self.namespace_binding(dep),
             };
         }
         if &**name == "default" {
-            return Ok(None);
+            return Ok(Resolved::Missing);
         }
+        // Plusieurs `export *` peuvent fournir le nom : ils doivent tous
+        // désigner la même liaison.
+        let mut found: Option<(ObjId, JsStr)> = None;
         for request in &info.star_exports {
-            if let Some(dep) = deps.get(*request)
-                && let Some(found) = self.resolve_export(dep, name, seen)?
-            {
-                return Ok(Some(found));
+            let Some(dep) = deps.get(*request) else {
+                continue;
+            };
+            match self.resolve_export(dep, name, seen)? {
+                Resolved::Ambiguous => return Ok(Resolved::Ambiguous),
+                Resolved::Missing => {}
+                Resolved::Binding(scope, local) => match &found {
+                    None => found = Some((scope, local)),
+                    Some((known_scope, known_local))
+                        if *known_scope == scope && *known_local == local => {}
+                    Some(_) => return Ok(Resolved::Ambiguous),
+                },
             }
         }
-        Ok(None)
+        Ok(match found {
+            Some((scope, local)) => Resolved::Binding(scope, local),
+            None => Resolved::Missing,
+        })
+    }
+
+    /// Liaison de l'espace de noms du module `id` (`export * as ns from`,
+    /// `import * as ns` réexporté) : il est rangé dans la portée de ce
+    /// module sous un nom qu'un script ne peut écrire, si bien que deux
+    /// chemins vers le même espace de noms désignent la même liaison.
+    fn namespace_binding(&mut self, id: &JsStr) -> JsResult<Resolved> {
+        let namespace = self.module_namespace(id)?;
+        let Some(scope) = self.modules.get(id).map(|record| record.scope) else {
+            return Ok(Resolved::Missing);
+        };
+        let key: JsStr = Arc::from("*ns*");
+        if !self.heap.get(scope).props.contains_key(&*key) {
+            self.define_hidden(scope, &key, Value::Object(namespace));
+        }
+        Ok(Resolved::Binding(scope, key))
     }
 
     /// Noms exportés par le module `id`, réexportations en bloc comprises.
@@ -819,7 +882,7 @@ impl Vm {
         if let Some(namespace) = known {
             return Ok(namespace);
         }
-        let namespace = self.heap.alloc(Object::new(None, Kind::Ordinary));
+        let namespace = self.heap.alloc(Object::new(None, Kind::Namespace));
         // Enregistré avant de résoudre les exports : un cycle d'importations
         // retrouve ce même objet.
         match self.modules.get_mut(id) {
@@ -837,7 +900,10 @@ impl Vm {
             if deferred && &*name == "then" {
                 continue;
             }
-            if let Some((scope, local)) = self.resolve_export(id, &name, &mut Vec::new())? {
+            // Un nom ambigu n'apparaît pas dans l'espace de noms.
+            if let Resolved::Binding(scope, local) =
+                self.resolve_export(id, &name, &mut Vec::new())?
+            {
                 let property = self.live_binding(scope, &local);
                 self.heap.get_mut(namespace).props.insert(name, property);
             }

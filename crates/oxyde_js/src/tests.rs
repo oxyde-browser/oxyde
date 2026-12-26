@@ -3534,3 +3534,109 @@ fn test262_fifth_batch() {
         "ac,x,x,true,%3BAé,;Aé,true,true,true,true,true,true,1,false,true,true,true,true,true"
     );
 }
+
+#[test]
+fn module_exports_resolution_and_namespace_object() {
+    // Un nom fourni par deux `export *` avec des liaisons différentes est
+    // ambigu : absent de l'espace de noms, et l'importer est une erreur.
+    let ambiguous = [
+        ("a", "export const x = 1, seul = 'a';"),
+        ("b", "export const x = 2;"),
+        ("les-deux", "export * from './a'; export * from './b';"),
+    ];
+    let mut modules = ambiguous.to_vec();
+    modules.push((
+        "main",
+        "import * as ns from './les-deux'; globalThis.out = Object.keys(ns).join();",
+    ));
+    assert_eq!(eval_modules(&modules, "out"), "seul");
+    let mut modules = ambiguous.to_vec();
+    modules.push(("main", "import { x } from './les-deux';"));
+    assert!(eval_modules(&modules, "1").starts_with("ERREUR SyntaxError"));
+    // Le même nom atteint par deux chemins vers la même liaison ne l'est pas,
+    // y compris par `import` puis `export`.
+    assert_eq!(
+        eval_modules(
+            &[
+                (
+                    "main",
+                    "import { x, ns } from './les-deux'; import * as direct from './a';
+                          globalThis.out = [x, ns === direct].join();"
+                ),
+                ("a", "export const x = 1;"),
+                (
+                    "b",
+                    "import { x } from './a'; import * as ns from './a'; export { x, ns };"
+                ),
+                ("c", "export { x } from './a'; export * as ns from './a';"),
+                ("les-deux", "export * from './b'; export * from './c';"),
+            ],
+            "out"
+        ),
+        "1,true"
+    );
+    // L'espace de noms présente ses exports comme des données ; rien ne s'y
+    // redéfinit, et un export non initialisé ne se lit pas.
+    assert_eq!(
+        eval_modules(
+            &[
+                ("main", "import * as ns from './main'; export let tard; export const fixe = 7; var out = [];
+                          var d = Object.getOwnPropertyDescriptor(ns, 'fixe');
+                          out.push(d.value, d.writable, d.enumerable, d.configurable, 'get' in d);
+                          out.push(Reflect.defineProperty(ns, 'fixe', { value: 7 }), Reflect.defineProperty(ns, 'fixe', { value: 8 }),
+                                   Reflect.defineProperty(ns, 'absent', { value: 1 }));
+                          import * as autre from './autre';
+                          out.push(autre.erreurs);
+                          globalThis.out = out.join();"),
+                ("autre", "import * as ns from './main'; var erreurs = [];
+                           for (var essai of [() => Object.keys(ns), () => Object.prototype.hasOwnProperty.call(ns, 'tard'), () => Object.getOwnPropertyDescriptor(ns, 'fixe')])
+                             try { essai(); erreurs.push('lu'); } catch (e) { erreurs.push(e.name); }
+                           erreurs = erreurs.join('|'); export { erreurs };"),
+            ],
+            "out"
+        ),
+        "7,true,true,false,false,true,false,false,ReferenceError|ReferenceError|ReferenceError"
+    );
+}
+
+#[test]
+fn module_functions_exist_before_evaluation() {
+    // Cycle d'importations : la dépendance, évaluée la première, appelle une
+    // fonction du module qui l'importe ; l'export par défaut anonyme aussi.
+    assert_eq!(
+        eval_modules(
+            &[
+                ("main", "import './dep'; import anonyme from './main';
+                          export function noter(nom) { (noter.liste ||= []).push(nom); }
+                          export default function () { return 'défaut'; }
+                          noter('main');
+                          globalThis.out = [noter.liste.join('|'), anonyme(), anonyme.name].join();"),
+                ("dep", "import defaut, { noter } from './main'; noter('dep'); noter(defaut());"),
+            ],
+            "out"
+        ),
+        "dep|défaut|main,défaut,default"
+    );
+    // Un `const` de premier niveau ne se réaffecte pas, même depuis une fonction.
+    assert_eq!(
+        eval_modules(
+            &[(
+                "main",
+                "const c = 1; let l = 1; try { (() => { l = 2; c = 2; })(); } catch (e) { globalThis.out = [e.name, c, l].join(); }"
+            )],
+            "out"
+        ),
+        "TypeError,1,2"
+    );
+    // `import { eval }` lie un nom interdit.
+    assert!(
+        eval_modules(
+            &[(
+                "main",
+                "var x; export { x as eval }; import { eval } from './main';"
+            )],
+            "1"
+        )
+        .starts_with("ERREUR SyntaxError")
+    );
+}

@@ -222,6 +222,8 @@ pub(crate) struct Compiler {
     eval_vars: Option<JsStr>,
     /// La prochaine fonction compilée est l'initialiseur d'un champ de classe
     /// ou un bloc `static`.
+    /// Module dont les fonctions de premier niveau sont créées à part.
+    functions_done: bool,
     field_init_next: bool,
 }
 
@@ -234,7 +236,38 @@ pub(crate) fn compile_script(
     module: bool,
     eval: bool,
 ) -> CResult<Arc<FunctionProto>> {
+    compile_script_part(body, strict, is_async, module, eval, false)
+}
+
+/// Compile un module en deux parties : la création de ses fonctions de
+/// premier niveau, exécutée dès la liaison (un module qui en importe une
+/// peut l'appeler avant que celui-ci soit évalué), puis son corps.
+pub(crate) fn compile_module(
+    body: &[Stmt],
+    is_async: bool,
+) -> CResult<(Arc<FunctionProto>, Arc<FunctionProto>)> {
+    let functions: Vec<Stmt> = body
+        .iter()
+        .filter(|stmt| matches!(stmt, Stmt::Function(_)))
+        .cloned()
+        .collect();
+    let functions = compile_script_part(&functions, true, false, true, false, false)?;
+    let code = compile_script_part(body, true, is_async, true, false, true)?;
+    Ok((functions, code))
+}
+
+/// `functions_done` : les fonctions de premier niveau existent déjà, le
+/// code ne les recrée pas.
+fn compile_script_part(
+    body: &[Stmt],
+    strict: bool,
+    is_async: bool,
+    module: bool,
+    eval: bool,
+    functions_done: bool,
+) -> CResult<Arc<FunctionProto>> {
     let mut compiler = Compiler {
+        functions_done,
         funcs: Vec::new(),
         name_hint: None,
         with_depth: 0,
@@ -368,6 +401,7 @@ pub(crate) fn compile_direct_eval(
         module: false,
         eval: true,
         eval_functions_global: site.top_level && !strict,
+        functions_done: false,
         direct_eval: true,
         eval_vars: eval_vars.filter(|_| !strict),
         field_init_next: false,
@@ -1455,6 +1489,9 @@ impl Compiler {
             }
         }
         for stmt in body {
+            if self.functions_done && script {
+                break;
+            }
             if let Stmt::Function(func) = stmt
                 && let Some(name) = &func.name
             {
@@ -1509,6 +1546,12 @@ impl Compiler {
         let hint = self.name_hint.take();
         let field_init = std::mem::take(&mut self.field_init_next);
         let name = func.name.clone().or(hint).unwrap_or_else(|| Arc::from(""));
+        // `export default function () {}` : la fonction se nomme « default ».
+        let name = if &*name == crate::parser::DEFAULT_EXPORT {
+            Arc::from("default")
+        } else {
+            name
+        };
         self.push_function(kind, name, false);
         self.f().field_init = field_init;
         self.f().is_async = func.is_async;
@@ -2327,7 +2370,11 @@ impl Compiler {
     fn var_declaration(&mut self, kind: VarKind, decls: &[(Pattern, Option<Expr>)]) -> CResult<()> {
         // `let` et `const` de premier niveau d'un script vont dans
         // l'environnement lexical global.
-        let global = kind != VarKind::Var && !self.module && self.at_script_level();
+        // Dans un module, seul `const` a besoin de ce chemin : sa liaison
+        // devient non inscriptible dans la portée du module.
+        let global = kind != VarKind::Var
+            && (!self.module || kind == VarKind::Const)
+            && self.at_script_level();
         if global {
             self.f().global_lexical = Some(kind == VarKind::Const);
         }
