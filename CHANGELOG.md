@@ -1,78 +1,84 @@
-# Journal des modifications
+# Changelog
 
-Ce qui change pour qui utilise Rutilium (Oxyde jusqu'à la version 0.1.0-alpha.1), version par
-version. Le format suit
-[Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) ; les numéros suivent le versionnage
-sémantique, avec des préversions `alpha.N` tant que le palier alpha de la
-[feuille de route](docs/FEUILLE-DE-ROUTE.md) n'est pas atteint.
+What changes for people who use Rutilium (called Oxyde up to version 0.1.0-alpha.1), version
+by version. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
+version numbers follow semantic versioning, with `alpha.N` pre-releases until the alpha
+milestone of the [roadmap](docs/FEUILLE-DE-ROUTE.md) is reached.
 
-Les chiffres cités sont ceux des rapports de `conformance/` et de `docs/BANCS.md` au moment de
-la version.
+The figures quoted are those of the reports in `conformance/` and `docs/BANCS.md` at the time
+of the version.
 
-## À venir
+## Unreleased
 
-### Ajouté
+### Added
 
-- Révocation des certificats : la liste de révocation (CRL) désignée par le certificat du
-  serveur est consultée avant tout envoi, et un certificat révoqué est refusé
-  (`NET::ERR_CERT_REVOKED`). Échec doux ; les intermédiaires ne sont pas contrôlés.
-- Global Privacy Control : chaque requête porte `Sec-GPC: 1` et
-  `navigator.globalPrivacyControl` vaut `true`.
 - `text-indent`: indent of the first line of a block, as a length or a percentage, with
   `each-line`.
-- Documentation du dépôt : README refait, guide de contribution, politique de sécurité, pages
-  du wiki dans `docs/wiki/`, méthode de publication dans `docs/RELEASES.md`.
+- Rutilium logo: icon of the executable and of the window on Windows, symbol in the title bar
+  and on the welcome screen, replacing the temporary symbol.
+- Certificate revocation: the revocation list (CRL) named by the server certificate is
+  consulted before anything is sent, and a revoked certificate is refused
+  (`NET::ERR_CERT_REVOKED`). It soft-fails; intermediates are not checked.
+- Global Privacy Control: every request carries `Sec-GPC: 1` and
+  `navigator.globalPrivacyControl` is `true`.
+- Repository documentation: rewritten README, contribution guide, security policy, wiki pages
+  in `docs/wiki/`, release process in `docs/RELEASES.md`.
 
-### Modifié
+### Changed
 
-- Le projet s'appelle désormais Rutilium. L'exécutable devient `rutilium`, l'en-tête
-  `User-Agent` annonce `Rutilium/0.1`, la variable de journal devient `RUTILIUM_JOURNAL` et
-  l'archive de publication `rutilium-<version>-windows-x86_64`. Le moteur JavaScript s'appelle
-  `anatase`, le moteur de style `brookite`, la pile réseau `sagenite` ; les autres crates
-  prennent le préfixe `rutilium-`. Le profil existant est conservé : son dossier
-  (`%LOCALAPPDATA%\Oxyde\Profil`) et le format de ses fichiers ne changent pas.
+- The project is now called Rutilium. The executable becomes `rutilium`, the `User-Agent`
+  header announces `Rutilium/0.1`, the logging variable becomes `RUTILIUM_JOURNAL` and the
+  release archive `rutilium-<version>-windows-x86_64`. The JavaScript engine is called
+  `anatase`, the style engine `brookite`, the network stack `sagenite`; the other crates take
+  the `rutilium-` prefix.
+- The profile is stored in `%LOCALAPPDATA%\Rutilium\Profil`. On first launch, the profile
+  kept under the former name (`%LOCALAPPDATA%\Oxyde\Profil`) is copied there: session,
+  history, bookmarks and settings are carried over, and the old folder stays in place,
+  untouched. If the copy fails or if the old profile is still being written, the window opens
+  without a profile and the migration is retried at the next launch.
+- The public documentation of the repository is now in English.
 
-### Corrigé
+### Fixed
 
 - Horizontal margins, borders and padding of an inline element (a `<span>`, a link) take
   their room in the line: the text that follows no longer touches or overlaps it.
+- Recently closed tabs are no longer forgotten at startup when the previous session had no
+  open tab left: Ctrl Shift T still reopens them.
 
-## 0.1.0-alpha.1 — non publiée
+## 0.1.0-alpha.1 — unreleased
 
-État de la branche principale au 16 novembre 2026. Première préversion prévue ; Windows
-seulement.
+State of the main branch on 16 November 2026. First planned pre-release; Windows only.
 
 ### Pages
 
-- Analyse du HTML selon le standard WHATWG ; CSS avec cascade, transformations, transitions
-  et animations (`@keyframes`).
-- Mise en page : blocs, flux en ligne, flex, grille, tableaux, flottants, positionnement
-  (dont `sticky`), cadres (`<iframe>`) dessinés, SVG.
-- Images PNG, JPEG, WebP et GIF.
-- JavaScript par le moteur maison `oxyde_js` : scripts classiques et modules, `Temporal`.
-- DOM scriptable, formulaires, `fetch`, `XMLHttpRequest`.
+- HTML parsing according to the WHATWG standard; CSS with the cascade, transforms, transitions
+  and animations (`@keyframes`).
+- Layout: block, inline flow, flex, grid, tables, floats, positioning (including `sticky`),
+  painted frames (`<iframe>`), SVG.
+- PNG, JPEG, WebP and GIF images.
+- JavaScript through the home-grown `oxyde_js` engine: classic scripts and modules, `Temporal`.
+- Scriptable DOM, forms, `fetch`, `XMLHttpRequest`.
 
-### Navigateur
+### Browser
 
-- Onglets, onglets épinglés, espaces, vue scindée, onglets verticaux ou horizontaux.
-- Historique, favoris, paramètres, palette de commandes, recherche dans la page.
-- Navigation privée ; reprise de la session ; premier lancement avec reprise des favoris de
-  Chrome ou d'Edge.
-- Un processus de rendu par onglet, voué à un site, dans un bac à sable Windows ; processus
-  réseau à part ; écran « Cet onglet a planté ».
+- Tabs, pinned tabs, spaces, split view, vertical or horizontal tabs.
+- History, bookmarks, settings, command palette, find in page.
+- Private browsing; session restore; first launch with import of Chrome or Edge bookmarks.
+- One renderer process per tab, locked to a site, inside a Windows sandbox; separate network
+  process; "This tab crashed" screen.
 
-### Mesures
+### Measurements
 
-- test262 : 48 357 tests réussis sur 48 795 (99,1 %).
-- Web Platform Tests : `dom/` 533 fichiers entièrement réussis sur 736 (72,4 %) ; `html/`
-  2 398 sur 7 308 (32,8 %) ; tests de référence de `css/` 3 485 sur 7 210 (48,3 %).
-- Sites de référence : 19 pages d'accueil lisibles et 13 partielles sur 50.
-- TLS (badssl.com) : 18 contrôles conformes sur 19.
+- test262: 48,357 tests passed out of 48,795 (99.1%).
+- Web Platform Tests: `dom/` 533 fully passing files out of 736 (72.4%); `html/` 2,398 out of
+  7,308 (32.8%); `css/` reference tests 3,485 out of 7,210 (48.3%).
+- Reference sites: 19 readable home pages and 13 partial ones out of 50.
+- TLS (badssl.com): 18 checks compliant out of 19.
 
-### Limites connues
+### Known limitations
 
-- Beaucoup de sites courants ne s'affichent pas encore correctement.
-- Cookies en mémoire seulement ; pas de téléchargements, de mots de passe ni d'impression.
-- Bac à sable sans `AppContainer` ; révocation des certificats non vérifiée.
-- Pas de `<audio>` ni de `<video>`, pas de WebAssembly, pas d'extensions.
-- Exécutable non signé, sans installateur ni mises à jour automatiques.
+- Many common sites do not render correctly yet.
+- In-memory cookies only; no downloads, passwords or printing.
+- Sandbox without `AppContainer`; certificate revocation not checked.
+- No `<audio>` or `<video>`, no WebAssembly, no extensions.
+- Unsigned executable, with no installer and no automatic updates.

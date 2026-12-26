@@ -1,1458 +1,1412 @@
-# Feuille de route de Rutilium
+# Rutilium roadmap
 
-État au 12 novembre 2026, branche `main`, après la fusion de la PR n° 8.
+Status as of 12 November 2026, `main` branch, after the merge of PR #8.
 
-- `anatase` réussit **48 501 tests de test262 sur 48 795 (99,4 %)** ; il en reste 294.
-- Les jalons 1 à 3 du plan (socle, premier pixel, interface de la maquette) sont terminés.
-- Les jalons 4 (JavaScript et DOM), 5 (multi-processus), 6 (mise en page) et 7 (fonctions du
-  navigateur) sont **entamés et utilisables, aucun n'est terminé** ; ce qu'il leur reste est
-  repris dans la partie 3.
-- Les jalons 8 à 10 ne sont pas commencés.
+- `anatase` passes **48,501 test262 tests out of 48,795 (99.4%)**; 294 remain.
+- Milestones 1 to 3 of the plan (foundation, first pixel, the interface of the design mock-up)
+  are finished.
+- Milestones 4 (JavaScript and DOM), 5 (multi-process), 6 (layout) and 7 (browser features)
+  are **started and usable, none is finished**; what they still need is taken up in part 3.
+- Milestones 8 to 10 have not been started.
 
-**Rutilium n'est pas encore un navigateur de tous les jours.** La partie 3 est la liste de ce
-qu'il faut pour qu'il le devienne, dans l'ordre où le faire ; c'est elle qui tient lieu de
-liste de tâches.
+**Rutilium is not yet a daily-driver browser.** Part 3 is the list of what it takes for it to
+become one, in the order in which to do it; it is the one that serves as the task list.
 
-Les nombres de tests des étapes, plus bas, datent de la mesure initiale (77,4 %) ; ce sont des
-ordres de grandeur, car corriger un domaine fait souvent passer des tests rangés dans un autre.
+The test counts of the steps, further down, date from the initial measurement (77.4%); they
+are orders of magnitude, because fixing one area often makes tests filed under another pass.
 
-### Avancement des étapes
+### Progress of the steps
 
-| Étape | Au départ | Reste | État |
+| Step | At the start | Remaining | Status |
 |---|---:|---:|---|
-| A et B — langage, `eval` direct | 1 839 | 352 | presque terminées |
-| C — intégrés courants | 1 743 | 217 | presque terminée |
-| D — tampons partagés, tableaux typés | 1 024 | — | terminée |
-| E — expressions rationnelles | 855 | — | terminée |
-| F — propositions récentes | 938 | — | terminée |
-| G — Temporal | 4 614 | 0 | terminée |
-| Royaumes (`$262.createRealm`) | — | 33 | fait pour l'essentiel (108 tests gagnés) |
+| A and B — language, direct `eval` | 1,839 | 352 | almost finished |
+| C — common built-ins | 1,743 | 217 | almost finished |
+| D — shared buffers, typed arrays | 1,024 | — | finished |
+| E — regular expressions | 855 | — | finished |
+| F — recent proposals | 938 | — | finished |
+| G — Temporal | 4,614 | 0 | finished |
+| Realms (`$262.createRealm`) | — | 33 | mostly done (108 tests gained) |
 
-Ce qui reste dans A, B et C tient à quelques limites de fond :
+What remains in A, B and C comes down to a few fundamental limitations:
 
-- **Chaînes UTF-8** : une chaîne ne peut pas porter de substitut isolé (une moitié de paire
-  UTF-16), ce qui fausse `codePointAt`, `isWellFormed`, `encodeURI` et `JSON.stringify` sur ces cas.
-- **Objets de type `document.all`** (`$262.IsHTMLDDA`) : faux en condition, `typeof` valant
-  `"undefined"` ; à faire avec le DOM.
-- **`this` capturé par les fonctions fléchées** avant `super()` : la flèche garde la valeur
-  vue à sa création.
-- **Modules** : zone morte des liaisons importées, exportations ambiguës, `import()` d'un
-  module en cours d'attente.
-- **Tableaux creux** de plus de 2^26 éléments et itérateurs vivants de `Map` et `Set`.
+- **UTF-8 strings**: a string cannot carry a lone surrogate (one half of a UTF-16 pair),
+  which skews `codePointAt`, `isWellFormed`, `encodeURI` and `JSON.stringify` on those cases.
+- **`document.all`-like objects** (`$262.IsHTMLDDA`): falsy in a condition, with `typeof`
+  giving `"undefined"`; to be done with the DOM.
+- **`this` captured by arrow functions** before `super()`: the arrow keeps the value seen
+  when it was created.
+- **Modules**: temporal dead zone of imported bindings, ambiguous exports, `import()` of a
+  module that is still awaiting.
+- **Sparse arrays** of more than 2^26 elements and live iterators of `Map` and `Set`.
 
-## Partie 1 — Atteindre 100 % de test262
+## Part 1 — Reaching 100% of test262
 
-La suite mesurée couvre les dossiers `language`, `built-ins` et `annexB`. Elle contient des
-fonctionnalités récentes ou encore à l'état de proposition (Temporal, `using`, `import defer`,
-ShadowRealm) : viser 100 % veut dire les implémenter aussi.
+The measured suite covers the `language`, `built-ins` and `annexB` folders. It contains
+features that are recent or still at the proposal stage (Temporal, `using`, `import defer`,
+ShadowRealm): aiming for 100% means implementing those too.
 
-Ordre retenu : d'abord ce qui sert aux sites réels et coûte peu, Temporal en dernier parce qu'il
-pèse 42 % du reste à lui seul et ne bloque rien d'autre.
+Chosen order: first what real sites use and costs little, Temporal last because it weighs
+42% of the remainder on its own and blocks nothing else.
 
-| Étape | Contenu | Tests | Taux visé |
+| Step | Content | Tests | Target rate |
 |---|---|---:|---:|
-| A | Traîne du langage | 1 617 | 80,7 % |
-| B | `eval` direct | 222 | 81,2 % |
-| C | Intégrés courants | 1 743 | 84,8 % |
-| D | Tampons partagés et tableaux typés | 1 024 | 86,9 % |
-| E | Expressions rationnelles | 855 | 88,6 % |
-| F | Propositions récentes | 938 | 90,5 % |
-| G | Temporal | 4 614 | 100 % |
+| A | Long tail of the language | 1,617 | 80.7% |
+| B | Direct `eval` | 222 | 81.2% |
+| C | Common built-ins | 1,743 | 84.8% |
+| D | Shared buffers and typed arrays | 1,024 | 86.9% |
+| E | Regular expressions | 855 | 88.6% |
+| F | Recent proposals | 938 | 90.5% |
+| G | Temporal | 4,614 | 100% |
 
-### A — Traîne du langage (1 617 tests)
+### A — Long tail of the language (1,617 tests)
 
-Ce sont des écarts dispersés, sans chantier unique :
+These are scattered gaps, with no single piece of work behind them:
 
-- **Classes** (418) : membres privés installés avant le retour de `super()`, accesseurs privés
-  masqués, décorateurs, champs évalués deux fois sur double `super()`.
-- **Générateurs async** (96) : `yield*` doit transmettre `next(v)`, `throw()` et `return()` au
-  générateur délégué, et attendre les valeurs.
-- **Reste du langage** (1 047) : gabarits étiquetés (non pris en charge), objet `arguments` lié
-  aux paramètres, nommage des fonctions anonymes par `&&=`, valeurs d'achèvement des
-  instructions, appels terminaux, prototypes distincts pour les fonctions génératrices et async.
-- **Annexe B** (56) : cas restants des fonctions dans les blocs.
+- **Classes** (418): private members installed before `super()` returns, shadowed private
+  accessors, decorators, fields evaluated twice on a double `super()`.
+- **Async generators** (96): `yield*` must forward `next(v)`, `throw()` and `return()` to the
+  delegated generator, and await the values.
+- **Rest of the language** (1,047): tagged templates (not supported), `arguments` object
+  mapped to the parameters, naming of anonymous functions by `&&=`, completion values of
+  statements, tail calls, distinct prototypes for generator and async functions.
+- **Annex B** (56): remaining cases of functions in blocks.
 
-### B — `eval` direct (222 tests)
+### B — Direct `eval` (222 tests)
 
-`eval` est aujourd'hui toujours évalué dans la portée globale. Un `eval` direct doit voir et
-créer les variables locales de l'appelant. Les variables locales vivent dans des registres : il
-faut donner aux fonctions qui contiennent `eval` une portée dynamique, comme pour `with`.
+`eval` is currently always evaluated in the global scope. A direct `eval` must see and create
+the caller's local variables. Local variables live in registers: functions that contain
+`eval` need a dynamic scope, as for `with`.
 
-### C — Intégrés courants (1 743 tests)
+### C — Common built-ins (1,743 tests)
 
-- **Promise** (349) : `Promise.allKeyed`, fermeture des itérateurs en cas d'erreur, capacités
-  de promesse construites par une sous-classe.
-- **Symbol.species** dans `Array` (194), `Promise`, `Map`, `Set`, `ArrayBuffer`.
-- **Function** (191) : `toString` conforme au source, `bind` sur une cible liée, prototypes de
-  `GeneratorFunction` et `AsyncFunction`.
-- **Array.fromAsync** (95), **Number / Math / BigInt / JSON** (182), **Object / Reflect / Proxy**
-  (124), **Map / Set** (95), **String** (93), **Date** (27), divers (263).
-- **WeakRef, FinalizationRegistry, WeakMap, WeakSet** (130) : demande des références faibles
-  dans le ramasse-miettes ; aujourd'hui `WeakMap` et `WeakSet` retiennent leurs clés.
+- **Promise** (349): `Promise.allKeyed`, closing of iterators on error, promise capabilities
+  built by a subclass.
+- **Symbol.species** in `Array` (194), `Promise`, `Map`, `Set`, `ArrayBuffer`.
+- **Function** (191): `toString` faithful to the source, `bind` on a bound target, prototypes
+  of `GeneratorFunction` and `AsyncFunction`.
+- **Array.fromAsync** (95), **Number / Math / BigInt / JSON** (182), **Object / Reflect /
+  Proxy** (124), **Map / Set** (95), **String** (93), **Date** (27), miscellaneous (263).
+- **WeakRef, FinalizationRegistry, WeakMap, WeakSet** (130): requires weak references in the
+  garbage collector; today `WeakMap` and `WeakSet` keep their keys alive.
 
-### D — Tampons partagés et tableaux typés (1 024 tests) — faite
+### D — Shared buffers and typed arrays (1,024 tests) — done
 
-- **SharedArrayBuffer et Atomics** (495) : `SharedArrayBuffer` est là (104 tests sur 104), sur
-  un stockage dont les octets se partagent entre agents, ainsi qu'`Atomics` pour un agent
-  et plusieurs (389 sur 389) : `add`, `and`, `compareExchange`, `exchange`, `load`, `or`,
-  `store`, `sub`, `xor`, `isLockFree`, `wait`, `waitAsync`, `notify`, `pause`. Le lanceur
-  fournit `$262.agent` : chaque agent est un moteur sur son propre fil, et les tests
-  vérifient la mémoire réellement partagée et le réveil par `notify`. `waitAsync` inscrit
-  une attente et rend une promesse, réglée entre deux tâches par l'agent qui attend ; le
-  lanceur a pour cela une boucle d'événements (`setTimeout`, attentes en cours).
-- **TypedArray, ArrayBuffer, DataView** (529) : les constructeurs d'espèce sont consultés
-  (`slice`, `filter`, `map`, `subarray`, `from`, `of`), les parcours lisent les éléments au
-  fil de l'eau, `toLocaleString` appelle celui de chaque élément (TypedArray : 1 405 tests
-  sur 1 453). `Uint8Array` lit et écrit le base64 et l'hexadécimal (`fromBase64`,
-  `fromHex`, `toBase64`, `toHex`, `setFromBase64`, `setFromHex` : 68 tests sur 70).
-  Les tampons immuables sont là (`immutable`, `transferToImmutable`, `sliceToImmutable`) :
-  toute écriture y est refusée, par les tableaux typés, `DataView` et `Atomics` (61 tests
-  dédiés sur 66 ; les 5 autres demandent les attributs d'importation). Quand `new.target`
-  n'a pas de `prototype` objet, le prototype par défaut est pris dans son royaume, pour
-  tous les constructeurs natifs (80 tests, dont une cinquantaine hors de cette étape).
-  Tableaux typés, `ArrayBuffer`, `DataView` et `SharedArrayBuffer` passent désormais tous
-  leurs tests.
+- **SharedArrayBuffer and Atomics** (495): `SharedArrayBuffer` is there (104 tests out of
+  104), on storage whose bytes are shared between agents, as is `Atomics` for one agent and
+  for several (389 out of 389): `add`, `and`, `compareExchange`, `exchange`, `load`, `or`,
+  `store`, `sub`, `xor`, `isLockFree`, `wait`, `waitAsync`, `notify`, `pause`. The runner
+  provides `$262.agent`: each agent is an engine on its own thread, and the tests check the
+  memory that is really shared and the wake-up by `notify`. `waitAsync` registers a wait and
+  returns a promise, settled between two tasks by the waiting agent; for this the runner has
+  an event loop (`setTimeout`, pending waits).
+- **TypedArray, ArrayBuffer, DataView** (529): species constructors are consulted (`slice`,
+  `filter`, `map`, `subarray`, `from`, `of`), traversals read elements as they go,
+  `toLocaleString` calls that of each element (TypedArray: 1,405 tests out of 1,453).
+  `Uint8Array` reads and writes base64 and hexadecimal (`fromBase64`, `fromHex`, `toBase64`,
+  `toHex`, `setFromBase64`, `setFromHex`: 68 tests out of 70). Immutable buffers are there
+  (`immutable`, `transferToImmutable`, `sliceToImmutable`): every write to them is refused,
+  by typed arrays, `DataView` and `Atomics` (61 dedicated tests out of 66; the other 5
+  require import attributes). When `new.target` has no object `prototype`, the default
+  prototype is taken from its realm, for all native constructors (80 tests, about fifty of
+  them outside this step). Typed arrays, `ArrayBuffer`, `DataView` and `SharedArrayBuffer`
+  now pass all their tests.
 
-### E — Expressions rationnelles (855 tests) — faite
+### E — Regular expressions (855 tests) — done
 
-- **Propriétés Unicode** `\p{…}` (464) : faites, sur les tables d'ICU4X (catégories
-  générales, écritures et leurs extensions, propriétés binaires). 357 tests de plus. Les
-  tables sont en Unicode 18 et la suite vise Unicode 17 : 91 tests échouent sur des
-  caractères dont les propriétés ont changé. Les propriétés de chaînes (`RGI_Emoji`…)
-  viennent avec le drapeau `v`. Au passage, la répétition d'un atome d'un seul caractère
-  (`a*`, `\p{L}+`) ne coûte plus de place de pile par tour.
-- **Modificateurs** `(?ims-ims:…)` : faits (66 tests sur 70). Les drapeaux `i`, `m` et `s`
-  sont portés par chaque instruction ; avec `u`, la casse suit le repli simple d'Unicode.
-  Les 4 tests restants demandent qu'un `.` sans `u` ne prenne qu'une moitié de paire de
-  substituts, ce que des chaînes en UTF-8 ne permettent pas.
-- **Drapeau `v`** : fait (184 tests). Classes imbriquées, différence `--`, intersection
-  `&&`, chaînes `\q{…}`, propriétés de chaînes (`Basic_Emoji`, `Emoji_Keycap_Sequence`,
-  `RGI_Emoji_Modifier_Sequence`, `RGI_Emoji_Tag_Sequence`). `RGI_Emoji` et ses séquences
-  de drapeaux et à liant manquent, faute de tables (14 tests).
-- **Reste** (170) : faits, `RegExp.escape`, `RegExp.prototype.compile`, les propriétés
-  statiques héritées (`RegExp.$1`, `lastMatch`…), le drapeau `d` (indices) et le
-  constructeur pour les objets qui se disent expressions rationnelles (93 tests), puis
-  les groupes nommés en double (permis dans des alternatives distinctes) et les noms de
-  groupe en Unicode, échappements compris (27 tests).
+- **Unicode properties** `\p{…}` (464): done, on the ICU4X tables (general categories,
+  scripts and their extensions, binary properties). 357 more tests. The tables are at
+  Unicode 18 and the suite targets Unicode 17: 91 tests fail on characters whose properties
+  changed. Properties of strings (`RGI_Emoji`…) come with the `v` flag. Along the way,
+  repeating a single-character atom (`a*`, `\p{L}+`) no longer costs stack space per
+  iteration.
+- **Modifiers** `(?ims-ims:…)`: done (66 tests out of 70). The `i`, `m` and `s` flags are
+  carried by each instruction; with `u`, case follows Unicode simple case folding. The 4
+  remaining tests require that a `.` without `u` take only one half of a surrogate pair,
+  which UTF-8 strings do not allow.
+- **`v` flag**: done (184 tests). Nested classes, difference `--`, intersection `&&`,
+  strings `\q{…}`, properties of strings (`Basic_Emoji`, `Emoji_Keycap_Sequence`,
+  `RGI_Emoji_Modifier_Sequence`, `RGI_Emoji_Tag_Sequence`). `RGI_Emoji` and its flag and
+  joiner sequences are missing, for lack of tables (14 tests).
+- **Rest** (170): done, `RegExp.escape`, `RegExp.prototype.compile`, the inherited static
+  properties (`RegExp.$1`, `lastMatch`…), the `d` flag (indices) and the constructor for
+  objects that claim to be regular expressions (93 tests), then duplicate named groups
+  (allowed in distinct alternatives) and Unicode group names, escapes included (27 tests).
 
-Il reste 115 échecs dans `RegExp` : 91 tiennent à la version d'Unicode de la suite, 14
-aux tables d'émojis, et une dizaine aux chaînes en UTF-8 (demi-substituts isolés).
+115 failures remain in `RegExp`: 91 come from the Unicode version of the suite, 14 from the
+emoji tables, and about ten from UTF-8 strings (lone half surrogates).
 
-### F — Propositions récentes (938 tests)
+### F — Recent proposals (938 tests)
 
-- **`using` et `DisposableStack`** (338) : les intégrés sont faits (`Symbol.dispose`,
-  `Symbol.asyncDispose`, `DisposableStack`, `AsyncDisposableStack`, libération des
-  itérateurs : 236 tests), écrits en JavaScript embarqué, ainsi que les déclarations
-  `using` et `await using` (131 tests) : dans les blocs, les corps de fonction et de
-  module, et les têtes de boucle. Une portée qui en déclare tient une pile de ressources,
-  vidée à sa sortie, par un saut comme par une exception. Au passage, les noms liés par
-  la tête d'un `for…in` ou `for…of` sont en zone morte pendant l'évaluation de l'objet
-  parcouru.
-- **`import defer`, `import source`, attributs d'importation** (320) : les formes
-  d'appel `import.source(x)` et `import.defer(x)` sont lues (149 tests). `import.source`
-  charge le module puis rejette sa promesse, un module JavaScript n'ayant pas de source à
-  rendre.
-  Les attributs d'importation sont faits (24 tests) : `with { type: "json" }` et
-  `with { type: "text" }` donnent un module dont le seul export, `default`, est la
-  valeur du fichier ; `import()` les reçoit par son second argument. Le type `bytes`
-  manque (5 tests) : le chargeur de modules ne fournit que du texte.
-  `import defer * as ns` et `import.defer(x)` sont faits (95 tests) : le module est
-  chargé et lié, puis évalué au premier usage d'une propriété de son espace de noms
-  différé ; ses parties à `await` de premier niveau sont évaluées d'avance. Restent
-  une dizaine de tests sur l'ordre d'évaluation entre modules asynchrones.
-- **Liaisons de module** : les `let`, `const` et classes de premier niveau d'un module
-  sont en zone morte dès son chargement, ses `var` valent `undefined` (26 tests, dont
-  21 que le lanceur faussait en chargeant deux fois un module qui s'importe lui-même).
-  Erreurs précoces des modules (25 tests) : une fonction de premier niveau ne se
-  redéclare pas, un nom exporté doit être déclaré, `export default function () {}` est
-  une déclaration. Restent les fonctions, créées seulement à l'évaluation, et l'objet
-  d'espace de noms, qui n'est pas encore un objet exotique.
-- **Aides d'`Iterator` restantes** (216) : faites, `zip`, `zipKeyed`, `chunks`, `windows`,
-  `includes` et `join` (210 tests). Restent 3 tests qui écrivent `length = 2^32 - 1` sur
-  un tableau : les tableaux de Rutilium sont denses.
-- **ShadowRealm** (64) : fait, les 64 tests passent. `evaluate` exécute le code dans un
-  royaume à part ; seules les primitives et les fonctions, enveloppées, passent la
-  frontière. Un royaume ainsi créé vit autant que la machine.
+- **`using` and `DisposableStack`** (338): the built-ins are done (`Symbol.dispose`,
+  `Symbol.asyncDispose`, `DisposableStack`, `AsyncDisposableStack`, disposal of iterators:
+  236 tests), written in embedded JavaScript, as are the `using` and `await using`
+  declarations (131 tests): in blocks, function and module bodies, and loop heads. A scope
+  that declares one holds a stack of resources, emptied when it is left, by a jump as well as
+  by an exception. Along the way, the names bound by the head of a `for…in` or `for…of` are
+  in the temporal dead zone while the iterated object is evaluated.
+- **`import defer`, `import source`, import attributes** (320): the call forms
+  `import.source(x)` and `import.defer(x)` are parsed (149 tests). `import.source` loads the
+  module and then rejects its promise, since a JavaScript module has no source to return.
+  Import attributes are done (24 tests): `with { type: "json" }` and `with { type: "text" }`
+  give a module whose only export, `default`, is the value of the file; `import()` receives
+  them through its second argument. The `bytes` type is missing (5 tests): the module loader
+  only provides text.
+  `import defer * as ns` and `import.defer(x)` are done (95 tests): the module is loaded and
+  linked, then evaluated on the first use of a property of its deferred namespace; its parts
+  with top-level `await` are evaluated ahead of time. About ten tests remain on the
+  evaluation order between asynchronous modules.
+- **Module bindings**: the top-level `let`, `const` and classes of a module are in the
+  temporal dead zone as soon as it is loaded, its `var`s are `undefined` (26 tests, 21 of
+  which the runner was getting wrong by loading twice a module that imports itself). Early
+  errors of modules (25 tests): a top-level function cannot be redeclared, an exported name
+  must be declared, `export default function () {}` is a declaration. What remains: the
+  functions, only created at evaluation, and the namespace object, which is not yet an exotic
+  object.
+- **Remaining `Iterator` helpers** (216): done, `zip`, `zipKeyed`, `chunks`, `windows`,
+  `includes` and `join` (210 tests). 3 tests remain that write `length = 2^32 - 1` on an
+  array: Rutilium's arrays are dense.
+- **ShadowRealm** (64): done, all 64 tests pass. `evaluate` runs the code in a separate
+  realm; only primitives and functions, wrapped, cross the boundary. A realm created this way
+  lives as long as the engine instance.
 
-### G — Temporal (4 614 tests)
+### G — Temporal (4,614 tests)
 
-Sept types (`Instant`, `PlainDate`, `PlainTime`, `PlainDateTime`, `PlainYearMonth`,
-`PlainMonthDay`, `ZonedDateTime`), `Duration`, `Temporal.Now` et
-`Date.prototype.toTemporalInstant`. **Fait** : les 4 614 tests passent. L'objet est écrit en
-JavaScript embarqué (`crates/anatase/src/builtins/temporal/`) et n'est construit qu'à son
-premier usage dans un royaume.
+Seven types (`Instant`, `PlainDate`, `PlainTime`, `PlainDateTime`, `PlainYearMonth`,
+`PlainMonthDay`, `ZonedDateTime`), `Duration`, `Temporal.Now` and
+`Date.prototype.toTemporalInstant`. **Done**: all 4,614 tests pass. The object is written in
+embedded JavaScript (`crates/anatase/src/builtins/temporal/`) and is only built on its first
+use in a realm.
 
-Limites, hors du périmètre de ces tests (elles relèvent d'`intl402`) :
+Limitations, outside the scope of these tests (they belong to `intl402`):
 
-- pas de **base de fuseaux horaires IANA** : seuls `UTC` et les décalages fixes (`+01:00`)
-  existent, et `Temporal.Now.timeZoneId()` vaut `UTC` ;
-- seul le **calendrier** `iso8601` existe ;
-- `toLocaleString` rend la forme ISO, faute d'`Intl`.
+- no **IANA time zone database**: only `UTC` and fixed offsets (`+01:00`) exist, and
+  `Temporal.Now.timeZoneId()` is `UTC`;
+- only the `iso8601` **calendar** exists;
+- `toLocaleString` returns the ISO form, for lack of `Intl`.
 
-### Règles tenues à chaque étape
+### Rules kept at every step
 
-- Le taux ne régresse jamais : chaque bloc est comparé test par test à la mesure précédente.
-- La barrière reste verte : `cargo fmt`, `clippy -D warnings`, tests, `cargo deny`.
-- Le rapport [conformance/test262.md](../conformance/test262.md) est republié à chaque palier.
+- The rate never regresses: each block is compared test by test with the previous measurement.
+- The gate stays green: `cargo fmt`, `clippy -D warnings`, tests, `cargo deny`.
+- The report [conformance/test262.md](../conformance/test262.md) is republished at each
+  milestone.
 
-## Partie 2 — La suite du navigateur
+## Part 2 — The rest of the browser
 
-Le plan d'origine reste la référence. Ce qui suit le précise à la lumière de l'état actuel.
+The original plan remains the reference. What follows refines it in the light of the current
+state.
 
-### Finir le jalon 4 côté web
+### Finishing milestone 4 on the web side
 
-Le moteur n'est qu'une moitié du jalon ; l'autre est ce que les pages peuvent en faire.
-Branche `jalon-4-web`, empilée sur `test262-conformite`.
+The engine is only one half of the milestone; the other is what pages can do with it.
+Branch `jalon-4-web`, stacked on `test262-conformite`.
 
-Fait :
+Done:
 
-- **DOM** : 241 membres disponibles sur 291 décrits par l'IDL de Rutilium (82,8 %) ; événements
-  conformes (`Event`, `CustomEvent`, capture et bouillonnement, `dispatchEvent`),
-  `MutationObserver`, fragments de document, collections, `dataset`, une interface par balise
-  (`HTMLInputElement`, `HTMLAnchorElement`…).
-- **Réseau des pages** : `fetch` avec méthode, en-têtes et corps sous contrôle CORS
-  (pré-vérification comprise), `XMLHttpRequest`, `URL`, `URLSearchParams`, `Headers`.
-- **Navigation** : `location` complet, `history` (`pushState`, `popstate`), soumission des
-  formulaires en GET et en POST.
-- **Divers** : `localStorage`, événements clavier, `AbortController`, `TextEncoder`,
+- **DOM**: 241 members available out of 291 described by Rutilium's IDL (82.8%); conforming
+  events (`Event`, `CustomEvent`, capture and bubbling, `dispatchEvent`), `MutationObserver`,
+  document fragments, collections, `dataset`, one interface per tag (`HTMLInputElement`,
+  `HTMLAnchorElement`…).
+- **Page networking**: `fetch` with method, headers and body under CORS control (preflight
+  included), `XMLHttpRequest`, `URL`, `URLSearchParams`, `Headers`.
+- **Navigation**: complete `location`, `history` (`pushState`, `popstate`), form submission
+  with GET and POST.
+- **Miscellaneous**: `localStorage`, keyboard events, `AbortController`, `TextEncoder`,
   `structuredClone`, `matchMedia`, `FormData`.
 
-Reste :
+Remaining:
 
-- **Web Platform Tests** : le lanceur (`rutilium-wpt`) mesure `dom/` — 309 fichiers de test entièrement réussis sur 693 (44,6 %).
-  La mesure a guidé les algorithmes de mutation du standard, les vraies `DOMException`, les
-  documents multiples (`document.implementation`), `Range`, `NodeIterator`, `TreeWalker`,
-  `Selection`, les espaces de noms et les nœuds `Attr`, les collections vivantes, `classList`,
-  les écouteurs passifs, l'accès nommé sur `window`, `moveBefore`, puis les cadres. Restent,
-  par gain décroissant : un analyseur XML (documents XML des cadres, `DOMParser`), les tests
-  pilotés par WebDriver (`testdriver.js`), `Observable`, `customElements`, puis `url/` et
-  `encoding/`.
-- **Cadres (`<iframe>`)** : chaque cadre a son royaume JavaScript (objet global et
-  interfaces du DOM à lui) et son document, dans la même arène que la page ;
-  `contentWindow`, `contentDocument`, `parent`, `top`, `frameElement`, chargement de `src`
-  et de `srcdoc`, gestionnaires en attribut (`onload="…"`). Limites : un cadre n'est pas
-  dessiné (jalon 6) ; faute d'isolation entre processus (jalon 5), seul un cadre de même
-  origine que la page est chargé ; dans le navigateur, seuls les cadres présents dans le
-  HTML reçu sont chargés, pas ceux qu'un script crée ensuite.
-- **Liés à la mise en page (jalon 6)** : dessin et saisie des contrôles de formulaire et focus
-  (faits, étape H),
-  `getComputedStyle`, dimensions (`clientWidth`, `scrollTop`…), `IntersectionObserver`,
-  `ResizeObserver`.
-- **Stockage et réseau** : faits — `Blob`, `File`, `FileReader`, `Request` et `Response`
-  constructibles ; cookies (pot RFC 6265 dans `sagenite`, `Secure`, `HttpOnly`,
-  `SameSite`, préfixes `__Host-` et `__Secure-`, pas de cookies tiers implicites,
-  `document.cookie`). Restent : l'écriture du pot et de `localStorage` sur disque (jalon 7,
-  avec l'historique et les favoris) et la liste des suffixes publics.
-- **Royaumes** : faits dans `anatase` (108 tests de test262 gagnés) et utilisés par les
-  cadres ; restent `ShadowRealm` et les quelques tests qui lisent le royaume d'une fonction
-  liée ou d'un `Proxy`.
+- **Web Platform Tests**: the runner (`rutilium-wpt`) measures `dom/` — 309 fully passing
+  test files out of 693 (44.6%). The measurement guided the standard's mutation algorithms,
+  real `DOMException`s, multiple documents (`document.implementation`), `Range`,
+  `NodeIterator`, `TreeWalker`, `Selection`, namespaces and `Attr` nodes, live collections,
+  `classList`, passive listeners, named access on `window`, `moveBefore`, then frames. What
+  remains, by decreasing gain: an XML parser (XML documents of frames, `DOMParser`), the
+  tests driven by WebDriver (`testdriver.js`), `Observable`, `customElements`, then `url/`
+  and `encoding/`.
+- **Frames (`<iframe>`)**: each frame has its own JavaScript realm (global object and DOM
+  interfaces of its own) and its document, in the same arena as the page; `contentWindow`,
+  `contentDocument`, `parent`, `top`, `frameElement`, loading of `src` and `srcdoc`,
+  attribute handlers (`onload="…"`). Limitations: a frame is not painted (milestone 6); for
+  lack of isolation between processes (milestone 5), only a frame of the same origin as the
+  page is loaded; in the browser, only the frames present in the received HTML are loaded,
+  not those a script creates afterwards.
+- **Tied to layout (milestone 6)**: painting of and typing into form controls and focus
+  (done, step H), `getComputedStyle`, dimensions (`clientWidth`, `scrollTop`…),
+  `IntersectionObserver`, `ResizeObserver`.
+- **Storage and network**: done — constructible `Blob`, `File`, `FileReader`, `Request` and
+  `Response`; cookies (RFC 6265 jar in `sagenite`, `Secure`, `HttpOnly`, `SameSite`,
+  `__Host-` and `__Secure-` prefixes, no implicit third-party cookies, `document.cookie`).
+  What remains: writing the jar and `localStorage` to disk (milestone 7, with history and
+  bookmarks) and the public suffix list.
+- **Realms**: done in `anatase` (108 test262 tests gained) and used by frames; what remains
+  is `ShadowRealm` and the few tests that read the realm of a bound function or of a `Proxy`.
 
-### Jalon 5 — Multi-processus
+### Milestone 5 — Multi-process
 
-Processus navigateur, réseau, rendu par site et GPU ; `rutilium-ipc` ; bac à sable Windows
-(AppContainer, jetons restreints) ; isolation des sites ; écran « Onglet planté ». C'est aussi
-le moment de `SharedArrayBuffer` et des workers, qui supposent plusieurs fils.
+Browser, network, per-site renderer and GPU processes; `rutilium-ipc`; Windows sandbox
+(AppContainer, restricted tokens); site isolation; "Tab crashed" screen. It is also the time
+for `SharedArrayBuffer` and workers, which need several threads.
 
-Branche `jalon-5-multi-processus`, empilée sur `jalon-6-mise-en-page`.
+Branch `jalon-5-multi-processus`, stacked on `jalon-6-mise-en-page`.
 
-Fait :
+Done:
 
-- **Messages entre processus** (`rutilium-ipc`) : codec binaire écrit sur la bibliothèque
-  standard (`Encode`, `Decode`, macros `ipc_struct!` et `ipc_enum!`), trames bornées, canal
-  avec fil de lecture, lancement d'un processus enfant relié par son entrée et sa sortie
-  standard — il ne lui faut donc aucun droit sur le système pour parler à son parent. Un
-  message reçu est tenu pour hostile : le décodage vérifie chaque longueur avant d'allouer
-  et ne panique pas.
+- **Messages between processes** (`rutilium-ipc`): binary codec written on the standard
+  library (`Encode`, `Decode`, `ipc_struct!` and `ipc_enum!` macros), bounded frames, channel
+  with a reader thread, launch of a child process connected through its standard input and
+  output — so it needs no rights on the system to talk to its parent. A received message is
+  treated as hostile: decoding checks every length before allocating and does not panic.
 
-- **Liste d'affichage sur le fil** (`rutilium_paint::wire`) : polices et images ne voyagent
-  qu'une fois ; le destinataire rejette toute liste incohérente.
-- **Processus de rendu par onglet** (`rutilium --type=renderer`) : chaque page du web ou
-  fichier local est chargée, scriptée, mise en page et peinte dans son propre processus,
-  qui n'ouvre ni fichier ni connexion — il demande ses ressources au navigateur, lequel ne
-  lit un fichier que pour un document local. Le navigateur garde la fenêtre, le réseau, les
-  cookies et la composition : la molette fait défiler sans attendre le processus de rendu.
-  Si ce processus disparaît, seul son onglet affiche « Cet onglet a planté » ; si le
-  navigateur disparaît, ses processus de rendu s'arrêtent. `--single-process` garde tout
-  dans le navigateur ; `about:crash` fait planter le processus de rendu, pour vérifier.
-  Une capture `--screenshot --page-only --multi-process` passe par un processus de rendu :
-  les tests d'intégration la comparent, pixel pour pixel, au rendu dans le navigateur.
+- **Display list on the wire** (`rutilium_paint::wire`): fonts and images travel only once;
+  the recipient rejects any inconsistent list.
+- **Renderer process per tab** (`rutilium --type=renderer`): each web page or local file is
+  loaded, scripted, laid out and painted in its own process, which opens neither file nor
+  connection — it asks the browser for its resources, and the browser only reads a file for
+  a local document. The browser keeps the window, the network, the cookies and compositing:
+  the wheel scrolls without waiting for the renderer process. If that process disappears,
+  only its tab shows "This tab crashed"; if the browser disappears, its renderer processes
+  stop. `--single-process` keeps everything in the browser; `about:crash` crashes the
+  renderer process, to check. A `--screenshot --page-only --multi-process` capture goes
+  through a renderer process: the integration tests compare it, pixel for pixel, with the
+  rendering in the browser.
 
-- **Écran « Cet onglet a planté »** : « Recharger la page » relance un processus de rendu,
-  « Fermer l'onglet » ferme l'onglet.
-- **Bac à sable Windows** (`rutilium-sandbox`) : le processus de rendu est lancé avec un jeton
-  restreint (privilèges retirés ; accès limité à ce qui est ouvert à tous, aux utilisateurs
-  ou à la session, donc ni les fichiers du profil ni le registre de l'utilisateur), un
-  niveau d'intégrité bas (aucune écriture), un objet de travail (il meurt avec le
-  navigateur, ne lance aucun processus, n'a ni presse-papiers ni réglages du système) et
-  les seules poignées de ses tubes. Il se durcit ensuite lui-même : pas de code produit à
-  l'exécution, pas de points d'extension, pas de bibliothèque distante. Un test lance une
-  sonde dans le bac à sable et constate ces refus, témoin hors bac à sable à l'appui.
-  `--no-sandbox` y renonce, pour le diagnostic. C'est le seul crate du projet qui contient
-  du code `unsafe` (appels Win32), chaque bloc étant justifié.
+- **"This tab crashed" screen**: "Reload the page" starts a new renderer process, "Close the
+  tab" closes the tab.
+- **Windows sandbox** (`rutilium-sandbox`): the renderer process is started with a restricted
+  token (privileges removed; access limited to what is open to everyone, to users or to the
+  session, so neither the profile files nor the user's registry), a low integrity level (no
+  writes), a job object (it dies with the browser, starts no process, has neither clipboard
+  nor system settings) and only the handles of its pipes. It then hardens itself: no code
+  generated at run time, no extension points, no remote library. A test starts a probe in
+  the sandbox and observes these refusals, with a control outside the sandbox to back it up.
+  `--no-sandbox` gives it up, for diagnosis. It is the only crate of the project that
+  contains `unsafe` code (Win32 calls), each block being justified.
 
-- **Processus réseau** (`rutilium --type=network`) : HTTP, TLS et cookies quittent le
-  navigateur pour un processus à part, auquel il adresse ses requêtes par un canal ; les
-  requêtes sont servies en parallèle. Si ce processus disparaît, les requêtes en cours
-  échouent et un autre est lancé à la suivante. Son bac à sable est moins serré que celui
-  du rendu (`Policy::Networked`) : privilèges retirés, intégrité basse, objet de travail,
-  mais pas de restriction par identifiants, que la résolution de noms refuse. Les fichiers
-  locaux restent lus par le navigateur.
+- **Network process** (`rutilium --type=network`): HTTP, TLS and cookies leave the browser
+  for a separate process, to which it sends its requests over a channel; requests are served
+  in parallel. If that process disappears, the requests in flight fail and another one is
+  started at the next request. Its sandbox is looser than the renderer's
+  (`Policy::Networked`): privileges removed, low integrity, job object, but no restriction by
+  SIDs, which name resolution refuses. Local files are still read by the browser.
 
-- **Isolation des sites** : un processus de rendu est voué à un site. Une navigation vers
-  un autre site — y compris par redirection — passe par un processus neuf. Le navigateur
-  tient ce verrou d'après ce qu'il a lui-même demandé et reçu du réseau, jamais d'après ce
-  que le processus affirme : il ne lui sert un document que pour la navigation qu'il lui a
-  confiée, et des ressources, des requêtes de script ou des cookies qu'au nom d'un
-  document de son site ; l'adresse affichée et les changements d'adresse sans chargement
-  restent sur ce site ; une page du web n'ouvre pas un fichier local.
+- **Site isolation**: a renderer process is locked to a site. A navigation to another site —
+  including through a redirect — goes through a fresh process. The browser holds this lock
+  according to what it has itself requested and received from the network, never according
+  to what the process claims: it only serves it a document for the navigation it entrusted to
+  it, and resources, script requests or cookies only on behalf of a document of its site;
+  the displayed address and address changes without a load stay on that site; a web page does
+  not open a local file.
 
-Limites à ce stade : les cadres vivent dans le processus de leur page, quel que soit leur
-site ; deux onglets du même site ont chacun leur processus ; le site est approché sans la
-liste des suffixes publics ; une redirection vers un autre site est demandée deux fois au
-serveur ; l'accessibilité ne voit pas le contenu d'une page distante. Le bac
-à sable n'est pas un `AppContainer` : le processus de rendu peut encore lire ce qui est
-lisible par tous sur la machine et ouvrir des connexions réseau ; le processus réseau peut
-lire ce que l'utilisateur peut lire ; `win32k` n'est pas verrouillé. Les cookies vivent en
-mémoire dans le processus réseau et sont perdus s'il s'arrête. Pas de processus GPU : la
-rastérisation reste dans le navigateur.
+Limitations at this stage: frames live in the process of their page, whatever their site; two
+tabs of the same site each have their process; the site is approximated without the public
+suffix list; a redirect to another site is requested twice from the server; accessibility
+does not see the content of a remote page. The sandbox is not an `AppContainer`: the renderer
+process can still read what is readable by everyone on the machine and open network
+connections; the network process can read what the user can read; `win32k` is not locked
+down. Cookies live in memory in the network process and are lost if it stops. No GPU process:
+rasterization stays in the browser.
 
-Reste : les workers (`SharedArrayBuffer` et `Atomics` sont faits, étape D de test262) ; le
-processus GPU ;
-les cadres d'un autre site dans leur propre processus.
+Remaining: workers (`SharedArrayBuffer` and `Atomics` are done, step D of test262); the GPU
+process; frames from another site in their own process.
 
-### Jalon 6 — Mise en page complète et compositeur
+### Milestone 6 — Full layout and compositor
 
-Flex, grille, tableaux, flottants, positionnement, transformations, animations et transitions,
-calques composités, défilement hors du fil principal. C'est le jalon qui fait passer la plupart
-des sites de « lisible » à « fidèle ». Tableau de bord WPT pour le CSS et la mise en page.
+Flex, grid, tables, floats, positioning, transforms, animations and transitions, composited
+layers, scrolling off the main thread. This is the milestone that takes most sites from
+"readable" to "faithful". WPT dashboard for CSS and layout.
 
-Branche `jalon-6-mise-en-page`, empilée sur `jalon-4-web`.
+Branch `jalon-6-mise-en-page`, stacked on `jalon-4-web`.
 
-Fait :
+Done:
 
-- **Mesure** : le lanceur WPT exécute les 2 267 tests `testharness.js` de `css-flexbox`,
+- **Measurement**: the WPT runner executes the 2,267 `testharness.js` tests of `css-flexbox`,
   `css-grid`, `css-position`, `css-sizing`, `css-tables`, `css-box`, `css-display`,
-  `css-align`, `CSS2` et `cssom-view`. Point de départ : 213 fichiers entièrement réussis
-  (9,4 %), aujourd'hui 569 (25,1 %); une lecture force la
-  mise en page si le document a changé.
-- **Positionnement** : `position: relative`, `absolute`, `fixed`, décalages `inset`, blocs
-  conteneurs, hauteurs en pourcentage, `calc()`, police de test Ahem (`@font-face`).
-- **Flex et grille** (`rutilium_layout::flex`, `rutilium_layout::grid`) : algorithme flexible
-  complet (lignes, retours à la ligne, `flex-grow`/`shrink`/`basis`, alignements, `order`,
-  `gap`) ; grille avec pistes explicites et implicites, `fr`, `minmax()`, `repeat()`,
-  placement automatique, zones nommées, alignement des éléments.
-- **Peinture** : ordre d'empilement (`z-index`), découpe (`overflow`), `opacity`,
-  `visibility`.
+  `css-align`, `CSS2` and `cssom-view`. Starting point: 213 fully passing files (9.4%),
+  today 569 (25.1%); a read forces layout if the document has changed.
+- **Positioning**: `position: relative`, `absolute`, `fixed`, `inset` offsets, containing
+  blocks, percentage heights, `calc()`, Ahem test font (`@font-face`).
+- **Flex and grid** (`rutilium_layout::flex`, `rutilium_layout::grid`): complete flex
+  algorithm (lines, wrapping, `flex-grow`/`shrink`/`basis`, alignment, `order`, `gap`); grid
+  with explicit and implicit tracks, `fr`, `minmax()`, `repeat()`, auto-placement, named
+  areas, item alignment.
+- **Painting**: stacking order (`z-index`), clipping (`overflow`), `opacity`, `visibility`.
 
-- **Tableaux** (`rutilium_layout::table`) : grille des cellules avec `colspan`/`rowspan`,
-  en-tête et pied réordonnés, rangées et tableaux anonymes ; disposition automatique
-  (largeurs minimale et maximale du contenu, largeurs en pixels et en pourcentage) et
-  `table-layout: fixed` ; `border-spacing`, `border-collapse` (approché : une seule bordure
-  par arête), `caption-side`, `vertical-align` des cellules ; attributs HTML `cellspacing`,
-  `cellpadding`, `border`, `valign`, `nowrap`. Restent : `<col>`, l'alignement sur la ligne
-  de base, l'arbitrage complet des bordures fusionnées.
+- **Tables** (`rutilium_layout::table`): cell grid with `colspan`/`rowspan`, reordered header
+  and footer, anonymous rows and tables; automatic layout (minimum and maximum content
+  widths, pixel and percentage widths) and `table-layout: fixed`; `border-spacing`,
+  `border-collapse` (approximated: a single border per edge), `caption-side`,
+  `vertical-align` of cells; HTML attributes `cellspacing`, `cellpadding`, `border`,
+  `valign`, `nowrap`. Remaining: `<col>`, baseline alignment, full conflict resolution of
+  collapsed borders.
 
-- **Flottants** (`rutilium_layout::floats`) : `float`, `clear`, lignes de texte raccourcies le
-  long des flottants, boîtes à contexte propre rangées à côté, contextes de formatage qui
-  contiennent leurs flottants. Restent : les flottants imbriqués dans un élément en ligne,
-  `shape-outside`.
-- **Tailles définies par le contenu** : `width: min-content`, `max-content`, `fit-content` ;
-  `aspect-ratio` pour les boîtes en bloc, flottantes et positionnées. Restent : ces mots-clés
-  sur `height`, `min-*` et `max-*`, `aspect-ratio` sur les éléments flex et de grille.
+- **Floats** (`rutilium_layout::floats`): `float`, `clear`, text lines shortened alongside
+  floats, boxes with their own context placed next to them, formatting contexts that contain
+  their floats. Remaining: floats nested in an inline element, `shape-outside`.
+- **Content-based sizes**: `width: min-content`, `max-content`, `fit-content`;
+  `aspect-ratio` for block, floated and positioned boxes. Remaining: these keywords on
+  `height`, `min-*` and `max-*`, `aspect-ratio` on flex and grid items.
 
-- **Transformations** : `transform` (fonctions du plan ; les fonctions 3D sont ramenées à leur
-  effet dans le plan) et `transform-origin` ; peinture par groupes transformés, test
-  d'atteinte par transformation inverse, `getBoundingClientRect` transformé ; une boîte
-  transformée est un bloc conteneur et s'empile comme une boîte positionnée. Mesure à part
-  ([wpt-animations.md](../conformance/wpt-animations.md)) : 27 fichiers sur 363 au départ.
-- **Animations et transitions** (`brookite::animation`) : `@keyframes`, propriétés
-  `animation-*` et `transition-*` et leurs raccourcis, fonctions de temporisation
-  (`cubic-bezier()`, `steps()`), interpolation des longueurs, couleurs, nombres et
-  transformations ; les valeurs animées s'héritent, `!important` l'emporte sur une
-  animation. La page et son moteur de script partagent un même animateur et une même
-  horloge ; les événements `animationstart`/`iteration`/`end`/`cancel` et
-  `transitionrun`/`start`/`end`/`cancel` sont distribués, et une animation en cours demande
-  une image toutes les 16 ms. Les minuteurs suivent désormais l'horloge de la page, ce qui
-  donne aux tests un temps virtuel cohérent. Mesure : 57 fichiers sur 363 (15,7 %). Restent :
-  l'API Web Animations, dont dépendent la plupart des tests, et l'interpolation des
-  transformations par décomposition de matrice.
+- **Transforms**: `transform` (2D functions; 3D functions are reduced to their effect in the
+  plane) and `transform-origin`; painting by transformed groups, hit testing by inverse
+  transform, transformed `getBoundingClientRect`; a transformed box is a containing block and
+  stacks like a positioned box. Measured separately
+  ([wpt-animations.md](../conformance/wpt-animations.md)): 27 files out of 363 at the start.
+- **Animations and transitions** (`brookite::animation`): `@keyframes`, `animation-*` and
+  `transition-*` properties and their shorthands, timing functions (`cubic-bezier()`,
+  `steps()`), interpolation of lengths, colors, numbers and transforms; animated values are
+  inherited, `!important` wins over an animation. The page and its script engine share one
+  animator and one clock; the `animationstart`/`iteration`/`end`/`cancel` and
+  `transitionrun`/`start`/`end`/`cancel` events are dispatched, and a running animation
+  requests a frame every 16 ms. Timers now follow the page's clock, which gives tests a
+  consistent virtual time. Measurement: 57 files out of 363 (15.7%). Remaining: the Web
+  Animations API, on which most of the tests depend, and interpolation of transforms by
+  matrix decomposition.
 
-- **Défilement composité** (`rutilium-compositor`) : la peinture désigne chaque zone défilante
-  (`overflow` autre que `visible`) par un identifiant et n'en fige pas la position ; le
-  décalage est appliqué à la composition, si bien que faire défiler la fenêtre ou un élément
-  ne redemande ni style, ni mise en page, ni peinture. L'arbre de défilement borne les
-  décalages, route la molette vers la zone sous le pointeur puis vers celles qui la
-  contiennent, et dessine les barres de défilement ; `position: fixed` ne suit plus la
-  fenêtre. Côté script : `scrollTop`/`scrollLeft`, `scrollTo`/`scrollBy`/`scroll` (éléments
-  et fenêtre), `scrollIntoView`, `scrollX`/`scrollY`, `document.scrollingElement`, événement
-  `scroll`. Restent : la composition hors du fil principal, les calques mis en cache, les
-  animations jouées par le compositeur, le défilement fluide, `position: sticky`.
+- **Composited scrolling** (`rutilium-compositor`): painting designates each scrollable area
+  (`overflow` other than `visible`) by an identifier and does not freeze its position; the
+  offset is applied at compositing time, so scrolling the window or an element requires
+  neither style, nor layout, nor painting again. The scroll tree clamps offsets, routes the
+  wheel to the area under the pointer and then to those that contain it, and draws the
+  scrollbars; `position: fixed` no longer follows the window. On the script side:
+  `scrollTop`/`scrollLeft`, `scrollTo`/`scrollBy`/`scroll` (elements and window),
+  `scrollIntoView`, `scrollX`/`scrollY`, `document.scrollingElement`, `scroll` event.
+  Remaining: compositing off the main thread, cached layers, animations run by the
+  compositor, smooth scrolling, `position: sticky`.
 
-Reste du jalon : l'API Web Animations ; les tests de référence WPT (comparaison d'images),
-qui couvrent la peinture que les tests `testharness.js` ne voient pas ; `<col>`, la ligne de
-base dans les tableaux, les modes d'écriture verticaux.
+Rest of the milestone: the Web Animations API; the WPT reference tests (image comparison),
+which cover the painting that `testharness.js` tests do not see; `<col>`, the baseline in
+tables, vertical writing modes.
 
-### Jalon 7 — Fonctions du navigateur
+### Milestone 7 — Browser features
 
-Les écrans restants de la maquette : paramètres, historique, favoris, téléchargements, infos du
-site, autorisations, recherche dans la page, navigation privée, palette de commandes, mots de
-passe, premier lancement, onglets horizontaux, menus contextuels, impression. S'y ajoute la
-persistance.
+The remaining screens of the mock-up: settings, history, bookmarks, downloads, site info,
+permissions, find in page, private browsing, command palette, passwords, first launch,
+horizontal tabs, context menus, printing. Persistence is added to these.
 
-Branche `jalon-7-fonctions`, empilée sur `jalon-5-multi-processus`.
+Branch `jalon-7-fonctions`, stacked on `jalon-5-multi-processus`.
 
-Fait :
+Done:
 
-- **Profil** (`rutilium-storage`) : un dossier (`%LOCALAPPDATA%\Oxyde\Profil`, ou `--profile`),
-  un fichier texte par sorte de donnée, remplacé d'un coup ; l'historique est un journal
-  allongé sur place. La lecture tolère un fichier tronqué ou abîmé et borne ce qu'elle accepte.
-- **Session** : onglets, onglets épinglés, espaces, vue scindée et onglets fermés reviennent au
-  lancement suivant ; seul l'onglet affiché est rechargé, les autres le sont quand on les ouvre.
-- **Historique** : chaque nouvelle navigation réussie y est notée, avec son titre (les retours
-  en arrière et les rechargements n'en sont pas). 20 000 visites au plus.
-- **Favoris** : Ctrl D ajoute ou retire la page.
-- **Écrans Historique et Favoris** (bibliothèque, Ctrl H et Ctrl Maj O) : visites groupées par
-  jour à l'heure locale, recherche au fil de la frappe, retrait d'une ligne, effacement de
-  l'historique après confirmation ; une page s'ouvre dans un nouvel onglet. L'heure locale vient
-  d'`rutilium-platform` (API Win32 ; UTC ailleurs).
+- **Profile** (`rutilium-storage`): one folder (`%LOCALAPPDATA%\Rutilium\Profil`, or
+  `--profile`), one text file per kind of data, replaced in one go; the history is a log
+  appended in place. Reading tolerates a truncated or damaged file and bounds what it accepts.
+- **Session**: tabs, pinned tabs, spaces, split view and closed tabs come back at the next
+  launch; only the displayed tab is reloaded, the others are when they are opened.
+- **History**: each new successful navigation is recorded, with its title (going back and
+  reloading are not). 20,000 visits at most.
+- **Bookmarks**: Ctrl D adds or removes the page.
+- **History and Bookmarks screens** (library, Ctrl H and Ctrl Shift O): visits grouped by day
+  in local time, search as you type, removal of a line, clearing of the history after
+  confirmation; a page opens in a new tab. Local time comes from `rutilium-platform` (Win32
+  API; UTC elsewhere).
 
-- **Écran Paramètres** (Ctrl , ou le bouton de la barre latérale) : couleur d'accent, reprise
-  de la session au démarrage, moteur de recherche, conservation de l'historique, effacement de
-  l'historique. Chaque réglage agit et est conservé dans le profil ; ceux de la maquette qui
-  n'ont pas encore d'effet (disposition des onglets, thème clair, performances, traqueurs) n'y
-  figurent pas.
+- **Settings screen** (Ctrl , or the sidebar button): accent color, session restore at
+  startup, search engine, history retention, clearing of the history. Each setting has an
+  effect and is kept in the profile; those of the mock-up that have no effect yet (tab
+  layout, light theme, performance, trackers) are not shown.
 
-- **Palette de commandes** (Ctrl K) : posée sur les pages, elle cherche à la fois dans les
-  onglets ouverts, l'historique, les favoris et les commandes du navigateur, avec des filtres
-  (Tab) ; sa dernière ligne ouvre l'adresse saisie ou lance la recherche. Ctrl Maj S scinde la
-  vue. La liste ne défile pas encore.
+- **Command palette** (Ctrl K): laid over the pages, it searches at once in open tabs,
+  history, bookmarks and browser commands, with filters (Tab); its last line opens the typed
+  address or starts the search. Ctrl Shift S splits the view. The list does not scroll yet.
 
-- **Navigation privée** (Ctrl Maj N, ou `--private`) : une fenêtre à part, qui est un autre
-  processus avec son propre processus réseau. Ni session ni historique n'y sont lus ou écrits ;
-  ses cookies, en mémoire, ne se mêlent pas à ceux de la fenêtre principale et disparaissent
-  avec elle ; seuls les favoris ajoutés rejoignent le profil, sans écraser ceux des autres
-  fenêtres. La teinte violette de la maquette ne couvre que la barre de titre et la page
-  « Nouvel onglet ».
+- **Private browsing** (Ctrl Shift N, or `--private`): a separate window, which is another
+  process with its own network process. Neither session nor history is read or written
+  there; its cookies, in memory, do not mix with those of the main window and disappear with
+  it; only added bookmarks join the profile, without overwriting those of the other windows.
+  The purple tint of the mock-up only covers the title bar and the "New tab" page.
 
-- **Recherche dans la page** (Ctrl F) : une barre flottante en haut du volet ; les occurrences
-  sont surlignées, la courante d'une autre couleur, et la page défile jusqu'à elle ; Entrée et
-  Maj Entrée les parcourent en boucle. La recherche ignore la casse et traverse les éléments en
-  ligne. Elle se fait là où vit la page : dans le processus de rendu en mode multi-processus,
-  par deux messages de plus. Limites : une occurrence ne traverse pas deux blocs ; les zones
-  défilantes internes ne défilent pas jusqu'à l'occurrence ; les accents comptent.
+- **Find in page** (Ctrl F): a floating bar at the top of the pane; matches are highlighted,
+  the current one in another color, and the page scrolls to it; Enter and Shift Enter cycle
+  through them. The search ignores case and crosses inline elements. It runs where the page
+  lives: in the renderer process in multi-process mode, through two more messages.
+  Limitations: a match does not span two blocks; inner scrollable areas do not scroll to the
+  match; accents count.
 
-- **Premier lancement** : sur un profil neuf, un accueil en deux étapes — reprendre les favoris
-  de Chrome ou d'Edge s'ils sont installés (leur fichier `Bookmarks`, lu comme une entrée non
-  fiable, dossiers aplatis), puis choisir la couleur d'accent. La maquette propose aussi
-  l'historique, les mots de passe, les onglets, la disposition et le navigateur par défaut :
-  rien de cela n'existe encore, donc rien de cela n'est proposé.
+- **First launch**: on a fresh profile, a two-step welcome — import the bookmarks of Chrome
+  or Edge if they are installed (their `Bookmarks` file, read as untrusted input, folders
+  flattened), then choose the accent color. The mock-up also offers history, passwords, tabs,
+  layout and default browser: none of that exists yet, so none of it is offered.
 
-- **Onglets horizontaux** : réglage « Disposition des onglets » des paramètres. Les onglets
-  passent dans la barre de titre ; une barre d'outils porte la navigation, l'adresse, la vue
-  scindée, les espaces et les paramètres. La bande d'onglets ne défile pas et les onglets
-  fermés récemment n'y sont pas listés ; la page garde ses marges et ses coins arrondis, là
-  où la maquette la colle aux bords.
+- **Horizontal tabs**: the "Tab layout" setting. Tabs move into the title bar; a toolbar
+  carries navigation, the address, split view, spaces and settings. The tab strip does not
+  scroll and recently closed tabs are not listed there; the page keeps its margins and
+  rounded corners, where the mock-up attaches it to the edges.
 
-Reste : les dossiers de favoris ; l'import depuis Firefox ; les écrans (téléchargements, infos du site,
-autorisations, mots de passe,
-menus contextuels, impression) ; la persistance des
-cookies ; un verrou sur le profil.
+Remaining: bookmark folders; import from Firefox; the screens (downloads, site info,
+permissions, passwords, context menus, printing); cookie persistence; a lock on the profile.
 
-### Jalon 8 — Performances de JavaScript
+### Milestone 8 — JavaScript performance
 
-L'interpréteur à registres suffit à la conformité, pas à la vitesse. JIT de base puis
-optimisant, ramasse-miettes générationnel et concurrent, caches en ligne pour les accès aux
-propriétés, WebAssembly.
+The register interpreter is enough for conformance, not for speed. Baseline then optimizing
+JIT, generational and concurrent garbage collector, inline caches for property accesses,
+WebAssembly.
 
-### Jalon 9 — Plateforme web étendue
+### Milestone 9 — Extended web platform
 
-Stockage (IndexedDB, quotas), audio et vidéo, canvas, WebGL et WebGPU, WebRTC, service workers,
-protocole DevTools et son écran, extensions (en WebAssembly, voir l'étape P), PDF,
-installateur et mises à jour.
+Storage (IndexedDB, quotas), audio and video, canvas, WebGL and WebGPU, WebRTC, service
+workers, DevTools protocol and its screen, extensions (in WebAssembly, see step P), PDF,
+installer and updates.
 
-### Jalon 10 — Autres systèmes
+### Milestone 10 — Other systems
 
-Linux, macOS, Android, iOS et iPadOS, par `rutilium-platform`. iOS restreint les moteurs tiers et
-le JIT : à trancher le moment venu.
+Linux, macOS, Android, iOS and iPadOS, through `rutilium-platform`. iOS restricts third-party
+engines and JIT: to be decided when the time comes.
 
-### Ordre suivi jusqu'ici
+### Order followed so far
 
-Étapes A à C de test262, fin du jalon 4 côté web et Web Platform Tests, jalon 6 avant le
-jalon 5, puis étapes D à G de test262 et début du jalon 7. La suite est l'objet de la partie 3.
+Steps A to C of test262, end of milestone 4 on the web side and Web Platform Tests, milestone
+6 before milestone 5, then steps D to G of test262 and the start of milestone 7. What comes
+next is the subject of part 3.
 
-## Dettes connues à ne pas oublier
+## Known debts not to forget
 
-- Un fil du pilote graphique AMD occupe un cœur au repos après quelques images ; cause non élucidée.
-- Les méthodes de `Array.prototype` qui modifient le tableau directement ignorent une longueur figée.
-- Un module avec `await` de premier niveau bloque aussi ses modules frères.
-- Deux fenêtres ouvertes sur le même profil s'écrasent l'une l'autre : il manque un verrou.
-- `Temporal` n'a que le calendrier `iso8601` et les fuseaux `UTC` et à décalage fixe.
-- Les PR empilées se fusionnent dans l'ordre, de la base vers le sommet ; sinon, viser `main`.
+- A thread of the AMD graphics driver keeps one core busy at idle after a few frames; cause
+  not understood.
+- The `Array.prototype` methods that modify the array directly ignore a frozen length.
+- A module with top-level `await` also blocks its sibling modules.
+- Two windows open on the same profile overwrite each other: a lock is missing.
+- `Temporal` only has the `iso8601` calendar and the `UTC` and fixed-offset time zones.
+- Stacked PRs are merged in order, from the base to the top; otherwise, target `main`.
 
-## Partie 3 — Vers une version pleinement utilisable
+## Part 3 — Towards a fully usable version
 
-But : qu'une personne puisse faire de Rutilium son navigateur de tous les jours sous Windows.
-« Pleinement utilisable » a une définition vérifiable, donnée étape par étape ; tant qu'une
-case n'est pas cochée **et mesurée**, elle n'est pas faite.
+Goal: that a person can make Rutilium their daily browser on Windows. "Fully usable" has a
+verifiable definition, given step by step; as long as an item is not ticked **and measured**,
+it is not done.
 
-Trois paliers, à franchir dans l'ordre :
+Three milestones, to be reached in order:
 
-| Palier | Ce qu'il permet | Étapes |
+| Milestone | What it allows | Steps |
 |---|---|---|
-| **Alpha** | lire et utiliser les sites courants, sans y passer la journée | H, I, J |
-| **Bêta** | s'en servir tous les jours, le confier à des testeurs | K, L, M, N |
-| **1.0** | le recommander à quelqu'un, chiffres à l'appui | O, P, Q, R |
-| en continu | le dépôt se comprend et se suit de l'extérieur | S |
+| **Alpha** | reading and using common sites, without spending the day on it | H, I, J |
+| **Beta** | using it every day, handing it to testers | K, L, M, N |
+| **1.0** | recommending it to someone, with figures to back it up | O, P, Q, R |
+| ongoing | the repository can be understood and followed from the outside | S |
 
-L'ordre met d'abord ce sans quoi rien d'autre ne se voit : tant que les sites courants ne se
-chargent pas et qu'on ne peut pas y taper, ni les écrans restants ni la vitesse ne comptent.
+The order puts first what nothing else can be seen without: as long as common sites do not
+load and one cannot type into them, neither the remaining screens nor speed matter.
 
-### H — Les sites courants se chargent (alpha)
+### H — Everyday sites load (alpha)
 
-Le manque le plus lourd. Mesure : une **liste de 50 sites de référence**, rangée dans
-`conformance/sites.md`, essayée à la main et par capture à chaque palier ; pour chacun, la
-page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principale ?
+The heaviest gap. Measurement: a **list of 50 reference sites**, kept in
+`conformance/sites.md`, tried by hand and by screenshot at each milestone; for each one, does
+the page display, can one sign in, can one perform the main action?
 
-- [x] Dresser la liste (recherche, encyclopédie, presse, messagerie web, vidéo, commerce,
-      banque, administration, documentation technique, réseaux sociaux) et noter l'état de départ :
-      [conformance/sites.md](../conformance/sites.md). Départ : 14 pages lisibles sur 50 ;
-      au 14 novembre 2026 : 20 ; au 15 novembre : 19 (eBay gagné, Vimeo et X perdus), 45 secondes au plus. Seul l'affichage de la page d'accueil est mesuré ; la
-      connexion et l'action principale restent à essayer.
-- [x] Mise en page de conteneurs flex et grille imbriqués en temps linéaire (elle doublait à
-      chaque niveau : GitHub ne s'affichait jamais) ; les erreurs de script disent où elles
-      sont nées (fonctions en cours, ligne et colonne de leur définition, adresse du script).
-- [x] Moteur JavaScript : lecture des chaînes par indice en temps linéaire (elle était
-      quadratique : X, Vimeo et Mastodon ne rendaient pas la main), retour de fonction
-      indépendant du nombre de variables capturées, chemin rapide pour les instructions
-      simples. Mesures face à V8 : [bench/moteur-js.md](../bench/moteur-js.md).
-- [x] Pourquoi une page est lente : journal des étapes d'un chargement et des scripts longs
-      (variable `RUTILIUM_JOURNAL`). Il a montré que le temps partait surtout hors du moteur
-      JavaScript : calcul des styles (chaque règle essayée sur chaque élément ; les règles sont
-      maintenant indexées par identifiant, classe et nom), requêtes sans réponse attendues
-      jusqu'au délai en capture, une connexion neuve par ressource (les connexions HTTP/2 sont
-      maintenant partagées).
-- [ ] Styles : le calcul reste complet à chaque lecture qui suit une écriture (pas de
-      recalcul limité aux éléments touchés) ; un script qui alterne écritures et lectures de
-      `getComputedStyle` le paie à chaque tour.
-- [x] Réseau : les connexions HTTP/1.1 sont réutilisées (une connexion au repos ressert
-      pour la requête `GET` ou `HEAD` suivante vers le même hôte ; six au repos par hôte,
-      trente secondes au plus) ; cache HTTP en mémoire (réponses `200` aux `GET` que leur
-      serveur permet de garder : `max-age`, `Expires`, fraîcheur estimée d'après
-      `Last-Modified`, `no-store`, `no-cache`, `Vary`, `Age` ; revalidation par
-      `If-None-Match` et `If-Modified-Since`, un `304` ressert le corps gardé), cloisonné
-      par site du document demandeur. « Actualiser » oublie ce qui est gardé pour le
-      site de la page.
-      Limites : rien sur disque (le cache se vide avec le processus réseau) ; 64 Mio
-      en tout, 8 Mio par réponse ; ni redirections ni réponses partielles gardées ; pas
-      de `stale-while-revalidate` ; « Actualiser » recharge tout le site au lieu de
-      revalider ; un `POST` n'invalide pas la réponse gardée pour la même adresse ; le
-      le gain de temps
-      n'a pas été mesuré sur de vrais sites.
-- [x] Moteur JavaScript : bâtir une chaîne par `s += …` ne recopie plus toute la chaîne à
-      chaque ajout (coût quadratique : 200 000 ajouts de deux caractères prenaient 3,1 s,
-      38 ms à présent ; une liste HTML de 200 000 lignes, 68 s, 0,18 s à présent). Vaut
-      pour une variable locale ou capturée d'une fonction. LIMITE : une chaîne bâtie dans
-      une propriété (`this.html += …`) ou dans une variable globale est encore recopiée
-      à chaque ajout.
-- [x] Moteur JavaScript, premiers allègements de l'interpréteur : un appel ne bâtit plus
-      la liste de ses arguments quand la fonction ne les lit que par ses paramètres ;
-      `|`, `&`, `>>>` et `%` entre entiers ne passent plus par le reste d'une division
-      flottante ; une affectation ou un `i++` dont la valeur ne sert pas ne la copie plus.
-      `i++` et `s += x` sur une variable locale, quand leur valeur ne sert pas, tiennent
-      en une instruction qui écrit sur place. Sur les essais de `bench/moteur-js` : appels
-      de fonction −21 %, lecture de propriété −49 %, `try`/`catch` −57 %, boucle
-      arithmétique −33 %. Constat du profileur : le temps part dans le nombre
-      d'instructions exécutées par tour de boucle, pas dans la recherche des propriétés
-      (un cache de rang par site de lecture, essayé, ne gagnait que 3 %).
-- [ ] Moteur JavaScript, ce qui reste avant le JIT du jalon 8 : concaténation dans une
-      propriété ou une variable globale (encore quadratique), cadre d'appel plus léger,
-      compilateur moins naïf (comparaison et saut fusionnés, moins de copies de
-      registres), puis formes d'objets et cache d'accès aux propriétés. Avancé le
-      26 décembre 2026, voir le point précédent. Objectif : l'ordre de grandeur de
-      l'interpréteur de V8 ; on en est à neuf fois plus lent sur les appels et trois fois
-      sur la lecture de propriété.
-- [x] **Saisie dans les pages** : focus (`focus()`, `blur()`, `document.activeElement`,
-      `:focus`, `:checked`, `:disabled`, tabulation), champs de texte éditables avec curseur
-      (flèches, Début, Fin, Retour arrière, Suppr, `maxlength`, `readonly`, mot de passe
-      masqué, texte indicatif), cases, boutons radio, listes déroulantes (flèches), `<textarea>`,
-      bouton d'envoi, Entrée qui envoie le formulaire, événements `input`, `change`, `focus`,
-      `blur`. Page d'essai : `tests/pages/formulaires.html`.
-      Vérifié par tests et par captures ; pas encore essayé au clavier dans la fenêtre sur des
-      sites réels (ce sera fait avec la liste des 50 sites).
-- [x] Champs d'une ligne : sélection au clavier (Maj avec les flèches, Début, Fin ; Ctrl A),
-      surlignée ; Ctrl C copie, Ctrl X coupe, Ctrl V colle à la place de la sélection (sans
-      sauts de ligne, dans la limite de `maxlength`) ; un mot de passe ne se copie pas ; un
-      clic place le curseur au caractère le plus proche. Le presse-papiers n'est lu que sur
-      Ctrl V. Une zone de texte reçoit le texte collé à sa fin.
-      Limites : pas de sélection à la souris dans un champ, pas de déplacement par mot
-      (Ctrl flèche), pas d'événements `copy`, `cut`, `paste`, `select` ni de
-      `selectionStart` / `setSelectionRange` reliés à cette sélection.
-      Vérifié par tests ; pas encore essayé au clavier dans la fenêtre.
-- [x] Saisie, suite : une zone de texte (`<textarea>`) s'édite au curseur (flèches, Haut et
-      Bas, Début et Fin de ligne, Entrée, Retour arrière et Suppr au milieu du texte,
-      sélection au clavier, copier, couper, coller, clic qui place le curseur, curseur
-      dessiné) ; Tab suit l'ordre de `tabindex` (positifs d'abord, par valeur, puis
-      l'ordre du document ; un `tabindex` négatif en sort) ; `autofocus` donne le focus à
-      la fin du chargement.
-      Limites : dans une zone de texte, Haut et Bas suivent les lignes du texte, pas les
-      lignes affichées quand il est replié ; la sélection n'y est pas surlignée ; elle
-      ne défile pas pour suivre le curseur. Non essayé à la main dans la fenêtre.
-- [x] Liste déroulante : un `<select>` à choix unique se déroule au clic, à Entrée ou à
-      Espace ; ses options se dessinent par-dessus la page, celle qui est choisie en
-      évidence ; un clic sur une option la choisit (`input`, `change`) et referme la
-      liste ; une option désactivée ne se choisit pas ; Échap, un clic ailleurs ou la
-      perte du focus la referment ; les flèches choisissent, liste déroulée ou non.
-      Limites : la liste s'ouvre toujours vers le bas et ne défile pas (une longue
-      liste sort de la fenêtre) ; elle ignore les transformations et le défilement des
-      zones internes ; pas de recherche par frappe d'une lettre ; `<optgroup>` n'y a
-      pas de titre ; une liste `multiple` ou de taille supérieure à 1 ne se déroule
-      pas. Non essayé à la main dans la fenêtre.
-- [ ] Saisie, ce qui reste : saisie par méthode d'entrée (IME).
-- [x] Sélection de texte à la souris et copie : glisser sélectionne, un double clic prend
-      le mot, Ctrl A toute la page, Ctrl C copie dans le presse-papiers (un processus de
-      rendu n'y écrit que si l'utilisateur vient de copier). Le texte copié est celui
-      qu'on lit : blancs fusionnés hors `white-space: pre`, une ligne par bloc.
-      Limites : la sélection suit l'ordre du document, ignore `user-select`, les
-      transformations et le défilement des zones internes ; elle n'est pas visible des
-      scripts (`getSelection()` reste vide, pas de `selectionchange`) ; pas de triple
-      clic, de Maj clic ni de défilement automatique en glissant hors du volet.
-      Vérifié par tests ; pas encore essayé à la souris dans la fenêtre.
-- [x] Menu contextuel de la page (clic droit) : ouvrir le lien dans un nouvel onglet, copier
-      son adresse, copier, coller, tout sélectionner, précédent, suivant, actualiser. Le
-      lien qu'annonce un processus de rendu passe les mêmes contrôles qu'une navigation
-      demandée par la page ; sa réponse n'est acceptée que si un menu a été demandé.
-      Limites : pas d'actions sur les images (enregistrer, copier), pas de « Rechercher
-      la sélection », pas d'« Inspecter » ; l'événement `contextmenu` n'est pas distribué
-      (une page ne peut ni le voir ni l'annuler) ; pas de navigation au clavier dans le
-      menu. Vérifié par tests ; ni essayé à la souris ni comparé à la maquette à l'écran.
-- [x] Événements de souris dans les pages (ils manquaient tous, sauf un `click` sans
-      coordonnées) : `mousedown`, `mouseup`, `click` et `dblclick` en `MouseEvent` de
-      confiance (position, bouton, rang du clic, touches tenues), `mousemove`,
-      `mouseover` / `mouseout`, `mouseenter` / `mouseleave`, leurs équivalents
-      `pointer…`, `contextmenu` (l'annuler retient le menu) et `wheel` (avec l'ancien
-      `mousewheel`). La molette n'attend la page que si un écouteur non passif existe ;
-      sinon le navigateur défile tout de suite, comme avant.
-      Limites : `:hover` ne suit pas le pointeur ; la sortie du pointeur hors de la page
-      n'est pas signalée ; annuler `mousedown` n'empêche ni le focus ni la sélection ;
-      annuler `pointerdown` ne retient pas les événements `mouse…` ; `offsetX` /
-      `offsetY` valent `pageX` / `pageY` au lieu d'être relatifs à la cible ; pas de capture du pointeur, pas de
-      glisser-déposer, pas d'événements tactiles ; un écouteur de molette retiré reste
-      compté. Vérifié par tests ; pas encore essayé à la souris dans la fenêtre.
-- [x] Gestes de `testdriver.js` dans le lanceur Web Platform Tests : souris, molette et
-      clavier sont joués sur la page comme le ferait la fenêtre (le rôle de WebDriver
-      ailleurs) ; un geste tactile ou au stylet fait échouer la demande au lieu de
-      l'attendre. Au passage : `body.onload = …` (et les autres gestionnaires de la
-      fenêtre posés sur `<body>`) ; une boîte `position: fixed` reste cliquable hors
-      d'un ancêtre qui découpe (`body { overflow: hidden }` sans hauteur : voiles et
-      fenêtres modales). `dom/` : 309 → 339 fichiers (44,6 → 48,9 %).
-- [x] Scripts insérés par un script : un script en ligne s'exécute dès son insertion
-      (`appendChild`, `append`, `replaceChild`, `textContent`…), au milieu du script qui
-      l'insère, et non plus à la fin de la tâche ; un script vide s'exécute quand il reçoit
-      son texte, une seule fois. API des tableaux (`rows`, `cells`, `tBodies`, `caption`,
+- [x] Draw up the list (search, encyclopedia, press, webmail, video, shopping, banking,
+      public services, technical documentation, social networks) and record the starting
+      state: [conformance/sites.md](../conformance/sites.md). Start: 14 readable pages out of
+      50; on 14 November 2026: 20; on 15 November: 19 (eBay gained, Vimeo and X lost), 45
+      seconds at most. Only the display of the home page is measured; signing in and the main
+      action remain to be tried.
+- [x] Layout of nested flex and grid containers in linear time (it doubled at each level:
+      GitHub never displayed); script errors say where they originated (functions in
+      progress, line and column of their definition, address of the script).
+- [x] JavaScript engine: reading strings by index in linear time (it was quadratic: X, Vimeo
+      and Mastodon never returned control), function return independent of the number of
+      captured variables, fast path for simple instructions. Measurements against V8:
+      [bench/moteur-js.md](../bench/moteur-js.md).
+- [x] Why a page is slow: log of the steps of a load and of long scripts (`RUTILIUM_JOURNAL`
+      variable). It showed that the time went mostly outside the JavaScript engine: style
+      computation (every rule tried on every element; rules are now indexed by identifier,
+      class and name), unanswered requests waited for until the capture timeout, a fresh
+      connection per resource (HTTP/2 connections are now shared).
+- [ ] Styles: the computation is still complete on every read that follows a write (no
+      recomputation limited to the touched elements); a script that alternates writes and
+      `getComputedStyle` reads pays for it on every iteration.
+- [x] Network: HTTP/1.1 connections are reused (an idle connection serves the next `GET` or
+      `HEAD` request to the same host; six idle per host, thirty seconds at most); in-memory
+      HTTP cache (`200` responses to `GET`s that their server allows to be kept: `max-age`,
+      `Expires`, freshness estimated from `Last-Modified`, `no-store`, `no-cache`, `Vary`,
+      `Age`; revalidation with `If-None-Match` and `If-Modified-Since`, a `304` serves the
+      kept body again), partitioned by the site of the requesting document. "Reload" forgets
+      what is kept for the site of the page.
+      Limitations: nothing on disk (the cache is emptied with the network process); 64 MiB in
+      total, 8 MiB per response; neither redirects nor partial responses are kept; no
+      `stale-while-revalidate`; "Reload" reloads the whole site instead of revalidating; a
+      `POST` does not invalidate the response kept for the same address; the time saved has
+      not been measured on real sites.
+- [x] JavaScript engine: building a string with `s += …` no longer copies the whole string on
+      each append (quadratic cost: 200,000 appends of two characters took 3.1 s, 38 ms now;
+      an HTML list of 200,000 lines, 68 s, 0.18 s now). Applies to a local or captured
+      variable of a function. LIMITATION: a string built in a property (`this.html += …`) or
+      in a global variable is still copied on each append.
+- [x] JavaScript engine, first interpreter optimizations: a call no longer builds the list of
+      its arguments when the function only reads them through its parameters; `|`, `&`, `>>>`
+      and `%` between integers no longer go through the remainder of a floating-point
+      division; an assignment or an `i++` whose value is unused no longer copies it. `i++`
+      and `s += x` on a local variable, when their value is unused, fit in one instruction
+      that writes in place. On the `bench/moteur-js` tests: function calls −21%, property
+      read −49%, `try`/`catch` −57%, arithmetic loop −33%. Profiler finding: the time goes
+      into the number of instructions executed per loop iteration, not into property lookup
+      (a slot cache per read site, tried, only gained 3%).
+- [ ] JavaScript engine, what remains before the JIT of milestone 8: concatenation in a
+      property or a global variable (still quadratic), lighter call frame, less naive
+      compiler (fused compare and jump, fewer register copies), then object shapes and
+      property access cache. Progress made on 26 December 2026, see the previous item. Goal:
+      the order of magnitude of V8's interpreter; we are at nine times slower on calls and
+      three times on property reads.
+- [x] **Typing into pages**: focus (`focus()`, `blur()`, `document.activeElement`, `:focus`,
+      `:checked`, `:disabled`, tabbing), editable text fields with a caret (arrows, Home,
+      End, Backspace, Delete, `maxlength`, `readonly`, masked password, placeholder text),
+      checkboxes, radio buttons, drop-down lists (arrows), `<textarea>`, submit button, Enter
+      submitting the form, `input`, `change`, `focus`, `blur` events. Test page:
+      `tests/pages/formulaires.html`.
+      Checked by tests and by screenshots; not yet tried with the keyboard in the window on
+      real sites (this will be done with the list of 50 sites).
+- [x] Single-line fields: keyboard selection (Shift with the arrows, Home, End; Ctrl A),
+      highlighted; Ctrl C copies, Ctrl X cuts, Ctrl V pastes in place of the selection
+      (without line breaks, within the `maxlength` limit); a password cannot be copied; a
+      click places the caret at the nearest character. The clipboard is only read on Ctrl V.
+      A text area receives pasted text at its end.
+      Limitations: no mouse selection in a field, no word-wise movement (Ctrl arrow), no
+      `copy`, `cut`, `paste`, `select` events and no `selectionStart` / `setSelectionRange`
+      connected to this selection.
+      Checked by tests; not yet tried with the keyboard in the window.
+- [x] Typing, continued: a text area (`<textarea>`) is edited at the caret (arrows, Up and
+      Down, Home and End of line, Enter, Backspace and Delete in the middle of the text,
+      keyboard selection, copy, cut, paste, click that places the caret, drawn caret); Tab
+      follows the `tabindex` order (positive ones first, by value, then document order; a
+      negative `tabindex` is left out); `autofocus` gives focus at the end of the load.
+      Limitations: in a text area, Up and Down follow the lines of the text, not the
+      displayed lines when it wraps; the selection is not highlighted there; it does not
+      scroll to follow the caret. Not tried by hand in the window.
+- [x] Drop-down list: a single-choice `<select>` opens on click, Enter or Space; its options
+      are drawn over the page, the chosen one highlighted; a click on an option chooses it
+      (`input`, `change`) and closes the list; a disabled option cannot be chosen; Escape, a
+      click elsewhere or losing focus close it; the arrows choose, whether the list is open
+      or not.
+      Limitations: the list always opens downwards and does not scroll (a long list goes out
+      of the window); it ignores transforms and the scrolling of inner areas; no type-ahead
+      search by letter; `<optgroup>` has no title there; a `multiple` list or one of size
+      greater than 1 does not open. Not tried by hand in the window.
+- [ ] Typing, what remains: input through an input method (IME).
+- [x] Text selection with the mouse and copy: dragging selects, a double click takes the
+      word, Ctrl A the whole page, Ctrl C copies to the clipboard (a renderer process only
+      writes there if the user has just copied). The copied text is the one that is read:
+      whitespace collapsed outside `white-space: pre`, one line per block.
+      Limitations: the selection follows document order, ignores `user-select`, transforms
+      and the scrolling of inner areas; it is not visible to scripts (`getSelection()` stays
+      empty, no `selectionchange`); no triple click, no Shift click and no automatic
+      scrolling when dragging out of the pane.
+      Checked by tests; not yet tried with the mouse in the window.
+- [x] Page context menu (right click): open the link in a new tab, copy its address, copy,
+      paste, select all, back, forward, reload. The link announced by a renderer process
+      passes the same checks as a navigation requested by the page; its answer is only
+      accepted if a menu was requested.
+      Limitations: no actions on images (save, copy), no "Search for the selection", no
+      "Inspect"; the `contextmenu` event is not dispatched (a page can neither see it nor
+      cancel it); no keyboard navigation in the menu. Checked by tests; neither tried with
+      the mouse nor compared with the mock-up on screen.
+- [x] Mouse events in pages (they were all missing, except a `click` without coordinates):
+      `mousedown`, `mouseup`, `click` and `dblclick` as trusted `MouseEvent`s (position,
+      button, click count, held keys), `mousemove`, `mouseover` / `mouseout`, `mouseenter` /
+      `mouseleave`, their `pointer…` equivalents, `contextmenu` (cancelling it holds the menu
+      back) and `wheel` (with the old `mousewheel`). The wheel only waits for the page if a
+      non-passive listener exists; otherwise the browser scrolls right away, as before.
+      Limitations: `:hover` does not follow the pointer; the pointer leaving the page is not
+      reported; cancelling `mousedown` prevents neither focus nor selection; cancelling
+      `pointerdown` does not hold back the `mouse…` events; `offsetX` / `offsetY` equal
+      `pageX` / `pageY` instead of being relative to the target; no pointer capture, no drag
+      and drop, no touch events; a removed wheel listener is still counted. Checked by tests;
+      not yet tried with the mouse in the window.
+- [x] `testdriver.js` gestures in the Web Platform Tests runner: mouse, wheel and keyboard
+      are played on the page as the window would (the role of WebDriver elsewhere); a touch
+      or pen gesture makes the request fail instead of waiting for it. Along the way:
+      `body.onload = …` (and the other window handlers set on `<body>`); a `position: fixed`
+      box stays clickable outside a clipping ancestor (`body { overflow: hidden }` without a
+      height: overlays and modal windows). `dom/`: 309 → 339 files (44.6 → 48.9%).
+- [x] Scripts inserted by a script: an inline script runs as soon as it is inserted
+      (`appendChild`, `append`, `replaceChild`, `textContent`…), in the middle of the script
+      that inserts it, and no longer at the end of the task; an empty script runs when it
+      receives its text, only once. Table API (`rows`, `cells`, `tBodies`, `caption`,
       `tHead`, `tFoot`, `insertRow`, `deleteRow`, `insertCell`, `deleteCell`, `rowIndex`,
-      `cellIndex`…), `window.event`, `MutationRecord` pour `instanceof`.
-      Limites : les collections des tableaux sont figées à la lecture ; un script posé
-      par `innerHTML` s'exécute encore en fin de tâche (il ne devrait pas s'exécuter).
-- [x] Exceptions non rattrapées : événement `error` (un `ErrorEvent` annulable) sur la
-      fenêtre, `window.onerror(message, fichier, ligne, colonne, erreur)` qui annule en
-      rendant `true`, `reportError()` ; promesses rejetées sans gestionnaire : événement
-      `unhandledrejection` (`PromiseRejectionEvent`). Un gestionnaire en attribut annule
-      l'événement en rendant `false`. Rien n'arrivait à la page jusque-là : seule la
-      console recevait l'erreur.
-      Limites : `lineno` et `colno` valent 0 (le code compilé ne garde pas les
-      positions) ; pas de `rejectionhandled` ; l'erreur d'un cadre est signalée à la
-      fenêtre du dernier royaume initialisé.
-- [x] `AbortSignal` selon la norme : algorithmes d'abandon, signaux dépendants de
-      `AbortSignal.any()` prévenus dans l'ordre après leur source, événement `abort` du
-      navigateur (`isTrusted`), option `signal` de `addEventListener`.
-      Limite : un signal dépendant reste tenu par ses sources jusqu'à son abandon.
-- [x] `Observable` (proposition WICG) : `Observable`, `Subscriber`, producteur partagé
-      entre abonnés, `map`, `filter`, `take`, `drop`, `takeUntil`, `flatMap`,
-      `switchMap`, `inspect`, `catch`, `finally`, `toArray`, `forEach`, `every`, `some`,
-      `find`, `first`, `last`, `reduce`, `Observable.from()` (observable, itérable,
-      itérable asynchrone, promesse), `EventTarget.when()`.
-      Limite : pas de contrôle « document pleinement actif » (cadre détaché).
-- [x] Cadres : l'événement `load` d'un `<iframe>` ne remonte plus jusqu'à la fenêtre
-      (`<body onload>` et les écouteurs `load` de la page s'exécutaient une fois par
-      cadre chargé) ; un cadre inséré pendant le chargement d'un autre prend son contenu
-      dans la même tâche ; un `<img>` inséré ou cloné par un script prend tout de suite
-      la taille d'une image déjà reçue.
-- [x] Événements tactiles : `Touch`, `TouchList`, `TouchEvent`, `touchstart`,
-      `touchmove`, `touchend`, `touchcancel` sur l'élément où le contact a commencé ;
-      `touchstart` et `touchmove` ne s'annulent que si un écouteur non passif les
-      attend ; un appui bref que rien n'annule se termine par les événements de souris
-      et le clic. Gestes tactiles de `testdriver.js` joués par le lanceur WPT.
-      Limites : pas d'événements `pointer…` de type `touch` ; la fenêtre du navigateur
-      ne transmet pas encore l'écran tactile (ni défilement au doigt).
-- [x] Observateurs de mutation prévenus par une micro-tâche, mise en file dès le
-      premier enregistrement qui intéresse un observateur, à sa place parmi les
-      réactions de promesses (ils attendaient la fin de la tâche). Les rappels des
-      éléments personnalisés, qui en dépendent, partent donc plus tôt.
-      `moveBefore()` franchit la frontière d'un arbre fantôme du même document et
-      déplace un commentaire dans un document.
-- [x] `outerHTML` en écriture (il manquait : l'affectation était sans effet) ;
-      `innerHTML` et `outerHTML` donnent un seul enregistrement de mutation ; un
-      sélecteur invalide lève une `DOMException` « SyntaxError » ; arguments
-      obligatoires de `appendData`, `substringData`… ; `textContent = undefined` vide le
-      nœud ; `initUIEvent`, `initMouseEvent`, `initKeyboardEvent`,
-      `initCompositionEvent` ; `StaticRange` ; `Symbol.unscopables` pour les méthodes
-      de `ChildNode` et `ParentNode` ; `isEqualNode` compare préfixes, espaces de noms
-      des attributs et instructions de traitement ; `window.event` est une propriété
-      propre, intacte pour un écouteur d'arbre fantôme ; anciens noms
-      `webkitAnimationEnd`, `webkitTransitionEnd`… ; un script d'un arbre fantôme
-      s'exécute quand son hôte rejoint le document ; `performance.now()` et
-      `Event.timeStamp` ont une résolution de 0,1 ms.
-      Limites : `outerHTML` analyse son texte comme le contenu d'un `<body>` ; un
-      identifiant `#-123` est encore accepté dans un sélecteur.
-- [x] Collections du DOM : les rangs et les noms d'une `HTMLCollection`, d'une
-      `NodeList` vivante et d'une `NamedNodeMap` ne s'écrivent pas, ne se redéfinissent
-      pas et ne se suppriment pas (erreur en mode strict) ; ils paraissent dans
-      `Object.keys` (les rangs) et `Object.getOwnPropertyNames` (rangs et noms) ; une
-      propriété posée par un script passe avant un nom apparu ensuite ; `dataset`
-      énumère ses clés et `delete` y retire l'attribut. `NodeList` et `HTMLCollection`
-      n'héritent plus de `Array.prototype` : `NodeList` garde `forEach`, `keys`,
-      `values`, `entries` et l'itération ; `HTMLCollection` l'itération seule.
-      Limites : une `NodeList` figée (`querySelectorAll`) reste un tableau
-      (`Array.isArray` vrai) ; `length` lu sur un objet qui hérite d'une collection ne
-      lève pas d'erreur.
-- [x] `element.style = "…"` écrit l'attribut `style` (l'affectation d'une chaîne était
-      sans effet). Événement `scrollend` : une zone qui a défilé et ne bouge plus à
-      l'image suivante le reçoit (`onscrollend` sur la fenêtre et les éléments) ; les
-      événements de défilement précèdent les minuteurs et `requestAnimationFrame` de
-      la même image ; une zone retirée du document ne reçoit rien.
-      Limites : pas de défilement doux (`behavior: "smooth"` saute à la cible) ni
-      d'accrochage (`scroll-snap`) ; `scrollIntoView` sur la fenêtre et le défilement
-      au clavier d'un champ ne déclenchent pas ces événements.
-- [x] API Web Animations, en version réduite : `Element.animate()` (images clés en
-      liste ou par propriété ; durée, délai, itérations, direction, remplissage,
-      temporisation), `Animation` (`play`, `pause`, `finish`, `cancel`, `currentTime`,
-      `playState`, `finished`, `ready`, `onfinish`, `oncancel`), `KeyframeEffect`,
-      `AnimationPlaybackEvent`, `document.timeline`, `getAnimations()`. Ces animations
-      passent par l'animateur des animations CSS et suivent la même horloge.
-      Limites : pas de `playbackRate`, de `reverse()`, de `commitStyles()` ni de
-      `setKeyframes()` ; `composite`, `iterationStart`, `endDelay` et la temporisation
-      propre à une image clé sont ignorés ; `getAnimations()` ne rend pas les
-      animations et transitions CSS.
-- [x] `overscroll-behavior` (et `-x`, `-y`) : hors de `auto`, un défilement arrivé en
-      bout de course ne se propage pas à la zone englobante. Le lanceur WPT fait
-      défiler la page sous un doigt qui glisse, comme le ferait une fenêtre tactile.
-- [x] Accès nommé : `window.identifiant` (et `typeof identifiant`) désigne l'élément de
-      cet identifiant ; `document.nom` désigne l'élément `embed`, `form`, `iframe`,
-      `img` ou `object` de ce nom. Seule une variable nue (`identifiant`) y parvenait.
-      Sélecteurs `:lang()` et `:dir()` ; `:disabled` et `:enabled` tiennent compte d'un
-      `<fieldset disabled>` englobant. Un élément personnalisé déplacé par
-      `moveBefore()` reçoit `connectedMoveCallback`, à défaut `disconnectedCallback`
-      puis `connectedCallback`.
-      Limites : `document.nom` rend le premier élément, jamais une collection, et
-      passe après les propriétés du prototype ; chaque accès nommé parcourt le
-      document ; `dir=auto` est lu comme `ltr`.
-- [x] Arbres fantômes déclaratifs : `<template shadowrootmode="open|closed">` donne un
-      arbre fantôme à son parent dès l'analyse du document, même sans script. Un
-      groupe de boutons radio est celui de son arbre (document ou arbre fantôme) ;
-      `slotchange` part aussi quand le contenu de repli d'un emplacement change.
-      Limites : pas dans les cadres ni par `setHTMLUnsafe` ; les options
-      (`shadowrootdelegatesfocus`, `shadowrootclonable`…) sont ignorées.
-- [x] Analyseur HTML : les attributs des éléments SVG et MathML retrouvent leur casse
-      (`viewBox`, `preserveAspectRatio`…) et leur espace de noms (`xlink:href`,
-      `xml:lang`, `xmlns`). Sélecteurs : `*|nom`, `[*|attribut]` ; hors du HTML, un nom
-      d'attribut se compare tel qu'il est écrit. `String(classList)` rend l'attribut
-      tel quel ; `item(rang)` ne rend jamais un élément nommé ; `namedItem` ne lit
-      `name` que sur un élément HTML ; `document.location` vaut `null` pour un
-      document sans fenêtre ; `createEvent` connaît les interfaces de la norme ;
-      `offsetX` et `offsetY` sont relatifs à la cible pendant la distribution.
-      Limite : `[viewbox]` ne trouve plus un `<svg viewBox>` (comme dans les
-      navigateurs) ; pas de préfixe d'espace de noms déclaré (`ns|nom`).
-- [x] `createElement` dans un document XML crée un élément sans espace de noms
-      (un `Element`, pas un `HTMLElement`) ; `attributeNamespace` des enregistrements
-      de mutation ; `normalize()` selon la norme, plages vivantes comprises ; un nœud
-      retiré d'un sous-arbre observé reste suivi jusqu'à la remise suivante ;
-      `observe()` et `disconnect()` ne reçoivent plus les modifications antérieures ;
-      `defaultView` vaut `null` pour un document créé par un script.
-- [x] Web Platform Tests `dom/` : 70 % des fichiers atteints (486 / 693, 70,1 %).
-      Les plus gros lots restants : `moveBefore` (33), `events/scrolling` (25 :
-      défilement doux, accrochage, cadres), `ranges/tentative` (19),
-      `NodeList` figée (6),
-      `Document-contentType` (12), royaumes des cadres (~15).
-- [x] Encodages de texte : une page, une feuille de style ou un script qui n'est pas en
-      UTF-8 est décodé d'après l'en-tête HTTP `Content-Type`, sa marque d'ordre d'octets,
-      son `<meta charset>`, et à défaut en UTF-8 s'il en est, sinon en `windows-1252`
-      (tout était lu en UTF-8). Encodages lus : UTF-8, UTF-16, les 28 encodages à un
-      octet de la norme, `x-user-defined`. `TextDecoder` les lit aussi, flux UTF-16
-      compris.
-      Limites : la recherche de `<meta charset>` lit les 1024 premiers octets
-      sans suivre l'algorithme de pré-analyse de la norme ; pas de `TextEncoder` autre
-      qu'UTF-8 (conforme à la norme) ; l'encodage des formulaires reste UTF-8.
-- [x] Adresse de base : `a.href`, `img.src` et `baseURI` se résolvent contre le
-      `<base href>` du document, même posé par un script ; `URLSearchParams` se
-      parcourt en suivant les suppressions en cours de route.
-      Limite : les liens suivis au clic gardent la base relevée au chargement.
-- [x] Web Platform Tests `url/` (16 fichiers sur 32) et `encoding/` (18 sur 153) branchés
-      et mesurés.
-- [x] Encodages à plusieurs octets : `Shift_JIS`, `EUC-JP`, `ISO-2022-JP`, `EUC-KR`,
-      `Big5`, `GBK` et `gb18030` se lisent (pages, feuilles de style, scripts,
-      `TextDecoder`), ainsi que `replacement` ; tous les encodages de la norme sont
-      donc lus. `TextDecoder` suit `stream: true` pour tous, UTF-8 compris (un
-      caractère coupé entre deux morceaux d'une réponse devenait U+FFFD) : marque
-      d'ordre d'octets en plusieurs morceaux, caractère inachevé gardé pour la suite.
-      Un cadre de même origine sans encodage déclaré hérite de celui de la page.
-      Web Platform Tests `encoding/` : 18 -> 44 fichiers sur 153, 11 559 -> 88 371
-      sous-tests.
-      Le lanceur WPT accorde désormais son délai en temps processeur du fil du test,
-      plus en temps d'horloge : la mesure dépend moins de la charge de la machine
-      (les tests qui mesurent eux-mêmes le temps réel y restent sensibles). Il décode
-      les tests et leurs cadres comme le navigateur (`Content-Type` du fichier
-      `.headers`, marque d'ordre d'octets, `<meta charset>`, héritage).
-      Limites : aucun encodeur autre qu'UTF-8 (formulaires et URL d'une page en
-      `Shift_JIS` partent en UTF-8 ; 71 fichiers `encoding/` en dépendent) ;
-      `document.characterSet` vaut toujours `UTF-8` ; un document sans encodage
-      déclaré mais valable en UTF-8 est lu en UTF-8 (la norme veut `windows-1252`) ;
-      18 fichiers de décodage de plus de dix mille sous-tests dépassent le délai du
-      lanceur (vitesse : étape L) ; `TextDecoderStream` reste incomplet.
-- [x] Web Platform Tests `html/` branché et mesuré : 711 fichiers sur 7 254 (9,8 %) à la
-      première mesure. Plus gros lots : `canvas` (2 426 fichiers), contenus embarqués
-      (759), scripts (525), formulaires (514), navigation (343), focus (206),
-      `document.write` (159). Trois fichiers très longs (`svg-in-iframe-*`) atteignent
-      parfois le délai du lanceur dans une mesure complète.
-- [x] Validation des formulaires : `validity` (`valueMissing`, `typeMismatch`,
-      `patternMismatch`, `rangeUnderflow`, `rangeOverflow`, `stepMismatch`,
-      `customError`), `willValidate`, `validationMessage`, `checkValidity()`,
-      `reportValidity()`, `setCustomValidity()`, événement `invalid` ; un formulaire
-      invalide n'est plus envoyé (sauf `novalidate` et `formnovalidate`) ; `:invalid` et
-      `:valid`.
-      Limites : `tooLong`, `tooShort` et `badInput` valent toujours `false` ;
-      `reportValidity()` donne le focus au champ fautif sans afficher de bulle ;
-      `:invalid` ne juge que `required`.
-- [x] `<dialog>` : masqué tant qu'il n'est pas ouvert (il s'affichait comme un bloc
-      ordinaire), `show()`, `showModal()`, `close()`, `requestClose()`, `returnValue`,
-      événements `cancel` et `close`, touche Échap, `<form method=dialog>`, focus rendu
-      à la fermeture, `:modal` et `:open`. Popovers : attribut `popover`,
-      `showPopover()`, `hidePopover()`, `togglePopover()`, boutons `popovertarget`,
-      fermeture au clic ailleurs et à Échap, `beforetoggle` et `toggle`,
-      `:popover-open`.
-      Limites : pas de `::backdrop` ; une boîte modale ne rend pas le reste de la page
-      inerte ; pas de `closedby`, de popover `hint` ni d'ancrage au bouton ; boîtes et
-      popovers passent devant par un `z-index` maximal, pas par une vraie couche
-      supérieure.
-- [x] L'état d'activation d'un clic (case cochée, bouton) est protégé du
-      ramasse-miettes pendant la distribution de l'événement : il pouvait être recyclé
-      avant d'être relu.
-- [x] `document.write()`, `writeln()`, `open()`, `close()` : pendant un script, le texte
-      écrit est inséré juste après ce script (dans `<body>` pour du contenu écrit depuis
-      `<head>`), et les scripts qu'il contient s'exécutent ; hors d'un script, le
-      document est remplacé. Un `<script for=… event=…>` ne s'exécute que pour
-      `for=window event=onload`.
-      Limites : chaque appel est analysé seul (une balise ouverte par un appel et
-      fermée par un autre se referme dès le premier) ; un script externe écrit ainsi
-      ne bloque pas la suite ; `open()` ne retire pas les écouteurs.
-- [x] Web Platform Tests `html/` : 30 % des fichiers atteints (2 275 fichiers entièrement
-      réussis sur 7 308, soit 31,1 %), le canevas 2D en apportant près de 1 400.
-      Restent, par nombre de fichiers : le reste du canevas (texte, ombres, filtres,
-      calques), les contenus embarqués, les scripts, les formulaires, la navigation.
-- [x] Analyseur XML 1.0 avec espaces de noms (`rutilium_html::parse_xml`) : documents
-      bien formés seulement (première faute signalée avec sa ligne et sa colonne),
-      DOCTYPE et entités internes de son sous-ensemble, entités du HTML pour les
-      DOCTYPE XHTML, développement des entités borné. Il sert `DOMParser` (à la place
-      de l'analyseur réduit écrit en JavaScript), `XMLHttpRequest.responseXML` et
-      `responseType` `document`, `arraybuffer` et `blob`, et les pages et cadres
-      servis en XML (`.xhtml`, `.svg`, `.xml`) : leur document est un `XMLDocument`
-      dont `contentType` dit le type, et `createElement` n'y met pas les noms en
-      minuscules. Un document mal formé laisse place à une page qui dit la faute.
-      L'import d'un nœud d'un document dans un autre traduit ses espaces de noms.
-      Le lanceur WPT exécute aussi les tests `.xhtml`, `.xht` et `.svg` : `dom/` passe de
-      489 fichiers sur 693 à 533 sur 736 (72,4 %), `html/` de 826 sur 7 254 à 847 sur
-      7 308 (11,6 %).
-      Limites : aucune ressource externe (DTD, entité externe) ; valeurs par défaut
-      des `<!ATTLIST>` ignorées ; pas de validation ; le navigateur reconnaît un
-      document XML à l'extension de son adresse, pas à son en-tête `Content-Type`
-      (qui n'arrive pas jusqu'au processus de rendu) ; une page mal formée n'affiche
-      pas le début du document ; l'affichage d'un document SVG ou XML sans
-      élément HTML n'a pas été vérifié ; `XMLHttpRequest` envoie ses noms
-      d'en-têtes en minuscules.
-- [x] Shadow DOM : `attachShadow` (ouvert ou fermé), `ShadowRoot` (`host`, `mode`,
-      `innerHTML`, `getElementById`, `activeElement`), emplacements `<slot>` nommés et par
-      défaut avec contenu de repli, `assignedSlot`, `assignedNodes`, `assignedElements`,
-      `slotchange`, `getRootNode({ composed })`, `isConnected` à travers les arbres. Les
-      styles et la mise en page suivent l'arbre aplati ; une feuille ne vaut que dans son
-      arbre, avec `:host`, `:host(...)` et `::slotted(...)` (le document l'emporte sur
-      eux). Les événements composés sortent de l'arbre fantôme et sont reciblés sur
-      l'hôte ; les touches visent l'élément qui a vraiment le focus ; les éléments
-      personnalisés imbriqués sont mis à niveau et reliés.
-      Limites : pas de `adoptedStyleSheets` (les bibliothèques se replient sur
-      `<style>`), pas d'arbre fantôme déclaratif (`<template shadowrootmode>`), pas de
-      `slot.assign()`, pas de `:host-context()` ni de `::part()` ; `<link
-      rel=stylesheet>` ignoré dans un arbre fantôme ; `relatedTarget` et
-      `composedPath()` non reciblés pour un arbre fermé ; `delegatesFocus` sans effet ;
-      un hôte glissé dans son propre arbre fantôme n'est pas refusé ; la distribution
-      dans les emplacements est recalculée à chaque lecture (à reprendre à l'étape L).
-      Le dossier `shadow-dom/` de Web Platform Tests n'est pas dans la copie locale :
-      non mesuré. YouTube reste sur son squelette (une autre erreur de script le
-      retient).
-- [x] `IntersectionObserver`, `ResizeObserver`, `requestIdleCallback` : faits, par relevé de
-      la géométrie toutes les 100 ms (pas à chaque image) ; l'intersection ne tient pas compte
-      du rognage des ancêtres défilants.
-- [x] Scripts insérés par les scripts (`createElement("script")`), `document.currentScript`,
-      images et feuilles de style ajoutées après le chargement, `<noscript>` inerte,
-      décompression `gzip` et `deflate`, sélecteurs `:has()`, `:scope`, `:nth-of-type`,
-      `crypto.getRandomValues`, `MessageChannel`, `postMessage` (vers la fenêtre elle-même).
-- [x] `Intl` réduit (français et anglais : nombres, dates, pluriels, listes, durées relatives,
-      comparaison, découpage), `String.prototype.normalize`, modules chargés à la demande
-      (`import()`, module inséré par script), cartes d'import (table `imports`).
-- [x] `DOMParser` (HTML et XML), `template.content`, éléments
-      personnalisés (`customElements`, classes qui étendent `HTMLElement` ; rappels à la fin de
-      la tâche), flux (`ReadableStream`, `WritableStream`, `TransformStream`),
-      `document.elementFromPoint`, interfaces `Window`, `Navigator`, `SVGElement`… ; les
-      messages d'erreur nomment la méthode ou la valeur fautive.
-- [x] `crypto.subtle` : `digest` (SHA-1, SHA-256, SHA-384, SHA-512) ; HMAC (`generateKey`,
-      `importKey`, `exportKey`, `sign`, `verify`) ; AES-GCM à clé de 128 ou 256 bits
-      (`encrypt`, `decrypt`) ; PBKDF2 et HKDF (`deriveBits`, `deriveKey`) ; clés aux
-      formats `raw` et `jwk` ; `CryptoKey` (usages, extractibilité). Calculs par les
-      crates RustCrypto déjà présents (`sha2`, `hmac`, `aes-gcm`), vérifiés sur les
-      vecteurs publiés.
-      Limites : pas de cryptographie à clé publique (RSA, ECDSA, ECDH, Ed25519), ni
-      AES-CBC, AES-CTR, AES-KW ; AES-GCM seulement avec un vecteur de 12 octets et un
-      sceau de 128 bits ; ni `wrapKey` ni `unwrapKey` ; exposé aussi hors d'un contexte
-      sûr ; le dossier `WebCryptoAPI/` de Web Platform Tests n'est pas dans le dépôt
-      local, donc rien n'est mesuré.
-- [x] Canevas 2D : `canvas.getContext('2d')` dessine, par `tiny-skia` (rasterizer en Rust,
-      déjà dans le fichier de verrouillage). Rectangles, tracés (lignes, courbes, arcs,
-      `arcTo`, ellipses, rectangles arrondis, `Path2D` et tracés SVG), remplissage et
-      contour (épaisseur, bouts, jonctions, tirets), découpe, transformations et pile
-      des états, couleurs CSS, dégradés linéaires et radiaux, motifs, opacité globale,
-      les vingt-six modes de fusion, `drawImage` (canevas, `<img>`, `ImageBitmap`),
-      `getImageData`, `putImageData`, `ImageData`, `isPointInPath`, `toDataURL`,
-      `toBlob` ; `OffscreenCanvas` et `createImageBitmap` (canevas, image, `ImageData`,
-      `Blob`). Le canevas s'affiche dans la page.
-      Texte : `fillText`, `strokeText` et `measureText` mettent le texte en forme sur
-      une ligne (`font`, `textAlign`, `textBaseline`, largeur maximale) et le dessinent
-      par le contour de ses glyphes.
-      Limites : texte de gauche à droite seulement, sans `letterSpacing` ni glyphes en
-      couleur ; pas d'ombres, de filtres ni de calques ; `isPointInStroke` rend faux ; pas de
-      dégradé conique ; un dégradé radial à cercle de départ non nul est approché ; un
-      motif se répète toujours dans les deux sens ; ni vidéo ni image SVG en source ;
-      ni WebGL ni `bitmaprenderer` ; un `OffscreenCanvas` ne passe pas à un worker ;
-      PNG seulement en sortie ; couleurs en sRGB 8 bits. Non essayé à la main dans la
-      fenêtre.
-- [x] `postMessage` entre fenêtres (une page, ses cadres, leur parent) : l'événement
-      porte la fenêtre qui a appelé (`source`) et son origine (`origin`), on peut donc
-      répondre par `e.source.postMessage(…)` ; l'origine cible est comparée à celle de
-      la fenêtre visée (message ignoré si elle diffère, `SyntaxError` si elle est
-      invalide) ; liste de transfert et `ports`.
-      Limites : seulement entre fenêtres qui vivent dans le même processus de rendu ;
-      pas de `window.open` ; vérifié par un essai page ↔ cadre `srcdoc`.
-- [x] Ombres du canevas (`shadowColor`, `shadowBlur`, `shadowOffsetX`, `shadowOffsetY`) pour
-      les remplissages, les traits, le texte et les images : la forme est retracée,
-      décalée, sur un calque plus large que la surface (une forme hors du canevas y porte
-      quand même son ombre), sa silhouette est floutée et teinte, puis fondue avant la
-      forme, avec la même opacité, la même fusion et la même découpe.
-      Limites : le flou gaussien est approché par trois moyennes glissantes ; écart type
-      plafonné à 100 pixels ; `currentColor` n'est pas lu sur l'élément. Les essais WPT à base d'images
-      ne peuvent pas passer : le dossier `images/` de WPT n'est pas dans le dépôt local.
-- [x] Chargement des ressources en parallèle : déjà en place, par lots de seize, pour chaque
-      nature de ressource (feuilles de style, polices, images, cadres, scripts). Ce qui
-      reste — toutes les natures à la fois, graphe des modules — est une affaire de
-      vitesse, suivie à l'étape L.
-- [x] Workers : `new Worker(adresse)` exécute son script dans un royaume JavaScript à lui
-      (ni `window` ni `document` ; `self`, `postMessage`, `onmessage`, `close`,
-      `importScripts`, `name`, `WorkerGlobalScope`, plus `fetch`, minuteurs, `URL`…), les
-      erreurs non rattrapées remontent à l'objet `Worker`. Adresses `blob:`
-      (`URL.createObjectURL`, `revokeObjectURL`), lisibles par `fetch`, `XMLHttpRequest`
-      et `Worker` (workers en ligne). `structuredClone` clone entre royaumes (nature lue
-      à l'étiquette de l'objet), garde les tampons partagés par plusieurs tableaux,
-      refuse ce qui n'est pas clonable et transfère `ArrayBuffer` (l'original est
-      détaché) et `MessagePort` ; `postMessage` des ports et des workers prend une liste
-      de transfert et l'événement porte `ports`.
-      Limites : un worker partage le fil de la page (un calcul long la fige, dans la
-      limite du budget d'une tâche) ; `importScripts` ne rend que les scripts dont
-      l'adresse est écrite en toutes lettres dans le source (lus d'avance) ; pas de
-      worker de type module, de `SharedWorker` ni de service worker ; `terminate()`
-      ne libère pas le royaume (32 workers au plus par page) ; un `Blob` cloné est le
-      même objet ; une adresse `blob:` ne se lit pas par `<img src>` ; les tests WPT
-      `.worker.js` ne sont pas exécutés par le lanceur.
-- [x] `WebSocket` : client RFC 6455 dans `sagenite` (poignée de main HTTP/1.1 sur TCP ou
-      TLS, trames, masquage, fragments, ping et pong, fermeture dans les règles, cookies
-      du site, sous-protocoles) ; classe `WebSocket` des pages (`send` de texte, de
-      tampons et de `Blob`, `binaryType`, `close`, événements `open`, `message`, `error`,
-      `close`), aussi dans les cadres et les workers. Les connexions sont ouvertes par
-      le service réseau : la page donne ses ordres (`Page::take_socket_commands`), le
-      processus de rendu les passe au navigateur, qui vérifie qu'ils viennent bien du
-      site affiché, puis au processus réseau ; les nouvelles reviennent par le même
-      chemin. Une page quittée perd ses connexions.
-      Limites : aucune extension (pas de compression `permessage-deflate`) ; pas de
-      WebSocket sur HTTP/2 ; `bufferedAmount` vaut toujours 0 ; les captures d'écran
-      (`--screenshot`) et le lanceur WPT n'ouvrent pas de connexion ; la chaîne
-      complète entre processus n'a pas de test de bout en bout (chaque maillon a les
-      siens, contre un serveur local) et n'a pas été essayée sur un vrai site.
-- [x] `EventSource` : `sagenite` sait lire une réponse au fil de l'eau
-      (`Client::stream` : en-tête, morceaux du corps décompressés à mesure, fin ou
-      échec, abandon possible d'un flux muet). La classe `EventSource` des pages
-      découpe le flux (champs `data`, `event`, `id`, `retry`, commentaires, fins de
-      ligne CR, LF et CR LF, caractères coupés entre deux morceaux), se reconnecte
-      après une coupure avec `Last-Event-ID`, et renonce si la réponse n'est pas un
-      flux d'événements (code autre que 200, type autre que `text/event-stream`, autre
-      origine non autorisée). Elle passe par le canal des connexions `WebSocket`.
-      Limites : `withCredentials` est sans effet ; le délai de reconnexion ne s'allonge
-      pas après des échecs répétés ; chaque flux occupe un fil du service réseau ;
-      seuls `gzip` et `deflate` sont décompressés au fil de l'eau ; `fetch` ne lit
-      toujours pas ses réponses au fil de l'eau (`Response.body` reste `null`) ; comme
-      pour `WebSocket`, pas de test de bout en bout entre processus ni d'essai sur un
-      vrai site.
-- [x] Liste des suffixes publics (publicsuffix.org, version du 14 novembre 2026, sections
-      ICANN et privée, embarquée dans `sagenite`) : elle fixe le domaine enregistrable
-      d'un hôte, donc la frontière des sites (cookies `SameSite`, cloisonnement du cache
-      HTTP, verrou de site des processus de rendu) et les domaines pour lesquels un
-      cookie se refuse (`co.uk`, `github.io`…). Règles à joker et exceptions comprises.
-      Limite : la liste est celle du jour de la compilation, sans mise à jour en service.
-- [x] Brotli : les réponses `Content-Encoding: br` sont décompressées (crate
-      `brotli-decompressor`, tout en Rust), y compris lues au fil de l'eau ; `br` est
-      annoncé dans `Accept-Encoding`.
-      Limites : pas de Zstandard ; vérifié sur un vecteur d'essai, pas sur un vrai site.
-- [x] test262, premier lot de causes (67 tests, 48 139 → 48 206) : erreurs précoces (`??` mêlé
-      à `||` ou `&&` sans parenthèses, littéral entre parenthèses pris pour motif, `import.meta`
-      pris pour cible, noms de tête d'un `for (let …;;)` redéclarés en `var`, noms privés en
-      clé d'objet ou de motif ou hors de `#x in objet`), annexe B (`f() = 1` n'est une erreur
-      qu'à l'exécution, hors mode strict), `%ThrowTypeError%` (accesseur `callee` des objets
-      `arguments` non liés), `Math.sumPrecise`, `Math.hypot` et `Math.min`/`max` (tous les
-      arguments convertis).
-- [x] test262, deuxième lot (58 tests, 48 206 → 48 264) : `Date` (une date invalide n'est
-      pas réécrite par `setHours` et ses semblables, années négatives sur quatre chiffres
-      dans `toString`), `String` (`isWellFormed`, `toWellFormed`, position de départ de
-      `lastIndexOf`, longueur de `padStart`/`padEnd`), `Array` (`Symbol.unscopables`,
-      `toLocaleString` par élément, ordre de lecture de `toReversed` et `toSpliced`), et un
-      défaut réel : l'ajout en fin de tableau (`push`, `unshift`, `a[a.length] = v`)
-      ignorait un mutateur ou un élément figé posé au même index sur un prototype.
-      Limite : une chaîne ne porte jamais de substitut isolé, `isWellFormed` rend donc
-      toujours vrai.
-- [x] test262, troisième lot (48 tests, 48 264 → 48 312) : l'itération d'une `Map` ou d'un
-      `Set` (`for…of`, `forEach`, `keys`, `values`, `entries`) suit les ajouts et les
-      retraits faits en cours de route, au lieu de parcourir une copie figée — défaut réel,
-      courant dans les algorithmes à file d'attente ; prototypes d'itérateurs par nature
-      (`Array Iterator`, `Map Iterator`, `Set Iterator`, `String Iterator`) ;
-      `super[clé]` (`this` vérifié d'abord, base lue avant la conversion de la clé,
-      `TypeError` sans prototype) et `super()` (constructeur parent lu au moment de
-      l'appel) ; `Object.fromEntries` ferme l'itérateur sur une erreur.
-      Limite : au-delà de 4096 retraits entre deux pas d'un même parcours, celui-ci peut
-      sauter ou revoir des entrées.
-- [x] test262, quatrième lot (36 tests, 48 312 → 48 348) : un objet enveloppe
-      (`new Number(1)`) est converti par son `valueOf`, même redéfini — défaut réel ; un
-      paramètre nommé `arguments` prend la place de l'objet ; un `finally` qui se termine
-      normalement ne change pas la valeur d'achèvement ; un `var` évalué par `eval` ne
-      redéclare pas un `let` de la fonction appelante ; `eval(...liste)` reste direct ;
-      `await` redevient un identifiant dans les fonctions d'un bloc `static`.
-- [x] Sites, premier lot après la mesure du 15 novembre : `\p{RGI_Emoji}` et les
-      autres propriétés de chaînes (drapeaux, séquences à jointure) ; feuilles de style
-      construites (`new CSSStyleSheet()`, `adoptedStyleSheets`) ;
-      `attributeChangedCallback` pendant `setAttribute` ; un accesseur d'une classe
-      d'élément personnalisé passe avant l'attribut reflété du même nom (MDN bouclait) ;
-      `attributes` et les déclarations de style itérables ; `performance.measure` avec
-      options ; 512 requêtes en cours au lieu de 64 (les modules d'une application
-      faisaient refuser ses `fetch`) ; pile d'appels des erreurs écrites à la console.
-      test262 48 348 → 48 357, `html/` 2391 → 2398 fichiers. Sites : toujours 19
-      lisibles ; Mastodon passe d'« erreur » à « partiel ».
-- [x] test262, cinquième lot (73 tests, 48 358 → 48 431, `main` remesuré à 48 358) : une
-      fonction fléchée partage `this`, `new.target` et `super()` avec le constructeur de
-      classe dérivée qui l'entoure, même créée avant `super()` — défaut réel, `() => super()`
-      échouait ; `for…in` saute une clé supprimée avant d'être visitée ; `x > y` et `x <= y`
-      convertissent l'opérande gauche en premier ; `null[clé]` échoue avant de convertir la
-      clé ; `decodeURI` garde les caractères réservés et les séquences `%XX` mal formées
-      lèvent `URIError` ; un `return()` de générateur pendant une déstructuration de tableau
-      ferme l'itérateur (25 tests) ; `new` sur une classe dérivée d'`Object` ne rend plus
-      l'objet reçu en argument, dont le prototype était modifié — défaut réel ;
-      `message` des prototypes d'erreurs natives, `Number.parseFloat === parseFloat`. Le
-      lanceur reconnaît une `Test262Error` attendue à son constructeur (14 tests qui
-      réussissaient déjà dans le moteur).
-- [x] test262, sixième lot, modules (45 tests, 48 431 → 48 476) : un nom fourni par deux
-      `export *` avec des liaisons différentes est ambigu — l'importer est une
-      `SyntaxError`, et il n'apparaît pas dans l'espace de noms ; `import { a }` suivi
-      d'`export { a }` désigne la liaison d'origine ; l'espace de noms présente ses exports
-      comme des données (`getOwnPropertyDescriptor`, `defineProperty`, `Object.keys`) et
-      refuse de lire un export non initialisé ; les fonctions de premier niveau d'un module,
-      export par défaut anonyme compris, existent dès la liaison — défaut réel : dans un
-      cycle d'importations, la dépendance ne pouvait pas appeler une fonction du module
-      qui l'importe ; un `const` de premier niveau ne se réaffecte plus ; `import { eval }`
-      est refusé.
-- [x] test262, septième lot (17 tests, 48 476 → 48 493) : `for await…of` ferme son
-      itérateur quand on le quitte par `break`, `return` ou une exception (il attend
-      `return()`) — défaut réel : il ne le fermait jamais, si bien que le `finally` d'un
-      générateur asynchrone abandonné ne s'exécutait pas ; `Array.isArray` et ce qui en
-      dépend (`concat`, `JSON.stringify`) lèvent `TypeError` sur un mandataire révoqué ;
-      affecter un `let` capturé avant son initialisation lève `ReferenceError` ; `await`
-      est refusé dans les paramètres d'une flèche async ; un drapeau d'expression
-      rationnelle inconnu ou répété est une erreur dès l'analyse.
-- [x] test262, huitième lot (8 tests, 48 493 → 48 501) : l'évaluation des modules suit
-      l'algorithme de la spécification pour `await` de premier niveau — défaut réel : un
-      module qui attendait bloquait ses voisins, car l'importateur l'attendait en vidant
-      la file des tâches. Désormais un module en attente laisse s'exécuter les modules
-      qui ne dépendent pas de lui, ceux qui l'importent reprennent dans l'ordre à sa
-      reprise, un échec remonte à tous ceux qui l'attendaient, et `import()` d'un module
-      en cours d'attente suit la même promesse. Un `await` dans une fonction fléchée ne
-      rend plus le module asynchrone ; un module importé par `import defer` puis
-      normalement s'évalue à la place du second import.
-- [ ] Les 294 tests de test262 restants : tables Unicode des propriétés d'expressions
-      rationnelles (94 : les tables de la crate `icu_properties` 2.4 sont plus récentes
-      que la révision de test262 du dépôt, en Unicode 17 — à régler en mettant à jour
-      test262, ce qui demande un téléchargement), chaînes UTF-16 (substituts isolés), tableaux denses, objet de type
-      `document.all` (27), modules (une douzaine : phase `source`, `AbstractModuleSource` ; importation d'octets,
-      que le chargeur, qui rend du texte, ne sait pas fournir), décorateurs
-      et accesseurs automatiques (`accessor`, 27), appels terminaux (6), `yield*` qui rend
-      l'objet résultat de l'itérateur tel quel, `for (let in …)` hors mode strict, et
-      une longue traîne de cas isolés.
+      `cellIndex`…), `window.event`, `MutationRecord` for `instanceof`.
+      Limitations: table collections are frozen when read; a script set through `innerHTML`
+      still runs at the end of the task (it should not run).
+- [x] Uncaught exceptions: `error` event (a cancelable `ErrorEvent`) on the window,
+      `window.onerror(message, file, line, column, error)` which cancels by returning `true`,
+      `reportError()`; promises rejected without a handler: `unhandledrejection` event
+      (`PromiseRejectionEvent`). An attribute handler cancels the event by returning `false`.
+      Nothing reached the page until then: only the console received the error.
+      Limitations: `lineno` and `colno` are 0 (compiled code does not keep positions); no
+      `rejectionhandled`; the error of a frame is reported to the window of the last
+      initialized realm.
+- [x] `AbortSignal` according to the standard: abort algorithms, dependent signals of
+      `AbortSignal.any()` notified in order after their source, `abort` event from the
+      browser (`isTrusted`), `signal` option of `addEventListener`.
+      Limitation: a dependent signal stays held by its sources until it is aborted.
+- [x] `Observable` (WICG proposal): `Observable`, `Subscriber`, producer shared between
+      subscribers, `map`, `filter`, `take`, `drop`, `takeUntil`, `flatMap`, `switchMap`,
+      `inspect`, `catch`, `finally`, `toArray`, `forEach`, `every`, `some`, `find`, `first`,
+      `last`, `reduce`, `Observable.from()` (observable, iterable, async iterable, promise),
+      `EventTarget.when()`.
+      Limitation: no "fully active document" check (detached frame).
+- [x] Frames: the `load` event of an `<iframe>` no longer propagates up to the window
+      (`<body onload>` and the page's `load` listeners ran once per loaded frame); a frame
+      inserted while another one is loading gets its content in the same task; an `<img>`
+      inserted or cloned by a script immediately takes the size of an image already received.
+- [x] Touch events: `Touch`, `TouchList`, `TouchEvent`, `touchstart`, `touchmove`,
+      `touchend`, `touchcancel` on the element where the contact started; `touchstart` and
+      `touchmove` are only cancelable if a non-passive listener is waiting for them; a brief
+      press that nothing cancels ends with the mouse events and the click. Touch gestures of
+      `testdriver.js` played by the WPT runner.
+      Limitations: no `pointer…` events of type `touch`; the browser window does not yet
+      forward the touch screen (nor finger scrolling).
+- [x] Mutation observers notified by a microtask, queued as soon as the first record that
+      interests an observer appears, in its place among promise reactions (they used to wait
+      for the end of the task). The callbacks of custom elements, which depend on it,
+      therefore fire earlier. `moveBefore()` crosses the boundary of a shadow tree of the
+      same document and moves a comment within a document.
+- [x] Writable `outerHTML` (it was missing: the assignment had no effect); `innerHTML` and
+      `outerHTML` give a single mutation record; an invalid selector throws a "SyntaxError"
+      `DOMException`; mandatory arguments of `appendData`, `substringData`…;
+      `textContent = undefined` empties the node; `initUIEvent`, `initMouseEvent`,
+      `initKeyboardEvent`, `initCompositionEvent`; `StaticRange`; `Symbol.unscopables` for
+      the methods of `ChildNode` and `ParentNode`; `isEqualNode` compares prefixes, attribute
+      namespaces and processing instructions; `window.event` is an own property, intact for a
+      shadow tree listener; legacy names `webkitAnimationEnd`, `webkitTransitionEnd`…; a
+      script of a shadow tree runs when its host joins the document; `performance.now()` and
+      `Event.timeStamp` have a resolution of 0.1 ms.
+      Limitations: `outerHTML` parses its text as the content of a `<body>`; an identifier
+      `#-123` is still accepted in a selector.
+- [x] DOM collections: the indices and names of an `HTMLCollection`, of a live `NodeList` and
+      of a `NamedNodeMap` cannot be written, redefined or deleted (error in strict mode);
+      they appear in `Object.keys` (the indices) and `Object.getOwnPropertyNames` (indices
+      and names); a property set by a script comes before a name that appeared afterwards;
+      `dataset` enumerates its keys and `delete` removes the attribute from it. `NodeList`
+      and `HTMLCollection` no longer inherit from `Array.prototype`: `NodeList` keeps
+      `forEach`, `keys`, `values`, `entries` and iteration; `HTMLCollection` iteration only.
+      Limitations: a static `NodeList` (`querySelectorAll`) is still an array
+      (`Array.isArray` true); `length` read on an object that inherits from a collection does
+      not throw.
+- [x] `element.style = "…"` writes the `style` attribute (assigning a string had no effect).
+      `scrollend` event: an area that has scrolled and no longer moves on the next frame
+      receives it (`onscrollend` on the window and elements); scroll events come before the
+      timers and `requestAnimationFrame` of the same frame; an area removed from the document
+      receives nothing.
+      Limitations: no smooth scrolling (`behavior: "smooth"` jumps to the target) and no
+      snapping (`scroll-snap`); `scrollIntoView` on the window and keyboard scrolling of a
+      field do not trigger these events.
+- [x] Web Animations API, in a reduced version: `Element.animate()` (keyframes as a list or
+      per property; duration, delay, iterations, direction, fill, timing), `Animation`
+      (`play`, `pause`, `finish`, `cancel`, `currentTime`, `playState`, `finished`, `ready`,
+      `onfinish`, `oncancel`), `KeyframeEffect`, `AnimationPlaybackEvent`,
+      `document.timeline`, `getAnimations()`. These animations go through the animator of CSS
+      animations and follow the same clock.
+      Limitations: no `playbackRate`, `reverse()`, `commitStyles()` or `setKeyframes()`;
+      `composite`, `iterationStart`, `endDelay` and per-keyframe timing are ignored;
+      `getAnimations()` does not return CSS animations and transitions.
+- [x] `overscroll-behavior` (and `-x`, `-y`): outside `auto`, a scroll that has reached the
+      end does not propagate to the enclosing area. The WPT runner scrolls the page under a
+      sliding finger, as a touch window would.
+- [x] Named access: `window.identifier` (and `typeof identifier`) designates the element with
+      that identifier; `document.name` designates the `embed`, `form`, `iframe`, `img` or
+      `object` element with that name. Only a bare variable (`identifier`) used to reach it.
+      `:lang()` and `:dir()` selectors; `:disabled` and `:enabled` take an enclosing
+      `<fieldset disabled>` into account. A custom element moved by `moveBefore()` receives
+      `connectedMoveCallback`, failing that `disconnectedCallback` then `connectedCallback`.
+      Limitations: `document.name` returns the first element, never a collection, and comes
+      after the properties of the prototype; each named access walks the document;
+      `dir=auto` is read as `ltr`.
+- [x] Declarative shadow trees: `<template shadowrootmode="open|closed">` gives its parent a
+      shadow tree as soon as the document is parsed, even without script. A radio button
+      group is that of its tree (document or shadow tree); `slotchange` also fires when the
+      fallback content of a slot changes.
+      Limitations: not in frames nor through `setHTMLUnsafe`; the options
+      (`shadowrootdelegatesfocus`, `shadowrootclonable`…) are ignored.
+- [x] HTML parser: the attributes of SVG and MathML elements get their case back (`viewBox`,
+      `preserveAspectRatio`…) and their namespace (`xlink:href`, `xml:lang`, `xmlns`).
+      Selectors: `*|name`, `[*|attribute]`; outside HTML, an attribute name is compared as
+      written. `String(classList)` returns the attribute as is; `item(index)` never returns a
+      named element; `namedItem` only reads `name` on an HTML element; `document.location` is
+      `null` for a document without a window; `createEvent` knows the interfaces of the
+      standard; `offsetX` and `offsetY` are relative to the target during dispatch.
+      Limitation: `[viewbox]` no longer finds an `<svg viewBox>` (as in browsers); no
+      declared namespace prefix (`ns|name`).
+- [x] `createElement` in an XML document creates an element without a namespace (an
+      `Element`, not an `HTMLElement`); `attributeNamespace` of mutation records;
+      `normalize()` according to the standard, live ranges included; a node removed from an
+      observed subtree stays tracked until the next delivery; `observe()` and `disconnect()`
+      no longer receive earlier modifications; `defaultView` is `null` for a document created
+      by a script.
+- [x] Web Platform Tests `dom/`: 70% of the files reached (486 / 693, 70.1%). The largest
+      remaining batches: `moveBefore` (33), `events/scrolling` (25: smooth scrolling,
+      snapping, frames), `ranges/tentative` (19), static `NodeList` (6),
+      `Document-contentType` (12), realms of frames (~15).
+- [x] Text encodings: a page, a style sheet or a script that is not in UTF-8 is decoded
+      according to the HTTP `Content-Type` header, its byte order mark, its `<meta charset>`,
+      and failing that as UTF-8 if it is valid UTF-8, otherwise as `windows-1252` (everything
+      used to be read as UTF-8). Encodings read: UTF-8, UTF-16, the 28 single-byte encodings
+      of the standard, `x-user-defined`. `TextDecoder` reads them too, UTF-16 streams
+      included.
+      Limitations: the search for `<meta charset>` reads the first 1024 bytes without
+      following the prescan algorithm of the standard; no `TextEncoder` other than UTF-8 (as
+      the standard requires); form encoding remains UTF-8.
+- [x] Base address: `a.href`, `img.src` and `baseURI` resolve against the document's
+      `<base href>`, even when set by a script; `URLSearchParams` is iterated while following
+      deletions made along the way.
+      Limitation: links followed by a click keep the base recorded at load time.
+- [x] Web Platform Tests `url/` (16 files out of 32) and `encoding/` (18 out of 153) wired up
+      and measured.
+- [x] Multi-byte encodings: `Shift_JIS`, `EUC-JP`, `ISO-2022-JP`, `EUC-KR`, `Big5`, `GBK`
+      and `gb18030` are read (pages, style sheets, scripts, `TextDecoder`), as is
+      `replacement`; all the encodings of the standard are therefore read. `TextDecoder`
+      follows `stream: true` for all of them, UTF-8 included (a character cut between two
+      chunks of a response became U+FFFD): byte order mark in several chunks, unfinished
+      character kept for what follows. A same-origin frame without a declared encoding
+      inherits that of the page. Web Platform Tests `encoding/`: 18 -> 44 files out of 153,
+      11,559 -> 88,371 subtests.
+      The WPT runner now grants its timeout in CPU time of the test's thread, no longer in
+      wall-clock time: the measurement depends less on the load of the machine (tests that
+      measure real time themselves remain sensitive to it). It decodes tests and their frames
+      as the browser does (`Content-Type` of the `.headers` file, byte order mark,
+      `<meta charset>`, inheritance).
+      Limitations: no encoder other than UTF-8 (forms and URLs of a page in `Shift_JIS` are
+      sent as UTF-8; 71 `encoding/` files depend on it); `document.characterSet` is always
+      `UTF-8`; a document without a declared encoding but valid as UTF-8 is read as UTF-8
+      (the standard wants `windows-1252`); 18 decoding files of more than ten thousand
+      subtests exceed the runner's timeout (speed: step L); `TextDecoderStream` remains
+      incomplete.
+- [x] Web Platform Tests `html/` wired up and measured: 711 files out of 7,254 (9.8%) at the
+      first measurement. Largest batches: `canvas` (2,426 files), embedded content (759),
+      scripts (525), forms (514), navigation (343), focus (206), `document.write` (159).
+      Three very long files (`svg-in-iframe-*`) sometimes reach the runner's timeout in a
+      full measurement.
+- [x] Form validation: `validity` (`valueMissing`, `typeMismatch`, `patternMismatch`,
+      `rangeUnderflow`, `rangeOverflow`, `stepMismatch`, `customError`), `willValidate`,
+      `validationMessage`, `checkValidity()`, `reportValidity()`, `setCustomValidity()`,
+      `invalid` event; an invalid form is no longer submitted (except with `novalidate` and
+      `formnovalidate`); `:invalid` and `:valid`.
+      Limitations: `tooLong`, `tooShort` and `badInput` are always `false`;
+      `reportValidity()` gives focus to the offending field without showing a bubble;
+      `:invalid` only judges `required`.
+- [x] `<dialog>`: hidden as long as it is not open (it was displayed as an ordinary block),
+      `show()`, `showModal()`, `close()`, `requestClose()`, `returnValue`, `cancel` and
+      `close` events, Escape key, `<form method=dialog>`, focus returned on close, `:modal`
+      and `:open`. Popovers: `popover` attribute, `showPopover()`, `hidePopover()`,
+      `togglePopover()`, `popovertarget` buttons, closing on a click elsewhere and on Escape,
+      `beforetoggle` and `toggle`, `:popover-open`.
+      Limitations: no `::backdrop`; a modal dialog does not make the rest of the page inert;
+      no `closedby`, no `hint` popover and no anchoring to the button; dialogs and popovers
+      come to the front through a maximal `z-index`, not through a real top layer.
+- [x] The activation state of a click (checked box, button) is protected from the garbage
+      collector while the event is dispatched: it could be recycled before being read again.
+- [x] `document.write()`, `writeln()`, `open()`, `close()`: during a script, the written text
+      is inserted right after that script (in `<body>` for content written from `<head>`),
+      and the scripts it contains run; outside a script, the document is replaced. A
+      `<script for=… event=…>` only runs for `for=window event=onload`.
+      Limitations: each call is parsed on its own (a tag opened by one call and closed by
+      another is closed as early as the first); an external script written this way does not
+      block what follows; `open()` does not remove listeners.
+- [x] Web Platform Tests `html/`: 30% of the files reached (2,275 fully passing files out of
+      7,308, that is 31.1%), the 2D canvas bringing nearly 1,400 of them. What remains, by
+      number of files: the rest of the canvas (text, shadows, filters, layers), embedded
+      content, scripts, forms, navigation.
+- [x] XML 1.0 parser with namespaces (`rutilium_html::parse_xml`): well-formed documents only
+      (first error reported with its line and column), DOCTYPE and internal entities of its
+      subset, HTML entities for XHTML DOCTYPEs, bounded entity expansion. It serves
+      `DOMParser` (in place of the reduced parser written in JavaScript),
+      `XMLHttpRequest.responseXML` and the `document`, `arraybuffer` and `blob`
+      `responseType`s, and pages and frames served as XML (`.xhtml`, `.svg`, `.xml`): their
+      document is an `XMLDocument` whose `contentType` gives the type, and `createElement`
+      does not lowercase names there. A malformed document gives way to a page that states
+      the error. Importing a node from one document into another translates its namespaces.
+      The WPT runner also executes `.xhtml`, `.xht` and `.svg` tests: `dom/` goes from 489
+      files out of 693 to 533 out of 736 (72.4%), `html/` from 826 out of 7,254 to 847 out of
+      7,308 (11.6%).
+      Limitations: no external resource (DTD, external entity); default values of
+      `<!ATTLIST>` ignored; no validation; the browser recognizes an XML document by the
+      extension of its address, not by its `Content-Type` header (which does not reach the
+      renderer process); a malformed page does not display the beginning of the document;
+      the display of an SVG or XML document without an HTML element has not been checked;
+      `XMLHttpRequest` sends its header names in lowercase.
+- [x] Shadow DOM: `attachShadow` (open or closed), `ShadowRoot` (`host`, `mode`,
+      `innerHTML`, `getElementById`, `activeElement`), named and default `<slot>`s with
+      fallback content, `assignedSlot`, `assignedNodes`, `assignedElements`, `slotchange`,
+      `getRootNode({ composed })`, `isConnected` across trees. Styles and layout follow the
+      flattened tree; a sheet only applies in its tree, with `:host`, `:host(...)` and
+      `::slotted(...)` (the document wins over them). Composed events leave the shadow tree
+      and are retargeted to the host; keys aim at the element that really has focus; nested
+      custom elements are upgraded and connected.
+      Limitations: no `adoptedStyleSheets` (libraries fall back to `<style>`), no declarative
+      shadow tree (`<template shadowrootmode>`), no `slot.assign()`, no `:host-context()` and
+      no `::part()`; `<link rel=stylesheet>` ignored in a shadow tree; `relatedTarget` and
+      `composedPath()` not retargeted for a closed tree; `delegatesFocus` has no effect; a
+      host dragged into its own shadow tree is not refused; slot distribution is recomputed
+      on every read (to be revisited in step L). The `shadow-dom/` folder of Web Platform
+      Tests is not in the local copy: not measured. YouTube stays on its skeleton (another
+      script error holds it back).
+- [x] `IntersectionObserver`, `ResizeObserver`, `requestIdleCallback`: done, by sampling the
+      geometry every 100 ms (not on every frame); the intersection does not take the clipping
+      of scrolling ancestors into account.
+- [x] Scripts inserted by scripts (`createElement("script")`), `document.currentScript`,
+      images and style sheets added after the load, inert `<noscript>`, `gzip` and `deflate`
+      decompression, `:has()`, `:scope`, `:nth-of-type` selectors, `crypto.getRandomValues`,
+      `MessageChannel`, `postMessage` (to the window itself).
+- [x] Reduced `Intl` (French and English: numbers, dates, plurals, lists, relative durations,
+      collation, segmentation), `String.prototype.normalize`, modules loaded on demand
+      (`import()`, module inserted by script), import maps (`imports` table).
+- [x] `DOMParser` (HTML and XML), `template.content`, custom elements (`customElements`,
+      classes that extend `HTMLElement`; callbacks at the end of the task), streams
+      (`ReadableStream`, `WritableStream`, `TransformStream`), `document.elementFromPoint`,
+      `Window`, `Navigator`, `SVGElement`… interfaces; error messages name the offending
+      method or value.
+- [x] `crypto.subtle`: `digest` (SHA-1, SHA-256, SHA-384, SHA-512); HMAC (`generateKey`,
+      `importKey`, `exportKey`, `sign`, `verify`); AES-GCM with a 128- or 256-bit key
+      (`encrypt`, `decrypt`); PBKDF2 and HKDF (`deriveBits`, `deriveKey`); keys in the `raw`
+      and `jwk` formats; `CryptoKey` (usages, extractability). Computations by the RustCrypto
+      crates already present (`sha2`, `hmac`, `aes-gcm`), checked against the published
+      vectors.
+      Limitations: no public-key cryptography (RSA, ECDSA, ECDH, Ed25519), nor AES-CBC,
+      AES-CTR, AES-KW; AES-GCM only with a 12-byte nonce and a 128-bit tag; neither `wrapKey`
+      nor `unwrapKey`; also exposed outside a secure context; the `WebCryptoAPI/` folder of
+      Web Platform Tests is not in the local repository, so nothing is measured.
+- [x] 2D canvas: `canvas.getContext('2d')` draws, through `tiny-skia` (a rasterizer in Rust,
+      already in the lock file). Rectangles, paths (lines, curves, arcs, `arcTo`, ellipses,
+      rounded rectangles, `Path2D` and SVG paths), fill and stroke (width, caps, joins,
+      dashes), clipping, transforms and the state stack, CSS colors, linear and radial
+      gradients, patterns, global alpha, the twenty-six blend modes, `drawImage` (canvas,
+      `<img>`, `ImageBitmap`), `getImageData`, `putImageData`, `ImageData`, `isPointInPath`,
+      `toDataURL`, `toBlob`; `OffscreenCanvas` and `createImageBitmap` (canvas, image,
+      `ImageData`, `Blob`). The canvas is displayed in the page.
+      Text: `fillText`, `strokeText` and `measureText` shape the text on one line (`font`,
+      `textAlign`, `textBaseline`, maximum width) and draw it through the outline of its
+      glyphs.
+      Limitations: left-to-right text only, without `letterSpacing` or color glyphs; no
+      shadows, filters or layers; `isPointInStroke` returns false; no conic gradient; a
+      radial gradient with a non-zero start circle is approximated; a pattern always repeats
+      in both directions; neither video nor SVG image as a source; neither WebGL nor
+      `bitmaprenderer`; an `OffscreenCanvas` cannot be passed to a worker; PNG only as
+      output; colors in 8-bit sRGB. Not tried by hand in the window.
+- [x] `postMessage` between windows (a page, its frames, their parent): the event carries
+      the window that called (`source`) and its origin (`origin`), so one can answer with
+      `e.source.postMessage(…)`; the target origin is compared with that of the targeted
+      window (message ignored if it differs, `SyntaxError` if it is invalid); transfer list
+      and `ports`.
+      Limitations: only between windows that live in the same renderer process; no
+      `window.open`; checked by a page ↔ `srcdoc` frame test.
+- [x] Canvas shadows (`shadowColor`, `shadowBlur`, `shadowOffsetX`, `shadowOffsetY`) for
+      fills, strokes, text and images: the shape is redrawn, offset, on a layer wider than
+      the surface (a shape outside the canvas still casts its shadow onto it), its silhouette
+      is blurred and tinted, then blended before the shape, with the same opacity, the same
+      blending and the same clipping.
+      Limitations: the Gaussian blur is approximated by three box blurs; standard deviation
+      capped at 100 pixels; `currentColor` is not read from the element. The image-based WPT
+      tests cannot pass: the `images/` folder of WPT is not in the local repository.
+- [x] Loading resources in parallel: already in place, in batches of sixteen, for each kind
+      of resource (style sheets, fonts, images, frames, scripts). What remains — all kinds at
+      once, module graph — is a matter of speed, tracked in step L.
+- [x] Workers: `new Worker(address)` runs its script in a JavaScript realm of its own
+      (neither `window` nor `document`; `self`, `postMessage`, `onmessage`, `close`,
+      `importScripts`, `name`, `WorkerGlobalScope`, plus `fetch`, timers, `URL`…), uncaught
+      errors propagate to the `Worker` object. `blob:` addresses (`URL.createObjectURL`,
+      `revokeObjectURL`), readable by `fetch`, `XMLHttpRequest` and `Worker` (inline
+      workers). `structuredClone` clones between realms (kind read from the object's tag),
+      keeps buffers shared by several arrays, refuses what is not cloneable and transfers
+      `ArrayBuffer` (the original is detached) and `MessagePort`; the `postMessage` of ports
+      and workers takes a transfer list and the event carries `ports`.
+      Limitations: a worker shares the thread of the page (a long computation freezes it,
+      within the budget of one task); `importScripts` only returns the scripts whose address
+      is written out literally in the source (read ahead of time); no module worker,
+      `SharedWorker` or service worker; `terminate()` does not free the realm (32 workers at
+      most per page); a cloned `Blob` is the same object; a `blob:` address cannot be read by
+      `<img src>`; the `.worker.js` WPT tests are not run by the runner.
+- [x] `WebSocket`: RFC 6455 client in `sagenite` (HTTP/1.1 handshake over TCP or TLS, frames,
+      masking, fragments, ping and pong, orderly closing, cookies of the site,
+      subprotocols); `WebSocket` class of pages (`send` of text, buffers and `Blob`,
+      `binaryType`, `close`, `open`, `message`, `error`, `close` events), also in frames and
+      workers. Connections are opened by the network service: the page gives its orders
+      (`Page::take_socket_commands`), the renderer process passes them to the browser, which
+      checks that they do come from the displayed site, then to the network process; news
+      comes back the same way. A page that is left loses its connections.
+      Limitations: no extension (no `permessage-deflate` compression); no WebSocket over
+      HTTP/2; `bufferedAmount` is always 0; screenshots (`--screenshot`) and the WPT runner
+      open no connection; the complete chain between processes has no end-to-end test (each
+      link has its own, against a local server) and has not been tried on a real site.
+- [x] `EventSource`: `sagenite` can read a response as a stream (`Client::stream`: header,
+      body chunks decompressed as they come, end or failure, possible abandonment of a silent
+      stream). The `EventSource` class of pages splits the stream (`data`, `event`, `id`,
+      `retry` fields, comments, CR, LF and CR LF line endings, characters cut between two
+      chunks), reconnects after an interruption with `Last-Event-ID`, and gives up if the
+      response is not an event stream (status other than 200, type other than
+      `text/event-stream`, other origin not allowed). It goes through the channel of
+      `WebSocket` connections.
+      Limitations: `withCredentials` has no effect; the reconnection delay does not grow
+      after repeated failures; each stream occupies a thread of the network service; only
+      `gzip` and `deflate` are decompressed as a stream; `fetch` still does not read its
+      responses as a stream (`Response.body` stays `null`); as for `WebSocket`, no end-to-end
+      test between processes and no trial on a real site.
+- [x] Public suffix list (publicsuffix.org, version of 14 November 2026, ICANN and private
+      sections, embedded in `sagenite`): it sets the registrable domain of a host, hence the
+      boundary of sites (`SameSite` cookies, partitioning of the HTTP cache, site lock of
+      renderer processes) and the domains for which a cookie is refused (`co.uk`,
+      `github.io`…). Wildcard rules and exceptions included.
+      Limitation: the list is that of the day of compilation, with no update in service.
+- [x] Brotli: `Content-Encoding: br` responses are decompressed (`brotli-decompressor` crate,
+      all in Rust), including when read as a stream; `br` is announced in `Accept-Encoding`.
+      Limitations: no Zstandard; checked on a test vector, not on a real site.
+- [x] test262, first batch of causes (67 tests, 48,139 → 48,206): early errors (`??` mixed
+      with `||` or `&&` without parentheses, parenthesized literal taken for a pattern,
+      `import.meta` taken for a target, head names of a `for (let …;;)` redeclared as `var`,
+      private names as object or pattern keys or outside `#x in object`), Annex B
+      (`f() = 1` is only an error at run time, outside strict mode), `%ThrowTypeError%`
+      (`callee` accessor of unmapped `arguments` objects), `Math.sumPrecise`, `Math.hypot`
+      and `Math.min`/`max` (all arguments converted).
+- [x] test262, second batch (58 tests, 48,206 → 48,264): `Date` (an invalid date is not
+      rewritten by `setHours` and its kin, negative years on four digits in `toString`),
+      `String` (`isWellFormed`, `toWellFormed`, start position of `lastIndexOf`, length of
+      `padStart`/`padEnd`), `Array` (`Symbol.unscopables`, per-element `toLocaleString`,
+      read order of `toReversed` and `toSpliced`), and a real defect: appending at the end of
+      an array (`push`, `unshift`, `a[a.length] = v`) ignored a setter or a frozen element
+      placed at the same index on a prototype.
+      Limitation: a string never carries a lone surrogate, so `isWellFormed` always returns
+      true.
+- [x] test262, third batch (48 tests, 48,264 → 48,312): iterating a `Map` or a `Set`
+      (`for…of`, `forEach`, `keys`, `values`, `entries`) follows the additions and removals
+      made along the way, instead of walking a frozen copy — a real defect, common in
+      queue-based algorithms; per-kind iterator prototypes (`Array Iterator`,
+      `Map Iterator`, `Set Iterator`, `String Iterator`); `super[key]` (`this` checked first,
+      base read before the key conversion, `TypeError` without a prototype) and `super()`
+      (parent constructor read at call time); `Object.fromEntries` closes the iterator on an
+      error.
+      Limitation: beyond 4096 removals between two steps of the same traversal, it may skip
+      or revisit entries.
+- [x] test262, fourth batch (36 tests, 48,312 → 48,348): a wrapper object (`new Number(1)`)
+      is converted through its `valueOf`, even when redefined — a real defect; a parameter
+      named `arguments` takes the place of the object; a `finally` that completes normally
+      does not change the completion value; a `var` evaluated by `eval` does not redeclare a
+      `let` of the calling function; `eval(...list)` stays direct; `await` becomes an
+      identifier again in the functions of a `static` block.
+- [x] Sites, first batch after the measurement of 15 November: `\p{RGI_Emoji}` and the other
+      properties of strings (flags, joiner sequences); constructed style sheets
+      (`new CSSStyleSheet()`, `adoptedStyleSheets`); `attributeChangedCallback` during
+      `setAttribute`; an accessor of a custom element class comes before the reflected
+      attribute of the same name (MDN was looping); iterable `attributes` and style
+      declarations; `performance.measure` with options; 512 requests in flight instead of 64
+      (the modules of an application caused its `fetch`es to be refused); call stack of the
+      errors written to the console. test262 48,348 → 48,357, `html/` 2391 → 2398 files.
+      Sites: still 19 readable; Mastodon goes from "error" to "partial".
+- [x] test262, fifth batch (73 tests, 48,358 → 48,431, `main` re-measured at 48,358): an
+      arrow function shares `this`, `new.target` and `super()` with the derived class
+      constructor that surrounds it, even when created before `super()` — a real defect,
+      `() => super()` failed; `for…in` skips a key deleted before being visited; `x > y` and
+      `x <= y` convert the left operand first; `null[key]` fails before converting the key;
+      `decodeURI` keeps reserved characters and malformed `%XX` sequences throw `URIError`; a
+      generator `return()` during an array destructuring closes the iterator (25 tests);
+      `new` on a class derived from `Object` no longer returns the object received as an
+      argument, whose prototype was modified — a real defect; `message` of native error
+      prototypes, `Number.parseFloat === parseFloat`. The runner recognizes an expected
+      `Test262Error` by its constructor (14 tests that already passed in the engine).
+- [x] test262, sixth batch, modules (45 tests, 48,431 → 48,476): a name provided by two
+      `export *` with different bindings is ambiguous — importing it is a `SyntaxError`, and
+      it does not appear in the namespace; `import { a }` followed by `export { a }`
+      designates the original binding; the namespace presents its exports as data
+      (`getOwnPropertyDescriptor`, `defineProperty`, `Object.keys`) and refuses to read an
+      uninitialized export; the top-level functions of a module, anonymous default export
+      included, exist as soon as it is linked — a real defect: in an import cycle, the
+      dependency could not call a function of the module that imports it; a top-level `const`
+      can no longer be reassigned; `import { eval }` is refused.
+- [x] test262, seventh batch (17 tests, 48,476 → 48,493): `for await…of` closes its iterator
+      when it is left through `break`, `return` or an exception (it awaits `return()`) — a
+      real defect: it never closed it, so the `finally` of an abandoned async generator did
+      not run; `Array.isArray` and what depends on it (`concat`, `JSON.stringify`) throw
+      `TypeError` on a revoked proxy; assigning a captured `let` before its initialization
+      throws `ReferenceError`; `await` is refused in the parameters of an async arrow; an
+      unknown or repeated regular expression flag is an error at parse time.
+- [x] test262, eighth batch (8 tests, 48,493 → 48,501): module evaluation follows the
+      specification's algorithm for top-level `await` — a real defect: a module that was
+      awaiting blocked its neighbors, because the importer waited for it by draining the task
+      queue. Now a module that is awaiting lets the modules that do not depend on it run,
+      those that import it resume in order when it resumes, a failure propagates to all those
+      that were waiting for it, and `import()` of a module that is awaiting follows the same
+      promise. An `await` in an arrow function no longer makes the module asynchronous; a
+      module imported by `import defer` and then normally is evaluated at the second import.
+- [ ] The 294 remaining test262 tests: Unicode tables of regular expression properties (94:
+      the tables of the `icu_properties` 2.4 crate are more recent than the test262 revision
+      of the repository, at Unicode 17 — to be settled by updating test262, which requires a
+      download), UTF-16 strings (lone surrogates), dense arrays, `document.all`-like object
+      (27), modules (about a dozen: `source` phase, `AbstractModuleSource`; import of bytes,
+      which the loader, returning text, cannot provide), decorators and auto-accessors
+      (`accessor`, 27), tail calls (6), `yield*` returning the iterator's result object as
+      is, `for (let in …)` outside strict mode, and a long tail of isolated cases.
 
-Terminé quand 40 des 50 sites s'affichent correctement et que 25 permettent leur action
-principale.
+Finished when 40 of the 50 sites display correctly and 25 allow their main action.
 
-### I — La page est fidèle (alpha)
+### I — The page is faithful (alpha)
 
-Commencée le 16 novembre 2026 alors que l'étape H reste ouverte : 19 pages lisibles sur
-50, pour 40 demandées ; ses blocages sont listés dans
-[conformance/sites.md](../conformance/sites.md).
+Started on 16 November 2026 while step H remains open: 19 readable pages out of 50, for 40
+required; what blocks it is listed in [conformance/sites.md](../conformance/sites.md).
 
-Fin du jalon 6. Mesure : les tests de référence WPT (comparaison d'images) de `css/`,
-publiés dans [conformance/wpt-reference.md](../conformance/wpt-reference.md).
+End of milestone 6. Measurement: the WPT reference tests (image comparison) of `css/`,
+published in [conformance/wpt-reference.md](../conformance/wpt-reference.md).
 
-- [x] Lanceur des tests de référence WPT (`rutilium-wpt --ref`) ; point de départ :
-      **3 356 tests réussis sur 7 210 (46,5 %)**, le même à deux exécutions de suite
-      (2 448 avant que les références partagées `css/reference/` et
-      `css/CSS2/reference/` ne soient déposées dans la copie locale).
-- [x] Dessin des cadres (`<iframe>`) : le document du cadre est mis en page à la taille
-      de sa boîte de contenu et peint à sa place dans la page, découpé à cette boîte ;
-      une page sans script charge aussi ses cadres. Tests de référence : 3 356 → 3 355
-      (trois gagnés ; quatre perdus, qui ne passaient que parce qu'aucun cadre n'était
-      dessiné, ni dans le test ni dans sa référence). Restent : feuilles de style liées,
-      images et cadres imbriqués dans un cadre ; clic et défilement dans un cadre.
-- [ ] Cadres d'un autre site dans leur propre processus.
-- [x] `position: sticky` : la boîte est retenue dans la partie visible de sa zone
-      défilante (ou de la fenêtre) sans sortir de son bloc conteneur, le décalage étant
-      calculé à la composition ; une cellule ou une rangée collante a le tableau pour
-      bloc conteneur. Tests `css-position/sticky` : 20 → 37 sur 75.
-- [x] Ordre d'empilement à l'échelle du contexte : une boîte positionnée se peint dans
-      la couche de son contexte d'empilement, où qu'elle soit dans l'arbre, dans l'ordre
-      du document (celui que donne `order` dans un conteneur flexible ou en grille).
-      Tests de référence : 3 355 → 3 393.
-- [x] Propriétés `translate`, `rotate` et `scale` : appliquées dans cet ordre avant
-      `transform`, interpolées par les transitions et les animations, rendues par
-      `getComputedStyle`. Une cellule hors d'un tableau aligne son contenu
-      (`vertical-align`). Tests de référence : 3 393 → 3 406. Limite : une
-      rotation autour d'un axe autre que z est sans effet.
-- [x] Pile du fil principal portée à 16 Mio (1 Mio par défaut sous Windows) : une page de
-      300 éléments imbriqués faisait déborder la pile à la mise en page et tuait le
-      processus ; la profondeur maximale (512) en demande un peu plus de 2 Mio.
-- [ ] La recherche de la boîte sous un point suit encore l'ancien ordre
-      d'empilement, et voit une boîte collante à sa place dans le flux.
-- [x] Tableaux : `<col>` et `<colgroup>` (largeur, `span`, attribut `width` ; une
-      colonne déclarée sans cellule ni largeur disparaît en disposition automatique) ;
-      `vertical-align: baseline` aligne les cellules sur la ligne de base de leur
-      rangée. Tests `testharness.js` de mise en page : 579 → 582 fichiers, `css-tables`
-      481 → 507 sous-tests. Restent : fond et bordures d'une colonne,
-      `visibility: collapse`.
-- [ ] Modes d'écriture verticaux.
-- [ ] API Web Animations ; animations et défilement fluide joués par le compositeur, hors du
-      fil principal ; calques mis en cache.
-- [ ] Web Platform Tests de mise en page : de 24 % à 60 % des fichiers (25,9 % au
-      16 novembre 2026).
-- [x] SVG : un `<svg>` est un élément remplacé, rendu en pixels (`tiny-skia`) puis
-      peint comme une image. Formes, tracés (arcs compris), groupes, `use` et
-      `symbol`, dégradés linéaires et radiaux, motifs, `viewBox`, transformations
-      (`transform-origin`, `transform-box`), opacité de groupe, découpes
-      (`clipPath`), masques, texte (`text`, `tspan`) ; `fill`, `stroke` et leurs
-      compagnes dans le moteur de style ; un fichier SVG se charge par `<img>`.
-      Tests de référence : 3 406 → 3 485.
-- [ ] SVG, suite : `image`, marqueurs, filtres, `textPath`, unités
-      `objectBoundingBox` des découpes et des masques, `transform-box` d'un groupe,
-      héritage exact à travers `use`, image SVG sans dimensions ou avec du texte
-      chargée par `<img>`, rendu à la densité de l'écran, interfaces DOM SVG
-      (`getBBox`…).
-- [ ] `contain` et `contain-intrinsic-size` (deux sous-tests de `css-sizing` qui
-      passaient par accident les attendent).
-- [ ] Polices : repli par écriture, emoji en couleur, `font-display`, `unicode-range`.
-- [x] Images adaptatives : `srcset` (descripteurs `x` et `w`), `sizes` et
-      `<picture>` (`media`, `type`) choisissent la source de l'`<img>` ; la taille
-      propre de l'image est divisée par sa densité ; le choix est refait quand la
-      fenêtre change. Mesure : tests unitaires (`srcset`,
-      `responsive_images_pick_their_source`). Limites : densité de l'écran prise
-      égale à 1 ; `currentSrc` rend le `src` ; une image déjà chargée est
-      remplacée quand la fenêtre rétrécit.
-- [x] Règles imbriquées (CSS Nesting) : `&`, sélecteurs relatifs, `@media`,
-      `@layer` et `@supports` dans une règle ; `@supports` suit sa condition
-      (ses règles étaient toutes écartées). Une propriété personnalisée admet
-      une valeur vide. WPT `testharness.js` de `css/` (dossiers du rapport,
-      plus `css-nesting`, `css-conditional`, `css-values`, `css-color`,
-      `css-cascade`, `selectors`) : 24 368 → 24 413 sous-tests, sous Linux.
-      Limites : `@container` ignoré ; `&` hors de toute règle ne désigne rien ;
-      CSSOM des règles imbriquées (`cssRules`) absent.
-- [x] Fonctions de comparaison `min()`, `max()` et `clamp()`, seules ou dans
-      un `calc()`, pour les longueurs et les nombres. Entre unités différentes
-      (`min(100%, 600px)`, `clamp(1rem, 2.5vw, 2rem)`), la comparaison est
-      gardée jusqu'à la valeur calculée, et jusqu'à la mise en page si elle
-      dépend d'un pourcentage. `font-size` admet un `calc()` avec pourcentage.
-      WPT `testharness.js` (mêmes dossiers) : 24 413 → 24 625 sous-tests, aucun
-      perdu. Limites : angles, durées et couleurs non comparés ; pas de
-      `round()`, `mod()`, `rem()` ni fonctions trigonométriques ; pas
-      d'interpolation animée d'une comparaison ; la table des expressions ne
-      rend pas ses entrées.
-- [x] Couleurs de CSS Color 4 et 5 : `hwb()`, `lab()`, `lch()`, `oklab()`,
-      `oklch()`, `color()` (`srgb`, `srgb-linear`, `display-p3`, `xyz`),
-      `color-mix()` dans tous ses espaces et `light-dark()`. Une couleur hors
-      du gamut sRGB y est ramenée par réduction de chroma. WPT `testharness.js`
-      (mêmes dossiers) : 24 625 → 24 694 sous-tests ; deux réussites dues au
-      hasard perdues dans `css-values/attr-all-types.html` (`attr()` n'existe
-      pas). Limites : tout est converti en sRGB 8 bits dès l'analyse (les
-      valeurs calculées ne gardent pas leur espace) ; pas de syntaxe relative
-      (`rgb(from …)`) ; pas de `currentcolor` dans `color-mix()` ;
-      `light-dark()` rend toujours la couleur claire.
-- [ ] Images : GIF animé, AVIF, chargement paresseux.
-- [ ] `<canvas>` 2D.
+- [x] Runner for the WPT reference tests (`rutilium-wpt --ref`); starting point:
+      **3,356 tests passed out of 7,210 (46.5%)**, the same on two runs in a row (2,448
+      before the shared references `css/reference/` and `css/CSS2/reference/` were added to
+      the local copy).
+- [x] Painting of frames (`<iframe>`): the document of the frame is laid out at the size of
+      its content box and painted in its place in the page, clipped to that box; a page
+      without script also loads its frames. Reference tests: 3,356 → 3,355 (three gained;
+      four lost, which only passed because no frame was painted, neither in the test nor in
+      its reference). Remaining: linked style sheets, images and nested frames inside a
+      frame; click and scrolling in a frame.
+- [ ] Frames from another site in their own process.
+- [x] `position: sticky`: the box is held in the visible part of its scrollable area (or of
+      the window) without leaving its containing block, the offset being computed at
+      compositing time; a sticky cell or row has the table as its containing block.
+      `css-position/sticky` tests: 20 → 37 out of 75.
+- [x] Stacking order at the scale of the context: a positioned box is painted in the layer of
+      its stacking context, wherever it is in the tree, in document order (the one given by
+      `order` in a flex or grid container). Reference tests: 3,355 → 3,393.
+- [x] `translate`, `rotate` and `scale` properties: applied in that order before `transform`,
+      interpolated by transitions and animations, returned by `getComputedStyle`. A cell
+      outside a table aligns its content (`vertical-align`). Reference tests: 3,393 → 3,406.
+      Limitation: a rotation around an axis other than z has no effect.
+- [x] Main thread stack raised to 16 MiB (1 MiB by default on Windows): a page of 300 nested
+      elements overflowed the stack during layout and killed the process; the maximum depth
+      (512) requires a little more than 2 MiB.
+- [ ] The search for the box under a point still follows the old stacking order, and sees a
+      sticky box at its place in the flow.
+- [x] Tables: `<col>` and `<colgroup>` (width, `span`, `width` attribute; a declared column
+      with neither cell nor width disappears in automatic layout);
+      `vertical-align: baseline` aligns cells on the baseline of their row. Layout
+      `testharness.js` tests: 579 → 582 files, `css-tables` 481 → 507 subtests. Remaining:
+      background and borders of a column, `visibility: collapse`.
+- [ ] Vertical writing modes.
+- [ ] Web Animations API; animations and smooth scrolling run by the compositor, off the main
+      thread; cached layers.
+- [ ] Layout Web Platform Tests: from 24% to 60% of the files (25.9% on 16 November 2026).
+- [x] SVG: an `<svg>` is a replaced element, rendered to pixels (`tiny-skia`) then painted as
+      an image. Shapes, paths (arcs included), groups, `use` and `symbol`, linear and radial
+      gradients, patterns, `viewBox`, transforms (`transform-origin`, `transform-box`), group
+      opacity, clipping (`clipPath`), masks, text (`text`, `tspan`); `fill`, `stroke` and
+      their companions in the style engine; an SVG file loads through `<img>`. Reference
+      tests: 3,406 → 3,485.
+- [ ] SVG, continued: `image`, markers, filters, `textPath`, `objectBoundingBox` units of
+      clips and masks, `transform-box` of a group, exact inheritance through `use`, SVG image
+      without dimensions or with text loaded through `<img>`, rendering at the screen's
+      density, SVG DOM interfaces (`getBBox`…).
+- [ ] `contain` and `contain-intrinsic-size` (two `css-sizing` subtests that passed by
+      accident are waiting for them).
+- [ ] Fonts: fallback by script, color emoji, `font-display`, `unicode-range`.
+- [x] Responsive images: `srcset` (`x` and `w` descriptors), `sizes` and `<picture>`
+      (`media`, `type`) choose the source of the `<img>`; the intrinsic size of the image is
+      divided by its density; the choice is made again when the window changes. Measurement:
+      unit tests (`srcset`, `responsive_images_pick_their_source`). Limitations: screen
+      density taken as 1; `currentSrc` returns the `src`; an image already loaded is replaced
+      when the window shrinks.
+- [x] Nested rules (CSS Nesting): `&`, relative selectors, `@media`, `@layer` and `@supports`
+      inside a rule; `@supports` follows its condition (its rules were all discarded). A
+      custom property accepts an empty value. `testharness.js` WPT of `css/` (folders of the
+      report, plus `css-nesting`, `css-conditional`, `css-values`, `css-color`,
+      `css-cascade`, `selectors`): 24,368 → 24,413 subtests, on Linux.
+      Limitations: `@container` ignored; `&` outside any rule designates nothing; CSSOM of
+      nested rules (`cssRules`) missing.
+- [x] Comparison functions `min()`, `max()` and `clamp()`, alone or inside a `calc()`, for
+      lengths and numbers. Between different units (`min(100%, 600px)`,
+      `clamp(1rem, 2.5vw, 2rem)`), the comparison is kept until the computed value, and until
+      layout if it depends on a percentage. `font-size` accepts a `calc()` with a percentage.
+      `testharness.js` WPT (same folders): 24,413 → 24,625 subtests, none lost. Limitations:
+      angles, durations and colors are not compared; no `round()`, `mod()`, `rem()` or
+      trigonometric functions; no animated interpolation of a comparison; the expression
+      table does not release its entries.
+- [x] CSS Color 4 and 5 colors: `hwb()`, `lab()`, `lch()`, `oklab()`, `oklch()`, `color()`
+      (`srgb`, `srgb-linear`, `display-p3`, `xyz`), `color-mix()` in all its spaces and
+      `light-dark()`. A color outside the sRGB gamut is brought back into it by chroma
+      reduction. `testharness.js` WPT (same folders): 24,625 → 24,694 subtests; two passes
+      due to chance lost in `css-values/attr-all-types.html` (`attr()` does not exist).
+      Limitations: everything is converted to 8-bit sRGB at parse time (computed values do
+      not keep their space); no relative syntax (`rgb(from …)`); no `currentcolor` in
+      `color-mix()`; `light-dark()` always returns the light color.
+- [ ] Images: animated GIF, AVIF, lazy loading.
+- [ ] 2D `<canvas>`.
 
-Terminé quand les 50 sites de référence sont visuellement proches de leur rendu dans
-Chromium, écarts notés un par un.
+Finished when the 50 reference sites are visually close to their rendering in Chromium, with
+the differences recorded one by one.
 
-### J — Rien ne se perd (alpha)
+### J — Nothing gets lost (alpha)
 
-- [ ] **Cookies sur disque** (pot du processus réseau), `localStorage` et `sessionStorage`
-      sur disque : sans eux, aucune connexion à un site ne survit à la fermeture.
-- [ ] **Téléchargements** : reconnaître une réponse à enregistrer (`Content-Disposition`,
-      type non affichable), annuler la navigation sans perdre la page affichée, écrire dans
-      le dossier Téléchargements sous un nom assaini et jamais écrasé, panneau et rubrique
-      de la bibliothèque (maquette `Panels`), progression et annulation — ce qui demande à
-      `sagenite` de rendre le corps au fil de l'eau.
-- [ ] Cache HTTP sur disque (validation, expiration, quota).
-- [ ] Verrou sur le profil : une seule fenêtre normale y écrit.
-- [ ] Reprise après un arrêt brutal : la session écrite est toujours relisible.
-- [ ] Dossiers de favoris ; import depuis Firefox.
+- [ ] **Cookies on disk** (jar of the network process), `localStorage` and `sessionStorage`
+      on disk: without them, no sign-in to a site survives closing the browser.
+- [ ] **Downloads**: recognize a response to be saved (`Content-Disposition`, type that
+      cannot be displayed), cancel the navigation without losing the displayed page, write
+      into the Downloads folder under a sanitized name that is never overwritten, panel and
+      section of the library (`Panels` mock-up), progress and cancellation — which requires
+      `sagenite` to deliver the body as a stream.
+- [ ] HTTP cache on disk (validation, expiry, quota).
+- [ ] Lock on the profile: a single normal window writes to it.
+- [ ] Recovery after a hard stop: the written session can always be read back.
+- [ ] Bookmark folders; import from Firefox.
 
-### K — On peut lui faire confiance (bêta)
+### K — It can be trusted (beta)
 
-Fin du jalon 5. Un navigateur lit du contenu hostile : sans ce bloc, pas de testeurs.
+End of milestone 5. A browser reads hostile content: without this block, no testers.
 
-- [ ] Bac à sable **`AppContainer`** pour les processus de rendu ; `win32k` verrouillé ;
-      le processus réseau privé de ce dont il n'a pas besoin.
-- [ ] Processus GPU séparé.
-- [ ] Un processus par site, cadres compris ; deux onglets d'un même site partagent le leur.
-- [ ] Erreurs de certificat complètes (révocation, HSTS, liste de préchargement) ; contenu
-      mixte bloqué ; mode « HTTPS seulement ».
-- [ ] CSP, `X-Frame-Options`, `Referrer-Policy`, CORP, COOP et COEP.
-- [ ] Autorisations par site (localisation, notifications, caméra, micro, presse-papiers),
-      avec l'écran « Infos du site » de la maquette.
-- [ ] **Fuzzing** des analyseurs qui lisent le réseau (HTML, CSS, JavaScript, images,
-      polices, HTTP, IPC) ; Miri sur les crates qui ont du code `unsafe`.
-- [ ] Audit des dépendances (`cargo audit`, `cargo vet`) dans le contrôle de chaque commit.
-- [ ] Intégration continue sur le dépôt : le contrôle n'est aujourd'hui lancé qu'à la main.
+- [ ] **`AppContainer`** sandbox for renderer processes; `win32k` locked down; the network
+      process deprived of what it does not need.
+- [ ] Separate GPU process.
+- [ ] One process per site, frames included; two tabs of the same site share theirs.
+- [ ] Complete certificate errors (revocation, HSTS, preload list); mixed content blocked;
+      "HTTPS only" mode.
+- [ ] **Content Security Policy (CSP)**. GAP observed on 26 December 2026: nothing is
+      enforced. The `Content-Security-Policy` header is not read, nor is the
+      `<meta http-equiv>` tag, and neither `eval` nor inline scripts are checked: a page that
+      protects itself this way against script injection is not protected in Rutilium. Split
+      into batches, in the recommended order (each batch is measured on the
+      `content-security-policy` folder of WPT):
+  - [ ] **Batch 1 — Reading the policy.** Parsing of the header (several headers, several
+        policies separated by commas) into directives and source lists; the policy is
+        attached to the document and passed to the renderer process. No blocking yet: the
+        batch cannot break any site.
+  - [ ] **Batch 2 — Scripts.** `script-src` falling back to `default-src`: sources by host
+        and scheme, `'self'`, `'none'`, `'nonce-…'`, `'sha256-…'` hashes, `'strict-dynamic'`;
+        inline scripts, event attributes (`onclick=`) and `javascript:` addresses refused
+        without `'unsafe-inline'`. This is the batch that carries the protection: to be done
+        first.
+  - [ ] **Batch 3 — `eval`.** `eval`, `Function`, `setTimeout` and `setInterval` with text
+        refused without `'unsafe-eval'`; `'wasm-unsafe-eval'` for WebAssembly. Requires from
+        `anatase` a hook that the host consults before compiling text.
+  - [ ] **Batch 4 — `<meta http-equiv="Content-Security-Policy">` tag**, applied to what
+        follows in the document; `frame-ancestors`, `sandbox` and `report-uri` are ignored
+        there.
+  - [ ] **Batch 5 — Other resources.** `style-src` (sheets, `<style>`, `style` attribute),
+        `img-src`, `font-src`, `connect-src` (`fetch`, `XMLHttpRequest`, WebSocket,
+        `EventSource`), `media-src`, `worker-src`, `object-src`, `base-uri`, `form-action`.
+        The check is made at a single point, where a page request is issued.
+  - [ ] **Batch 6 — Frames.** `frame-src`, `child-src`, `frame-ancestors` (which replaces
+        `X-Frame-Options`) and `sandbox`; builds on the frames (`<iframe>`) already in place.
+  - [ ] **Batch 7 — Reports.** `securitypolicyviolation` event, message in the console,
+        `Content-Security-Policy-Report-Only`, `report-uri` and `report-to`.
+  - [ ] **Batch 8 — Hardening.** `upgrade-insecure-requests`, `require-trusted-types-for`
+        and `trusted-types`.
+- [ ] `X-Frame-Options`, `Referrer-Policy`, CORP, COOP and COEP.
+- [ ] Per-site permissions (location, notifications, camera, microphone, clipboard), with
+      the "Site info" screen of the mock-up.
+- [ ] **Fuzzing** of the parsers that read the network (HTML, CSS, JavaScript, images, fonts,
+      HTTP, IPC); Miri on the crates that have `unsafe` code.
+- [ ] Dependency audit (`cargo audit`, `cargo vet`) in the check of every commit.
+- [ ] Continuous integration on the repository: the check is currently only run by hand.
 
-### L — Il est assez rapide (bêta)
+### L — It is fast enough (beta)
 
-ORDRE : décidé le 14 novembre 2026, cette étape se fait **après l'étape P**. Les étapes
-H à K puis M à P passent d'abord : qu'il ne manque plus rien au navigateur, ensuite la vitesse.
-Un défaut qui empêche une page de se charger (coût quadratique, boucle sans fin) se corrige
-dans l'étape en cours ; le réglage de vitesse attend.
+ORDER: decided on 14 November 2026, this step is done **after step P**. Steps H to K then M
+to P come first: that nothing is missing from the browser any more, then speed. A defect that
+prevents a page from loading (quadratic cost, endless loop) is fixed in the current step;
+speed tuning waits.
 
-Jalon 8. Mesure : `rutilium-bench`, puis les bancs publics de l'étape R dès que le moteur les
-fait tourner ; chiffres publiés, jamais en régression.
+Milestone 8. Measurement: `rutilium-bench`, then the public benchmarks of step R as soon as
+the engine runs them; figures published, never regressing.
 
-- [ ] Caches en ligne pour les accès aux propriétés ; formes cachées des objets.
-- [ ] Chaînes UTF-16 ou à double représentation (règle aussi une cause d'échec de test262).
-- [ ] JIT de base, puis JIT optimisant.
-- [ ] Ramasse-miettes générationnel, puis concurrent.
+- [ ] Inline caches for property accesses; hidden shapes of objects.
+- [ ] UTF-16 or dual-representation strings (also settles a cause of test262 failures).
+- [ ] Baseline JIT, then optimizing JIT.
+- [ ] Generational, then concurrent garbage collector.
 - [ ] WebAssembly.
-- [ ] Style, mise en page et peinture incrémentaux : ne refaire que ce qui a changé.
-- [ ] Analyse du HTML au fil de l'eau ; chargement des ressources en parallèle ; HTTP/2 et
-      HTTP/3 vérifiés sur les sites de référence.
-- [ ] Mémoire : mise en veille des onglets inactifs, plafond par processus de rendu.
-- [ ] Élucider le cœur occupé au repos avec le pilote AMD.
+- [ ] Incremental style, layout and painting: only redo what has changed.
+- [ ] Streaming HTML parsing; loading resources in parallel; HTTP/2 and HTTP/3 checked on the
+      reference sites.
+- [ ] Memory: suspending inactive tabs, cap per renderer process.
+- [ ] Understand the core kept busy at idle with the AMD driver.
 
-Terminé quand les 50 sites de référence se chargent en moins de deux fois le temps de
-Chromium sur la même machine.
+Finished when the 50 reference sites load in less than twice the time of Chromium on the same
+machine.
 
-### M — Le reste du navigateur (bêta)
+### M — The rest of the browser (beta)
 
-Fin du jalon 7 : les écrans de la maquette qui manquent.
+End of milestone 7: the screens of the mock-up that are missing.
 
-- [ ] Infos du site et autorisations (avec K).
-- [ ] Menus contextuels (page, lien, image, onglet) et invites (`alert`, `confirm`,
-      `prompt`, `beforeunload`, sélecteur de fichier).
-- [ ] **Mots de passe** : enregistrement à la connexion, remplissage, écran de gestion,
-      chiffrement par DPAPI, déverrouillage par Windows Hello avant tout affichage ou copie.
-- [ ] **Codes à usage unique (TOTP)**, à côté du mot de passe (maquettes « Mots de passe,
-      codes et clés d'accès » et « Proposition · Connexion ») :
-  - calcul selon la RFC 6238 (HMAC-SHA-1, SHA-256 et SHA-512 ; 6 ou 8 chiffres ; période
-    de 30 s par défaut), vérifié sur les vecteurs de test de la RFC ;
-  - enregistrement d'un secret : adresse `otpauth://`, QR code de configuration repéré
-    dans la page, ou saisie à la main ;
-  - **saisie à la place de l'utilisateur** : le champ du code est reconnu
-    (`autocomplete="one-time-code"`, champs à six cases) et rempli, avec une bulle qui dit
-    ce qui a été saisi et quand le code expire ;
-  - le code n'est saisi que sur le site où il a été enregistré, jamais sur un autre ni
-    dans un cadre d'un autre site ;
-  - le secret est chiffré comme les mots de passe et ne quitte pas le processus du
-    navigateur : le processus de rendu ne reçoit que le code du moment ;
-  - réglage « Demander Windows Hello avant de saisir un code », éteint par défaut : garder
-    le code à côté du mot de passe réduit les deux facteurs à un seul coffre, et ce
-    réglage est le moyen de garder un geste distinct ;
-  - export et import des secrets avec les mots de passe.
-- [ ] **Clés d'accès (passkeys)** :
-  - API WebAuthn des pages (`navigator.credentials.create` et `get`,
-    `PublicKeyCredential`, remplissage conditionnel), mesurée par les Web Platform Tests
-    `webauthn/` ;
-  - d'abord par l'authentificateur de Windows (Windows Hello, clés de sécurité USB et
-    NFC), dont les clés restent dans le module de sécurité de la machine ;
-  - puis un coffre propre à Rutilium (clés ES256, chiffrées comme les mots de passe), qui
-    permettra la synchronisation entre appareils ;
-  - une clé n'est proposée que pour le site qui l'a créée : c'est ce qui la rend
-    insensible à l'hameçonnage, et la vérification se fait dans le processus du navigateur ;
-  - invites de la maquette : choisir une clé pour se connecter, créer une clé à la place
-    du mot de passe ; gestion dans l'écran des mots de passe (détails, suppression).
-- [ ] Impression : pagination, aperçu, envoi au spouleur Windows, export PDF.
-- [ ] Réglages encore absents : thème clair et « comme Windows », zoom par site, langue,
-      police par défaut, page d'accueil.
-- [ ] Zoom (Ctrl +, Ctrl −), plein écran (F11), glisser-déposer des onglets, défilement de
-      la bande d'onglets et de la palette.
-- [ ] Teinte violette complète de la fenêtre privée.
-- [ ] **Icônes des sites** : télécharger l'icône déclarée par la page (`<link rel="icon">`,
-      sinon `/favicon.ico`), la conserver dans le profil, l'afficher dans les onglets,
-      l'historique, les favoris et la palette à la place de l'initiale ; en tirer la couleur
-      dominante.
-- [ ] **Écran de chargement** (maquette « Proposition · Chargement d'une page ») : quand une
-      page tarde, le volet montre l'icône du site entourée d'un anneau animé, son nom, son
-      hôte avec le cadenas et l'étape en cours, sur un fond teinté par l'icône, plutôt
-      qu'un écran blanc. Dépend des icônes des sites. Règles :
-  - l'ancienne page reste affichée pendant les 400 premières millisecondes : un site
-    rapide ne montre jamais l'écran ;
-  - l'écran s'efface dès le premier contenu de la page, pas à la fin du chargement ;
-  - c'est une surface du navigateur : l'hôte réel y figure toujours, et une page ne peut
-    ni le dessiner ni le modifier ;
-  - il occupe le volet de la page, pas la fenêtre : on peut toujours changer d'onglet ou
-    arrêter (Échap) ; l'onglet porte le même anneau, « Actualiser » devient « Arrêter » ;
-  - première visite : l'initiale et la couleur de l'onglet, remplacées par l'icône dès
-    qu'elle arrive ;
-  - après 8 secondes : « Ce site met du temps à répondre », avec « Continuer d'attendre »
-    et « Arrêter » ;
-  - animations réduites dans Windows : icône fixe et barre de progression.
+- [ ] Site info and permissions (with K).
+- [ ] Context menus (page, link, image, tab) and prompts (`alert`, `confirm`, `prompt`,
+      `beforeunload`, file picker).
+- [ ] **Passwords**: saving at sign-in, filling, management screen, encryption through DPAPI,
+      unlocking through Windows Hello before any display or copy.
+- [ ] **One-time codes (TOTP)**, next to the password (mock-ups "Passwords, codes and
+      passkeys" and "Proposal · Sign-in"):
+  - computation according to RFC 6238 (HMAC-SHA-1, SHA-256 and SHA-512; 6 or 8 digits;
+    30 s period by default), checked against the RFC's test vectors;
+  - saving a secret: `otpauth://` address, setup QR code spotted in the page, or manual
+    entry;
+  - **typing in the user's place**: the code field is recognized
+    (`autocomplete="one-time-code"`, six-box fields) and filled, with a bubble that says what
+    was typed and when the code expires;
+  - the code is only typed on the site where it was saved, never on another one nor in a
+    frame from another site;
+  - the secret is encrypted like passwords and does not leave the browser process: the
+    renderer process only receives the current code;
+  - "Ask for Windows Hello before typing a code" setting, off by default: keeping the code
+    next to the password reduces the two factors to a single vault, and this setting is the
+    way to keep a distinct gesture;
+  - export and import of the secrets with the passwords.
+- [ ] **Passkeys**:
+  - WebAuthn API of pages (`navigator.credentials.create` and `get`, `PublicKeyCredential`,
+    conditional fill), measured by the `webauthn/` Web Platform Tests;
+  - first through the Windows authenticator (Windows Hello, USB and NFC security keys),
+    whose keys stay in the security module of the machine;
+  - then a vault of Rutilium's own (ES256 keys, encrypted like passwords), which will allow
+    synchronization between devices;
+  - a key is only offered for the site that created it: this is what makes it immune to
+    phishing, and the check is made in the browser process;
+  - prompts of the mock-up: choose a key to sign in, create a key in place of the password;
+    management in the passwords screen (details, deletion).
+- [ ] Printing: pagination, preview, sending to the Windows spooler, PDF export.
+- [ ] Settings still missing: light theme and "same as Windows", per-site zoom, language,
+      default font, home page.
+- [ ] Zoom (Ctrl +, Ctrl −), full screen (F11), drag and drop of tabs, scrolling of the tab
+      strip and of the palette.
+- [ ] Full purple tint of the private window.
+- [ ] **Site icons**: download the icon declared by the page (`<link rel="icon">`, otherwise
+      `/favicon.ico`), keep it in the profile, display it in tabs, history, bookmarks and the
+      palette in place of the initial; derive the dominant color from it.
+- [ ] **Loading screen** (mock-up "Proposal · Loading a page"): when a page is slow, the pane
+      shows the site's icon surrounded by an animated ring, its name, its host with the
+      padlock and the current step, on a background tinted by the icon, rather than a white
+      screen. Depends on site icons. Rules:
+  - the old page stays displayed during the first 400 milliseconds: a fast site never shows
+    the screen;
+  - the screen disappears at the first content of the page, not at the end of the load;
+  - it is a browser surface: the real host always appears on it, and a page can neither draw
+    it nor modify it;
+  - it occupies the pane of the page, not the window: one can still switch tabs or stop
+    (Escape); the tab carries the same ring, "Reload" becomes "Stop";
+  - first visit: the initial and the color of the tab, replaced by the icon as soon as it
+    arrives;
+  - after 8 seconds: "This site is taking a long time to respond", with "Keep waiting" and
+    "Stop";
+  - reduced animations in Windows: static icon and progress bar.
 
-  Les seuils de 400 ms et de 8 s sont des propositions, à régler à l'usage.
-- [ ] Accessibilité du contenu des pages (arbre AccessKit des pages distantes), contraste
-      et navigation au clavier de toute l'interface.
-- [ ] Fuseaux horaires IANA et calendriers pour `Temporal`, `Date` à l'heure locale, `Intl`.
+  The 400 ms and 8 s thresholds are proposals, to be tuned in use.
+- [ ] Accessibility of page content (AccessKit tree of remote pages), contrast and keyboard
+      navigation of the whole interface.
+- [ ] IANA time zones and calendars for `Temporal`, `Date` in local time, `Intl`.
 
-### N — On peut le distribuer (bêta)
+### N — It can be distributed (beta)
 
-- [ ] **Installateur** Windows signé ; désinstallation propre.
-- [ ] **Mises à jour automatiques** signées, avec retour en arrière : sans elles, une faille
-      découverte chez les testeurs ne peut pas être corrigée.
-- [ ] Devenir le navigateur par défaut (associations de fichiers et de protocoles).
-- [ ] Rapports de plantage, envoyés seulement avec l'accord de l'utilisateur.
-- [ ] Canaux (nocturne, bêta, stable) et numéro de version réel.
-- [ ] Politique de confidentialité et page « À propos » avec les licences des dépendances.
+- [ ] Signed Windows **installer**; clean uninstall.
+- [ ] Signed **automatic updates**, with rollback: without them, a vulnerability discovered
+      at the testers' cannot be fixed.
+- [ ] Becoming the default browser (file and protocol associations).
+- [ ] Crash reports, sent only with the user's consent.
+- [ ] Channels (nightly, beta, stable) and a real version number.
+- [ ] Privacy policy and "About" page with the licenses of the dependencies.
 
-**Bêta** quand H à N sont cochés et qu'une personne a tenu une semaine avec Rutilium seul.
+**Beta** when H to N are ticked and one person has lasted a week with Rutilium alone.
 
-### O — Médias (1.0)
+### O — Media (1.0)
 
-- [ ] `<audio>` et `<video>` : conteneurs MP4 et WebM, AV1 et VP9 (décodeurs Rust), H.264
-      par le décodeur de Windows, AAC et Opus, sous-titres, plein écran.
-- [ ] Web Audio ; `MediaSource` (lecture adaptative) ; capture (`getUserMedia`).
-- [ ] WebGL, puis WebGPU.
+- [ ] `<audio>` and `<video>`: MP4 and WebM containers, AV1 and VP9 (Rust decoders), H.264
+      through the Windows decoder, AAC and Opus, subtitles, full screen.
+- [ ] Web Audio; `MediaSource` (adaptive playback); capture (`getUserMedia`).
+- [ ] WebGL, then WebGPU.
 - [ ] WebRTC.
-- [ ] Contenu protégé (EME) : à trancher, il n'existe pas de module libre.
+- [ ] Protected content (EME): to be decided, there is no free module.
 
-### P — Plateforme étendue (1.0)
+### P — Extended platform (1.0)
 
-- [ ] IndexedDB, Cache API, quotas ; service workers et notifications.
-- [ ] Protocole DevTools et écran DevTools de la maquette.
-- [ ] **Extensions en WebAssembly** et leur écran. Décidé le 16 décembre 2026 : les
-      extensions de Rutilium sont des modules WebAssembly qui accèdent au DOM des pages par
-      des fonctions hôtes Rust, sans couche JavaScript, avec une sécurité par capacités ;
-      ce choix remplace les WebExtensions (Manifest V3) prévues jusque-là. Spécification :
-      [architecture/wasm-extensions-dom.md](architecture/wasm-extensions-dom.md) ; suivi : issue n° 64 et ses
-      tâches n° 65 à 84. Le socle (DOM core dans `rutilium-dom`, seul chemin de mutation
-      partagé par JavaScript, WebAssembly et l'analyseur HTML) se fait dès maintenant,
-      sans attendre cette étape.
-- [ ] Lecteur PDF.
-- [ ] Synchronisation des favoris et des onglets entre appareils (« Onglets d'autres
-      appareils » de la maquette).
+- [ ] IndexedDB, Cache API, quotas; service workers and notifications.
+- [ ] DevTools protocol and DevTools screen of the mock-up.
+- [ ] **WebAssembly extensions** and their screen. Decided on 16 December 2026: Rutilium's
+      extensions are WebAssembly modules that access the DOM of pages through Rust host
+      functions, without a JavaScript layer, with capability-based security; this choice
+      replaces the WebExtensions (Manifest V3) planned until then. Specification:
+      [architecture/wasm-extensions-dom.md](architecture/wasm-extensions-dom.md); tracking:
+      issue #64 and its tasks #65 to #84. The foundation (DOM core in `rutilium-dom`, the
+      single mutation path shared by JavaScript, WebAssembly and the HTML parser) is being
+      done right now, without waiting for this step.
+- [ ] PDF reader.
+- [ ] Synchronization of bookmarks and tabs between devices ("Tabs from other devices" of the
+      mock-up).
 
-### Q — Autres systèmes (1.0 et après)
+### Q — Other systems (1.0 and after)
 
-Jalon 10, par `rutilium-platform` : Linux, macOS, puis Android ; iOS et iPadOS restreignent les
-moteurs tiers et le JIT, à trancher le moment venu.
+Milestone 10, through `rutilium-platform`: Linux, macOS, then Android; iOS and iPadOS
+restrict third-party engines and JIT, to be decided when the time comes.
 
-### R — Les bancs d'essai publics (1.0)
+### R — Public benchmarks (1.0)
 
-La version 1.0 ne se contente pas de fonctionner : elle doit tenir son rang sur les bancs
-d'essai que tout le monde peut lancer. La comparaison est publiée dans
-[bench/comparaisons.md](../bench/comparaisons.md), avec sa méthode, face à deux groupes :
+Version 1.0 is not content with working: it must hold its rank on the benchmarks that anyone
+can run. The comparison is published in [bench/comparaisons.md](../bench/comparaisons.md),
+with its method, against two groups:
 
-- les **navigateurs établis** — Chrome, Edge, Opera, Brave, Vivaldi (tous sur le moteur de
-  Chromium) et Firefox —, qui disent où est la barre ;
-- les **moteurs indépendants**, vrais concurrents de Rutilium — Servo, Verso, Gosub et Blitz,
-  écrits en Rust, et Ladybird, en C++.
+- the **established browsers** — Chrome, Edge, Opera, Brave, Vivaldi (all on Chromium's
+  engine) and Firefox —, which say where the bar is;
+- the **independent engines**, Rutilium's real competitors — Servo, Verso, Gosub and Blitz,
+  written in Rust, and Ladybird, in C++.
 
-Bancs retenus : [Speedometer 3](https://browserbench.org/Speedometer3.0/) (réactivité
-d'applications web réelles, le plus proche de l'usage), JetStream (JavaScript et
-WebAssembly), MotionMark (rendu graphique), [ApexMark](https://apexmark.tech/fr/)
-(processeur, carte graphique, WebGPU et mémoire vus du navigateur), WebXPRT 4 (tâches de
-tous les jours) et Basemark Web 3.0 (panorama).
+Chosen benchmarks: [Speedometer 3](https://browserbench.org/Speedometer3.0/) (responsiveness
+of real web applications, the closest to actual use), JetStream (JavaScript and WebAssembly),
+MotionMark (graphics rendering), [ApexMark](https://apexmark.tech/) (processor, graphics
+card, WebGPU and memory as seen from the browser), WebXPRT 4 (everyday tasks) and Basemark
+Web 3.0 (overview).
 
-- [ ] Lancer chaque banc dans Rutilium et noter où il s'arrête : c'est l'état de départ, et
-      la liste de ce qui manque en découle (elle recoupe H, I, L, O et P).
-- [ ] Mesurer les navigateurs établis sur la machine de référence, selon la méthode du
-      document (même jour, cinq passes, médiane, versions exactes).
-- [ ] Mesurer les moteurs indépendants de la même façon, en notant la préversion essayée
-      et les bancs qu'ils ne terminent pas ; reprendre leur conformité publiée (test262,
-      Web Platform Tests) à côté de la nôtre.
-- [ ] **Devant tous les moteurs indépendants écrits en Rust** sur chaque banc que l'un
-      d'eux termine.
-- [ ] **Speedometer 3 se termine**, puis atteint la moitié du meilleur score.
-- [ ] **JetStream se termine** (WebAssembly et JIT, étape L), puis atteint le tiers.
-- [ ] **MotionMark se termine** (`canvas`, SVG, compositeur, étape I), puis atteint la moitié.
-- [ ] **ApexMark se termine** (workers, WebGL et WebGPU, étape O) ; score publié avec la
-      version du banc, qui se dit encore expérimental.
-- [ ] WebXPRT 4 et Basemark Web 3.0 se terminent ; scores publiés.
-- [ ] Chaque version publiée relance les bancs ; un score qui recule est expliqué ou corrigé
-      avant la sortie.
+- [ ] Run each benchmark in Rutilium and record where it stops: this is the starting state,
+      and the list of what is missing follows from it (it overlaps H, I, L, O and P).
+- [ ] Measure the established browsers on the reference machine, following the method of the
+      document (same day, five passes, median, exact versions).
+- [ ] Measure the independent engines in the same way, recording the pre-release tried and
+      the benchmarks they do not complete; quote their published conformance (test262, Web
+      Platform Tests) next to ours.
+- [ ] **Ahead of all the independent engines written in Rust** on every benchmark that one of
+      them completes.
+- [ ] **Speedometer 3 completes**, then reaches half of the best score.
+- [ ] **JetStream completes** (WebAssembly and JIT, step L), then reaches a third.
+- [ ] **MotionMark completes** (`canvas`, SVG, compositor, step I), then reaches half.
+- [ ] **ApexMark completes** (workers, WebGL and WebGPU, step O); score published with the
+      version of the benchmark, which still calls itself experimental.
+- [ ] WebXPRT 4 and Basemark Web 3.0 complete; scores published.
+- [ ] Every published version re-runs the benchmarks; a score that drops is explained or
+      fixed before the release.
 
-Les seuils sont des propositions, volontairement sous la parité : un chiffre honnête et
-tenu vaut mieux qu'une promesse. Un banc qui ne se termine pas est noté comme tel, jamais
-par un score partiel.
+The thresholds are proposals, deliberately below parity: an honest figure that is kept is
+worth more than a promise. A benchmark that does not complete is recorded as such, never by a
+partial score.
 
-**1.0** quand O à R sont cochés.
+**1.0** when O to R are ticked.
 
-### S — Le dépôt et sa vitrine (en continu, dès l'alpha)
+### S — The repository and its showcase (ongoing, from alpha on)
 
-Ajoutée le 26 décembre 2026. Ce chantier ne dépend d'aucune autre étape et avance à
-côté d'elles : quelqu'un qui découvre le dépôt doit comprendre en une page ce qu'est
-Rutilium, où il en est, et comment l'essayer.
+Added on 26 December 2026. This work depends on no other step and moves forward alongside
+them: someone who discovers the repository must understand in one page what Rutilium is,
+where it stands, and how to try it.
 
-- [x] **README** refait : ce qu'est Rutilium, son état réel et ses chiffres, repris de
-      `conformance/` et de `docs/BANCS.md` et jamais estimés ; le détail part dans le wiki.
-- [x] **Fichiers du dépôt** : `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, modèles de
-      PR et d'issue.
-- [x] **Wiki** : pages écrites dans `docs/wiki/`, relues comme le code.
-- [ ] Wiki publié : première page créée à la main dans l'onglet Wiki de GitHub (il n'existe
-      pas avant), puis recopie automatique de `docs/wiki/` à chaque fusion dans `main`.
-- [ ] **Releases** : préversions datées (`v0.1.0-alpha.N`), chacune avec ses notes tirées de
-      `CHANGELOG.md` et ses chiffres de conformité du jour ; méthode dans
-      `docs/RELEASES.md`. D'abord une archive de l'exécutable Windows non signé, marquée
-      « préversion » ; l'installateur signé et les mises à jour sont l'étape N.
-- [ ] Première préversion publiée.
-- [ ] **Page du projet** (GitHub Pages) : présentation, captures, état, lien vers les
-      releases. Le nom du dépôt et de l'organisation peut encore changer : l'adresse est
-      fixée à ce moment-là, et les liens internes du dépôt restent relatifs pour que le
-      renommage ne casse rien.
-- [ ] Description, sujets et adresse de la page renseignés sur la fiche GitHub du dépôt.
-- [ ] Ménage des branches, **à faire avec la première préversion** (décidé le 26 décembre
-      2026) : supprimer les branches déjà contenues dans `main`, après avoir revérifié la
-      liste ce jour-là (53 au 26 décembre) et qu'aucune PR ouverte ne s'en sert ; trancher le
-      sort des anciennes branches de jalon ; activer la suppression automatique des branches
-      fusionnées dans les réglages du dépôt.
-- [ ] PR et issues closes ou étiquetées ;
-      `conformance/README.md` (« Écarts connus ») et le tableau des bancs publics de
-      `docs/BANCS.md` remis à jour, plusieurs lignes datant d'avant le jalon 4.
-- [ ] L'en-tête de ce document (« État au 12 novembre 2026 ») remis à jour à chaque palier.
+- [x] **README** rewritten: what Rutilium is, its real state and its figures, taken from
+      `conformance/` and `docs/BANCS.md` and never estimated; the detail goes to the wiki.
+- [x] **Repository files**: `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, PR and issue
+      templates.
+- [x] **Wiki**: pages written in `docs/wiki/`, reviewed like the code.
+- [x] Wiki published: first page created by hand in the Wiki tab of GitHub, then automatic
+      copy of `docs/wiki/` on every merge into `main` (`.github/workflows/wiki.yml`).
+- [ ] **Public documentation in English** (decided on 26 December 2026): README and root
+      files, this roadmap, the wiki, the architecture documents, then the generated reports
+      together with the code that writes them. File names stay as they are for now, so that
+      no link breaks; code comments and interface strings are a separate decision.
+- [ ] **Releases**: dated pre-releases (`v0.1.0-alpha.N`), each with its notes taken from
+      `CHANGELOG.md` and its conformance figures of the day; process in `docs/RELEASES.md`.
+      First an archive of the unsigned Windows executable, marked "pre-release"; the signed
+      installer and updates are step N.
+- [ ] First pre-release published.
+- [ ] **Project page** (GitHub Pages): presentation, screenshots, status, link to the
+      releases. The name of the repository and of the organization may still change: the
+      address is set at that point, and the internal links of the repository stay relative so
+      that renaming breaks nothing.
+- [ ] Description, topics and page address filled in on the repository's GitHub page.
+- [ ] Branch clean-up, **to be done with the first pre-release** (decided on 26 December
+      2026): delete the branches already contained in `main`, after re-checking the list on
+      that day (53 on 26 December) and that no open PR uses them; decide the fate of the old
+      milestone branches; enable automatic deletion of merged branches in the repository
+      settings.
+- [ ] PRs and issues closed or labeled; `conformance/README.md` ("Known gaps") and the table
+      of public benchmarks in `docs/BANCS.md` brought up to date, several lines dating from
+      before milestone 4.
+- [ ] The header of this document ("Status as of 12 November 2026") brought up to date at
+      each milestone.
 
-L'intégration continue est l'étape K ; elle servira aussi à construire les releases.
+Continuous integration is step K; it will also be used to build the releases.
 
-### Règles tenues jusqu'au bout
+### Rules kept to the end
 
-- Une case n'est cochée qu'avec sa mesure : suite publique, site de référence, ou test.
-- Aucune suite ne régresse ; le contrôle (`fmt`, `clippy`, tests, `cargo deny`) reste vert.
-- Chaque palier se termine par un essai à la main, noté dans `conformance/` : ce que les
-  tests ne voient pas se voit là.
-- Ce qui n'agit pas n'est pas montré : pas de réglage ni de bouton sans effet.
+- An item is only ticked with its measurement: public suite, reference site, or test.
+- No suite regresses; the check (`fmt`, `clippy`, tests, `cargo deny`) stays green.
+- Each milestone ends with a trial by hand, recorded in `conformance/`: what the tests do not
+  see shows up there.
+- What has no effect is not shown: no setting or button without an effect.

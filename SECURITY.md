@@ -1,28 +1,26 @@
-# Sécurité
+# Security
 
-## État
+## Status
 
-Rutilium est en cours de développement et **n'est pas prêt à lire du contenu hostile** : le bac à
-sable n'est pas un `AppContainer`, le fournisseur cryptographique de TLS est une préversion non
-auditée, la révocation des certificats n'est contrôlée que pour le certificat du serveur (par
-CRL, en échec doux, intermédiaires non contrôlés) et il n'y a pas de mises à jour automatiques. Ces limites sont connues et suivies à l'étape K de la
-[feuille de route](docs/FEUILLE-DE-ROUTE.md) : inutile de les signaler.
+Rutilium is under development and **is not ready to read hostile content**: the sandbox is
+not an `AppContainer`, the TLS cryptography provider is an unaudited pre-release, certificate
+revocation is only checked for the server certificate (through its CRL, soft-failing,
+intermediates not checked) and there are no automatic updates. These limitations are known and
+tracked in step K of the [roadmap](docs/FEUILLE-DE-ROUTE.md): there is no need to report them.
 
-Seule la branche principale reçoit des corrections ; les préversions publiées ne sont pas
-corrigées après coup.
+Only the main branch receives fixes; published pre-releases are not patched afterwards.
 
-## Signaler une faille
+## Reporting a vulnerability
 
-Ne l'écrivez pas dans une issue publique. Utilisez le signalement privé de GitHub : onglet
-**Security** du dépôt, puis **Report a vulnerability**.
+Do not write it in a public issue. Use GitHub's private reporting: the **Security** tab of the
+repository, then **Report a vulnerability**.
 
-Indiquez la version ou le commit, la façon de reproduire (une page d'essai minimale est
-l'idéal) et ce qu'un attaquant en obtient. Sont particulièrement utiles :
+Give the version or the commit, the way to reproduce it (a minimal test page is ideal) and
+what an attacker gains from it. Especially useful:
 
-- une sortie du bac à sable d'un processus de rendu, ou un contournement de l'isolation des sites ;
-- une page qui lit un fichier local ou les données d'un autre site ;
-- un plantage ou une allocation non bornée provoqués par une entrée du réseau ou un message
-  entre processus ;
-- un certificat invalide accepté.
+- an escape from the sandbox of a renderer process, or a bypass of site isolation;
+- a page that reads a local file or the data of another site;
+- a crash or an unbounded allocation caused by network input or by a message between processes;
+- an invalid certificate being accepted.
 
-Le projet n'a pas de programme de récompense.
+The project has no bounty program.

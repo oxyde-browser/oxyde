@@ -1,90 +1,92 @@
-# DOM core : le seul chemin de mutation
+# DOM core: the single mutation path
 
-Conception de l'issue [#65](https://github.com/rutilium/oxyde/issues/65), qui applique la
-règle d'or de la spécification « Extensions Wasm et API DOM native » (partie 2.3) : JavaScript,
-les extensions WebAssembly, l'analyseur HTML et l'éditeur modifient l'arbre par les mêmes
-fonctions d'`rutilium-dom`, qui implémentent les algorithmes du DOM Standard. Une liaison ne fait
-que convertir ses arguments, appeler le core et traduire le résultat.
+Design for issue [#65](https://github.com/rutilium/oxyde/issues/65), which applies the golden
+rule of the "Wasm extensions and native DOM API" specification (part 2.3): JavaScript,
+WebAssembly extensions, the HTML parser and the editor modify the tree through the same
+`rutilium-dom` functions, which implement the algorithms of the DOM Standard. A binding only
+converts its arguments, calls the core and translates the result.
 
-## Règle
+## Rule
 
-- **Les contrôles du standard sont dans `rutilium-dom`.** Un refus est une `DomError` (nature +
-  message). Chaque liaison la traduit : `DOMException` côté JavaScript, `dom-error` côté Wasm.
-- **Un refus ne modifie rien.** Les fonctions contrôlent d'abord, modifient ensuite.
-- **Le core consigne lui-même** ce qu'une mutation entraîne : enregistrements pour
-  `MutationObserver`, plages et itérateurs vivants. Une liaison n'a rien à ajouter pour que la
-  page voie une mutation venue d'ailleurs.
-- **Ce qui exécute du code de la page reste hors du core** : scripts insérés, rappels des
-  éléments personnalisés, écouteurs. Le core dit ce qui est arrivé ; la boucle d'événements
-  décide quand le code s'exécute (issues #67, #68, #70).
+- **The checks of the standard are in `rutilium-dom`.** A refusal is a `DomError` (kind +
+  message). Each binding translates it: `DOMException` on the JavaScript side, `dom-error` on
+  the Wasm side.
+- **A refusal modifies nothing.** Functions check first, modify afterwards.
+- **The core itself records** what a mutation entails: records for `MutationObserver`, live
+  ranges and iterators. A binding has nothing to add for the page to see a mutation that came
+  from elsewhere.
+- **What runs page code stays outside the core**: inserted scripts, custom element callbacks,
+  listeners. The core says what happened; the event loop decides when the code runs (issues
+  #67, #68, #70).
 
-La règle qui interdit de tenir le document pendant un appel utilisateur, et les cas de
-réentrance, sont dans [`dom-reentrance.md`](dom-reentrance.md) (issue #67).
+The rule that forbids holding the document during a user call, and the reentrancy cases, are
+in [`dom-reentrance.md`](dom-reentrance.md) (issue #67).
 
-## Deux niveaux dans `rutilium-dom`
+## Two levels in `rutilium-dom`
 
-| Niveau | Fonctions | Pour qui |
+| Level | Functions | For whom |
 |---|---|---|
-| Algorithmes du standard, avec contrôle | `pre_insert`, `replace`, `pre_remove`, `move_before`, `ensure_pre_insertion_validity`, `ensure_pre_move_validity` | Les liaisons (JS, Wasm), l'éditeur |
-| Algorithmes du standard, sans contrôle | `insert`, `replace_all` | Un algorithme du core ou d'une liaison qui a déjà fait le contrôle (`Range`, `textContent`) |
-| Primitives de l'arène | `insert_before`, `append_child`, `detach`, `remove_children`, `insert_text` | L'analyseur HTML, dont la construction d'arbre garantit la forme du résultat ; le core lui-même |
+| Algorithms of the standard, with checks | `pre_insert`, `replace`, `pre_remove`, `move_before`, `ensure_pre_insertion_validity`, `ensure_pre_move_validity` | The bindings (JS, Wasm), the editor |
+| Algorithms of the standard, without checks | `insert`, `replace_all` | An algorithm of the core or of a binding that has already done the check (`Range`, `textContent`) |
+| Arena primitives | `insert_before`, `append_child`, `detach`, `remove_children`, `insert_text` | The HTML parser, whose tree construction guarantees the shape of the result; the core itself |
 
-Les primitives consignent déjà les mutations et tiennent à jour plages et itérateurs : même
-l'analyseur passe donc par le chemin qui informe la page. Elles ne font aucun contrôle de
-hiérarchie, et à terme les liaisons ne doivent plus les appeler.
+The primitives already record mutations and keep ranges and iterators up to date: even the
+parser therefore goes through the path that informs the page. They make no hierarchy check,
+and eventually the bindings must no longer call them.
 
-### Erreurs
+### Errors
 
-`DomError { kind: DomErrorKind, message }`. `DomErrorKind::name()` rend le nom de la
-`DOMException` du standard (`HierarchyRequestError`, `NotFoundError`). Les natures s'ajoutent
-au fil des lots : le lot 2 a apporté `InvalidNodeTypeError`, `IndexSizeError`,
-`InvalidStateError`, `WrongDocumentError` et `NotSupportedError` ; le lot 3,
-`InvalidCharacterError`, `NamespaceError`, `InUseAttributeError` et `SyntaxError`.
+`DomError { kind: DomErrorKind, message }`. `DomErrorKind::name()` returns the name of the
+standard's `DOMException` (`HierarchyRequestError`, `NotFoundError`). Kinds are added batch
+after batch: batch 2 brought `InvalidNodeTypeError`, `IndexSizeError`, `InvalidStateError`,
+`WrongDocumentError` and `NotSupportedError`; batch 3, `InvalidCharacterError`,
+`NamespaceError`, `InUseAttributeError` and `SyntaxError`.
 
-### Document HTML ou XML
+### HTML or XML document
 
-Le document sait lui-même s'il est HTML ou XML (`set_html_document`, `is_html_document`) : la
-casse des noms d'attributs en dépend, et une extension doit obtenir la même réponse que la
-page. L'analyseur XML de la page et la liaison (documents créés par script, cadres) le
-renseignent ; le reste de la nature d'un document (`contentType`, fenêtre) reste côté liaison.
+The document itself knows whether it is HTML or XML (`set_html_document`,
+`is_html_document`): the case of attribute names depends on it, and an extension must get the
+same answer as the page. The page's XML parser and the binding (documents created by script,
+frames) set it; the rest of a document's nature (`contentType`, window) stays on the binding
+side.
 
-## Inventaire : la logique DOM encore dans la liaison JavaScript
+## Inventory: the DOM logic still in the JavaScript binding
 
-Relevé dans `crates/rutilium-content/src/script/`, au 16 décembre 2026.
+Surveyed in `crates/rutilium-content/src/script/`, as of 16 December 2026.
 
-| Lot | Module | Ce qui doit descendre | État |
+| Batch | Module | What must move down | Status |
 |---|---|---|---|
-| 1 | `tree.rs` | Validité avant insertion, « pre-insert », « replace », « replace all », « pre-remove », « move » | **fait** |
-| 2 | `range.rs` | Algorithmes de `Range` : frontières, comparaisons, « insert », « extract », « clone », suppression, `surroundContents`, et leurs refus (module `range_ops`) | **fait** |
-| 3 | `attrs.rs`, `tokens.rs` | Validation des noms, « validate and extract », attributs par nom et par espace de noms, nœuds `Attr`, `NamedNodeMap`, recherche d'espaces de noms, ensembles de jetons de `DOMTokenList` (module `attr_ops`) | **fait** |
-| 4 | `dom_ops.rs`, `documents.rs` | `isEqualNode`, `compareDocumentPosition`, `insertAdjacent…`, `adoptNode`, `importNode`, opérations de `CharacterData`, `wholeText`, contrôles à la création (`createCDATASection`, `createProcessingInstruction`, `createDocumentType`) (module `node_ops`) | **fait** ; `createDocument` et `createHTMLDocument` bâtissent encore leur arbre avec les primitives |
-| 5 | `script.rs`, `tree.rs` | Accesseurs qui modifient l'arbre (`textContent`, `nodeValue`, `innerHTML`, `outerHTML`), `remove()`, « convert nodes into a node », contrôle de `createElement` | **fait** ; l'analyse du balisage reste côté liaison (`rutilium-html` dépend d'`rutilium-dom`), le core reçoit le fragment analysé |
-| 6 | `components.js`, `mutation.rs` | Réactions des éléments personnalisés (issue #68) ; la remise aux observateurs reste côté liaison | **fait** : le core met les réactions en file (module `reactions`), par élément, comme le standard : la file d'une opération contient des éléments, chacun avec sa file de réactions, et une définition sans rappel ne met rien en file ; `script/reactions.rs` ouvre une file autour de chaque opération du DOM et les exécute, `components.js` ne garde que définitions et constructeurs. Le contenu d'un `<template>` n'est pas mis à niveau et `content` appartient à un document sans fenêtre. Restent : la copie (`cloneNode`), les réactions d'un cadre modifié depuis une autre fenêtre, et le contenu d'un gabarit rangé dès l'analyse (il reste sous l'élément tant qu'un script n'a pas lu `content`) |
-| 7 | `events.rs` | Chemin de propagation et dispatch, pour que les extensions reçoivent et émettent des événements | **en partie** : le chemin et le reciblage sont dans le core (`event_path`) ; la boucle commune a son point de contrôle unique et une seule file de tâches par page (tâches de l'hôte par `Page::queue_task`, réponses du réseau, sockets, minuteurs ; issue #70) ; le registre des écouteurs est commun aux scripts et à l'hôte (`Page::add_event_listener`, `Page::dispatch_event`). La distribution reste dans `events.rs` : elle appelle du code utilisateur, que le core ne voit pas. Restent les cibles autres que les nœuds (fenêtre) pour l'hôte |
+| 1 | `tree.rs` | Pre-insertion validity, "pre-insert", "replace", "replace all", "pre-remove", "move" | **done** |
+| 2 | `range.rs` | `Range` algorithms: boundaries, comparisons, "insert", "extract", "clone", deletion, `surroundContents`, and their refusals (`range_ops` module) | **done** |
+| 3 | `attrs.rs`, `tokens.rs` | Name validation, "validate and extract", attributes by name and by namespace, `Attr` nodes, `NamedNodeMap`, namespace lookup, token sets of `DOMTokenList` (`attr_ops` module) | **done** |
+| 4 | `dom_ops.rs`, `documents.rs` | `isEqualNode`, `compareDocumentPosition`, `insertAdjacent…`, `adoptNode`, `importNode`, `CharacterData` operations, `wholeText`, checks at creation (`createCDATASection`, `createProcessingInstruction`, `createDocumentType`) (`node_ops` module) | **done**; `createDocument` and `createHTMLDocument` still build their tree with the primitives |
+| 5 | `script.rs`, `tree.rs` | Accessors that modify the tree (`textContent`, `nodeValue`, `innerHTML`, `outerHTML`), `remove()`, "convert nodes into a node", check of `createElement` | **done**; markup parsing stays on the binding side (`rutilium-html` depends on `rutilium-dom`), the core receives the parsed fragment |
+| 6 | `components.js`, `mutation.rs` | Custom element reactions (issue #68); delivery to observers stays on the binding side | **done**: the core enqueues reactions (`reactions` module), per element, as the standard does: the queue of an operation contains elements, each with its reaction queue, and a definition without a callback enqueues nothing; `script/reactions.rs` opens a queue around each DOM operation and runs them, `components.js` only keeps definitions and constructors. The content of a `<template>` is not upgraded and `content` belongs to a document without a window. Remaining: copying (`cloneNode`), the reactions of a frame modified from another window, and the content of a template put away as early as parsing (it stays under the element until a script has read `content`) |
+| 7 | `events.rs` | Propagation path and dispatch, so that extensions receive and emit events | **partly**: the path and retargeting are in the core (`event_path`); the common loop has its single checkpoint and a single task queue per page (host tasks through `Page::queue_task`, network responses, sockets, timers; issue #70); the listener registry is common to scripts and the host (`Page::add_event_listener`, `Page::dispatch_event`). Dispatch stays in `events.rs`: it calls user code, which the core does not see. Remaining: targets other than nodes (window) for the host |
 
-Ce qui reste légitimement dans la liaison : conversion des arguments (« convert nodes into a
-node » crée des nœuds mais par les fonctions du core), enveloppes d'objets, exécution des
-scripts insérés (`scripts.rs`), et tout ce qui relève de HTML plutôt que du DOM (focus,
-formulaires, cadres).
+What legitimately stays in the binding: argument conversion ("convert nodes into a node"
+creates nodes, but through the core's functions), object wrappers, execution of inserted
+scripts (`scripts.rs`), and everything that belongs to HTML rather than to the DOM (focus,
+forms, frames).
 
-Chaque lot se mesure sur les Web Platform Tests (`dom/`, `custom-elements/`, `shadow-dom/`),
-sans régression : voir l'issue #82.
+Each batch is measured on the Web Platform Tests (`dom/`, `custom-elements/`, `shadow-dom/`),
+without regression: see issue #82.
 
-## Test d'architecture
+## Architecture test
 
-Un module de liaison ne contient aucune logique DOM. Deux signes vérifiables par recherche dans
-`crates/rutilium-content/src/script/` :
+A binding module contains no DOM logic. Two signs that can be checked by searching
+`crates/rutilium-content/src/script/`:
 
-1. aucun nom de `DOMException` de mutation écrit en dur (`HierarchyRequestError`…) : le nom
-   vient de `DomErrorKind::name()` ;
-2. aucun appel aux primitives de l'arène (`insert_before`, `detach`…) : seulement aux
-   algorithmes du standard.
+1. no hard-coded mutation `DOMException` name (`HierarchyRequestError`…): the name comes from
+   `DomErrorKind::name()`;
+2. no call to the arena primitives (`insert_before`, `detach`…): only to the algorithms of the
+   standard.
 
-Après le lot 5, les deux signes sont vrais pour `tree.rs`, `range.rs`, `attrs.rs`,
-`tokens.rs` et `dom_ops.rs`. Il reste, hors des lots 6 et 7 :
+After batch 5, both signs hold for `tree.rs`, `range.rs`, `attrs.rs`, `tokens.rs` and
+`dom_ops.rs`. What remains, outside batches 6 and 7:
 
-- `documents.rs` et `frames.rs` bâtissent l'arbre d'un document neuf (`createDocument`,
-  `createHTMLDocument`, `DOMParser`, contenu d'un cadre) avec les primitives, comme l'analyseur ;
-- `script.rs` écrit `document.title` avec les primitives (HTML, pas DOM) et lève lui-même
-  `SyntaxError` pour un sélecteur invalide et `SecurityError` pour `history` ;
-- `events.rs` et `storage.rs` lèvent chacun une exception propre à leur API.
+- `documents.rs` and `frames.rs` build the tree of a fresh document (`createDocument`,
+  `createHTMLDocument`, `DOMParser`, content of a frame) with the primitives, like the parser;
+- `script.rs` writes `document.title` with the primitives (HTML, not DOM) and itself throws
+  `SyntaxError` for an invalid selector and `SecurityError` for `history`;
+- `events.rs` and `storage.rs` each throw an exception specific to their API.

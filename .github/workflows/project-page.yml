@@ -1,0 +1,35 @@
+# Project page (site/ folder).
+#
+# On every change the page is built, to check that all its figures can still be
+# read from the repository and that every file it links to still exists.
+# Nothing is published from here: the rutilium.github.io repository builds the
+# page from this one and serves it.
+name: Project page
+
+on:
+  pull_request:
+    paths: ["site/**", "conformance/**", "docs/**", "bench/*.md", "Cargo.toml", ".github/workflows/project-page.yml"]
+  push:
+    branches: [main]
+    paths: ["site/**", "conformance/**", "docs/**", "bench/*.md", "Cargo.toml", ".github/workflows/project-page.yml"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-page-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the page
+        run: sh site/build.sh _site
+      - uses: actions/upload-artifact@v4
+        with:
+          name: project-page
+          path: _site
+          include-hidden-files: true
+          retention-days: 7

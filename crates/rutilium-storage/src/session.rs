@@ -2,7 +2,7 @@
 
 use crate::record;
 
-const MAGIC: &str = "oxyde session 1";
+const MAGIC: &str = "rutilium session 1";
 
 /// Nombre maximal d'onglets conservés.
 const MAX_TABS: usize = 500;

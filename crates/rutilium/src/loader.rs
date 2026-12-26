@@ -264,13 +264,114 @@ fn network_error(url: &Url, error: &NetFailure) -> LoadError {
     }
 }
 
-fn fetch_http(url: &Url, initiator: Option<&Url>) -> Result<(Url, Vec<u8>), LoadError> {
+/// Nature d'une ressource demandée : elle décide des en-têtes de la requête
+/// (`Accept`, `Sec-Fetch-Dest`, `Sec-Fetch-Mode`) et de ce qu'une réponse
+/// HTTP en erreur devient.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Resource {
+    /// Document d'un onglet.
+    Document,
+    /// Document d'un cadre.
+    Frame,
+    /// Script classique ou module.
+    Script,
+    /// Feuille de style.
+    Style,
+    /// Police.
+    Font,
+    /// Image.
+    Image,
+}
+
+impl Resource {
+    /// Code de la ressource sur le fil entre processus.
+    pub(crate) fn code(self) -> u8 {
+        match self {
+            Self::Document => 0,
+            Self::Frame => 1,
+            Self::Script => 2,
+            Self::Style => 3,
+            Self::Font => 4,
+            Self::Image => 5,
+        }
+    }
+
+    /// Ressource de code `code` ; un code inconnu vaut un document.
+    pub(crate) fn from_code(code: u8) -> Self {
+        match code {
+            1 => Self::Frame,
+            2 => Self::Script,
+            3 => Self::Style,
+            4 => Self::Font,
+            5 => Self::Image,
+            _ => Self::Document,
+        }
+    }
+
+    /// Vrai si une réponse HTTP en erreur (code 400 ou plus) est un échec
+    /// même avec un corps : ce corps est la page d'erreur du serveur, pas un
+    /// script, une feuille de style ou une police. Un document ou un cadre
+    /// affiche cette page ; une image servie avec un code d'erreur est
+    /// affichée si son corps se décode, comme dans les autres navigateurs.
+    fn strict(self) -> bool {
+        matches!(self, Self::Script | Self::Style | Self::Font)
+    }
+
+    /// En-têtes que la norme Fetch attache à la demande de cette ressource :
+    /// `Accept` selon la destination et, vers une adresse sûre (`https`),
+    /// les métadonnées `Sec-Fetch-Dest` et `Sec-Fetch-Mode` ; une navigation
+    /// ajoute `Upgrade-Insecure-Requests`. Le client réseau complète avec
+    /// `Sec-Fetch-Site`, qu'il déduit du document demandeur.
+    ///
+    /// LIMITE : un module est demandé comme un script classique (mode
+    /// `no-cors`), une police sans en-tête `Origin`.
+    fn headers(self, url: &Url) -> Vec<(String, String)> {
+        let (accept, dest, mode) = match self {
+            Self::Document => (
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "document",
+                "navigate",
+            ),
+            Self::Frame => (
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                "iframe",
+                "navigate",
+            ),
+            Self::Script => ("*/*", "script", "no-cors"),
+            Self::Style => ("text/css,*/*;q=0.1", "style", "no-cors"),
+            Self::Font => ("*/*", "font", "cors"),
+            Self::Image => (
+                "image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5",
+                "image",
+                "no-cors",
+            ),
+        };
+        let mut headers = vec![("Accept".to_owned(), accept.to_owned())];
+        if url.scheme() == "https" {
+            headers.push(("Sec-Fetch-Dest".to_owned(), dest.to_owned()));
+            headers.push(("Sec-Fetch-Mode".to_owned(), mode.to_owned()));
+        }
+        if mode == "navigate" {
+            headers.push(("Upgrade-Insecure-Requests".to_owned(), "1".to_owned()));
+        }
+        headers
+    }
+}
+
+fn fetch_http(
+    url: &Url,
+    initiator: Option<&Url>,
+    kind: Resource,
+) -> Result<(Url, Vec<u8>), LoadError> {
     let request = sagenite::HttpRequest {
         initiator: initiator.cloned(),
+        headers: kind.headers(url),
         ..sagenite::HttpRequest::get(url)
     };
     let response = network::send(&request).map_err(|e| network_error(url, &e))?;
-    if response.status >= 400 && response.body.is_empty() {
+    // Une page d'erreur s'affiche ; le corps d'une réponse en erreur n'est
+    // en revanche ni un script ni une feuille de style.
+    if response.status >= 400 && (kind.strict() || response.body.is_empty()) {
         return Err(LoadError::other(
             "La page n'a pas pu être chargée",
             format!(
@@ -302,7 +403,11 @@ pub(crate) fn post_http(
     let response = network::send(&sagenite::HttpRequest {
         method: "POST".to_owned(),
         url: url.clone(),
-        headers: vec![("Content-Type".to_owned(), form.content_type.clone())],
+        headers: {
+            let mut headers = Resource::Document.headers(url);
+            headers.push(("Content-Type".to_owned(), form.content_type.clone()));
+            headers
+        },
         body: form.body.clone(),
         initiator: None,
     })
@@ -315,6 +420,19 @@ pub(crate) fn post_http(
         .map(|(_, value)| value.clone());
     let body = text_body(content_type.as_deref(), response.body);
     Ok((response.url, body))
+}
+
+/// Runs a script's request and waits for the answer, for what a page needs
+/// on the spot (`importScripts`). A renderer process opens no connection: it
+/// asks the browser through its link, which applies the site lock and uses
+/// the browser's cookie jar. Elsewhere the request is sent from here.
+pub(crate) fn fetch_for_script_blocking(
+    request: &rutilium_content::FetchRequest,
+) -> Result<rutilium_content::FetchResponse, String> {
+    match crate::renderer::child::link() {
+        Some(link) => link.script(request),
+        None => fetch_for_script(request),
+    }
 }
 
 /// Exécute une requête `fetch` émise par un script, précédée de sa
@@ -348,10 +466,64 @@ pub(crate) fn fetch_for_script(
         rutilium_content::preflight_allows(request, &answer)?;
     }
     let mut headers = request.headers.clone();
+    let named = |wanted: &str| {
+        request
+            .headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case(wanted))
+    };
+    // Sans `Accept` choisi par le script, la norme Fetch envoie « */* ».
+    if !named("accept") {
+        headers.push(("Accept".to_owned(), "*/*".to_owned()));
+    }
+    if request.url.scheme() == "https" {
+        headers.push(("Sec-Fetch-Dest".to_owned(), "empty".to_owned()));
+        headers.push(("Sec-Fetch-Mode".to_owned(), "cors".to_owned()));
+    }
     if let Some(origin) = &request.origin {
         headers.push(("Origin".to_owned(), origin.clone()));
     }
     send(&request.method, headers, request.body.clone())
+}
+
+/// Loads the frames a script created, or pointed elsewhere, after the page
+/// was loaded: their documents, then the scripts of those documents, which
+/// run before the frame gets its `load` event. Returns `true` if a frame
+/// was asked for.
+///
+/// LIMIT: a frame without a declared encoding does not inherit the page's
+/// here, unlike a frame present in the page's own markup.
+fn load_late_frames(page: &mut Page, document: &Url) -> bool {
+    let frames = page.pending_frames();
+    if frames.is_empty() {
+        return false;
+    }
+    for (frame_url, fetched) in frames
+        .iter()
+        .zip(fetch_many(&frames, document, Resource::Frame))
+    {
+        // A frame that cannot be fetched stays empty.
+        let xml = xml_type_of(frame_url);
+        let html = fetched.ok().map(|(_, bytes)| {
+            if xml.is_some() {
+                rutilium_content::encoding::sniff_xml(&bytes).decode(&bytes)
+            } else {
+                rutilium_content::encoding::sniff_document_in(&bytes, None).decode(&bytes)
+            }
+        });
+        page.set_frame_typed(frame_url, html.as_deref(), xml);
+    }
+    let scripts = page.pending_scripts();
+    for (script_url, fetched) in
+        scripts
+            .iter()
+            .zip(fetch_many(&scripts, document, Resource::Script))
+    {
+        let source = fetched.ok().map(|(_, bytes)| decode(&bytes));
+        page.set_script(script_url, source);
+    }
+    page.load_ready_frames();
+    true
 }
 
 /// Charge les feuilles de style et les images apparues dans `page` après
@@ -362,14 +534,21 @@ pub(crate) fn load_late_resources(page: &mut Page) -> bool {
     let document = page.url().clone();
     let sheets = page.pending_stylesheets();
     let images = page.pending_images();
+    let framed = load_late_frames(page, &document);
     if sheets.is_empty() && images.is_empty() {
-        return false;
+        return framed;
     }
-    for (sheet_url, fetched) in sheets.iter().zip(fetch_many(&sheets, &document)) {
+    for (sheet_url, fetched) in sheets
+        .iter()
+        .zip(fetch_many(&sheets, &document, Resource::Style))
+    {
         let css = fetched.map(|(_, bytes)| decode(&bytes)).unwrap_or_default();
         page.set_stylesheet(sheet_url, &css);
     }
-    for (image_url, fetched) in images.iter().zip(fetch_many(&images, &document)) {
+    for (image_url, fetched) in images
+        .iter()
+        .zip(fetch_many(&images, &document, Resource::Image))
+    {
         let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
         page.set_image(image_url, image);
     }
@@ -381,6 +560,7 @@ pub(crate) fn load_late_resources(page: &mut Page) -> bool {
 /// le temps d'une page lente (réseau, scripts, minuteurs, ressources).
 pub(crate) fn journal(step: &str, since: Instant) {
     static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    crate::diagnostic::note(&format!("{step} : {:.0?}", since.elapsed()));
     if *ENABLED.get_or_init(|| std::env::var_os("RUTILIUM_JOURNAL").is_some()) {
         eprintln!("[journal] {step} : {:.0?}", since.elapsed());
     }
@@ -476,7 +656,10 @@ pub(crate) fn settle_fetches(page: &mut Page) {
         }
         quiet = if active { 0 } else { quiet + 1 };
         let waiting = outstanding > 0 && last_answer.elapsed() < STALLED;
-        if (quiet >= QUIET_ROUNDS && !waiting) || start.elapsed() > DEADLINE {
+        // A page is not settled before the virtual time is spent: a timer
+        // set for one second ahead must still fire, even though nothing
+        // happens in the meantime. Virtual rounds cost no real waiting.
+        if (quiet >= QUIET_ROUNDS && !waiting && !counted) || start.elapsed() > DEADLINE {
             break;
         }
     }
@@ -484,12 +667,50 @@ pub(crate) fn settle_fetches(page: &mut Page) {
     report_console(page);
 }
 
+/// Lets the page of `loaded` settle for an off-screen rendering, like
+/// [`settle_fetches`], and follows the navigations its scripts ask for
+/// meanwhile (`location.href = …`, a form submitted by a script, a reload):
+/// what is rendered is the page the user would end up on. Verification
+/// pages that submit a form to reach the real page rely on this.
+///
+/// LIMIT: history traversals are ignored, and a chain of navigations is cut
+/// after a few hops.
+pub(crate) fn settle(loaded: &mut Loaded) {
+    /// Navigations followed before the page is rendered as it is.
+    const MAX_HOPS: usize = 5;
+    for _ in 0..MAX_HOPS {
+        settle_fetches(&mut loaded.page);
+        // The last request wins, as it would in a window.
+        let next = loaded
+            .page
+            .take_navigations()
+            .into_iter()
+            .filter_map(|navigation| match navigation {
+                rutilium_content::Navigation::Load { url, post, .. } => Some((url, post)),
+                rutilium_content::Navigation::Reload => Some((loaded.page.url().clone(), None)),
+                _ => None,
+            })
+            .next_back();
+        let Some((url, post)) = next else {
+            return;
+        };
+        journal(&format!("navigation vers {url}"), Instant::now());
+        *loaded = load_with(url, post);
+    }
+    settle_fetches(&mut loaded.page);
+}
+
 /// Nombre de ressources d'une page demandées en même temps.
 const PARALLEL_FETCHES: usize = 16;
 
 /// Récupère les ressources `urls` du document `initiator`, plusieurs à la
-/// fois ; les résultats sont rendus dans l'ordre de `urls`.
-pub(crate) fn fetch_many(urls: &[Url], initiator: &Url) -> Vec<Result<(Url, Vec<u8>), LoadError>> {
+/// fois ; les résultats sont rendus dans l'ordre de `urls`. `kind` : voir
+/// [`fetch_resource`].
+pub(crate) fn fetch_many(
+    urls: &[Url],
+    initiator: &Url,
+    kind: Resource,
+) -> Vec<Result<(Url, Vec<u8>), LoadError>> {
     let mut results = Vec::with_capacity(urls.len());
     for batch in urls.chunks(PARALLEL_FETCHES) {
         // Un processus de rendu n'a qu'un fil : il émet ses demandes d'un
@@ -498,14 +719,14 @@ pub(crate) fn fetch_many(urls: &[Url], initiator: &Url) -> Vec<Result<(Url, Vec<
         let remote = |url: &Url| !matches!(url.scheme(), "data" | "about");
         if let Some(link) = crate::renderer::child::link() {
             let asked: Vec<Url> = batch.iter().filter(|url| remote(url)).cloned().collect();
-            let mut answers = link.get_many(&asked, initiator).into_iter();
+            let mut answers = link.get_many(&asked, initiator, kind).into_iter();
             for url in batch {
                 results.push(if remote(url) {
                     answers
                         .next()
-                        .unwrap_or_else(|| fetch_from(url, Some(initiator)))
+                        .unwrap_or_else(|| fetch_resource(url, Some(initiator), kind))
                 } else {
-                    fetch_from(url, Some(initiator))
+                    fetch_resource(url, Some(initiator), kind)
                 });
             }
             continue;
@@ -513,7 +734,7 @@ pub(crate) fn fetch_many(urls: &[Url], initiator: &Url) -> Vec<Result<(Url, Vec<
         let fetched: Vec<_> = std::thread::scope(|scope| {
             let workers: Vec<_> = batch
                 .iter()
-                .map(|url| scope.spawn(move || fetch_from(url, Some(initiator))))
+                .map(|url| scope.spawn(move || fetch_resource(url, Some(initiator), kind)))
                 .collect();
             workers
                 .into_iter()
@@ -544,19 +765,30 @@ pub(crate) fn fetch(url: &Url) -> Result<(Url, Vec<u8>), LoadError> {
 /// `initiator` (feuille de style, image, script) : les cookies d'un autre
 /// site ne l'accompagnent pas.
 pub(crate) fn fetch_from(url: &Url, initiator: Option<&Url>) -> Result<(Url, Vec<u8>), LoadError> {
+    fetch_resource(url, initiator, Resource::Document)
+}
+
+/// Comme [`fetch_from`], pour une ressource de nature `kind` : elle fixe
+/// les en-têtes de la requête et le sort d'une réponse HTTP en erreur (voir
+/// [`Resource`]).
+pub(crate) fn fetch_resource(
+    url: &Url,
+    initiator: Option<&Url>,
+    kind: Resource,
+) -> Result<(Url, Vec<u8>), LoadError> {
     // Un processus de rendu n'ouvre ni fichier ni connexion : il demande au
     // navigateur. Les adresses `data:` et `about:` ne sortent pas du processus.
     if let Some(link) = crate::renderer::child::link()
         && !matches!(url.scheme(), "data" | "about")
     {
-        return link.get(url, initiator);
+        return link.get(url, initiator, kind);
     }
     match url.scheme() {
         "file" => read_file(url).map(|bytes| (url.clone(), bytes)),
         // Les pages internes (nouvel onglet) sont dessinées par l'interface.
         "about" => Ok((url.clone(), Vec::new())),
         "data" => read_data_url(url).map(|bytes| (url.clone(), bytes)),
-        "http" | "https" => fetch_http(url, initiator),
+        "http" | "https" => fetch_http(url, initiator, kind),
         other => Err(LoadError::other(
             "Protocole non pris en charge",
             format!("Le chargement en « {other}: » n'est pas disponible ({url})."),
@@ -790,29 +1022,43 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
     journal("document reçu", started);
     let xml = xml_type_of(&url);
     let mut page = Page::from_source(url, &html, xml);
+    // A worker's `importScripts` reads a computed address on the spot.
+    page.set_blocking_fetcher(std::sync::Arc::new(fetch_for_script_blocking));
     let document = page.url().clone();
     if let Some(cookies) = read_cookies(&document) {
         page.set_cookies(&cookies);
     }
     let sheets = page.pending_stylesheets();
-    for (sheet_url, fetched) in sheets.iter().zip(fetch_many(&sheets, &document)) {
+    for (sheet_url, fetched) in sheets
+        .iter()
+        .zip(fetch_many(&sheets, &document, Resource::Style))
+    {
         // Une feuille indisponible est ignorée : la page s'affiche sans elle.
         let css = fetched.map(|(_, bytes)| decode(&bytes)).unwrap_or_default();
         page.set_stylesheet(sheet_url, &css);
     }
     let fonts = page.pending_fonts();
-    for (font_url, fetched) in fonts.iter().zip(fetch_many(&fonts, &document)) {
+    for (font_url, fetched) in fonts
+        .iter()
+        .zip(fetch_many(&fonts, &document, Resource::Font))
+    {
         // Une police indisponible laisse place aux polices du système.
         page.set_font(font_url, fetched.ok().map(|(_, bytes)| bytes));
     }
     let images = page.pending_images();
-    for (image_url, fetched) in images.iter().zip(fetch_many(&images, &document)) {
+    for (image_url, fetched) in images
+        .iter()
+        .zip(fetch_many(&images, &document, Resource::Image))
+    {
         // Une image indisponible ou illisible laisse place à son texte alternatif.
         let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
         page.set_image(image_url, image);
     }
     let frames = page.pending_frames();
-    for (frame_url, fetched) in frames.iter().zip(fetch_many(&frames, &document)) {
+    for (frame_url, fetched) in frames
+        .iter()
+        .zip(fetch_many(&frames, &document, Resource::Frame))
+    {
         // Un cadre indisponible reste vide. Sans encodage déclaré, un cadre
         // de même origine hérite de celui de la page.
         let parent = (frame_url.origin() == document.origin()).then_some(encoding);
@@ -827,7 +1073,11 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
         page.set_frame_typed(frame_url, html.as_deref(), xml);
     }
     let scripts = page.pending_scripts();
-    for (script_url, fetched) in scripts.iter().zip(fetch_many(&scripts, &document)) {
+    for (script_url, fetched) in
+        scripts
+            .iter()
+            .zip(fetch_many(&scripts, &document, Resource::Script))
+    {
         // Un script indisponible est sauté ; les suivants s'exécutent quand même.
         let source = fetched.ok().map(|(_, bytes)| decode(&bytes));
         page.set_script(script_url, source);
@@ -839,7 +1089,7 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
             break;
         }
         for module_url in pending {
-            let source = fetch_from(&module_url, Some(&document))
+            let source = fetch_resource(&module_url, Some(&document), Resource::Script)
                 .ok()
                 .map(|(_, bytes)| decode(&bytes));
             page.set_module(&module_url, source);
@@ -908,6 +1158,7 @@ pub(crate) fn write_cookie(document: &Url, text: &str) {
 pub(crate) fn report_console(page: &mut Page) {
     sync_cookies(page);
     for message in page.take_console() {
+        crate::diagnostic::console(message.level, &message.text);
         eprintln!("[console.{}] {}", message.level, message.text);
     }
 }
@@ -936,6 +1187,60 @@ pub(crate) fn blank_page() -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_distant_timer_fires_before_an_offscreen_rendering() {
+        // Nothing happens for a second and a half: the page must not be
+        // taken for settled before the timer is due.
+        let mut loaded = load_input(
+            "data:text/html,<title>waiting</title><script>\
+             setTimeout(function () { document.title = 'fired'; }, 1500);</script>",
+        );
+        settle(&mut loaded);
+        assert_eq!(loaded.page.title(), "fired");
+    }
+
+    #[test]
+    fn an_offscreen_rendering_follows_a_script_navigation() {
+        let mut loaded = load_input(
+            "data:text/html,<title>first</title><script>\
+             location.href = 'data:text/html,<title>second</title>';</script>",
+        );
+        settle(&mut loaded);
+        assert_eq!(loaded.page.title(), "second");
+    }
+
+    #[test]
+    fn a_frame_created_by_a_script_is_loaded() {
+        // Two local files: only a same-origin frame is loaded, and a `data:`
+        // frame would be treated as an empty one.
+        let dir = std::env::temp_dir().join(format!("rutilium-late-frame-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temporary folder");
+        std::fs::write(
+            dir.join("frame.html"),
+            "<!DOCTYPE html><p>inside</p><script>parent.document.title += ' script';</script>",
+        )
+        .expect("frame file");
+        std::fs::write(
+            dir.join("page.html"),
+            "<!DOCTYPE html><title>start</title><body><script>\
+             var f = document.createElement('iframe');\
+             f.src = 'frame.html';\
+             f.onload = function () {\
+               document.title += ' load ' + f.contentDocument.querySelector('p').textContent;\
+             };\
+             document.body.appendChild(f);\
+             </script>",
+        )
+        .expect("page file");
+        let address = Url::from_file_path(dir.join("page.html")).expect("file address");
+        let mut loaded = load(address);
+        settle_fetches(&mut loaded.page);
+        let title = loaded.page.title();
+        let _ = std::fs::remove_dir_all(&dir);
+        // The frame's own script ran, then the frame's `load` event fired.
+        assert_eq!(title, "start script load inside");
+    }
 
     #[test]
     fn input_resolution() {
