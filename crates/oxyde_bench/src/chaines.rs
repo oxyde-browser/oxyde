@@ -7,6 +7,7 @@
 //! (sans transcodage ni allocation de tout le texte), et une tranche par
 //! décalages en octets, comme le ferait une extension Wasm qui parle UTF-8.
 
+use std::fmt::Write as _;
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -78,7 +79,11 @@ pub(crate) fn rapport() -> String {
          Tranche par octets | `replaceData` du core | Insertion par octets |\n\
          |---|---|---|---|---|---|---|\n",
     );
-    for (label, unit) in [("ASCII", "a"), ("accentué", "é"), ("hors du plan de base", "😀")] {
+    for (label, unit) in [
+        ("ASCII", "a"),
+        ("accentué", "é"),
+        ("hors du plan de base", "😀"),
+    ] {
         for size in SIZES {
             let text = unit.repeat(size);
             let units = text.encode_utf16().count();
@@ -126,5 +131,3 @@ pub(crate) fn rapport() -> String {
     }
     out
 }
-
-use std::fmt::Write as _;
