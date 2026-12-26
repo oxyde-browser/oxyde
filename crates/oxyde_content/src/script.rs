@@ -44,6 +44,7 @@ mod reactions;
 mod scripts;
 mod sockets;
 mod storage;
+mod tasks;
 mod tokens;
 mod traversal;
 mod tree;
@@ -2759,22 +2760,15 @@ impl ScriptEngine {
         vm.set_budget(Some(budget));
         let result = oxyde_js::with_large_stack(|| {
             let result = task(vm);
-            // Fin de la tâche : les réactions de promesses en attente
-            // s'exécutent, puis les observateurs de mutation sont prévenus.
-            vm.run_microtasks();
-            // Point de contrôle : file de secours des réactions, puis
-            // observateurs de mutation.
-            reactions::run_backup(vm);
-            vm.run_microtasks();
-            mutation::deliver(vm);
+            // Fin de la tâche : point de contrôle des micro-tâches.
+            tasks::checkpoint(vm);
             // Les cadres apparus pendant la tâche prennent leur contenu ;
             // leur chargement peut en faire apparaître d'autres (borné).
             for _ in 0..MAX_FRAME_ROUNDS {
                 if !frames::scan(vm) {
                     break;
                 }
-                vm.run_microtasks();
-                mutation::deliver(vm);
+                tasks::checkpoint(vm);
             }
             // Les scripts insérés pendant la tâche s'exécutent ou se chargent.
             scripts::scan(vm);
@@ -2787,6 +2781,22 @@ impl ScriptEngine {
             std::mem::swap(&mut h.doc, doc);
         }
         result
+    }
+
+    /// Exécute une tâche de l'hôte : `task` modifie le document sans passer
+    /// par un script, puis la tâche se termine comme les autres, par le
+    /// point de contrôle des micro-tâches. Les observateurs de mutation et
+    /// les éléments personnalisés de la page voient donc ses modifications.
+    pub(crate) fn run_host_task(
+        &mut self,
+        doc: &mut Document,
+        task: impl FnOnce(&mut Document) + Send,
+    ) {
+        self.run(doc, |vm| {
+            if let Some(h) = host(vm) {
+                task(&mut h.doc);
+            }
+        });
     }
 
     /// Exécute le script classique de l'élément `element`, que désigne
@@ -2879,7 +2889,7 @@ impl ScriptEngine {
                     report(vm, &thrown);
                 }
                 // Point de contrôle des microtâches après chaque rappel.
-                vm.run_microtasks();
+                tasks::checkpoint(vm);
                 if vm.was_interrupted() {
                     // Un script qui boucle perd ses minuteurs : la page reste utilisable.
                     if let Some(h) = host(vm) {
@@ -3128,7 +3138,7 @@ impl ScriptEngine {
                     {
                         events::dispatch_simple(vm, node, kind, false);
                     }
-                    vm.run_microtasks();
+                    tasks::checkpoint(vm);
                 }
             }
         });
@@ -3154,7 +3164,7 @@ impl ScriptEngine {
                             report(vm, &thrown);
                         }
                     }
-                    vm.run_microtasks();
+                    tasks::checkpoint(vm);
                     continue;
                 }
                 let transition = event.kind.starts_with("transition");
@@ -3182,7 +3192,7 @@ impl ScriptEngine {
                 if let Err(thrown) = outcome {
                     report(vm, &thrown);
                 }
-                vm.run_microtasks();
+                tasks::checkpoint(vm);
             }
         });
     }
