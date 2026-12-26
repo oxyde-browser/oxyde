@@ -139,7 +139,7 @@ crate (« LIMITES CONNUES »).
   pour le certificat du serveur seulement, pas pour ses intermédiaires, et en échec doux : si
   la liste est introuvable, trop lente ou illisible, la connexion est acceptée.
 - **Rien n'est chiffré sur disque** : le profil (session, historique, favoris, réglages) est
-  fait de fichiers texte dans `%LOCALAPPDATA%\Oxyde\Profil`. Deux fenêtres sur le même profil
+  fait de fichiers texte dans `%LOCALAPPDATA%\Rutilium\Profil`. Deux fenêtres sur le même profil
   s'écrasent l'une l'autre. Les cookies restent en mémoire et sont perdus à la fermeture.
 - **Pas de mises à jour automatiques** : une préversion ne se corrige pas toute seule.
 - **Processeur au repos avec un pilote AMD** : sur Radeon (pilote 26.10.1), un fil interne du

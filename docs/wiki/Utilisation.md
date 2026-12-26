@@ -59,7 +59,7 @@ voir où passe le temps d'une page lente.
 ## Profil
 
 Les onglets (épinglés, espaces, onglets fermés), l'historique, les favoris et les réglages
-sont conservés dans `%LOCALAPPDATA%\Oxyde\Profil`, en fichiers texte non chiffrés. Au retour,
+sont conservés dans `%LOCALAPPDATA%\Rutilium\Profil`, en fichiers texte non chiffrés. Au retour,
 seul l'onglet affiché est rechargé ; les autres attendent d'être ouverts.
 
 Limites actuelles : les cookies vivent en mémoire et sont perdus à la fermeture ; les favoris

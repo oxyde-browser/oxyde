@@ -75,11 +75,24 @@ pub(crate) fn decode(line: &str) -> Option<Vec<String>> {
     Some(fields)
 }
 
+/// Nom que portait le projet dans les en-têtes écrits avant son renommage.
+const LEGACY_NAME: &str = "oxyde ";
+const NAME: &str = "rutilium ";
+
+/// `first` est-elle l'en-tête `magic`, sous le nom actuel du projet ou sous
+/// l'ancien ? Un fichier écrit avant le renommage se lit comme les autres.
+fn is_header(first: &str, magic: &str) -> bool {
+    first == magic
+        || magic
+            .strip_prefix(NAME)
+            .is_some_and(|rest| first.strip_prefix(LEGACY_NAME) == Some(rest))
+}
+
 /// Lignes utiles d'un fichier dont la première doit être `magic` ; aucune
 /// si l'en-tête ne correspond pas (fichier d'une autre version ou abîmé).
 pub(crate) fn body<'a>(text: &'a str, magic: &str) -> impl Iterator<Item = &'a str> {
     let mut lines = text.lines();
-    let known = lines.next() == Some(magic);
+    let known = lines.next().is_some_and(|first| is_header(first, magic));
     lines.filter(move |line| known && !line.is_empty())
 }
 
@@ -123,5 +136,16 @@ mod tests {
         );
         assert_eq!(body("autre chose\nun\n", "rutilium test 1").count(), 0);
         assert_eq!(body("", "rutilium test 1").count(), 0);
+    }
+
+    #[test]
+    fn headers_written_under_the_former_name_are_read() {
+        assert_eq!(
+            body("oxyde test 1\nun\n", "rutilium test 1").collect::<Vec<_>>(),
+            ["un"]
+        );
+        // Seul le nom change : ni la sorte de fichier ni la version.
+        assert_eq!(body("oxyde autre 1\nun\n", "rutilium test 1").count(), 0);
+        assert_eq!(body("oxyde test 2\nun\n", "rutilium test 1").count(), 0);
     }
 }

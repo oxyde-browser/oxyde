@@ -7,7 +7,7 @@
 
 use crate::record;
 
-const MAGIC: &str = "oxyde historique 1";
+const MAGIC: &str = "rutilium historique 1";
 
 /// Nombre maximal de visites conservées ; les plus anciennes sont oubliées.
 const MAX_VISITS: usize = 20_000;
