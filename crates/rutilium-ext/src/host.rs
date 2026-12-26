@@ -138,7 +138,13 @@ pub struct Extension {
     store: Store<HostState>,
     instance: wasmi::Instance,
     limits: Limits,
+    /// Nom sous lequel l'extension retient ses nœuds dans le document
+    /// (voir `Document::hold_nodes`).
+    holder: u64,
 }
+
+/// Prochain nom de détenteur : un par extension chargée.
+static NEXT_HOLDER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl std::fmt::Debug for Extension {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -357,6 +363,7 @@ impl Extension {
             store,
             instance,
             limits,
+            holder: NEXT_HOLDER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         })
     }
 
@@ -438,7 +445,15 @@ impl Extension {
         let outcome = run(&mut self.store);
         self.store.data_mut().access = Access::None;
         std::mem::swap(&mut self.store.data_mut().doc, doc);
+        // Les nœuds dont l'extension garde un handle ne doivent pas être
+        // libérés entre deux appels, même détachés.
+        doc.hold_nodes(self.holder, self.store.data().handles.nodes());
         outcome
+    }
+
+    /// L'extension est déchargée : `doc` n'a plus à retenir ses nœuds.
+    pub fn unload(self, doc: &mut Document) {
+        doc.hold_nodes(self.holder, Vec::new());
     }
 
     /// Carburant qu'il restait à la fin du dernier appel.
@@ -676,6 +691,44 @@ mod tests {
         let mut ext =
             Extension::load(&inert, Limits::default(), Capabilities::default()).expect("inerte");
         assert_eq!(ext.call(&mut Document::new(), Access::None, "run"), Ok(()));
+    }
+
+    /// `garder` crée un élément détaché et garde son handle ; `rendre` le
+    /// rend.
+    const KEEPER: &str = r#"
+        (module
+          (import "rutilium_dom" "create_element" (func $create (param i32 i32) (result i64)))
+          (import "rutilium_dom" "release" (func $release (param i64) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "div")
+          (global $kept (mut i64) (i64.const 0))
+          (func (export "garder")
+            (global.set $kept (call $create (i32.const 0) (i32.const 3))))
+          (func (export "rendre")
+            (drop (call $release (global.get $kept)))))
+    "#;
+
+    #[test]
+    fn a_node_an_extension_holds_is_not_freed() {
+        let keeper = wat::parse_str(KEEPER).expect("module");
+        let mut ext =
+            Extension::load(&keeper, Limits::default(), Capabilities::DOM).expect("chargement");
+        let mut doc = Document::new();
+        let nothing = std::collections::HashSet::new();
+
+        assert_eq!(ext.call(&mut doc, Access::ReadWrite, "garder"), Ok(()));
+        assert_eq!(ext.handles(), 1);
+        // L'élément est détaché et aucun script ne le désigne : seul le
+        // handle de l'extension le retient.
+        assert!(doc.free_detached(&nothing).is_empty());
+
+        assert_eq!(ext.call(&mut doc, Access::ReadWrite, "rendre"), Ok(()));
+        assert_eq!(doc.free_detached(&nothing).len(), 1);
+
+        // Une extension déchargée ne retient plus rien.
+        assert_eq!(ext.call(&mut doc, Access::ReadWrite, "garder"), Ok(()));
+        ext.unload(&mut doc);
+        assert_eq!(doc.free_detached(&nothing).len(), 1);
     }
 
     #[test]

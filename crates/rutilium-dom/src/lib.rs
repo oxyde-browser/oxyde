@@ -36,6 +36,7 @@ mod node_ops;
 mod range_ops;
 mod ranges;
 mod reactions;
+mod sweep;
 mod tree;
 
 pub use attr_ops::{
@@ -289,6 +290,12 @@ pub struct Document {
     /// États d'élément que le style voit (`:modal`, `:popover-open`) :
     /// voir [`STATE_MODAL`] et [`STATE_POPOVER_OPEN`].
     states: std::collections::HashMap<NodeId, u8>,
+    /// Nœuds libérés (voir [`Document::free_detached`]) : leur emplacement
+    /// ne porte plus qu'une coquille vide.
+    freed: std::collections::HashSet<NodeId>,
+    /// Nœuds retenus de l'extérieur, par détenteur (voir
+    /// [`Document::hold_nodes`]).
+    holds: std::collections::HashMap<u64, Vec<NodeId>>,
 }
 
 /// Modification du document, consignée pour les observateurs de mutation.
@@ -370,6 +377,8 @@ impl Document {
             shadow_roots: std::collections::HashMap::new(),
             shadow_hosts: std::collections::HashMap::new(),
             states: std::collections::HashMap::new(),
+            freed: std::collections::HashSet::new(),
+            holds: std::collections::HashMap::new(),
         }
     }
 
@@ -379,12 +388,14 @@ impl Document {
         NodeId(0)
     }
 
-    /// Identifiant du nœud d'index `index` dans l'arène, s'il existe.
+    /// Identifiant du nœud d'index `index` dans l'arène, s'il existe et
+    /// n'a pas été libéré.
     #[must_use]
     pub fn id_from_index(&self, index: usize) -> Option<NodeId> {
         (index < self.nodes.len())
             .then(|| u32::try_from(index).ok().map(NodeId))
             .flatten()
+            .filter(|id| !self.freed.contains(id))
     }
 
     /// Nombre de nœuds dans l'arène (attachés ou non).
