@@ -225,6 +225,9 @@ pub enum Value {
     Initial,
     /// `unset` / `revert`
     Unset,
+    /// `revert-layer` : la déclaration est sans effet, celles qui la
+    /// précèdent dans la cascade valent (les couches ne sont pas distinguées).
+    RevertLayer,
 }
 
 /// Déclaration d'une propriété longue.
@@ -275,6 +278,10 @@ pub fn parse_declarations(tokens: &[Token]) -> Vec<Declaration> {
         // Une propriété personnalisée garde ses jetons ; son nom est
         // sensible à la casse.
         if name.starts_with("--") {
+            // `--` seul est un nom réservé.
+            if name.len() == 2 {
+                continue;
+            }
             out.push(Declaration {
                 property: Longhand::Custom,
                 value: Value::Custom {
@@ -334,7 +341,8 @@ fn css_wide(tokens: &[Token]) -> Option<Value> {
     match word.to_ascii_lowercase().as_str() {
         "inherit" => Some(Value::Inherit),
         "initial" => Some(Value::Initial),
-        "unset" | "revert" | "revert-layer" => Some(Value::Unset),
+        "unset" | "revert" => Some(Value::Unset),
+        "revert-layer" => Some(Value::RevertLayer),
         _ => None,
     }
 }
