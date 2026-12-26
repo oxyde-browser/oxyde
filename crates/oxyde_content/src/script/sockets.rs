@@ -186,7 +186,7 @@ pub(super) fn deliver(vm: &mut Vm, id: u64, event: crate::SocketEvent) {
     if let Err(thrown) = vm.call(&callback, &Value::Undefined, &arguments) {
         super::report(vm, &thrown);
     }
-    vm.run_microtasks();
+    super::tasks::checkpoint(vm);
     if closing {
         vm.remove_root(&callback);
     }
