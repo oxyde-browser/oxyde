@@ -9,7 +9,8 @@ identique à Chromium ; l'avancement se mesure avec les suites publiques, pas à
 |---|---|---|
 | html5lib-tests (tokenizer, tree-construction) | `oxyde_html` | **pas encore branchée** — `--dump-dom` produit déjà le format attendu |
 | css-parsing-tests | `oxyde_css` | pas encore branchée |
-| Web Platform Tests, dossier `dom/` | `oxyde_dom`, `oxyde_content` | **branchée** : 533 fichiers de test entièrement réussis sur 736 (72,4 %) ; détail dans [wpt.md](wpt.md) |
+| Web Platform Tests, dossier `dom/` | `oxyde_dom`, `oxyde_content` | **branchée** : 540 fichiers de test entièrement réussis sur 774 (69,8 %) ; détail dans [wpt.md](wpt.md) ; suivi de la migration du DOM core dans [wpt-dom-core.md](wpt-dom-core.md) |
+| Web Platform Tests, dossiers `custom-elements/` et `shadow-dom/` | `oxyde_dom`, `oxyde_content` | **branchée** : 65 fichiers entièrement réussis sur 599 (10,9 %), 2 857 sous-tests sur 5 591 ; détail dans [wpt-composants.md](wpt-composants.md) |
 | Web Platform Tests, mise en page (flex, grille, positionnement, tableaux, tailles, CSS 2, CSSOM View) | `oxyde_css`, `oxyde_layout` | **branchée** pour les tests `testharness.js` : 587 fichiers entièrement réussis sur 2 269 (25,9 %) ; détail dans [wpt-css.md](wpt-css.md) |
 | Web Platform Tests, tests de référence de `css/` (comparaison d'images) | `oxyde_css`, `oxyde_layout`, `oxyde_paint`, `oxyde_gpu` | **branchée** : 3 485 tests réussis sur 7 210 (48,3 %), dont 81 sur une page d'une seule couleur ; 7 échouent sans avoir été comparés, leur référence n'étant pas dans la copie locale ; détail dans [wpt-reference.md](wpt-reference.md) |
 | Web Platform Tests, transformations, transitions et animations | `oxyde_css`, `oxyde_layout`, `oxyde_content` | **branchée** pour les tests `testharness.js` : 70 fichiers entièrement réussis sur 363 (19,3 %) ; détail dans [wpt-animations.md](wpt-animations.md) |
