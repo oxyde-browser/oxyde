@@ -1,8 +1,12 @@
 //! Sélecteurs CSS (Selectors Level 4, sous-ensemble) : analyse, spécificité, correspondance.
 //!
-//! LIMITES CONNUES : pas de pseudo-éléments (`::before`…, la règle est
-//! écartée), pas d'espaces de noms, `:hover` / `:focus` / `:active` ne
-//! correspondent jamais tant qu'il n'y a pas d'état d'interaction.
+//! Les pseudo-éléments `::before` et `::after` (et leur ancienne écriture
+//! à un seul deux-points) sont lus : un tel sélecteur ne désigne aucun
+//! élément, mais le contenu généré de ceux que désigne son sujet.
+//!
+//! LIMITES CONNUES : les autres pseudo-éléments (`::marker`,
+//! `::placeholder`, `::selection`, `::first-line`…) écartent la règle ; pas
+//! d'espaces de noms.
 
 use oxyde_dom::{Document, ElementData, NodeId};
 
@@ -158,6 +162,24 @@ enum Special {
     Slot,
 }
 
+/// Pseudo-élément qu'un sélecteur désigne à la place de son sujet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum PseudoElement {
+    /// `::before`
+    Before,
+    /// `::after`
+    After,
+}
+
+/// Pseudo-élément nommé `name` (en minuscules), s'il est géré.
+fn pseudo_element(name: &str) -> Option<PseudoElement> {
+    match name {
+        "before" => Some(PseudoElement::Before),
+        "after" => Some(PseudoElement::After),
+        _ => None,
+    }
+}
+
 /// Sélecteur composé (`div.a#b[c]:d`).
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Compound {
@@ -171,6 +193,8 @@ pub struct Compound {
     pub attrs: Vec<AttrSelector>,
     /// Pseudo-classes.
     pub pseudos: Vec<Pseudo>,
+    /// Pseudo-élément qui termine le composé.
+    pub pseudo_element: Option<PseudoElement>,
 }
 
 /// Sélecteur complexe. `compounds[0]` est le composé le plus à droite (le
@@ -181,6 +205,8 @@ pub struct Selector {
     /// (combinateur vers la gauche, composé à gauche), de droite à gauche.
     ancestors: Vec<(Combinator, Compound)>,
     specificity: u32,
+    /// Pseudo-élément désigné, à la place du sujet.
+    pseudo_element: Option<PseudoElement>,
 }
 
 /// Exigence du sujet d'un sélecteur (voir [`Selector::subject_key`]).
@@ -219,7 +245,21 @@ impl Selector {
         }
     }
 
-    /// Vrai si l'élément `node` de `doc` correspond.
+    /// Pseudo-élément que le sélecteur désigne, s'il en désigne un.
+    #[must_use]
+    pub fn pseudo_element(&self) -> Option<PseudoElement> {
+        self.pseudo_element
+    }
+
+    /// Vrai si le sélecteur désigne le pseudo-élément `which` de
+    /// l'élément `node`.
+    #[must_use]
+    pub fn matches_pseudo(&self, doc: &Document, node: NodeId, which: PseudoElement) -> bool {
+        self.pseudo_element == Some(which) && self.matches_from(doc, node, None, None)
+    }
+
+    /// Vrai si l'élément `node` de `doc` correspond. Un sélecteur de
+    /// pseudo-élément ne correspond à aucun élément.
     #[must_use]
     pub fn matches(&self, doc: &Document, node: NodeId) -> bool {
         self.matches_in(doc, node, None)
@@ -229,7 +269,7 @@ impl Selector {
     /// `:scope` (celui sur lequel `querySelector` est appelé).
     #[must_use]
     pub fn matches_in(&self, doc: &Document, node: NodeId, scope: Option<NodeId>) -> bool {
-        self.matches_from(doc, node, scope, None)
+        self.pseudo_element.is_none() && self.matches_from(doc, node, scope, None)
     }
 
     /// `anchor` : pour un sélecteur relatif de `:has()`, l'élément auquel
@@ -252,6 +292,9 @@ impl Selector {
     /// l'hôte lui-même : son sujet porte `:host`, et rien ne le précède.
     #[must_use]
     pub fn matches_host(&self, doc: &Document, host: NodeId) -> bool {
+        if self.pseudo_element.is_some() {
+            return false;
+        }
         self.ancestors.is_empty() && host_matches(&self.subject, doc, host, None)
     }
 
@@ -259,6 +302,9 @@ impl Selector {
     /// désigne par `::slotted()` le nœud `node` distribué dans `slot`.
     #[must_use]
     pub fn matches_slotted(&self, doc: &Document, node: NodeId, slot: NodeId) -> bool {
+        if self.pseudo_element.is_some() {
+            return false;
+        }
         let Some(inner) = self.subject.pseudos.iter().find_map(|p| match p {
             Pseudo::Slotted(list) => Some(list),
             _ => None,
@@ -783,6 +829,15 @@ fn parse_selector(tokens: &[Token]) -> Option<Selector> {
         specificity = specificity.saturating_add(compound_specificity(c));
     }
     let (mut combinator, subject) = sequence.pop()?;
+    // Un pseudo-élément ne peut que terminer le sélecteur ; il compte
+    // comme un nom d'élément.
+    if sequence.iter().any(|(_, c)| c.pseudo_element.is_some()) {
+        return None;
+    }
+    let pseudo_element = subject.pseudo_element;
+    if pseudo_element.is_some() {
+        specificity = specificity.saturating_add(1);
+    }
     let mut ancestors = Vec::with_capacity(sequence.len());
     while let Some((prev_combinator, compound)) = sequence.pop() {
         ancestors.push((combinator?, compound));
@@ -792,6 +847,7 @@ fn parse_selector(tokens: &[Token]) -> Option<Selector> {
         subject,
         ancestors,
         specificity,
+        pseudo_element,
     })
 }
 
@@ -832,7 +888,14 @@ fn parse_compound(tokens: &[Token], mut i: usize) -> Option<(Compound, usize)> {
             }
             Some(Token::Colon) => match tokens.get(i + 1) {
                 Some(Token::Ident(name)) => {
-                    c.pseudos.push(simple_pseudo(&name.to_ascii_lowercase())?);
+                    let name = name.to_ascii_lowercase();
+                    // Ancienne écriture, à un seul deux-points.
+                    if let Some(which) = pseudo_element(&name) {
+                        c.pseudo_element = Some(which);
+                        i += 2;
+                        break;
+                    }
+                    c.pseudos.push(simple_pseudo(&name)?);
                     i += 2;
                 }
                 Some(Token::Function(name)) => {
@@ -841,8 +904,14 @@ fn parse_compound(tokens: &[Token], mut i: usize) -> Option<(Compound, usize)> {
                     c.pseudos.push(functional_pseudo(name, args)?);
                     i = close + 1;
                 }
-                // `::slotted(...)` : le seul pseudo-élément pris en charge.
+                // `::before`, `::after` et `::slotted(...)` : les seuls
+                // pseudo-éléments pris en charge.
                 Some(Token::Colon) => {
+                    if let Some(Token::Ident(name)) = tokens.get(i + 2) {
+                        c.pseudo_element = Some(pseudo_element(&name.to_ascii_lowercase())?);
+                        i += 3;
+                        break;
+                    }
                     let Some(Token::Function(name)) = tokens.get(i + 2) else {
                         return None;
                     };
@@ -1142,7 +1211,9 @@ mod tests {
             "a >",
             "> a",
             "a,,b",
-            "a::before",
+            "a::marker",
+            "a::before b",
+            "a::before::after",
             "a:unknown",
             ".",
             "[=x]",

@@ -13,6 +13,7 @@
 mod cors;
 #[path = "generated/dom.rs"]
 mod dom_idl;
+mod pseudo;
 mod script;
 mod svg;
 pub mod wire;
@@ -596,7 +597,7 @@ pub(crate) fn layout_snapshot(
                     .flatten()
             })
     };
-    let tree = oxyde_layout::layout_document(doc, &styles, text, viewport, &intrinsic);
+    let tree = pseudo::layout(doc, &styles, text, viewport, &intrinsic);
     (styles, tree, time)
 }
 
@@ -2954,8 +2955,7 @@ impl Page {
                 .map(|image| (image.width() as f32, image.height() as f32))
                 .or_else(|| svg_sizes.get(&node).copied())
         };
-        let tree =
-            oxyde_layout::layout_document(&self.doc, &self.styles, text, viewport, &intrinsic);
+        let tree = pseudo::layout(&self.doc, &self.styles, text, viewport, &intrinsic);
         let frame_lists = self.paint_frames(&tree, text);
         self.render_svgs(&tree, &svg_roots, text);
         let images = &self.images;
@@ -7169,6 +7169,49 @@ mod tests {
             doc.element(body).and_then(|e| e.attr("data-out")),
             Some("rgb(1, 2, 3)|8px|rgb(1, 2, 3)|[]|rgb(9, 9, 9)|20px|true|true")
         );
+    }
+
+    #[test]
+    fn generated_content_is_laid_out_without_touching_the_document() {
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<body style='margin:0'><style>
+               #a::before { content: ''; display: block; height: 30px; background: rgb(1, 2, 3) }
+               #a::after { content: attr(data-x); display: block; height: 12px }
+             </style>
+             <div id=a data-x='fin'>t</div><div id=b>u</div>
+             <script>
+               const a = document.getElementById('a'), b = document.getElementById('b');
+               const box = a.getBoundingClientRect();
+               document.body.setAttribute('data-out', [
+                 a.childNodes.length, a.firstChild.nodeType, a.innerHTML,
+                 document.querySelector('oxyde-contenu'), document.querySelectorAll('*').length,
+                 box.height > 42, b.getBoundingClientRect().top === box.height,
+                 
+               ].join('|'));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some("1|3|t||7|true|true")
+        );
+        let nodes = doc.len();
+        let host = doc_node(&p, "a");
+        p.update(&mut text, VIEWPORT);
+        // Un point du contenu généré désigne l'élément qui le porte.
+        assert_eq!(p.node_at(5.0, 5.0), Some(host));
+        assert_eq!(p.node_at(5.0, 55.0), Some(host));
+        // La boîte du pseudo-élément est peinte ; le document n'a pas grandi.
+        let background = Color::rgb(1, 2, 3);
+        assert!(p.display_list().items.iter().any(|item| matches!(
+            item,
+            oxyde_paint::DisplayItem::Rect { rect, color, .. }
+                if *color == background && (rect.y, rect.h) == (0.0, 30.0)
+        )));
+        assert_eq!(p.document().len(), nodes);
     }
 
     #[test]

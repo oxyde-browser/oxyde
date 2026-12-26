@@ -40,7 +40,8 @@ pub use background::{
 };
 pub use custom::CustomProperties;
 pub use grid::{Breadth, GridAreas, GridLine, Repeat, TrackEntry, TrackList, TrackSize};
-pub use properties::Side;
+pub use properties::{ContentItem, Side};
+pub use selector::PseudoElement;
 pub use style::{
     Alignment, BorderStyle, Clear, ComputedStyle, Display, Edges, FlexDirection, FlexWrap, Float,
     LineHeight, ListStyle, Overflow, Overscroll, Position, Size, SizeKeyword, StyleMap, TextAlign,
