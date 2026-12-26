@@ -1,9 +1,9 @@
 # Project page (site/ folder).
 #
 # On every change the page is built, to check that all its figures can still be
-# read from the repository. It only goes online on request: Actions tab,
-# "Project page", "Run workflow", with the "publish" box ticked.
-# First choose "GitHub Actions" as the source in Settings > Pages.
+# read from the repository and that every file it links to still exists.
+# Nothing is published from here: the rutilium.github.io repository builds the
+# page from this one and serves it.
 name: Project page
 
 on:
@@ -12,12 +12,6 @@ on:
   push:
     branches: [main]
     paths: ["site/**", "conformance/**", "docs/**", "bench/*.md", "Cargo.toml", ".github/workflows/project-page.yml"]
-  workflow_dispatch:
-    inputs:
-      publish:
-        description: Put the page online on GitHub Pages
-        type: boolean
-        default: false
 
 permissions:
   contents: read
@@ -33,20 +27,9 @@ jobs:
       - uses: actions/checkout@v4
       - name: Build the page
         run: sh site/build.sh _site
-      - uses: actions/upload-pages-artifact@v3
+      - uses: actions/upload-artifact@v4
         with:
+          name: project-page
           path: _site
-
-  publish:
-    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
-    needs: build
-    runs-on: ubuntu-latest
-    permissions:
-      pages: write
-      id-token: write
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
-    steps:
-      - id: deployment
-        uses: actions/deploy-pages@v4
+          include-hidden-files: true
+          retention-days: 7
