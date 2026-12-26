@@ -754,33 +754,17 @@ fn fire(vm: &mut Vm, target: Target, event: ObjId) -> bool {
     {
         let doc = &h.doc;
         let as_target = |n: NodeId| Target::Node(u32::try_from(n.index()).unwrap_or(u32::MAX));
-        let mut seen = node;
-        let mut current = node;
-        // Borne : un arbre mal formé ne fait pas tourner sans fin.
-        for _ in 0..=doc.len() {
-            // L'étape suivante : l'emplacement d'un nœud distribué, sinon
-            // le parent ; au-dessus d'une racine fantôme, son hôte, que
-            // seul un événement composé atteint.
-            let next = if let Some(slot) = doc.assigned_slot(current) {
-                Some(slot)
-            } else if let Some(parent) = doc.node(current).parent {
-                Some(parent)
-            } else {
-                doc.shadow_host(current)
-                    .filter(|_| composed)
-                    .inspect(|host| {
-                        // Vue du dehors, la cible née dans cet arbre est l'hôte.
-                        if doc.tree_root(seen) == current {
-                            seen = *host;
-                        }
-                    })
-            };
-            let Some(next) = next else {
-                break;
-            };
-            path.push((as_target(next), as_target(seen)));
-            current = next;
-        }
+        // Le chemin entre les nœuds et le reciblage sont l'affaire du core.
+        let steps = doc.event_path(node, composed);
+        path.extend(
+            steps
+                .iter()
+                .skip(1)
+                .map(|step| (as_target(step.node), as_target(step.target))),
+        );
+        let (current, seen) = steps
+            .last()
+            .map_or((node, node), |step| (step.node, step.target));
         let connected = current == doc.root();
         frame_realm = h
             .frames
