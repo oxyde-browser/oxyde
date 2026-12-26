@@ -3910,3 +3910,79 @@ fn local_updates_in_place_keep_their_semantics() {
         "6,3,6,number,8,bigint,1,a1a1,4:4,012,TypeError,ReferenceError"
     );
 }
+
+#[test]
+fn host_weak_references_and_conditional_roots() {
+    let mut vm = Vm::new();
+    // Un objet sans référence est collecté ; sa référence faible le dit, même
+    // quand un autre objet a repris son emplacement.
+    let lost = vm.new_object();
+    let weak = vm.downgrade(lost);
+    assert_eq!(vm.upgrade(weak), Some(lost));
+    vm.collect_garbage();
+    assert_eq!(vm.upgrade(weak), None);
+    let reused = vm.new_object();
+    assert_eq!(reused, lost, "l'emplacement libéré est repris");
+    assert_eq!(vm.upgrade(weak), None);
+    assert_eq!(vm.upgrade(vm.downgrade(reused)), Some(reused));
+
+    // Une référence depuis un script garde l'objet en vie.
+    let kept = vm.new_object();
+    let weak_kept = vm.downgrade(kept);
+    let global = Value::Object(vm.global());
+    vm.set(&global, "garde", Value::Object(kept))
+        .expect("opération valide");
+    vm.collect_garbage();
+    assert_eq!(vm.upgrade(weak_kept), Some(kept));
+    vm.eval("delete globalThis.garde")
+        .expect("opération valide");
+    vm.collect_garbage();
+    assert_eq!(vm.upgrade(weak_kept), None);
+
+    // Enveloppe de l'hôte : collectable telle quelle, gardée dès qu'un script
+    // y range quelque chose, de nouveau collectable s'il le retire.
+    let plain = vm.new_object();
+    vm.set(&Value::Object(plain), "natif", Value::Number(1.0))
+        .expect("opération valide");
+    vm.root_while_modified(plain);
+    let weak_plain = vm.downgrade(plain);
+    let marked = vm.new_object();
+    vm.root_while_modified(marked);
+    let weak_marked = vm.downgrade(marked);
+    vm.set(&global, "e", Value::Object(marked))
+        .expect("opération valide");
+    vm.eval("e.expando = { v: 42 }; delete globalThis.e")
+        .expect("opération valide");
+    vm.collect_garbage();
+    assert_eq!(vm.upgrade(weak_plain), None);
+    assert_eq!(vm.upgrade(weak_marked), Some(marked));
+    let expando = vm
+        .get(&Value::Object(marked), "expando")
+        .expect("opération valide");
+    assert_eq!(
+        vm.get(&expando, "v").expect("opération valide"),
+        Value::Number(42.0)
+    );
+    vm.set(&global, "e", Value::Object(marked))
+        .expect("opération valide");
+    vm.eval("delete e.expando; delete globalThis.e")
+        .expect("opération valide");
+    vm.collect_garbage();
+    assert_eq!(vm.upgrade(weak_marked), None);
+
+    // Prototype changé ou extension interdite : gardée aussi.
+    for change in [
+        "Object.setPrototypeOf(e, null)",
+        "Object.preventExtensions(e)",
+    ] {
+        let wrapper = vm.new_object();
+        vm.root_while_modified(wrapper);
+        let weak = vm.downgrade(wrapper);
+        vm.set(&global, "e", Value::Object(wrapper))
+            .expect("opération valide");
+        vm.eval(&format!("{change}; delete globalThis.e"))
+            .expect("opération valide");
+        vm.collect_garbage();
+        assert_eq!(vm.upgrade(weak), Some(wrapper), "{change}");
+    }
+}
