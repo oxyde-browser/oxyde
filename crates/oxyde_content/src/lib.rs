@@ -4948,9 +4948,9 @@ mod tests {
             body_text(&p),
             "construit present;depart null>3;branché present;true true 1 true mon-compteur;\
              construit neuf;créé true 1;construit neuf;direct mon-compteur;SyntaxError;TypeError;\
-             depart 3>4;gabarit 2 0 0 2;copie un;html Titre c salut 1 false;\
-             xml r 1 & 2 urn:x té <b> vide 8;cassé parsererror;svg http://www.w3.org/2000/svg;\
-             branché cree;débranché present;défini true;",
+             branché cree;depart 3>4;débranché present;gabarit 2 0 0 2;copie un;\
+             html Titre c salut 1 false;xml r 1 & 2 urn:x té <b> vide 8;cassé parsererror;\
+             svg http://www.w3.org/2000/svg;défini true;",
             "{console:?}"
         );
     }

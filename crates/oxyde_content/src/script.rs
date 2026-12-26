@@ -40,6 +40,7 @@ mod lists;
 mod modules;
 mod mutation;
 mod range;
+mod reactions;
 mod scripts;
 mod sockets;
 mod storage;
@@ -119,6 +120,9 @@ struct DomHost {
     navigations: Vec<crate::Navigation>,
     /// Fonctions du prélude que le moteur appelle en retour.
     hooks: Option<Value>,
+    /// Fonction de `components.js` qui exécute une réaction d'élément
+    /// personnalisé dans la fenêtre courante.
+    reaction_handler: Option<Value>,
     /// Fonctions d'activation au clic (`before`, `after`).
     activation: Option<Value>,
     /// Styles calculés sans mise en page, pour les lectures de style qui
@@ -216,6 +220,9 @@ struct RealmHost {
     dataset_proto: ObjId,
     protos: HashMap<&'static str, ObjId>,
     hooks: Option<Value>,
+    /// Fonction de `components.js` qui exécute une réaction d'élément
+    /// personnalisé dans cette fenêtre.
+    reaction_handler: Option<Value>,
     activation: Option<Value>,
     tag_protos: HashMap<String, ObjId>,
 }
@@ -245,6 +252,7 @@ impl DomHost {
         std::mem::swap(&mut self.dataset_proto, &mut other.dataset_proto);
         std::mem::swap(&mut self.protos, &mut other.protos);
         std::mem::swap(&mut self.hooks, &mut other.hooks);
+        std::mem::swap(&mut self.reaction_handler, &mut other.reaction_handler);
         std::mem::swap(&mut self.activation, &mut other.activation);
         std::mem::swap(&mut self.tag_protos, &mut other.tag_protos);
     }
@@ -1391,6 +1399,18 @@ fn host_own_first(class: u32) -> bool {
 }
 
 fn host_set(vm: &mut Vm, class: u32, data: u64, key: &str, value: &Value) -> Option<JsResult<()>> {
+    // Une écriture (`id`, `innerHTML`, `classList.value`…) est une
+    // opération `[CEReactions]`.
+    reactions::with_queue(vm, |vm| host_set_inner(vm, class, data, key, value))
+}
+
+fn host_set_inner(
+    vm: &mut Vm,
+    class: u32,
+    data: u64,
+    key: &str,
+    value: &Value,
+) -> Option<JsResult<()>> {
     match class {
         CLASS_NODE => set_node_property(vm, data, key, value),
         CLASS_STYLE => {
@@ -1876,203 +1896,243 @@ fn define_getter(vm: &mut Vm, target: ObjId, name: &str, func: NativeFn) -> JsRe
 /// désigne une implémentation valable pour toute interface de nœud qui
 /// déclare l'opération ; l'IDL décide sur quels prototypes elle est installée
 /// et avec quelle arité.
+/// Fait d'une fonction native une opération `[CEReactions]` : une file de
+/// réactions est ouverte pour elle et vidée avant son retour. Toutes les
+/// opérations du DOM le sont : une file vide ne coûte rien.
+macro_rules! ce {
+    ($native:path) => {{
+        fn with_reactions(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
+            reactions::with_queue(vm, |vm| $native(vm, this, args))
+        }
+        with_reactions
+    }};
+}
+
 const OPERATIONS: &[(&str, &str, NativeFn)] = &[
-    ("", "appendChild", tree::append_child),
-    ("", "insertBefore", tree::insert_before),
-    ("", "removeChild", tree::remove_child),
-    ("", "remove", tree::remove),
-    ("", "append", tree::append),
-    ("", "prepend", tree::prepend),
-    ("", "getAttribute", attrs::get_attribute),
-    ("", "setAttribute", attrs::set_attribute),
-    ("", "removeAttribute", attrs::remove_attribute),
-    ("", "hasAttribute", attrs::has_attribute),
-    ("", "querySelector", query_selector),
-    ("", "querySelectorAll", query_selector_all),
-    ("", "matches", element_matches),
-    ("", "closest", closest),
-    ("", "getElementById", get_element_by_id),
-    ("", "getElementsByTagName", lists::get_elements_by_tag_name),
+    ("", "appendChild", ce!(tree::append_child)),
+    ("", "insertBefore", ce!(tree::insert_before)),
+    ("", "removeChild", ce!(tree::remove_child)),
+    ("", "remove", ce!(tree::remove)),
+    ("", "append", ce!(tree::append)),
+    ("", "prepend", ce!(tree::prepend)),
+    ("", "getAttribute", ce!(attrs::get_attribute)),
+    ("", "setAttribute", ce!(attrs::set_attribute)),
+    ("", "removeAttribute", ce!(attrs::remove_attribute)),
+    ("", "hasAttribute", ce!(attrs::has_attribute)),
+    ("", "querySelector", ce!(query_selector)),
+    ("", "querySelectorAll", ce!(query_selector_all)),
+    ("", "matches", ce!(element_matches)),
+    ("", "closest", ce!(closest)),
+    ("", "getElementById", ce!(get_element_by_id)),
+    (
+        "",
+        "getElementsByTagName",
+        ce!(lists::get_elements_by_tag_name),
+    ),
     (
         "",
         "getElementsByClassName",
-        lists::get_elements_by_class_name,
+        ce!(lists::get_elements_by_class_name),
     ),
-    ("", "createElement", create_element),
-    ("", "createTextNode", documents::create_text_node),
-    ("", "contains", contains),
-    ("", "cloneNode", documents::clone_node),
-    ("", "addEventListener", add_event_listener),
-    ("", "removeEventListener", remove_event_listener),
-    ("", "click", element_click),
-    ("", "focus", focus::element_focus),
-    ("", "blur", focus::element_blur),
-    ("", "scrollIntoView", geometry::scroll_into_view),
-    ("", "scrollTo", geometry::element_scroll_to),
-    ("", "scroll", geometry::element_scroll_to),
-    ("", "scrollBy", geometry::element_scroll_by),
+    ("", "createElement", ce!(create_element)),
+    ("", "createTextNode", ce!(documents::create_text_node)),
+    ("", "contains", ce!(contains)),
+    ("", "cloneNode", ce!(documents::clone_node)),
+    ("", "addEventListener", ce!(add_event_listener)),
+    ("", "removeEventListener", ce!(remove_event_listener)),
+    ("", "click", ce!(element_click)),
+    ("", "focus", ce!(focus::element_focus)),
+    ("", "blur", ce!(focus::element_blur)),
+    ("", "scrollIntoView", ce!(geometry::scroll_into_view)),
+    ("", "scrollTo", ce!(geometry::element_scroll_to)),
+    ("", "scroll", ce!(geometry::element_scroll_to)),
+    ("", "scrollBy", ce!(geometry::element_scroll_by)),
     (
         "",
         "getBoundingClientRect",
-        geometry::get_bounding_client_rect,
+        ce!(geometry::get_bounding_client_rect),
     ),
-    ("", "getClientRects", geometry::get_client_rects),
-    ("", "dispatchEvent", events::dispatch_event),
-    ("Event", "preventDefault", events::prevent_default),
-    ("Event", "stopPropagation", events::stop_propagation),
+    ("", "getClientRects", ce!(geometry::get_client_rects)),
+    ("", "dispatchEvent", ce!(events::dispatch_event)),
+    ("Event", "preventDefault", ce!(events::prevent_default)),
+    ("Event", "stopPropagation", ce!(events::stop_propagation)),
     (
         "Event",
         "stopImmediatePropagation",
-        events::stop_immediate_propagation,
+        ce!(events::stop_immediate_propagation),
     ),
-    ("Event", "composedPath", events::composed_path),
-    ("Event", "initEvent", events::init_event),
-    ("CustomEvent", "initCustomEvent", events::init_custom_event),
+    ("Event", "composedPath", ce!(events::composed_path)),
+    ("Event", "initEvent", ce!(events::init_event)),
+    (
+        "CustomEvent",
+        "initCustomEvent",
+        ce!(events::init_custom_event),
+    ),
     (
         "",
         "createDocumentFragment",
-        documents::create_document_fragment,
+        ce!(documents::create_document_fragment),
     ),
-    ("", "createCDATASection", documents::create_cdata_section),
+    (
+        "",
+        "createCDATASection",
+        ce!(documents::create_cdata_section),
+    ),
     (
         "",
         "createProcessingInstruction",
-        documents::create_processing_instruction,
+        ce!(documents::create_processing_instruction),
     ),
     (
         "DOMImplementation",
         "createDocumentType",
-        documents::create_document_type,
+        ce!(documents::create_document_type),
     ),
     (
         "DOMImplementation",
         "createDocument",
-        documents::create_document,
+        ce!(documents::create_document),
     ),
     (
         "DOMImplementation",
         "createHTMLDocument",
-        documents::create_html_document,
+        ce!(documents::create_html_document),
     ),
-    ("DOMImplementation", "hasFeature", documents::has_feature),
-    ("", "createRange", range::create_range),
-    ("", "moveBefore", tree::move_before),
+    (
+        "DOMImplementation",
+        "hasFeature",
+        ce!(documents::has_feature),
+    ),
+    ("", "createRange", ce!(range::create_range)),
+    ("", "moveBefore", ce!(tree::move_before)),
     (
         "",
         "getElementsByTagNameNS",
-        lists::get_elements_by_tag_name_ns,
+        ce!(lists::get_elements_by_tag_name_ns),
     ),
-    ("", "getAttributeNode", attrs::get_attribute_node),
-    ("", "getAttributeNodeNS", attrs::get_attribute_node_ns),
-    ("", "setAttributeNode", attrs::set_attribute_node),
-    ("", "setAttributeNodeNS", attrs::set_attribute_node),
-    ("", "removeAttributeNode", attrs::remove_attribute_node),
-    ("", "createAttribute", attrs::create_attribute),
-    ("", "createAttributeNS", attrs::create_attribute_ns),
-    ("", "lookupNamespaceURI", attrs::lookup_namespace_uri),
-    ("", "lookupPrefix", attrs::lookup_prefix),
-    ("", "isDefaultNamespace", attrs::is_default_namespace),
-    ("NamedNodeMap", "item", attrs::map_item),
-    ("NamedNodeMap", "getNamedItem", attrs::map_get),
-    ("NamedNodeMap", "getNamedItemNS", attrs::map_get_ns),
-    ("NamedNodeMap", "setNamedItem", attrs::map_set),
-    ("NamedNodeMap", "setNamedItemNS", attrs::map_set),
-    ("NamedNodeMap", "removeNamedItem", attrs::map_remove),
-    ("NamedNodeMap", "removeNamedItemNS", attrs::map_remove_ns),
-    ("Range", "setStart", range::set_start),
-    ("Range", "setEnd", range::set_end),
-    ("Range", "setStartBefore", range::set_start_before),
-    ("Range", "setStartAfter", range::set_start_after),
-    ("Range", "setEndBefore", range::set_end_before),
-    ("Range", "setEndAfter", range::set_end_after),
-    ("Range", "collapse", range::collapse),
-    ("Range", "selectNode", range::select_node),
-    ("Range", "selectNodeContents", range::select_node_contents),
+    ("", "getAttributeNode", ce!(attrs::get_attribute_node)),
+    ("", "getAttributeNodeNS", ce!(attrs::get_attribute_node_ns)),
+    ("", "setAttributeNode", ce!(attrs::set_attribute_node)),
+    ("", "setAttributeNodeNS", ce!(attrs::set_attribute_node)),
+    ("", "removeAttributeNode", ce!(attrs::remove_attribute_node)),
+    ("", "createAttribute", ce!(attrs::create_attribute)),
+    ("", "createAttributeNS", ce!(attrs::create_attribute_ns)),
+    ("", "lookupNamespaceURI", ce!(attrs::lookup_namespace_uri)),
+    ("", "lookupPrefix", ce!(attrs::lookup_prefix)),
+    ("", "isDefaultNamespace", ce!(attrs::is_default_namespace)),
+    ("NamedNodeMap", "item", ce!(attrs::map_item)),
+    ("NamedNodeMap", "getNamedItem", ce!(attrs::map_get)),
+    ("NamedNodeMap", "getNamedItemNS", ce!(attrs::map_get_ns)),
+    ("NamedNodeMap", "setNamedItem", ce!(attrs::map_set)),
+    ("NamedNodeMap", "setNamedItemNS", ce!(attrs::map_set)),
+    ("NamedNodeMap", "removeNamedItem", ce!(attrs::map_remove)),
+    (
+        "NamedNodeMap",
+        "removeNamedItemNS",
+        ce!(attrs::map_remove_ns),
+    ),
+    ("Range", "setStart", ce!(range::set_start)),
+    ("Range", "setEnd", ce!(range::set_end)),
+    ("Range", "setStartBefore", ce!(range::set_start_before)),
+    ("Range", "setStartAfter", ce!(range::set_start_after)),
+    ("Range", "setEndBefore", ce!(range::set_end_before)),
+    ("Range", "setEndAfter", ce!(range::set_end_after)),
+    ("Range", "collapse", ce!(range::collapse)),
+    ("Range", "selectNode", ce!(range::select_node)),
+    (
+        "Range",
+        "selectNodeContents",
+        ce!(range::select_node_contents),
+    ),
     (
         "Range",
         "compareBoundaryPoints",
-        range::compare_boundary_points,
+        ce!(range::compare_boundary_points),
     ),
-    ("Range", "deleteContents", range::delete_contents),
-    ("Range", "extractContents", range::extract_contents),
-    ("Range", "cloneContents", range::clone_contents),
-    ("Range", "insertNode", range::insert_node),
-    ("Range", "surroundContents", range::surround_contents),
-    ("Range", "cloneRange", range::clone_range),
-    ("Range", "detach", range::detach),
-    ("Range", "isPointInRange", range::is_point_in_range),
-    ("Range", "comparePoint", range::compare_point),
-    ("Range", "intersectsNode", range::intersects_node),
-    ("Range", "toString", range::to_string),
-    ("Storage", "getItem", storage::get_item),
-    ("Storage", "setItem", storage::set_item),
-    ("Storage", "removeItem", storage::remove_item),
-    ("Storage", "clear", storage::clear),
-    ("Storage", "key", storage::key),
-    ("NodeList", "item", storage::list_item),
-    ("HTMLCollection", "item", storage::list_item),
-    ("HTMLCollection", "namedItem", storage::list_named_item),
-    ("", "hasChildNodes", dom_ops::has_child_nodes),
-    ("", "isSameNode", dom_ops::is_same_node),
-    ("", "getRootNode", dom_ops::get_root_node),
-    ("", "replaceChild", tree::replace_child),
-    ("", "normalize", dom_ops::normalize),
-    ("", "isEqualNode", dom_ops::is_equal_node),
+    ("Range", "deleteContents", ce!(range::delete_contents)),
+    ("Range", "extractContents", ce!(range::extract_contents)),
+    ("Range", "cloneContents", ce!(range::clone_contents)),
+    ("Range", "insertNode", ce!(range::insert_node)),
+    ("Range", "surroundContents", ce!(range::surround_contents)),
+    ("Range", "cloneRange", ce!(range::clone_range)),
+    ("Range", "detach", ce!(range::detach)),
+    ("Range", "isPointInRange", ce!(range::is_point_in_range)),
+    ("Range", "comparePoint", ce!(range::compare_point)),
+    ("Range", "intersectsNode", ce!(range::intersects_node)),
+    ("Range", "toString", ce!(range::to_string)),
+    ("Storage", "getItem", ce!(storage::get_item)),
+    ("Storage", "setItem", ce!(storage::set_item)),
+    ("Storage", "removeItem", ce!(storage::remove_item)),
+    ("Storage", "clear", ce!(storage::clear)),
+    ("Storage", "key", ce!(storage::key)),
+    ("NodeList", "item", ce!(storage::list_item)),
+    ("HTMLCollection", "item", ce!(storage::list_item)),
+    ("HTMLCollection", "namedItem", ce!(storage::list_named_item)),
+    ("", "hasChildNodes", ce!(dom_ops::has_child_nodes)),
+    ("", "isSameNode", ce!(dom_ops::is_same_node)),
+    ("", "getRootNode", ce!(dom_ops::get_root_node)),
+    ("", "replaceChild", ce!(tree::replace_child)),
+    ("", "normalize", ce!(dom_ops::normalize)),
+    ("", "isEqualNode", ce!(dom_ops::is_equal_node)),
     (
         "",
         "compareDocumentPosition",
-        dom_ops::compare_document_position,
+        ce!(dom_ops::compare_document_position),
     ),
-    ("", "before", tree::before),
-    ("", "after", tree::after),
-    ("", "replaceWith", tree::replace_with),
-    ("", "replaceChildren", tree::replace_children),
-    ("", "hasAttributes", attrs::has_attributes),
-    ("", "getAttributeNames", attrs::get_attribute_names),
-    ("", "toggleAttribute", attrs::toggle_attribute),
-    ("", "getAttributeNS", attrs::get_attribute_ns),
-    ("", "hasAttributeNS", attrs::has_attribute_ns),
-    ("", "setAttributeNS", attrs::set_attribute_ns),
-    ("", "removeAttributeNS", attrs::remove_attribute_ns),
-    ("", "webkitMatchesSelector", element_matches),
+    ("", "before", ce!(tree::before)),
+    ("", "after", ce!(tree::after)),
+    ("", "replaceWith", ce!(tree::replace_with)),
+    ("", "replaceChildren", ce!(tree::replace_children)),
+    ("", "hasAttributes", ce!(attrs::has_attributes)),
+    ("", "getAttributeNames", ce!(attrs::get_attribute_names)),
+    ("", "toggleAttribute", ce!(attrs::toggle_attribute)),
+    ("", "getAttributeNS", ce!(attrs::get_attribute_ns)),
+    ("", "hasAttributeNS", ce!(attrs::has_attribute_ns)),
+    ("", "setAttributeNS", ce!(attrs::set_attribute_ns)),
+    ("", "removeAttributeNS", ce!(attrs::remove_attribute_ns)),
+    ("", "webkitMatchesSelector", ce!(element_matches)),
     (
         "",
         "insertAdjacentElement",
-        dom_ops::insert_adjacent_element,
+        ce!(dom_ops::insert_adjacent_element),
     ),
-    ("", "insertAdjacentText", dom_ops::insert_adjacent_text),
-    ("", "insertAdjacentHTML", dom_ops::insert_adjacent_html),
-    ("", "substringData", dom_ops::substring_data),
-    ("", "appendData", dom_ops::append_data),
-    ("", "insertData", dom_ops::insert_data),
-    ("", "deleteData", dom_ops::delete_data),
-    ("", "replaceData", dom_ops::replace_data),
-    ("", "splitText", dom_ops::split_text),
-    ("", "createComment", documents::create_comment),
-    ("", "createElementNS", attrs::create_element_ns),
-    ("", "importNode", documents::import_node),
-    ("", "adoptNode", documents::adopt_node),
-    ("", "getElementsByName", dom_ops::get_elements_by_name),
-    ("", "hasFocus", dom_ops::has_focus),
-    ("DOMTokenList", "item", tokens::item),
-    ("DOMTokenList", "replace", tokens::replace),
-    ("DOMTokenList", "supports", tokens::supports),
-    ("CSSStyleDeclaration", "setProperty", style_set_property),
+    ("", "insertAdjacentText", ce!(dom_ops::insert_adjacent_text)),
+    ("", "insertAdjacentHTML", ce!(dom_ops::insert_adjacent_html)),
+    ("", "substringData", ce!(dom_ops::substring_data)),
+    ("", "appendData", ce!(dom_ops::append_data)),
+    ("", "insertData", ce!(dom_ops::insert_data)),
+    ("", "deleteData", ce!(dom_ops::delete_data)),
+    ("", "replaceData", ce!(dom_ops::replace_data)),
+    ("", "splitText", ce!(dom_ops::split_text)),
+    ("", "createComment", ce!(documents::create_comment)),
+    ("", "createElementNS", ce!(attrs::create_element_ns)),
+    ("", "importNode", ce!(documents::import_node)),
+    ("", "adoptNode", ce!(documents::adopt_node)),
+    ("", "getElementsByName", ce!(dom_ops::get_elements_by_name)),
+    ("", "hasFocus", ce!(dom_ops::has_focus)),
+    ("DOMTokenList", "item", ce!(tokens::item)),
+    ("DOMTokenList", "replace", ce!(tokens::replace)),
+    ("DOMTokenList", "supports", ce!(tokens::supports)),
+    (
+        "CSSStyleDeclaration",
+        "setProperty",
+        ce!(style_set_property),
+    ),
     (
         "CSSStyleDeclaration",
         "getPropertyValue",
-        style_get_property_value,
+        ce!(style_get_property_value),
     ),
     (
         "CSSStyleDeclaration",
         "removeProperty",
-        style_remove_property,
+        ce!(style_remove_property),
     ),
-    ("DOMTokenList", "add", tokens::add),
-    ("DOMTokenList", "remove", tokens::remove),
-    ("DOMTokenList", "toggle", tokens::toggle),
-    ("DOMTokenList", "contains", tokens::contains),
-    ("DOMTokenList", "toString", tokens::to_string),
+    ("DOMTokenList", "add", ce!(tokens::add)),
+    ("DOMTokenList", "remove", ce!(tokens::remove)),
+    ("DOMTokenList", "toggle", ce!(tokens::toggle)),
+    ("DOMTokenList", "contains", ce!(tokens::contains)),
+    ("DOMTokenList", "toString", ce!(tokens::to_string)),
 ];
 
 fn interface(name: &str) -> Option<&'static InterfaceDescriptor> {
@@ -2241,6 +2301,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         dataset_proto,
         protos,
         hooks: None,
+        reaction_handler: None,
         activation: None,
         tag_protos: HashMap::new(),
     };
@@ -2270,6 +2331,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             observers_touched: false,
             navigations: Vec::new(),
             hooks: None,
+            reaction_handler: None,
             activation: None,
             tag_protos: HashMap::new(),
             document: fresh.document,
@@ -2484,6 +2546,9 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("deepFocused", 0, focus::deep_focused_element)),
         Value::Object(vm.new_function("shadowRootList", 0, dom_ops::shadow_root_list)),
         Value::Object(vm.new_function("parseXmlDocument", 2, documents::parse_xml_document)),
+        Value::Object(vm.new_function("defineCustomElement", 2, reactions::define)),
+        Value::Object(vm.new_function("markCustomElement", 1, reactions::mark)),
+        Value::Object(vm.new_function("setReactionHandler", 1, reactions::set_handler)),
     ];
     vm.call(&components, &Value::Undefined, &helpers)?;
     // Parcours de l'arbre et sélection.
@@ -2698,6 +2763,10 @@ impl ScriptEngine {
             let result = task(vm);
             // Fin de la tâche : les réactions de promesses en attente
             // s'exécutent, puis les observateurs de mutation sont prévenus.
+            vm.run_microtasks();
+            // Point de contrôle : file de secours des réactions, puis
+            // observateurs de mutation.
+            reactions::run_backup(vm);
             vm.run_microtasks();
             mutation::deliver(vm);
             // Les cadres apparus pendant la tâche prennent leur contenu ;

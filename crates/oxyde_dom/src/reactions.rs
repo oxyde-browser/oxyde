@@ -114,6 +114,13 @@ impl Document {
         id
     }
 
+    /// Vrai si au moins une définition est enregistrée : sinon aucune
+    /// mutation ne met de réaction en file.
+    #[must_use]
+    pub fn has_custom_definitions(&self) -> bool {
+        !self.custom.definitions.is_empty()
+    }
+
     /// Définition enregistrée sous le nom local `name` dans le registre du
     /// document `document`.
     #[must_use]
