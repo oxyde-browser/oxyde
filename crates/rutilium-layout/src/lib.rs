@@ -640,6 +640,36 @@ enum InlineItem {
 /// ce sont les boîtes en ligne-bloc.
 const ANCHOR_BASE: u64 = 1 << 40;
 
+/// Identifiant Parley des cales qui tiennent la place des marges, bordures
+/// et marges intérieures horizontales d'un élément en ligne.
+const SPACER: u64 = u64::MAX;
+
+/// Cale de `width` pixels de large, sans hauteur.
+fn spacer(width: f32) -> InlineBox {
+    InlineBox {
+        id: SPACER,
+        kind: InlineBoxKind::InFlow,
+        index: 0,
+        width,
+        height: 0.0,
+        baseline: None,
+        vertical_align: VerticalAlign::BASELINE,
+    }
+}
+
+/// Place prise, avant et après son contenu, par les marges, bordures et
+/// marges intérieures horizontales d'un élément en ligne. Une somme négative
+/// ne retire rien.
+fn inline_edges(style: &ComputedStyle, cb_w: f32) -> (f32, f32) {
+    let margin = edges_px(style.margin, cb_w);
+    let padding = edges_px(style.padding, cb_w);
+    let border = style.border_widths();
+    (
+        (margin.left + border.left + padding.left).max(0.0),
+        (margin.right + border.right + padding.right).max(0.0),
+    )
+}
+
 struct Engine<'a> {
     doc: &'a Document,
     styles: &'a StyleMap,
@@ -1940,12 +1970,26 @@ impl Engine<'_> {
             .layouts
             .tree_builder(&mut self.text.fonts, 1.0, true, &root);
         let mut source = String::new();
+        // Cale de fin de chaque élément en ligne ouvert.
+        let mut closing: Vec<f32> = Vec::new();
         for (item, family) in items.iter().zip(&families) {
             match item {
                 InlineItem::Start { style, node } => {
+                    let (before, after) = inline_edges(style, width);
                     builder.push_style_span(text_style(style, family, brush(style, *node, true)));
+                    if before > 0.0 {
+                        builder.push_inline_box(spacer(before));
+                    }
+                    closing.push(after);
                 }
-                InlineItem::End => builder.pop_style_span(),
+                InlineItem::End => {
+                    if let Some(after) = closing.pop()
+                        && after > 0.0
+                    {
+                        builder.push_inline_box(spacer(after));
+                    }
+                    builder.pop_style_span();
+                }
                 InlineItem::Text(text) => {
                     source.push_str(text);
                     builder.push_text(text);
@@ -2002,6 +2046,9 @@ impl Engine<'_> {
                 let PositionedLayoutItem::InlineBox(placed) = item else {
                     continue;
                 };
+                if placed.id == SPACER {
+                    continue;
+                }
                 if placed.id >= ANCHOR_BASE {
                     // Position statique : ce point de la ligne, en haut de sa boîte.
                     if let Some(waiting) = usize::try_from(placed.id - ANCHOR_BASE)
@@ -2619,6 +2666,18 @@ mod tests {
         assert_eq!(rect(&doc, &tree, "c").w, 80.0);
         let d = rect(&doc, &tree, "d");
         assert_eq!((d.x, d.w), (20.0, 180.0));
+    }
+
+    #[test]
+    fn inline_elements_keep_their_horizontal_edges() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;font-size:20px} b{display:inline-block;width:10px;height:10px}</style>\
+             <div><b id=a></b><span style='margin-left:30px;padding:0 5px;border-left:2px solid'><b id=c></b></span><b id=d></b></div>",
+            400.0,
+        );
+        assert_eq!(rect(&doc, &tree, "a").x, 0.0);
+        assert_eq!(rect(&doc, &tree, "c").x, 47.0);
+        assert_eq!(rect(&doc, &tree, "d").x, 62.0);
     }
 
     #[test]
