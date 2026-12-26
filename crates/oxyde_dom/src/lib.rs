@@ -1409,4 +1409,19 @@ mod tests {
         assert_eq!(doc.children(shadow).collect::<Vec<_>>(), vec![inner]);
         assert_eq!(doc.children(host).collect::<Vec<_>>(), vec![second]);
     }
+
+    /// Règle d'architecture (`docs/architecture/dom-reentrance.md`, 3.1) :
+    /// le core ne dépend d'aucun moteur, donc aucune de ses fonctions ne
+    /// peut appeler du code de la page ou d'une extension.
+    #[test]
+    fn core_has_no_dependency() {
+        let manifest = include_str!("../Cargo.toml");
+        assert!(
+            !manifest
+                .lines()
+                .any(|line| line.trim_start().starts_with("[dependencies")
+                    || line.trim_start().starts_with("[target")),
+            "oxyde_dom ne doit dépendre d'aucun crate : voir docs/architecture/dom-reentrance.md"
+        );
+    }
 }
