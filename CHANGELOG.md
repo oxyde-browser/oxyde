@@ -18,7 +18,7 @@ la version.
   (`NET::ERR_CERT_REVOKED`). Échec doux ; les intermédiaires ne sont pas contrôlés.
 - Global Privacy Control : chaque requête porte `Sec-GPC: 1` et
   `navigator.globalPrivacyControl` vaut `true`.
-- `text-indent` : retrait de la première ligne d'un bloc, en longueur ou en pourcentage, avec
+- `text-indent`: indent of the first line of a block, as a length or a percentage, with
   `each-line`.
 - Documentation du dépôt : README refait, guide de contribution, politique de sécurité, pages
   du wiki dans `docs/wiki/`, méthode de publication dans `docs/RELEASES.md`.
@@ -34,9 +34,8 @@ la version.
 
 ### Corrigé
 
-- Les marges, bordures et marges intérieures horizontales d'un élément en ligne (un `<span>`,
-  un lien) prennent leur place dans la ligne : le texte qui suit n'est plus collé ni
-  superposé.
+- Horizontal margins, borders and padding of an inline element (a `<span>`, a link) take
+  their room in the line: the text that follows no longer touches or overlaps it.
 
 ## 0.1.0-alpha.1 — non publiée
 
