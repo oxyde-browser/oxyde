@@ -1,5 +1,6 @@
 //! Types de valeurs CSS : couleurs et longueurs.
 
+use crate::math::{Expr, MathId};
 use crate::syntax::{Token, matching_close, trim};
 
 /// Couleur sRGB 8 bits par canal, alpha non prémultiplié.
@@ -52,6 +53,9 @@ pub enum Length {
     Vh(f32),
     /// Somme de longueurs d'unités différentes (`calc(100% - 20px)`).
     Calc(Linear),
+    /// Comparaison entre unités différentes (`min(100%, 600px)`,
+    /// `clamp(1rem, 2.5vw, 2rem)`).
+    Math(MathId),
 }
 
 /// Somme pondérée de longueurs : le résultat d'un `calc()` qui mêle des
@@ -71,9 +75,10 @@ pub struct Linear {
 }
 
 impl Linear {
-    fn of(length: Length) -> Self {
+    fn of(length: Length) -> Expr {
         let mut linear = Self::default();
         match length {
+            Length::Math(id) => return (*id.expr()).clone(),
             Length::Px(v) => linear.px = v,
             Length::Em(v) => linear.em = v,
             Length::Rem(v) => linear.rem = v,
@@ -85,10 +90,10 @@ impl Linear {
             Length::Vh(v) => linear.vh = v,
             Length::Calc(inner) => linear = inner,
         }
-        linear
+        Expr::Leaf(linear)
     }
 
-    fn combine(self, other: Self, sign: f32) -> Self {
+    pub(crate) fn combine(self, other: Self, sign: f32) -> Self {
         Self {
             px: self.px + sign * other.px,
             em: self.em + sign * other.em,
@@ -100,7 +105,7 @@ impl Linear {
         }
     }
 
-    fn scale(self, factor: f32) -> Self {
+    pub(crate) fn scale(self, factor: f32) -> Self {
         Self {
             px: self.px * factor,
             em: self.em * factor,
@@ -137,10 +142,10 @@ impl Linear {
 }
 
 /// Opérande d'un `calc()` : un nombre sans unité ou une longueur.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Operand {
     Number(f32),
-    Length(Linear),
+    Length(Expr),
 }
 
 /// Profondeur maximale d'imbrication d'un `calc()`.
@@ -179,7 +184,7 @@ fn calc_sum(tokens: &[Token], depth: usize) -> Option<Operand> {
             (None, Operand::Number(n)) => Operand::Number(sign * n),
             (None, Operand::Length(l)) => Operand::Length(l.scale(sign)),
             (Some(Operand::Number(a)), Operand::Number(b)) => Operand::Number(a + sign * b),
-            (Some(Operand::Length(a)), Operand::Length(b)) => Operand::Length(a.combine(b, sign)),
+            (Some(Operand::Length(a)), Operand::Length(b)) => Operand::Length(a.add(b, sign)),
             // Un nombre ne s'ajoute pas à une longueur.
             _ => return None,
         });
@@ -224,29 +229,114 @@ fn calc_product(tokens: &[Token], depth: usize) -> Option<Operand> {
     total
 }
 
-/// Évalue un opérande : nombre, longueur, parenthèse ou `calc()` imbriqué.
-fn calc_unit(tokens: &[Token], depth: usize) -> Option<Operand> {
-    let tokens = crate::syntax::trim(tokens);
-    match tokens {
-        [Token::Number(n)] => Some(Operand::Number(*n)),
-        [Token::Calc(linear)] => Some(Operand::Length(*linear)),
-        [single] => parse_length(single).map(|l| Operand::Length(Linear::of(l))),
-        [Token::OpenParen, inner @ .., Token::CloseParen] => calc_sum(inner, depth + 1),
-        [Token::Function(name), inner @ .., Token::CloseParen] if name == "calc" => {
-            calc_sum(inner, depth + 1)
+/// Vrai pour le nom d'une fonction mathématique évaluée ici.
+fn is_math_function(name: &str) -> bool {
+    ["calc", "min", "max", "clamp"]
+        .iter()
+        .any(|known| name.eq_ignore_ascii_case(known))
+}
+
+/// Évalue `min()`, `max()` ou `clamp()` : `tokens` sont ses arguments.
+fn calc_comparison(name: &str, tokens: &[Token], depth: usize) -> Option<Operand> {
+    let mut args: Vec<&[Token]> = Vec::new();
+    let (mut level, mut start) = (0usize, 0usize);
+    for (i, token) in tokens.iter().enumerate() {
+        match token {
+            Token::OpenParen | Token::Function(_) => level += 1,
+            Token::CloseParen => level = level.saturating_sub(1),
+            Token::Comma if level == 0 => {
+                args.push(tokens.get(start..i)?);
+                start = i + 1;
+            }
+            _ => {}
+        }
+    }
+    args.push(tokens.get(start..)?);
+    let extreme = |args: &[&[Token]], smallest: bool| -> Option<Operand> {
+        let values: Vec<Operand> = args
+            .iter()
+            .map(|arg| calc_sum(trim(arg), depth))
+            .collect::<Option<_>>()?;
+        let mut numbers = Vec::new();
+        let mut lengths = Vec::new();
+        for value in values {
+            match value {
+                Operand::Number(n) => numbers.push(n),
+                Operand::Length(expr) => lengths.push(expr),
+            }
+        }
+        match (numbers.is_empty(), lengths.is_empty()) {
+            (false, true) => Some(Operand::Number(if smallest {
+                numbers.into_iter().fold(f32::INFINITY, f32::min)
+            } else {
+                numbers.into_iter().fold(f32::NEG_INFINITY, f32::max)
+            })),
+            (true, false) => Some(Operand::Length(Expr::extreme(lengths, smallest))),
+            // Rien à comparer, ou un nombre avec une longueur.
+            _ => None,
+        }
+    };
+    if name.eq_ignore_ascii_case("min") {
+        return extreme(&args, true);
+    }
+    if name.eq_ignore_ascii_case("max") {
+        return extreme(&args, false);
+    }
+    // `clamp(min, val, max)` vaut `max(min, min(val, max))` ; `none` ôte
+    // la borne.
+    let [low, value, high] = args.as_slice() else {
+        return None;
+    };
+    let none = |arg: &[Token]| matches!(trim(arg), [Token::Ident(word)] if word.eq_ignore_ascii_case("none"));
+    let upper = if none(high) {
+        calc_sum(trim(value), depth)?
+    } else {
+        extreme(&[value, high], true)?
+    };
+    if none(low) {
+        return Some(upper);
+    }
+    match (calc_sum(trim(low), depth)?, upper) {
+        (Operand::Number(a), Operand::Number(b)) => Some(Operand::Number(a.max(b))),
+        (Operand::Length(a), Operand::Length(b)) => {
+            Some(Operand::Length(Expr::extreme(vec![a, b], false)))
         }
         _ => None,
     }
 }
 
-/// Remplace chaque expression `calc(…)` de `tokens` par un jeton unique :
-/// sa valeur si elle est une longueur, un nombre si elle n'a pas d'unité.
+/// Évalue un opérande : nombre, longueur, parenthèse ou fonction imbriquée.
+fn calc_unit(tokens: &[Token], depth: usize) -> Option<Operand> {
+    let tokens = crate::syntax::trim(tokens);
+    match tokens {
+        [Token::Number(n)] => Some(Operand::Number(*n)),
+        [Token::Calc(linear)] => Some(Operand::Length(Expr::Leaf(*linear))),
+        [single] => parse_length(single).map(|l| Operand::Length(Linear::of(l))),
+        [Token::OpenParen, inner @ .., Token::CloseParen] => calc_sum(inner, depth + 1),
+        [Token::Function(name), inner @ .., Token::CloseParen]
+            if name.eq_ignore_ascii_case("calc") =>
+        {
+            calc_sum(inner, depth + 1)
+        }
+        [Token::Function(name), inner @ .., Token::CloseParen] if is_math_function(name) => {
+            if depth > MAX_CALC_DEPTH {
+                return None;
+            }
+            calc_comparison(name, inner, depth + 1)
+        }
+        _ => None,
+    }
+}
+
+/// Remplace chaque expression `calc(…)`, `min(…)`, `max(…)` ou `clamp(…)`
+/// de `tokens` par un jeton unique : sa valeur si elle est une longueur,
+/// un nombre si elle n'a pas d'unité.
 /// `None` si une expression est invalide (la déclaration est alors écartée).
 #[must_use]
 pub fn fold_calc(tokens: &[Token]) -> Option<Vec<Token>> {
     if !tokens
         .iter()
-        .any(|t| matches!(t, Token::Function(name) if name == "calc"))
+        .any(|t| matches!(t, Token::Function(name) if is_math_function(name)))
     {
         return Some(tokens.to_vec());
     }
@@ -254,12 +344,12 @@ pub fn fold_calc(tokens: &[Token]) -> Option<Vec<Token>> {
     let mut i = 0;
     while i < tokens.len() {
         match &tokens[i] {
-            Token::Function(name) if name == "calc" => {
+            Token::Function(name) if is_math_function(name) => {
                 let close = crate::syntax::matching_close(tokens, i);
-                let inner = tokens.get(i + 1..close)?;
-                out.push(match calc_sum(inner, 0)? {
+                out.push(match calc_unit(tokens.get(i..=close)?, 0)? {
                     Operand::Number(n) => Token::Number(n),
-                    Operand::Length(linear) => Token::Calc(linear),
+                    Operand::Length(Expr::Leaf(linear)) => Token::Calc(linear),
+                    Operand::Length(expr) => Token::Math(MathId::intern(expr)),
                 });
                 i = close + 1;
             }
@@ -279,6 +369,7 @@ pub fn parse_length(token: &Token) -> Option<Length> {
         Token::Number(v) if *v == 0.0 => Some(Length::Px(0.0)),
         Token::Percentage(v) => Some(Length::Percent(*v)),
         Token::Calc(linear) => Some(linear.simplify()),
+        Token::Math(id) => Some(Length::Math(*id)),
         Token::Dimension(v, unit) => Some(match unit.as_str() {
             "px" => Length::Px(*v),
             "em" => Length::Em(*v),
@@ -673,5 +764,44 @@ mod tests {
         assert_eq!(len("50%"), Some(Length::Percent(50.0)));
         assert_eq!(len("72pt"), Some(Length::Px(96.0)));
         assert_eq!(len("3parsec"), None);
+    }
+
+    #[test]
+    fn comparison_functions() {
+        let folded = |s: &str| fold_calc(&tokenize(s));
+        let len = |s: &str| folded(s).and_then(|tokens| parse_length(tokens.first()?));
+        // Mêmes unités : la valeur est connue tout de suite.
+        assert_eq!(len("min(10px, 4px, 7px)"), Some(Length::Px(4.0)));
+        assert_eq!(len("max(1em, 2em)"), Some(Length::Em(2.0)));
+        assert_eq!(len("clamp(10px, 4px, 20px)"), Some(Length::Px(10.0)));
+        assert_eq!(len("clamp(10px, 40px, 20px)"), Some(Length::Px(20.0)));
+        assert_eq!(len("clamp(none, 40px, 20px)"), Some(Length::Px(20.0)));
+        assert_eq!(len("calc(2 * min(10px, 4px) + 1px)"), Some(Length::Px(9.0)));
+        assert_eq!(len("MAX(1in, 10px)"), Some(Length::Px(96.0)));
+        // Sans unité : un nombre.
+        assert_eq!(folded("max(1, 2.5)"), Some(vec![Token::Number(2.5)]));
+        // Un nombre ne se compare pas à une longueur.
+        assert_eq!(folded("min(1, 2px)"), None);
+        assert_eq!(folded("min()"), None);
+        assert_eq!(folded("clamp(1px, 2px)"), None);
+        // Unités différentes : la comparaison attend son contexte.
+        let Some(Length::Math(id)) = len("min(100%, 600px)") else {
+            panic!("comparaison gardée");
+        };
+        assert_eq!(id.resolve(1000.0), 600.0);
+        assert_eq!(id.resolve(400.0), 400.0);
+        assert_eq!(id.evaluate(16.0, 16.0, (1000.0, 800.0)), None);
+        let Some(Length::Math(id)) = len("clamp(1rem, 2.5vw, 2rem)") else {
+            panic!("comparaison gardée");
+        };
+        assert_eq!(id.evaluate(16.0, 16.0, (1000.0, 800.0)), Some(25.0));
+        assert_eq!(id.evaluate(16.0, 16.0, (2000.0, 800.0)), Some(32.0));
+        assert_eq!(id.evaluate(16.0, 16.0, (320.0, 800.0)), Some(16.0));
+        let Some(Length::Math(id)) = len("calc(100vw - max(2rem, 10vw) * 2)") else {
+            panic!("comparaison gardée");
+        };
+        assert_eq!(id.evaluate(16.0, 16.0, (1000.0, 800.0)), Some(800.0));
+        // La même expression n'est rangée qu'une fois.
+        assert_eq!(len("min(100%, 600px)"), len("min( 100% , 600px )"));
     }
 }

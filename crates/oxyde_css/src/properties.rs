@@ -378,7 +378,7 @@ fn non_negative(length: Length) -> Option<Length> {
         | Length::Vw(v)
         | Length::Vh(v) => v,
         // Le signe d'une somme d'unités mêlées dépend du contexte.
-        Length::Calc(_) => return Some(length),
+        Length::Calc(_) | Length::Math(_) => return Some(length),
     };
     (v >= 0.0).then_some(length)
 }

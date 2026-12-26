@@ -976,12 +976,7 @@ fn sticky_of(list: &DisplayList, b: &BoxFragment) -> Option<Sticky> {
             },
         ),
     };
-    let inset = |size: Size, whole: f32| match size {
-        Size::Px(v) => Some(v),
-        Size::Percent(p) => Some(whole * p / 100.0),
-        Size::Calc { px, percent } => Some(px + whole * percent / 100.0),
-        _ => None,
-    };
+    let inset = |size: Size, whole: f32| size.resolve(whole);
     let edges = &b.style.inset;
     let sticky = Sticky {
         scroller,

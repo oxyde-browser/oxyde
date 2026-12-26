@@ -84,6 +84,8 @@ pub enum Size {
         /// Part relative, en pourcentage du bloc conteneur.
         percent: f32,
     },
+    /// Comparaison qui dépend du bloc conteneur (`min(100%, 600px)`).
+    Math(crate::math::MathId),
 }
 
 impl Size {
@@ -95,6 +97,7 @@ impl Size {
             Self::Px(v) => Some(v),
             Self::Percent(p) => Some(base * p / 100.0),
             Self::Calc { px, percent } => Some(px + base * percent / 100.0),
+            Self::Math(id) => Some(id.resolve(base)),
         }
     }
 }
@@ -930,6 +933,11 @@ fn length_px(length: Length, font_size: f32, cx: &Context<'_>) -> Size {
         Length::Vw(v) => Size::Px(v * cx.viewport.width / 100.0),
         Length::Vh(v) => Size::Px(v * cx.viewport.height / 100.0),
         Length::Percent(v) => Size::Percent(v),
+        Length::Math(id) => id.compute(
+            font_size,
+            cx.root_font_size,
+            (cx.viewport.width, cx.viewport.height),
+        ),
         Length::Calc(l) => {
             let px = l.px
                 + l.em * font_size
@@ -1161,10 +1169,8 @@ fn font_size_px(value: &Value, cx: &Context<'_>) -> Option<f32> {
     Some(match value {
         Value::Length(Length::Percent(p)) => parent * p / 100.0,
         Value::Length(Length::Em(v)) => parent * v,
-        Value::Length(l) => match length_px(*l, parent, cx) {
-            Size::Px(v) => v,
-            _ => return None,
-        },
+        // Un pourcentage se rapporte à la taille de police du parent.
+        Value::Length(l) => length_px(*l, parent, cx).resolve(parent)?,
         Value::Ident(word) => match word.as_str() {
             "xx-small" => 9.0,
             "x-small" => 10.0,
@@ -2625,6 +2631,30 @@ mod tests {
             .find_html_element(doc.root(), tag)
             .expect("élément présent");
         Arc::clone(map.get(node).expect("style calculé"))
+    }
+
+    #[test]
+    fn comparison_functions_compute() {
+        let (doc, map) = styled(
+            "<style>
+               html { font-size: 20px }
+               p { width: min(100%, 600px); font-size: clamp(1rem, 2.5vw, 2rem);
+                   margin-left: max(1em, 5vw); padding-left: min(10%, 2em);
+                   height: calc(100% - min(50%, 2rem)) }
+             </style><p>t</p>",
+        );
+        let p = style_of(&doc, &map, "p");
+        // 2,5 % de 1000 px, entre 20 px et 40 px.
+        assert_eq!(p.font_size, 25.0);
+        // Sans pourcentage, la valeur calculée est en pixels.
+        assert_eq!(p.margin.left, Size::Px(50.0));
+        // Avec un pourcentage, elle attend le bloc conteneur.
+        assert_eq!(p.width.resolve(1000.0), Some(600.0));
+        assert_eq!(p.width.resolve(300.0), Some(300.0));
+        assert_eq!(p.padding.left.resolve(1000.0), Some(50.0));
+        assert_eq!(p.padding.left.resolve(200.0), Some(20.0));
+        assert_eq!(p.height.resolve(1000.0), Some(960.0));
+        assert_eq!(p.height.resolve(40.0), Some(20.0));
     }
 
     #[test]
