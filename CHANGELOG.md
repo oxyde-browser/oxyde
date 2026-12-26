@@ -18,6 +18,8 @@ la version.
   (`NET::ERR_CERT_REVOKED`). Échec doux ; les intermédiaires ne sont pas contrôlés.
 - Global Privacy Control : chaque requête porte `Sec-GPC: 1` et
   `navigator.globalPrivacyControl` vaut `true`.
+- `text-indent` : retrait de la première ligne d'un bloc, en longueur ou en pourcentage, avec
+  `each-line`.
 - Documentation du dépôt : README refait, guide de contribution, politique de sécurité, pages
   du wiki dans `docs/wiki/`, méthode de publication dans `docs/RELEASES.md`.
 
@@ -29,6 +31,12 @@ la version.
   `anatase`, le moteur de style `brookite`, la pile réseau `sagenite` ; les autres crates
   prennent le préfixe `rutilium-`. Le profil existant est conservé : son dossier
   (`%LOCALAPPDATA%\Oxyde\Profil`) et le format de ses fichiers ne changent pas.
+
+### Corrigé
+
+- Les marges, bordures et marges intérieures horizontales d'un élément en ligne (un `<span>`,
+  un lien) prennent leur place dans la ligne : le texte qui suit n'est plus collé ni
+  superposé.
 
 ## 0.1.0-alpha.1 — non publiée
 
