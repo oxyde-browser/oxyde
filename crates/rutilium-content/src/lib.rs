@@ -38,6 +38,23 @@ pub use url::Url;
 
 use crate::script::ScriptEngine;
 
+/// Vrai quand le diagnostic est demandé (voir [`set_diagnostics`]).
+static DIAGNOSTICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Demande aux pages de tout dire dans leur console : les exceptions que la
+/// page a reçues par `window.onerror` (elle peut les taire) et chaque erreur
+/// levée par le moteur de scripts, même rattrapée (niveau « levée »). Sert à
+/// comprendre pourquoi une application ne démarre pas ; vaut pour toutes les
+/// pages du processus.
+pub fn set_diagnostics(enabled: bool) {
+    DIAGNOSTICS.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    anatase::set_error_tracing(enabled);
+}
+
+pub(crate) fn diagnostics() -> bool {
+    DIAGNOSTICS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Rapport de couverture du DOM : pour chaque interface décrite par les
 /// fichiers Web IDL de Rutilium, les membres réellement disponibles aux scripts.
 /// Le rapport est établi en interrogeant une page d'essai, pas d'après une

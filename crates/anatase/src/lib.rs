@@ -38,7 +38,9 @@ pub use builtins::{ConsoleMessage, SharedStorage};
 pub use lexer::SyntaxError;
 pub use module::{ImportPreparer, ModuleLoader, module_requests};
 pub use value::{JsStr, ObjId, PropertyKey, Symbol, Value};
-pub use vm::{HostHooks, HostKey, JsResult, NativeDataFn, NativeFn, Vm, WeakObject};
+pub use vm::{
+    HostHooks, HostKey, JsResult, NativeDataFn, NativeFn, Vm, WeakObject, set_error_tracing,
+};
 
 /// Échec de l'évaluation d'un script.
 #[derive(Clone, Debug, PartialEq)]
