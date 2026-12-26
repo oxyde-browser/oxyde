@@ -58,7 +58,7 @@ pub(crate) fn header(p: &mut Painter<'_>, state: &ChromeState<'_>) {
         } else if hovered {
             p.fill(rect(r.x, r.y, r.w, r.h - 4.0), theme::HOVER, 8.0);
         }
-        let title = tab_title(tab);
+        let title = tab_title(tab, p.lang);
         p.badge(
             rect(r.x + 12.0, r.y + 10.0, 18.0, 18.0),
             5.0,
@@ -73,7 +73,12 @@ pub(crate) fn header(p: &mut Painter<'_>, state: &ChromeState<'_>) {
                 p.fill(button, theme::HOVER_STRONG, 6.0);
             }
             p.stroke_path(ICON_CLOSE, button.x + 4.0, button.y + 4.0, theme::ICON, 1.5);
-            p.target(button, close, Role::Button, "Fermer l'onglet");
+            p.target(
+                button,
+                close,
+                Role::Button,
+                p.tr("Close tab", "Fermer l'onglet"),
+            );
             text_right = button.x - 6.0;
         }
         let label = if active {
@@ -90,7 +95,7 @@ pub(crate) fn header(p: &mut Painter<'_>, state: &ChromeState<'_>) {
     p.icon_button(
         rect(x + 4.0, 4.0, 36.0, 36.0),
         Hit::NewTab,
-        "Nouvel onglet",
+        p.tr("New tab", "Nouvel onglet"),
         ICON_PLUS,
         16.0,
         theme::ICON,
@@ -98,9 +103,9 @@ pub(crate) fn header(p: &mut Painter<'_>, state: &ChromeState<'_>) {
     );
 
     let buttons = [
-        (Hit::Minimize, ICON_WIN_MIN, "Réduire"),
-        (Hit::Maximize, ICON_WIN_MAX, "Agrandir"),
-        (Hit::CloseWindow, ICON_WIN_CLOSE, "Fermer"),
+        (Hit::Minimize, ICON_WIN_MIN, p.tr("Minimize", "Réduire")),
+        (Hit::Maximize, ICON_WIN_MAX, p.tr("Maximize", "Agrandir")),
+        (Hit::CloseWindow, ICON_WIN_CLOSE, p.tr("Close", "Fermer")),
     ];
     for (index, (hit, icon, label)) in buttons.into_iter().enumerate() {
         #[expect(clippy::cast_precision_loss, reason = "trois boutons")]
@@ -127,14 +132,19 @@ pub(crate) fn toolbar(p: &mut Painter<'_>, state: &ChromeState<'_>) {
     p.fill(rect(0.0, HEADER, w, TOOLBAR), theme::SURFACE, 0.0);
     let y = HEADER + 6.0;
     let nav = [
-        (Hit::Back, ICON_BACK, state.can_back, "Page précédente"),
+        (
+            Hit::Back,
+            ICON_BACK,
+            state.can_back,
+            p.tr("Back", "Page précédente"),
+        ),
         (
             Hit::Forward,
             ICON_FORWARD,
             state.can_forward,
-            "Page suivante",
+            p.tr("Forward", "Page suivante"),
         ),
-        (Hit::Reload, ICON_RELOAD, true, "Actualiser"),
+        (Hit::Reload, ICON_RELOAD, true, p.tr("Reload", "Actualiser")),
     ];
     let mut x = 12.0;
     for (hit, icon, enabled, label) in nav {
@@ -155,7 +165,7 @@ pub(crate) fn toolbar(p: &mut Painter<'_>, state: &ChromeState<'_>) {
     p.icon_button(
         settings,
         Hit::Settings,
-        "Paramètres",
+        p.tr("Settings", "Paramètres"),
         ICON_SETTINGS,
         16.0,
         theme::ICON,
@@ -191,7 +201,12 @@ pub(crate) fn toolbar(p: &mut Painter<'_>, state: &ChromeState<'_>) {
         theme::BORDER_SOFT
     };
     p.outline(field, border, 18.0, 1.0);
-    p.target(field, Hit::Address, Role::TextInput, "Adresse");
+    p.target(
+        field,
+        Hit::Address,
+        Role::TextInput,
+        p.tr("Address", "Adresse"),
+    );
     p.last_widget(|widget| widget.value = Some(state.address.to_owned()));
     let icon = if state.secure { ICON_LOCK } else { ICON_GLOBE };
     p.stroke_path(icon, field.x + 14.0, field.y + 10.0, theme::TEXT_MUTED, 1.3);
@@ -223,7 +238,7 @@ pub(crate) fn toolbar(p: &mut Painter<'_>, state: &ChromeState<'_>) {
     p.stroke_path(ICON_SPLIT, split.x + 8.0, split.y + 6.0, color, 1.5);
     p.hits
         .insert(p.hits.len().saturating_sub(1), (split, Hit::SplitToggle));
-    p.describe(split, Role::Button, "Vue scindée");
+    p.describe(split, Role::Button, p.tr("Split view", "Vue scindée"));
     p.last_widget(|widget| {
         widget.hit = Some(Hit::SplitToggle);
         widget.selected = state.split.is_some();

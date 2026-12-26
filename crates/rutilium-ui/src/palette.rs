@@ -23,8 +23,6 @@ const ICON_COMMAND: &str = "M3.5 4.5 7 8l-3.5 3.5M8.5 11.5h4";
 const ICON_GLOBE: &str =
     "M8 2.5a5.5 5.5 0 1 0 0 11 5.5 5.5 0 0 0 0-11zM2.5 8h11M8 2.5c-2 2-2 9 0 11M8 2.5c2 2 2 9 0 11";
 
-const PLACEHOLDER: &str = "Rechercher, ouvrir ou lancer une commande";
-
 /// Voile posé sur la fenêtre derrière la palette.
 const SCRIM: Color = Color {
     r: 0x0E,
@@ -74,13 +72,17 @@ pub(crate) fn build(p: &mut Painter<'_>, state: &ChromeState<'_>, view: &Palette
     });
 
     // ---- Saisie ----
+    let placeholder = p.tr(
+        "Search, open, or run a command",
+        "Rechercher, ouvrir ou lancer une commande",
+    );
     let field = rect(x, top, width, 60.0);
     p.stroke_path(ICON_SEARCH, x + 16.0, top + 22.0, theme::TEXT_MUTED, 1.5);
-    let hint_w = key_box(p, "Échap", x + width - 16.0, top, 60.0);
+    let hint_w = key_box(p, p.tr("Esc", "Échap"), x + width - 16.0, top, 60.0);
     let text_x = x + 16.0 + 16.0 + 12.0;
     let text_w = x + width - 16.0 - hint_w - 12.0 - text_x;
-    panes::edit_field(p, state, text_x, top, 60.0, text_w, 16.0, PLACEHOLDER);
-    p.describe(field, Role::TextInput, PLACEHOLDER);
+    panes::edit_field(p, state, text_x, top, 60.0, text_w, 16.0, placeholder);
+    p.describe(field, Role::TextInput, placeholder);
     p.last_widget(|widget| widget.value = Some(state.address.to_owned()));
     p.fill(rect(x, top + 60.0, width, 1.0), theme::BORDER_SOFT, 0.0);
 
@@ -182,7 +184,7 @@ pub(crate) fn build(p: &mut Painter<'_>, state: &ChromeState<'_>, view: &Palette
         p.last_widget(|widget| widget.selected = chosen);
     }
     if view.rows.is_empty() {
-        let note = "Aucun résultat.";
+        let note = p.tr("No results.", "Aucun résultat.");
         p.label(
             &Label::new(note, 14.0, theme::TEXT_MUTED),
             x + 20.0,
@@ -198,9 +200,9 @@ pub(crate) fn build(p: &mut Painter<'_>, state: &ChromeState<'_>, view: &Palette
     p.fill(rect(x, foot_y, width, 1.0), theme::BORDER_SOFT, 0.0);
     let mut hint_x = x + 18.0;
     for hint in [
-        "↑ ↓ pour naviguer",
-        "Entrée pour ouvrir",
-        "Tab pour changer de filtre",
+        p.tr("↑ ↓ to navigate", "↑ ↓ pour naviguer"),
+        p.tr("Enter to open", "Entrée pour ouvrir"),
+        p.tr("Tab to switch filter", "Tab pour changer de filtre"),
     ] {
         let label = Label::new(hint, 12.0, theme::TEXT_MUTED);
         hint_x += p.label(&label, hint_x, foot_y, footer, width) + 16.0;

@@ -54,17 +54,26 @@ fn navigation(p: &mut Painter<'_>, view: &LibraryView<'_>) {
     }
     p.stroke_path(ICON_BACK, back.x + 10.0, back.y + 12.0, theme::ICON, 1.5);
     p.label(
-        &Label::new("Retour aux onglets", 14.0, theme::ICON),
+        &Label::new(
+            p.tr("Back to tabs", "Retour aux onglets"),
+            14.0,
+            theme::ICON,
+        ),
         back.x + 36.0,
         back.y,
         back.h,
         w - 46.0,
     );
-    p.target(back, Hit::LibraryBack, Role::Button, "Retour aux onglets");
+    p.target(
+        back,
+        Hit::LibraryBack,
+        Role::Button,
+        p.tr("Back to tabs", "Retour aux onglets"),
+    );
     y += 40.0 + 12.0 + 2.0;
     let sections = [
-        (LibrarySection::History, "Historique"),
-        (LibrarySection::Bookmarks, "Favoris"),
+        (LibrarySection::History, p.tr("History", "Historique")),
+        (LibrarySection::Bookmarks, p.tr("Bookmarks", "Favoris")),
     ];
     for (section, name) in sections {
         let r = rect(x, y, w, 40.0);
@@ -89,7 +98,7 @@ fn navigation(p: &mut Painter<'_>, view: &LibraryView<'_>) {
 
 /// Champ de recherche de l'historique.
 fn search_field(p: &mut Painter<'_>, state: &ChromeState<'_>, field: Rect) {
-    const PLACEHOLDER: &str = "Rechercher dans l'historique";
+    let placeholder = p.tr("Search history", "Rechercher dans l'historique");
     p.fill(field, theme::SURFACE, 10.0);
     let border = if state.editing {
         p.accent
@@ -107,10 +116,10 @@ fn search_field(p: &mut Painter<'_>, state: &ChromeState<'_>, field: Rect) {
     let text_x = field.x + 12.0 + 16.0 + 10.0;
     let max_w = field.x + field.w - 12.0 - text_x;
     if state.editing {
-        panes::edit_field(p, state, text_x, field.y, field.h, max_w, 14.0, PLACEHOLDER);
+        panes::edit_field(p, state, text_x, field.y, field.h, max_w, 14.0, placeholder);
     } else {
         let (text, color) = if state.address.is_empty() {
-            (PLACEHOLDER, theme::TEXT_MUTED)
+            (placeholder, theme::TEXT_MUTED)
         } else {
             (state.address, theme::TEXT)
         };
@@ -122,7 +131,7 @@ fn search_field(p: &mut Painter<'_>, state: &ChromeState<'_>, field: Rect) {
             max_w,
         );
     }
-    p.target(field, Hit::LibrarySearch, Role::TextInput, PLACEHOLDER);
+    p.target(field, Hit::LibrarySearch, Role::TextInput, placeholder);
     p.last_widget(|widget| widget.value = Some(state.address.to_owned()));
 }
 
@@ -153,7 +162,11 @@ pub(crate) fn build(p: &mut Painter<'_>, state: &ChromeState<'_>, view: &Library
     let mut y = panel.y + PANEL_PADDING - view.scroll;
 
     // Titre, et bouton d'effacement de l'historique.
-    let title = if history { "Historique" } else { "Favoris" };
+    let title = if history {
+        p.tr("History", "Historique")
+    } else {
+        p.tr("Bookmarks", "Favoris")
+    };
     let heading = Label::new(title, 32.0, theme::TEXT)
         .weight(600.0)
         .family(DISPLAY_FONT)
@@ -162,9 +175,9 @@ pub(crate) fn build(p: &mut Painter<'_>, state: &ChromeState<'_>, view: &Library
     p.describe(rect(x, y, inner_w, 44.0), Role::Heading, title);
     if history && (!view.rows.is_empty() || !state.address.is_empty()) {
         let text = if view.confirm_clear {
-            "Confirmer l'effacement"
+            p.tr("Confirm clearing", "Confirmer l'effacement")
         } else {
-            "Effacer l'historique…"
+            p.tr("Clear history…", "Effacer l'historique…")
         };
         let width = p.measure(&Label::new(text, 14.0, theme::WHITE).weight(500.0)) + 32.0;
         let button = rect(x + inner_w - width, y, width, 44.0);
@@ -223,9 +236,9 @@ pub(crate) fn build(p: &mut Painter<'_>, state: &ChromeState<'_>, view: &Library
             }
             p.stroke_path(ICON_CLOSE, button.x + 6.0, button.y + 6.0, theme::ICON, 1.5);
             let name = if history {
-                "Retirer de l'historique"
+                p.tr("Remove from history", "Retirer de l'historique")
             } else {
-                "Retirer des favoris"
+                p.tr("Remove from bookmarks", "Retirer des favoris")
             };
             if let Some(shown) = visible(button, panel) {
                 p.target(shown, remove, Role::Button, name);
@@ -281,15 +294,25 @@ pub(crate) fn build(p: &mut Painter<'_>, state: &ChromeState<'_>, view: &Library
 
     // Liste vide ou tronquée : le dire.
     let note = if !view.rows.is_empty() {
-        view.truncated.then_some(
+        view.truncated.then_some(p.tr(
+            "Only the most recent visits are shown: narrow your search.",
             "Seules les visites les plus récentes sont affichées : précisez la recherche.",
-        )
+        ))
     } else if !history {
-        Some("Aucun favori pour l'instant. Ctrl D ajoute la page affichée aux favoris.")
+        Some(p.tr(
+            "No bookmarks yet. Ctrl D bookmarks the current page.",
+            "Aucun favori pour l'instant. Ctrl D ajoute la page affichée aux favoris.",
+        ))
     } else if state.address.is_empty() {
-        Some("Aucune page visitée pour l'instant.")
+        Some(p.tr(
+            "No pages visited yet.",
+            "Aucune page visitée pour l'instant.",
+        ))
     } else {
-        Some("Aucune visite ne correspond à cette recherche.")
+        Some(p.tr(
+            "No visits match this search.",
+            "Aucune visite ne correspond à cette recherche.",
+        ))
     };
     if let Some(note) = note {
         if !view.rows.is_empty() {
