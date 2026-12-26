@@ -1015,6 +1015,9 @@ const GC_MIN_THRESHOLD: usize = 4096;
 
 pub(crate) struct Heap {
     objects: Vec<Option<Object>>,
+    /// Nombre de fois où chaque emplacement a été libéré : ce qui distingue
+    /// un objet de celui qui a repris sa place (références faibles).
+    generations: Vec<u32>,
     free: Vec<u32>,
     upvalues: Vec<Option<Upvalue>>,
     free_upvalues: Vec<u32>,
@@ -1038,6 +1041,7 @@ impl Heap {
     pub(crate) fn new() -> Self {
         Self {
             objects: Vec::new(),
+            generations: Vec::new(),
             free: Vec::new(),
             upvalues: Vec::new(),
             free_upvalues: Vec::new(),
@@ -1064,6 +1068,16 @@ impl Heap {
         let index = u32::try_from(self.objects.len()).unwrap_or(u32::MAX);
         self.objects.push(Some(object));
         ObjId(index)
+    }
+
+    /// Génération de l'emplacement de `id` : change quand l'objet est libéré.
+    pub(crate) fn generation(&self, id: ObjId) -> u32 {
+        self.generations.get(id.0 as usize).copied().unwrap_or(0)
+    }
+
+    /// Vrai si `id` désigne un objet vivant.
+    pub(crate) fn is_live(&self, id: ObjId) -> bool {
+        matches!(self.objects.get(id.0 as usize), Some(Some(_)))
     }
 
     /// Nombre d'emplacements d'objets, libres ou occupés.
@@ -1315,6 +1329,12 @@ impl Heap {
         for (index, slot) in self.objects.iter_mut().enumerate() {
             if slot.is_some() && !marked.get(index).copied().unwrap_or(false) {
                 *slot = None;
+                if self.generations.len() <= index {
+                    self.generations.resize(index + 1, 0);
+                }
+                if let Some(generation) = self.generations.get_mut(index) {
+                    *generation = generation.wrapping_add(1);
+                }
                 self.free.push(u32::try_from(index).unwrap_or(u32::MAX));
             }
         }

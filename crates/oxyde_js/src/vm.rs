@@ -209,6 +209,21 @@ struct Frame {
     prev_realm: u16,
 }
 
+/// Référence faible vers un objet, rendue par [`Vm::downgrade`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct WeakObject {
+    id: ObjId,
+    generation: u32,
+}
+
+/// Objet gardé tant qu'il diffère de cet état d'origine.
+struct ConditionalRoot {
+    weak: WeakObject,
+    props: usize,
+    symbols: usize,
+    proto: Option<ObjId>,
+}
+
 /// Ce que l'hôte dit d'une clé d'un de ses objets.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HostKey {
@@ -360,6 +375,9 @@ pub struct Vm {
     pub(crate) eval_function: Option<ObjId>,
     /// Racines déclarées par l'hôte (écouteurs, minuteurs…).
     roots: Vec<Value>,
+    /// Objets gardés tant qu'un script les a modifiés
+    /// (voir [`Vm::root_while_modified`]), avec leur état d'origine.
+    conditional_roots: Vec<ConditionalRoot>,
     /// Attentes d'`Atomics.waitAsync` en cours pour cet agent.
     pub(crate) async_waits: Vec<crate::builtins::AsyncWait>,
     /// Boîte où les autres agents déposent les réveils de ces attentes.
@@ -614,6 +632,7 @@ impl Vm {
             array_ctor: None,
             eval_function: None,
             roots: Vec::new(),
+            conditional_roots: Vec::new(),
             async_waits: Vec::new(),
             async_mailbox: Arc::default(),
             wait_tokens: 0,
@@ -704,6 +723,67 @@ impl Vm {
         if let Some(index) = self.roots.iter().position(|v| v == value) {
             self.roots.swap_remove(index);
         }
+    }
+
+    /// Référence faible vers l'objet `id` : elle ne le garde pas en vie.
+    /// [`Vm::upgrade`] dit plus tard s'il existe encore.
+    ///
+    /// Un identifiant d'objet seul ne suffit pas à cela : une fois l'objet
+    /// collecté, son emplacement est repris par un autre.
+    #[must_use]
+    pub fn downgrade(&self, id: ObjId) -> WeakObject {
+        WeakObject {
+            id,
+            generation: self.heap.generation(id),
+        }
+    }
+
+    /// L'objet que désigne `weak`, s'il n'a pas été collecté.
+    #[must_use]
+    pub fn upgrade(&self, weak: WeakObject) -> Option<ObjId> {
+        (self.heap.is_live(weak.id) && self.heap.generation(weak.id) == weak.generation)
+            .then_some(weak.id)
+    }
+
+    /// Garde `id` en vie tant qu'un script l'a modifié : propriété ajoutée
+    /// ou retirée, prototype changé, extension interdite. Tel qu'il est au
+    /// moment de l'appel, l'objet reste collectable.
+    ///
+    /// C'est ce qu'il faut à l'enveloppe d'un objet de l'hôte, que l'hôte
+    /// sait recréer à l'identique : la perdre ne se voit pas, sauf si un
+    /// script y a rangé quelque chose.
+    ///
+    /// LIMITE : la modification se reconnaît au nombre de propriétés ; en
+    /// retirer une puis en ajouter une autre passe inaperçu.
+    pub fn root_while_modified(&mut self, id: ObjId) {
+        let object = self.heap.get(id);
+        let root = ConditionalRoot {
+            weak: self.downgrade(id),
+            props: object.props.len(),
+            symbols: object.symbols.len(),
+            proto: object.proto,
+        };
+        self.conditional_roots.push(root);
+    }
+
+    /// Les enveloppes modifiées, racines du prochain passage ; celles dont
+    /// l'objet a disparu sont oubliées.
+    fn modified_roots(&mut self) -> Vec<Value> {
+        let heap = &self.heap;
+        self.conditional_roots.retain(|root| {
+            heap.is_live(root.weak.id) && heap.generation(root.weak.id) == root.weak.generation
+        });
+        self.conditional_roots
+            .iter()
+            .filter(|root| {
+                let object = heap.get(root.weak.id);
+                object.props.len() != root.props
+                    || object.symbols.len() != root.symbols
+                    || object.proto != root.proto
+                    || !object.extensible
+            })
+            .map(|root| Value::Object(root.weak.id))
+            .collect()
     }
 
     /// Installe la fonction appelée avec (promesse, raison) pour chaque
@@ -862,6 +942,7 @@ impl Vm {
         if self.native_depth > 0 {
             return;
         }
+        let modified = self.modified_roots();
         let intr = self.intrinsics;
         let fixed = [
             self.global,
@@ -907,7 +988,7 @@ impl Vm {
             .into_iter()
             .chain(f.args.iter().cloned())
         });
-        let mut job_values = Vec::new();
+        let mut job_values = modified;
         for job in &self.jobs {
             job.trace(&mut job_values);
         }
