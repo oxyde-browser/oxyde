@@ -921,13 +921,32 @@ struct Find {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ListenerId(u64);
 
-/// Tâche de l'hôte : du code natif (demain, une extension Wasm) qui modifie
-/// le document dans la boucle d'événements de la page.
-struct HostTask(Box<dyn FnOnce(&mut Document) + Send>);
+/// Tâche de la boucle d'événements de la page. Toutes passent par la même
+/// file ([`Page::pump_tasks`]) : elles s'exécutent une à une, dans l'ordre
+/// de leur mise en file, et chacune finit par le point de contrôle des
+/// micro-tâches.
+enum Task {
+    /// Du code natif (demain, une extension Wasm) qui modifie le document.
+    Host(Box<dyn FnOnce(&mut Document) + Send>),
+    /// La réponse, ou l'échec, de la requête `id`.
+    Fetch {
+        id: u64,
+        result: Result<FetchResponse, String>,
+    },
+    /// Un événement de la socket `id`.
+    Socket { id: u64, event: SocketEvent },
+    /// Les minuteurs échus à cet instant.
+    Timers(Instant),
+}
 
-impl std::fmt::Debug for HostTask {
+impl std::fmt::Debug for Task {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("HostTask")
+        f.write_str(match self {
+            Self::Host(_) => "Task::Host",
+            Self::Fetch { .. } => "Task::Fetch",
+            Self::Socket { .. } => "Task::Socket",
+            Self::Timers(_) => "Task::Timers",
+        })
     }
 }
 
@@ -991,8 +1010,8 @@ pub struct Page {
     /// Zones qui ont défilé à l'image précédente : celles qui ne bougent
     /// plus à l'image suivante reçoivent `scrollend`.
     scroll_ending: Vec<u32>,
-    /// Tâches de l'hôte en attente, dans l'ordre de leur mise en file.
-    host_tasks: std::collections::VecDeque<HostTask>,
+    /// File des tâches de la page, dans l'ordre de leur mise en file.
+    tasks: std::collections::VecDeque<Task>,
     /// Boutons de la souris enfoncés (voir [`MouseInput::buttons`]).
     buttons: u8,
     /// Pointeur au dernier bouton relâché : le clic qui suit en reprend
@@ -1495,7 +1514,7 @@ impl Page {
             copied: None,
             hovered: None,
             scroll_ending: Vec::new(),
-            host_tasks: std::collections::VecDeque::new(),
+            tasks: std::collections::VecDeque::new(),
             buttons: 0,
             released: MouseInput::default(),
             touches: HashMap::new(),
@@ -2328,15 +2347,11 @@ impl Page {
     /// Remet aux scripts ce qui arrive à la connexion `WebSocket` `id`.
     /// Renvoie `true` si la page doit être redessinée.
     pub fn socket_event(&mut self, id: u64, event: SocketEvent) -> bool {
-        let Some(engine) = self.engine.as_mut() else {
+        if self.engine.is_none() {
             return false;
-        };
-        engine.socket_event(&mut self.doc, id, event);
-        if engine.take_dirty() {
-            self.dom_changed();
-            return true;
         }
-        false
+        self.tasks.push_back(Task::Socket { id, event });
+        self.pump_tasks()
     }
 
     /// Livre aux scripts la réponse (ou l'échec, décrit par un message) de la
@@ -2344,15 +2359,11 @@ impl Page {
     /// au script que si son serveur l'autorise (`Access-Control-Allow-Origin`).
     /// Renvoie `true` si la page doit être redessinée.
     pub fn complete_fetch(&mut self, id: u64, result: Result<FetchResponse, String>) -> bool {
-        let Some(engine) = self.engine.as_mut() else {
+        if self.engine.is_none() {
             return false;
-        };
-        engine.complete_fetch(&mut self.doc, id, result);
-        if engine.take_dirty() {
-            self.dom_changed();
-            return true;
         }
-        false
+        self.tasks.push_back(Task::Fetch { id, result });
+        self.pump_tasks()
     }
 
     /// Enregistre un écouteur de l'hôte sur `node` pour les événements
@@ -2403,54 +2414,69 @@ impl Page {
         canceled
     }
 
-    /// Met en file une tâche de l'hôte. Elle s'exécute au prochain
-    /// [`Page::tick`], dans l'ordre de mise en file, avant les minuteurs :
-    /// c'est une tâche de la boucle d'événements comme une autre, suivie du
-    /// point de contrôle des micro-tâches. Les `MutationObserver` et les
-    /// éléments personnalisés de la page voient ses modifications à la fin
-    /// de la tâche.
+    /// Met en file une tâche de l'hôte. Elle s'exécute au prochain tour de
+    /// la file (le prochain [`Page::tick`], ou l'arrivée d'une réponse du
+    /// réseau), dans l'ordre de mise en file : c'est une tâche de la boucle
+    /// d'événements comme une autre, suivie du point de contrôle des
+    /// micro-tâches. Les `MutationObserver` et les éléments personnalisés
+    /// de la page voient ses modifications à la fin de la tâche.
     pub fn queue_task(&mut self, task: impl FnOnce(&mut Document) + Send + 'static) {
-        self.host_tasks.push_back(HostTask(Box::new(task)));
+        self.tasks.push_back(Task::Host(Box::new(task)));
     }
 
-    /// Exécute les tâches de l'hôte en attente. Celles qu'une tâche met en
-    /// file pendant ce tour attendent le suivant. Renvoie `true` si la page
-    /// doit être redessinée.
-    fn pump_host_tasks(&mut self) -> bool {
+    /// Exécute les tâches en attente, dans l'ordre de leur mise en file.
+    /// Celles qu'une tâche met en file pendant ce tour attendent le suivant.
+    /// Renvoie `true` si la page doit être redessinée.
+    fn pump_tasks(&mut self) -> bool {
         let mut redraw = false;
-        for _ in 0..self.host_tasks.len() {
-            let Some(HostTask(task)) = self.host_tasks.pop_front() else {
+        for _ in 0..self.tasks.len() {
+            let Some(task) = self.tasks.pop_front() else {
                 break;
             };
-            match self.engine.as_mut() {
-                Some(engine) => {
+            let changed = match (task, self.engine.as_mut()) {
+                (Task::Host(task), Some(engine)) => {
                     engine.run_host_task(&mut self.doc, task);
                     // Sans script pour le signaler, le document est tenu pour modifié.
                     engine.take_dirty();
+                    true
                 }
-                None => task(&mut self.doc),
-            }
-            self.dom_changed();
-            redraw = true;
-        }
-        redraw
-    }
-
-    /// Exécute les tâches de l'hôte en attente et les minuteurs arrivés à
-    /// échéance. Renvoie `true` si la page doit être redessinée.
-    pub fn tick(&mut self, now: Instant) -> bool {
-        self.animations.advance(now);
-        let mut redraw = self.pump_host_tasks();
-        // Les événements de défilement précèdent les minuteurs et les
-        // rappels d'animation de la même image.
-        redraw |= self.pump_scroll();
-        if let Some(engine) = self.engine.as_mut() {
-            engine.run_timers(&mut self.doc, now);
-            if engine.take_dirty() {
+                (Task::Host(task), None) => {
+                    task(&mut self.doc);
+                    true
+                }
+                (Task::Fetch { id, result }, Some(engine)) => {
+                    engine.complete_fetch(&mut self.doc, id, result);
+                    engine.take_dirty()
+                }
+                (Task::Socket { id, event }, Some(engine)) => {
+                    engine.socket_event(&mut self.doc, id, event);
+                    engine.take_dirty()
+                }
+                (Task::Timers(now), Some(engine)) => {
+                    engine.run_timers(&mut self.doc, now);
+                    engine.take_dirty()
+                }
+                // Sans moteur de scripts, personne n'attend ces tâches.
+                (Task::Fetch { .. } | Task::Socket { .. } | Task::Timers(_), None) => false,
+            };
+            if changed {
                 self.dom_changed();
                 redraw = true;
             }
         }
+        redraw
+    }
+
+    /// Exécute les tâches en attente et les minuteurs arrivés à échéance.
+    /// Renvoie `true` si la page doit être redessinée.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        self.animations.advance(now);
+        let mut redraw = self.pump_tasks();
+        // Les événements de défilement précèdent les minuteurs et les
+        // rappels d'animation de la même image.
+        redraw |= self.pump_scroll();
+        self.tasks.push_back(Task::Timers(now));
+        redraw |= self.pump_tasks();
         redraw | self.pump_animations()
     }
 
@@ -2546,7 +2572,7 @@ impl Page {
         let frame = (self.animations.needs_frames()
             || self.scrolling.lock().has_changed()
             || !self.scroll_ending.is_empty()
-            || !self.host_tasks.is_empty())
+            || !self.tasks.is_empty())
         .then(|| self.animations.instant_at(self.animations.now()) + FRAME);
         match (timer, frame) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -5293,6 +5319,19 @@ mod tests {
             body_text(&p),
             "branché true;vu childList 1;promesse;branché true;vu childList 1;promesse;"
         );
+        // Une seule file : une réponse du réseau passe après la tâche de
+        // l'hôte mise en file avant elle.
+        p.queue_task(|doc| {
+            let zone = doc.find_html_element(doc.root(), "div").expect("zone");
+            doc.set_attr(zone, "title", "avant la réponse");
+        });
+        assert!(p.complete_fetch(u64::MAX, Err("inconnue".to_owned())));
+        {
+            let doc = p.document();
+            let zone = doc.find_html_element(doc.root(), "div").expect("zone");
+            assert_eq!(doc.get_attribute(zone, "title"), Some("avant la réponse"));
+        }
+        assert!(p.next_wake().is_none());
         // Sans moteur de scripts, la tâche s'exécute tout de même.
         let mut nue = page("<body><p id='p'></p>");
         nue.queue_task(|doc| {
