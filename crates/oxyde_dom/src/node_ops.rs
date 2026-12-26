@@ -25,6 +25,15 @@ pub const POSITION_CONTAINED_BY: u16 = 16;
 /// `compareDocumentPosition` : l'ordre rendu est propre à l'implémentation.
 pub const POSITION_IMPLEMENTATION_SPECIFIC: u16 = 32;
 
+/// Étape du chemin de propagation d'un événement.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EventPathStep {
+    /// Nœud dont les écouteurs sont appelés à cette étape.
+    pub node: NodeId,
+    /// Cible que ces écouteurs voient (`event.target`), après reciblage.
+    pub target: NodeId,
+}
+
 fn index_size(message: &'static str) -> DomError {
     DomError::new(DomErrorKind::IndexSize, message)
 }
@@ -153,6 +162,53 @@ impl Document {
         } else {
             POSITION_FOLLOWING
         }
+    }
+
+    // ---- Événements ---------------------------------------------------------------------
+
+    /// Chemin de propagation d'un événement distribué sur `target` (DOM
+    /// Standard §2.9, « get the parent » et reciblage) : `target`, puis
+    /// chaque étape vers la racine. Une étape est l'emplacement d'un nœud
+    /// distribué, sinon le parent ; au-dessus d'une racine fantôme, son
+    /// hôte, que seul un événement `composed` atteint.
+    ///
+    /// Chaque étape porte la cible qu'elle voit : hors d'un arbre fantôme,
+    /// c'est l'hôte de cet arbre. La liaison ajoute ce qui n'est pas un
+    /// nœud (la fenêtre) et appelle les écouteurs.
+    #[must_use]
+    pub fn event_path(&self, target: NodeId, composed: bool) -> Vec<EventPathStep> {
+        let mut path = vec![EventPathStep {
+            node: target,
+            target,
+        }];
+        let mut seen = target;
+        let mut current = target;
+        // Borne : un arbre mal formé ne fait pas tourner sans fin.
+        for _ in 0..=self.len() {
+            let next = if let Some(slot) = self.assigned_slot(current) {
+                Some(slot)
+            } else if let Some(parent) = self.node(current).parent {
+                Some(parent)
+            } else {
+                self.shadow_host(current)
+                    .filter(|_| composed)
+                    .inspect(|host| {
+                        // Vue du dehors, la cible née dans cet arbre est l'hôte.
+                        if self.tree_root(seen) == current {
+                            seen = *host;
+                        }
+                    })
+            };
+            let Some(next) = next else {
+                break;
+            };
+            path.push(EventPathStep {
+                node: next,
+                target: seen,
+            });
+            current = next;
+        }
+        path
     }
 
     // ---- insertAdjacent… ---------------------------------------------------------------
@@ -438,6 +494,38 @@ mod tests {
         assert_eq!(
             doc.compare_document_position(a, lost),
             POSITION_DISCONNECTED | POSITION_IMPLEMENTATION_SPECIFIC | POSITION_FOLLOWING
+        );
+    }
+
+    #[test]
+    fn event_paths_stop_at_shadow_roots_unless_composed() {
+        let mut doc = Document::new();
+        let root = doc.root();
+        let host = element(&mut doc, "div");
+        doc.append_child(root, host);
+        let Some(shadow) = doc.attach_shadow(host, true) else {
+            panic!("racine fantôme refusée");
+        };
+        let inner = element(&mut doc, "b");
+        doc.append_child(shadow, inner);
+        let step = |node, target| EventPathStep { node, target };
+
+        assert_eq!(
+            doc.event_path(inner, false),
+            vec![step(inner, inner), step(shadow, inner)]
+        );
+        assert_eq!(
+            doc.event_path(inner, true),
+            vec![
+                step(inner, inner),
+                step(shadow, inner),
+                step(host, host),
+                step(root, host)
+            ]
+        );
+        assert_eq!(
+            doc.event_path(host, false),
+            vec![step(host, host), step(root, host)]
         );
     }
 
