@@ -1,11 +1,13 @@
 # Extensions : modèle de thread
 
 Issue #71 (suivi : #64). Un seul thread modifie le DOM d'une page. Reste à dire où s'exécute
-l'instance Wasm d'une extension qui agit sur cette page. Cette note propose une décision ;
+l'instance Wasm d'une extension qui agit sur cette page. Cette note porte la décision ;
 elle s'appuie sur ce qui existe depuis les issues #68 et #70 (file de tâches de la page,
 tâches et écouteurs de l'hôte).
 
-## 1. Décision proposée
+## 1. Décision
+
+Validée le 26 décembre 2026.
 
 **L'instance d'une extension s'exécute sur le thread de la page, dans le processus de rendu
 de cette page, à l'intérieur d'une tâche de sa boucle d'événements.** Une instance par couple

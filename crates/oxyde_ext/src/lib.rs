@@ -29,7 +29,7 @@ use oxyde_dom::{DomError, DomErrorKind, NodeId};
 
 mod host;
 
-pub use host::{Extension, ExtensionError, Limits};
+pub use host::{Access, Capabilities, Extension, ExtensionError, Limits};
 
 /// Nombre maximal de handles vivants par instance : une extension qui en
 /// demande sans jamais en rendre s'arrête là.
@@ -240,6 +240,8 @@ pub enum ErrorCode {
     BadMemory = 102,
     /// Octets qui ne sont pas de l'UTF-8 valide.
     BadString = 103,
+    /// L'extension n'a pas ce droit sur le document prêté.
+    NotAllowed = 104,
 }
 
 impl ErrorCode {
@@ -287,6 +289,36 @@ impl From<HandleError> for ErrorCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// La description WIT est valide, et ses interfaces portent bien les
+    /// fonctions que l'hôte offre aujourd'hui.
+    #[test]
+    fn the_wit_description_parses() {
+        let mut resolve = wit_parser::Resolve::default();
+        let package = resolve
+            .push_str("dom.wit", include_str!("../wit/dom.wit"))
+            .expect("WIT valide");
+        let interfaces = &resolve.packages[package].interfaces;
+        let functions = |name: &str| -> Vec<&str> {
+            resolve.interfaces[interfaces[name]]
+                .functions
+                .keys()
+                .map(String::as_str)
+                .collect()
+        };
+        assert!(functions("read").contains(&"document"));
+        for offered in ["create-element", "append-child", "set-attribute", "remove"] {
+            assert!(functions("write").contains(&offered), "{offered}");
+        }
+        assert!(functions("events").contains(&"dispatch"));
+        // Lecture et écriture ne partagent aucune fonction.
+        assert!(
+            functions("read")
+                .iter()
+                .all(|f| !functions("write").contains(f))
+        );
+        assert_eq!(resolve.packages[package].worlds.len(), 2);
+    }
     use oxyde_dom::{Document, Namespace};
 
     fn nodes(count: usize) -> (Document, Vec<NodeId>) {

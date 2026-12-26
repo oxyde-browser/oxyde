@@ -23,7 +23,7 @@
 //! | `release` | `(i64) -> i32` | rend un handle |
 //!
 //! LIMITES CONNUES : une poignée de fonctions hôtes seulement, de quoi
-//! prouver le chemin ; pas de permissions (issue #76) ; pas d'API par lots
+//! prouver le chemin ; pas d'API par lots
 //! (issue #75) ; pas de Component Model (voir
 //! `docs/architecture/extensions-wasmi.md`).
 
@@ -50,6 +50,39 @@ impl Default for Limits {
     }
 }
 
+/// Ce que le manifeste d'une extension lui accorde, fixé à
+/// l'instanciation : une capacité absente, ce sont des imports absents, et
+/// un module qui les demande ne se charge pas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Capabilities {
+    /// Lire le document : `document`.
+    pub dom_read: bool,
+    /// Modifier le document : `create_element`, `append_child`,
+    /// `set_attribute`, `remove`.
+    pub dom_write: bool,
+}
+
+impl Capabilities {
+    /// Lecture et écriture du document.
+    pub const DOM: Self = Self {
+        dom_read: true,
+        dom_write: true,
+    };
+}
+
+/// Ce que l'extension a le droit de faire sur le document prêté pour un
+/// appel : l'hôte le décide d'après l'origine de ce document.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Access {
+    /// Rien : toute fonction du DOM rend [`ErrorCode::NotAllowed`].
+    #[default]
+    None,
+    /// Lire seulement.
+    Read,
+    /// Lire et modifier.
+    ReadWrite,
+}
+
 /// Échec du chargement ou d'un appel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ExtensionError {
@@ -61,6 +94,8 @@ pub enum ExtensionError {
     OutOfFuel,
     /// L'appel s'est arrêté sur une erreur d'exécution (trap).
     Trap(String),
+    /// L'extension n'a aucun droit sur ce document : l'appel n'a pas eu lieu.
+    NotAllowed,
 }
 
 impl std::fmt::Display for ExtensionError {
@@ -70,6 +105,7 @@ impl std::fmt::Display for ExtensionError {
             Self::NoSuchExport(name) => write!(f, "export introuvable : {name}"),
             Self::OutOfFuel => f.write_str("carburant épuisé"),
             Self::Trap(message) => write!(f, "arrêt de l'extension : {message}"),
+            Self::NotAllowed => f.write_str("aucun droit sur ce document"),
         }
     }
 }
@@ -82,6 +118,19 @@ struct HostState {
     doc: Document,
     handles: HandleTable,
     limits: StoreLimits,
+    /// Droit sur le document prêté ; `None` entre deux appels.
+    access: Access,
+}
+
+impl HostState {
+    /// Refuse si le droit sur le document prêté est inférieur à `needed`.
+    fn allow(&self, needed: Access) -> Result<(), ErrorCode> {
+        if self.access >= needed {
+            Ok(())
+        } else {
+            Err(ErrorCode::NotAllowed)
+        }
+    }
 }
 
 /// Une instance d'extension.
@@ -146,22 +195,55 @@ fn text(memory: &[u8], ptr: i32, len: i32) -> Result<&str, ErrorCode> {
     std::str::from_utf8(bytes).map_err(|_| ErrorCode::BadString)
 }
 
-fn link(linker: &mut Linker<HostState>) -> Result<(), wasmi::errors::LinkerError> {
+fn link(
+    linker: &mut Linker<HostState>,
+    capabilities: Capabilities,
+) -> Result<(), wasmi::errors::LinkerError> {
+    if capabilities.dom_read {
+        link_read(linker)?;
+    }
+    if capabilities.dom_write {
+        link_write(linker)?;
+    }
+    if capabilities.dom_read || capabilities.dom_write {
+        // Rendre un handle n'est ni lire ni écrire le document.
+        linker.func_wrap(
+            "oxyde_dom",
+            "release",
+            |mut caller: Caller<'_, HostState>, handle: i64| -> i32 {
+                status((|| {
+                    Ok(caller.data_mut().handles.release(handle_of(handle)?)?)
+                })())
+            },
+        )?;
+    }
+    Ok(())
+}
+
+fn link_read(linker: &mut Linker<HostState>) -> Result<(), wasmi::errors::LinkerError> {
     linker.func_wrap(
         "oxyde_dom",
         "document",
         |mut caller: Caller<'_, HostState>| -> i64 {
             let state = caller.data_mut();
-            let root = state.doc.root();
-            handle_result(state.handles.insert(root).map_err(ErrorCode::from))
+            handle_result((|| {
+                state.allow(Access::Read)?;
+                let root = state.doc.root();
+                Ok(state.handles.insert(root)?)
+            })())
         },
     )?;
+    Ok(())
+}
+
+fn link_write(linker: &mut Linker<HostState>) -> Result<(), wasmi::errors::LinkerError> {
     linker.func_wrap(
         "oxyde_dom",
         "create_element",
         |mut caller: Caller<'_, HostState>, ptr: i32, len: i32| -> i64 {
             handle_result((|| {
                 let (memory, state) = memory_and_state(&mut caller)?;
+                state.allow(Access::ReadWrite)?;
                 let name = text(memory, ptr, len)?;
                 let node = state
                     .doc
@@ -177,6 +259,7 @@ fn link(linker: &mut Linker<HostState>) -> Result<(), wasmi::errors::LinkerError
         |mut caller: Caller<'_, HostState>, parent: i64, child: i64| -> i32 {
             status((|| {
                 let state = caller.data_mut();
+                state.allow(Access::ReadWrite)?;
                 let parent = state.handles.get(handle_of(parent)?)?;
                 let child = state.handles.get(handle_of(child)?)?;
                 state
@@ -199,6 +282,7 @@ fn link(linker: &mut Linker<HostState>) -> Result<(), wasmi::errors::LinkerError
          -> i32 {
             status((|| {
                 let (memory, state) = memory_and_state(&mut caller)?;
+                state.allow(Access::ReadWrite)?;
                 let element = state.handles.get(handle_of(element)?)?;
                 let name = text(memory, name_ptr, name_len)?;
                 let value = text(memory, value_ptr, value_len)?;
@@ -215,18 +299,10 @@ fn link(linker: &mut Linker<HostState>) -> Result<(), wasmi::errors::LinkerError
         |mut caller: Caller<'_, HostState>, node: i64| -> i32 {
             status((|| {
                 let state = caller.data_mut();
+                state.allow(Access::ReadWrite)?;
                 let node = state.handles.get(handle_of(node)?)?;
                 state.doc.remove(node);
                 Ok(())
-            })())
-        },
-    )?;
-    linker.func_wrap(
-        "oxyde_dom",
-        "release",
-        |mut caller: Caller<'_, HostState>, handle: i64| -> i32 {
-            status((|| {
-                Ok(caller.data_mut().handles.release(handle_of(handle)?)?)
             })())
         },
     )?;
@@ -243,7 +319,11 @@ impl Extension {
     /// [`ExtensionError::Load`] pour un module invalide ou un import
     /// inconnu ; [`ExtensionError::OutOfFuel`] ou [`ExtensionError::Trap`]
     /// si sa fonction `start` s'arrête.
-    pub fn load(wasm: &[u8], limits: Limits) -> Result<Self, ExtensionError> {
+    pub fn load(
+        wasm: &[u8],
+        limits: Limits,
+        capabilities: Capabilities,
+    ) -> Result<Self, ExtensionError> {
         let mut config = Config::default();
         config.consume_fuel(true);
         let engine = Engine::new(&config);
@@ -252,6 +332,7 @@ impl Extension {
         let state = HostState {
             doc: Document::new(),
             handles: HandleTable::new(),
+            access: Access::None,
             limits: StoreLimitsBuilder::new()
                 .memory_size(limits.memory_bytes)
                 .memories(1)
@@ -264,7 +345,7 @@ impl Extension {
             .set_fuel(limits.fuel_per_call)
             .map_err(|error| ExtensionError::Load(error.to_string()))?;
         let mut linker = Linker::new(&engine);
-        link(&mut linker).map_err(|error| ExtensionError::Load(error.to_string()))?;
+        link(&mut linker, capabilities).map_err(|error| ExtensionError::Load(error.to_string()))?;
         let instance =
             linker
                 .instantiate_and_start(&mut store, &module)
@@ -289,7 +370,12 @@ impl Extension {
     /// [`ExtensionError::NoSuchExport`], [`ExtensionError::OutOfFuel`] ou
     /// [`ExtensionError::Trap`]. Ce que l'extension a modifié avant de
     /// s'arrêter reste dans le document.
-    pub fn call(&mut self, doc: &mut Document, name: &str) -> Result<(), ExtensionError> {
+    pub fn call(
+        &mut self,
+        doc: &mut Document,
+        access: Access,
+        name: &str,
+    ) -> Result<(), ExtensionError> {
         let function = self
             .instance
             .get_typed_func::<(), ()>(&self.store, name)
@@ -297,9 +383,7 @@ impl Extension {
         self.store
             .set_fuel(self.limits.fuel_per_call)
             .map_err(|error| ExtensionError::Trap(error.to_string()))?;
-        std::mem::swap(&mut self.store.data_mut().doc, doc);
-        let outcome = function.call(&mut self.store, ());
-        std::mem::swap(&mut self.store.data_mut().doc, doc);
+        let outcome = self.lend(doc, access, |store| function.call(store, ()));
         outcome.map_err(|error| stop(&error))
     }
 
@@ -315,9 +399,14 @@ impl Extension {
     pub fn call_on(
         &mut self,
         doc: &mut Document,
+        access: Access,
         name: &str,
         node: NodeId,
     ) -> Result<(), ExtensionError> {
+        if access == Access::None {
+            // Désigner un nœud, c'est déjà le donner à lire.
+            return Err(ExtensionError::NotAllowed);
+        }
         let function = self
             .instance
             .get_typed_func::<i64, ()>(&self.store, name)
@@ -333,10 +422,23 @@ impl Extension {
         self.store
             .set_fuel(self.limits.fuel_per_call)
             .map_err(|error| ExtensionError::Trap(error.to_string()))?;
-        std::mem::swap(&mut self.store.data_mut().doc, doc);
-        let outcome = function.call(&mut self.store, bits);
-        std::mem::swap(&mut self.store.data_mut().doc, doc);
+        let outcome = self.lend(doc, access, |store| function.call(store, bits));
         outcome.map_err(|error| stop(&error))
+    }
+
+    /// Prête `doc` à l'instance, avec le droit `access`, le temps de `run`.
+    fn lend<T>(
+        &mut self,
+        doc: &mut Document,
+        access: Access,
+        run: impl FnOnce(&mut Store<HostState>) -> T,
+    ) -> T {
+        std::mem::swap(&mut self.store.data_mut().doc, doc);
+        self.store.data_mut().access = access;
+        let outcome = run(&mut self.store);
+        self.store.data_mut().access = Access::None;
+        std::mem::swap(&mut self.store.data_mut().doc, doc);
+        outcome
     }
 
     /// Carburant qu'il restait à la fin du dernier appel.
@@ -430,7 +532,7 @@ mod tests {
 
     fn extension(limits: Limits) -> Extension {
         let wasm = wat::parse_str(MODULE).expect("module d'essai");
-        Extension::load(&wasm, limits).expect("chargement")
+        Extension::load(&wasm, limits, Capabilities::DOM).expect("chargement")
     }
 
     #[test]
@@ -438,7 +540,7 @@ mod tests {
         let mut ext = extension(Limits::default());
         let mut doc = Document::new();
         doc.record_mutations(true);
-        assert_eq!(ext.call(&mut doc, "run"), Ok(()));
+        assert_eq!(ext.call(&mut doc, Access::ReadWrite, "run"), Ok(()));
         let root = doc.root();
         let section = doc.find_html_element(root, "section").expect("section");
         assert_eq!(doc.get_attribute(section, "class"), Some("ext"));
@@ -448,12 +550,12 @@ mod tests {
         assert_eq!(ext.handles(), 1);
         assert!(ext.fuel_left() < Limits::default().fuel_per_call);
         // Le handle gardé sert à l'appel suivant.
-        assert_eq!(ext.call(&mut doc, "again"), Ok(()));
+        assert_eq!(ext.call(&mut doc, Access::ReadWrite, "again"), Ok(()));
         assert_eq!(doc.get_attribute(section, "class"), Some("section"));
         // Plus après une navigation.
         ext.navigated();
         assert_eq!(ext.handles(), 0);
-        assert_eq!(ext.call(&mut doc, "stale"), Ok(()));
+        assert_eq!(ext.call(&mut doc, Access::ReadWrite, "stale"), Ok(()));
         assert_eq!(doc.get_attribute(section, "class"), Some("section"));
     }
 
@@ -461,7 +563,7 @@ mod tests {
     fn errors_reach_the_extension_as_codes() {
         let mut ext = extension(Limits::default());
         let mut doc = Document::new();
-        assert_eq!(ext.call(&mut doc, "bad"), Ok(()));
+        assert_eq!(ext.call(&mut doc, Access::ReadWrite, "bad"), Ok(()));
         // Rien n'a été ajouté au document.
         assert!(doc.find_html_element(doc.root(), "section").is_none());
     }
@@ -474,10 +576,13 @@ mod tests {
         };
         let mut ext = extension(limits);
         let mut doc = Document::new();
-        assert_eq!(ext.call(&mut doc, "spin"), Err(ExtensionError::OutOfFuel));
+        assert_eq!(
+            ext.call(&mut doc, Access::ReadWrite, "spin"),
+            Err(ExtensionError::OutOfFuel)
+        );
         // Le document est revenu à la page, et l'appel suivant repart
         // avec un carburant neuf.
-        assert_eq!(ext.call(&mut doc, "run"), Ok(()));
+        assert_eq!(ext.call(&mut doc, Access::ReadWrite, "run"), Ok(()));
         assert!(doc.find_html_element(doc.root(), "section").is_some());
     }
 
@@ -486,26 +591,126 @@ mod tests {
         let mut ext = extension(Limits::default());
         let mut doc = Document::new();
         assert!(matches!(
-            ext.call(&mut doc, "trap"),
+            ext.call(&mut doc, Access::ReadWrite, "trap"),
             Err(ExtensionError::Trap(_))
         ));
         assert_eq!(
-            ext.call(&mut doc, "absent"),
+            ext.call(&mut doc, Access::ReadWrite, "absent"),
             Err(ExtensionError::NoSuchExport("absent".to_owned()))
         );
         // `grow` existe mais n'a pas la signature attendue.
         assert!(matches!(
-            ext.call(&mut doc, "grow"),
+            ext.call(&mut doc, Access::ReadWrite, "grow"),
             Err(ExtensionError::NoSuchExport(_))
         ));
         assert!(matches!(
-            Extension::load(b"pas du wasm", Limits::default()),
+            Extension::load(b"pas du wasm", Limits::default(), Capabilities::DOM),
             Err(ExtensionError::Load(_))
         ));
         let unknown = wat::parse_str(r#"(module (import "ailleurs" "f" (func)))"#).expect("module");
         assert!(matches!(
-            Extension::load(&unknown, Limits::default()),
+            Extension::load(&unknown, Limits::default(), Capabilities::DOM),
             Err(ExtensionError::Load(_))
+        ));
+    }
+
+    /// Module qui importe tout et note dans des exports ce que chaque
+    /// fonction lui répond.
+    const PROBE: &str = r#"
+        (module
+          (import "oxyde_dom" "document" (func $document (result i64)))
+          (import "oxyde_dom" "create_element" (func $create (param i32 i32) (result i64)))
+          (import "oxyde_dom" "append_child" (func $append (param i64 i64) (result i32)))
+          (import "oxyde_dom" "set_attribute"
+            (func $set (param i64 i32 i32 i32 i32) (result i32)))
+          (import "oxyde_dom" "remove" (func $remove (param i64) (result i32)))
+          (import "oxyde_dom" "release" (func $release (param i64) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "div")
+          ;; Tout est refusé : le document ne se lit même pas.
+          (func (export "nothing")
+            (if (i64.ne (call $document) (i64.const -104)) (then unreachable))
+            (if (i64.ne (call $create (i32.const 0) (i32.const 3)) (i64.const -104))
+              (then unreachable)))
+          ;; Lecture seule : le document se lit, aucune écriture ne passe.
+          (func (export "read_only") (param $given i64) (local $doc i64)
+            (local.set $doc (call $document))
+            (if (i64.lt_s (local.get $doc) (i64.const 0)) (then unreachable))
+            (if (i64.ne (call $create (i32.const 0) (i32.const 3)) (i64.const -104))
+              (then unreachable))
+            (if (i32.ne (call $append (local.get $doc) (local.get $given)) (i32.const 104))
+              (then unreachable))
+            (if (i32.ne
+                  (call $set (local.get $given) (i32.const 0) (i32.const 3) (i32.const 0) (i32.const 3))
+                  (i32.const 104))
+              (then unreachable))
+            (if (i32.ne (call $remove (local.get $given)) (i32.const 104)) (then unreachable))
+            ;; Rendre un handle reste permis.
+            (if (call $release (local.get $doc)) (then unreachable))
+            (if (call $release (local.get $given)) (then unreachable))))
+    "#;
+
+    #[test]
+    fn a_missing_capability_is_a_missing_import() {
+        let probe = wat::parse_str(PROBE).expect("module");
+        // Le module demande l'écriture : sans elle, il ne se charge pas.
+        for capabilities in [
+            Capabilities::default(),
+            Capabilities {
+                dom_read: true,
+                dom_write: false,
+            },
+            Capabilities {
+                dom_read: false,
+                dom_write: true,
+            },
+        ] {
+            assert!(matches!(
+                Extension::load(&probe, Limits::default(), capabilities),
+                Err(ExtensionError::Load(_))
+            ));
+        }
+        assert!(Extension::load(&probe, Limits::default(), Capabilities::DOM).is_ok());
+        // Un module qui ne demande rien se charge sans aucune capacité.
+        let inert = wat::parse_str(r#"(module (func (export "run")))"#).expect("module");
+        let mut ext =
+            Extension::load(&inert, Limits::default(), Capabilities::default()).expect("inerte");
+        assert_eq!(ext.call(&mut Document::new(), Access::None, "run"), Ok(()));
+    }
+
+    #[test]
+    fn access_to_a_document_is_decided_at_each_call() {
+        let probe = wat::parse_str(PROBE).expect("module");
+        let mut ext =
+            Extension::load(&probe, Limits::default(), Capabilities::DOM).expect("chargement");
+        let mut doc = Document::new();
+        let element = doc
+            .create_element_checked("p", Namespace::Html)
+            .expect("élément");
+        doc.pre_insert(element, doc.root(), None)
+            .expect("insertion");
+        doc.record_mutations(true);
+
+        // Aucun droit sur ce document : rien ne se lit, et l'hôte ne peut
+        // pas non plus désigner un nœud à l'extension.
+        assert_eq!(ext.call(&mut doc, Access::None, "nothing"), Ok(()));
+        assert_eq!(
+            ext.call_on(&mut doc, Access::None, "read_only", element),
+            Err(ExtensionError::NotAllowed)
+        );
+        // Lecture seule : toute écriture est refusée, le document n'a pas bougé.
+        assert_eq!(
+            ext.call_on(&mut doc, Access::Read, "read_only", element),
+            Ok(())
+        );
+        assert!(doc.take_mutations().is_empty());
+        assert_eq!(doc.node(element).parent, Some(doc.root()));
+        assert_eq!(ext.handles(), 0);
+        // Le droit ne survit pas à l'appel : le même export, avec
+        // l'écriture, voit ses écritures passer et s'arrête donc.
+        assert!(matches!(
+            ext.call_on(&mut doc, Access::ReadWrite, "read_only", element),
+            Err(ExtensionError::Trap(_))
         ));
     }
 
@@ -515,7 +720,7 @@ mod tests {
         // est refusé proprement, il ne fait pas paniquer l'hôte.
         let component = wat::parse_str("(component)").expect("composant");
         assert!(matches!(
-            Extension::load(&component, Limits::default()),
+            Extension::load(&component, Limits::default(), Capabilities::DOM),
             Err(ExtensionError::Load(_))
         ));
     }
@@ -537,9 +742,9 @@ mod tests {
             memory_bytes: 2 * 65_536,
             ..Limits::default()
         };
-        let mut ext = Extension::load(&wasm, limits).expect("chargement");
+        let mut ext = Extension::load(&wasm, limits, Capabilities::DOM).expect("chargement");
         let mut doc = Document::new();
-        assert_eq!(ext.call(&mut doc, "small"), Ok(()));
-        assert_eq!(ext.call(&mut doc, "large"), Ok(()));
+        assert_eq!(ext.call(&mut doc, Access::ReadWrite, "small"), Ok(()));
+        assert_eq!(ext.call(&mut doc, Access::ReadWrite, "large"), Ok(()));
     }
 }
