@@ -783,8 +783,8 @@ fn install_object(vm: &mut Vm) {
     for (name, arity, func) in methods {
         vm.define_method(proto, name, *arity, *func);
     }
-    let get = vm.new_function("__proto__", 0, object_proto_get_proto);
-    let set = vm.new_function("__proto__", 1, object_proto_set_proto);
+    let get = vm.new_function("get __proto__", 0, object_proto_get_proto);
+    let set = vm.new_function("set __proto__", 1, object_proto_set_proto);
     vm.heap.get_mut(proto).props.insert(
         Arc::from("__proto__"),
         Property {
@@ -1295,6 +1295,7 @@ fn install_errors(vm: &mut Vm) {
             vm.heap.get_mut(ctor).proto = Some(error_ctor);
         }
         vm.define_hidden(proto, "name", Value::string(name));
+        vm.define_hidden(proto, "message", Value::string(""));
     }
 }
 
@@ -1545,31 +1546,72 @@ fn global_unescape(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 }
 
 fn global_decode_uri_component(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    decode_uri(vm, args, "")
+}
+
+fn global_decode_uri(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    decode_uri(vm, args, ";/?:@&=+$,#")
+}
+
+/// `Decode` (ECMA-262 §19.2.6.1) : remplace chaque séquence `%XX` par le
+/// caractère qu'elle code en UTF-8, sauf ceux de `reserved`, laissés tels quels.
+fn decode_uri(vm: &mut Vm, args: &[Value], reserved: &str) -> JsResult {
     let text = vm.to_string(&arg(args, 0))?;
     let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
+    // Octet codé par `%XX` à la position `at`.
+    let escaped = |at: usize| -> Option<u8> {
+        if bytes.get(at) != Some(&b'%') {
+            return None;
+        }
+        let hex = bytes.get(at + 1..at + 3)?;
+        if !hex.iter().all(u8::is_ascii_hexdigit) {
+            return None;
+        }
+        u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
+    };
+    let malformed = |vm: &mut Vm| vm.error("URIError", "séquence d'échappement d'URI mal formée");
+    let mut out = String::with_capacity(text.len());
+    let mut copied = 0;
     let mut i = 0;
     while let Some(&byte) = bytes.get(i) {
-        if byte == b'%' {
-            let hex = bytes
-                .get(i + 1..i + 3)
-                .and_then(|h| std::str::from_utf8(h).ok());
-            match hex.and_then(|h| u8::from_str_radix(h, 16).ok()) {
-                Some(decoded) => {
-                    out.push(decoded);
-                    i += 3;
-                    continue;
-                }
-                None => return Err(vm.error("URIError", "séquence d'échappement d'URI mal formée")),
-            }
+        if byte != b'%' {
+            i += 1;
+            continue;
         }
-        out.push(byte);
-        i += 1;
+        out.push_str(text.get(copied..i).unwrap_or_default());
+        let start = i;
+        let Some(first) = escaped(i) else {
+            return Err(malformed(vm));
+        };
+        i += 3;
+        let length = first.leading_ones() as usize;
+        if length == 1 || length > 4 {
+            return Err(malformed(vm));
+        }
+        let mut sequence = vec![first];
+        for _ in 1..length {
+            match escaped(i) {
+                Some(next) if next & 0xC0 == 0x80 => sequence.push(next),
+                _ => return Err(malformed(vm)),
+            }
+            i += 3;
+        }
+        // `from_utf8` refuse les formes trop longues et les substituts.
+        let Some(decoded) = std::str::from_utf8(&sequence)
+            .ok()
+            .and_then(|s| s.chars().next())
+        else {
+            return Err(malformed(vm));
+        };
+        if reserved.contains(decoded) {
+            out.push_str(text.get(start..i).unwrap_or_default());
+        } else {
+            out.push(decoded);
+        }
+        copied = i;
     }
-    match String::from_utf8(out) {
-        Ok(decoded) => Ok(Value::string(&decoded)),
-        Err(_) => Err(vm.error("URIError", "séquence d'échappement d'URI mal formée")),
-    }
+    out.push_str(text.get(copied..).unwrap_or_default());
+    Ok(Value::string(&out))
 }
 
 /// Messages écrits par `console.*`, à vider par l'hôte.
@@ -1646,7 +1688,7 @@ fn install_globals(vm: &mut Vm) {
         ("encodeURIComponent", 1, global_encode_uri_component),
         ("encodeURI", 1, global_encode_uri),
         ("decodeURIComponent", 1, global_decode_uri_component),
-        ("decodeURI", 1, global_decode_uri_component),
+        ("decodeURI", 1, global_decode_uri),
         ("escape", 1, global_escape),
         ("unescape", 1, global_unescape),
     ];

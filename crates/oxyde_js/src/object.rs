@@ -253,6 +253,18 @@ impl Vm {
             let index = *n as usize;
             return Ok(self.typed_get(*id, index).unwrap_or(Value::Undefined));
         }
+        // La base est vérifiée avant la conversion de la clé (ECMA-262
+        // §13.3.3) : `null[clé]` échoue sans appeler `clé.toString()`.
+        if matches!(target, Value::Undefined | Value::Null) && key.as_object().is_some() {
+            let shown = if *target == Value::Null {
+                "null"
+            } else {
+                "undefined"
+            };
+            return Err(self.type_error(&format!(
+                "impossible de lire une propriété de {shown}"
+            )));
+        }
         let key = self.to_key(key)?;
         self.get_key(target, &key)
     }
@@ -508,6 +520,25 @@ impl Vm {
             current = self.heap.get(obj).proto;
         }
         false
+    }
+
+    /// Vrai si la clé `key`, relevée au début d'un `for…in` sur `id`, peut
+    /// encore être visitée. Dans le doute (mandataire ou objet de l'hôte
+    /// dans la chaîne de prototypes), elle l'est.
+    fn for_in_key_remains(&self, id: ObjId, key: &str) -> bool {
+        let mut current = Some(id);
+        for _ in 0..10_000 {
+            let Some(obj) = current else { return false };
+            if matches!(
+                self.heap.get(obj).kind,
+                Kind::Proxy(_) | Kind::Host { .. }
+            ) || self.has_own(obj, key)
+            {
+                return true;
+            }
+            current = self.heap.get(obj).proto;
+        }
+        true
     }
 
     /// Vrai si `key` est une propriété propre de `id`.
@@ -1025,10 +1056,24 @@ impl Vm {
             return Ok(None);
         };
         match state {
-            IterState::Keys { keys, index } => {
-                let key = keys.get(*index).cloned();
-                *index += 1;
-                Ok(key.map(Value::String))
+            IterState::Keys { target, .. } => {
+                let target = *target;
+                // Une clé supprimée avant d'être visitée ne l'est pas
+                // (ECMA-262 §14.7.5.9).
+                loop {
+                    let Kind::Iterator(IterState::Keys { keys, index, .. }) =
+                        &mut self.heap.get_mut(id).kind
+                    else {
+                        return Ok(None);
+                    };
+                    let Some(key) = keys.get(*index).cloned() else {
+                        return Ok(None);
+                    };
+                    *index += 1;
+                    if target.is_none_or(|target| self.for_in_key_remains(target, &key)) {
+                        return Ok(Some(Value::String(key)));
+                    }
+                }
             }
             IterState::Values { values, index } => {
                 let value = values.get(*index).cloned();

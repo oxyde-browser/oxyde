@@ -3239,6 +3239,9 @@ impl Compiler {
                     reg: exception,
                 });
                 self.f().exits.push(Exit::Handler);
+                // Un `return` qui traverse la déstructuration (générateur
+                // repris par `return()` pendant un `yield`) le ferme aussi.
+                self.f().exits.push(Exit::IterClose(iter));
                 for element in elements {
                     let inner = self.mark();
                     // Une cible `obj.x` ou `obj[k]` est évaluée avant de
@@ -3280,6 +3283,7 @@ impl Compiler {
                         None => self.assign_pattern(rest, value, init)?,
                     }
                 }
+                self.f().exits.pop();
                 self.f().exits.pop();
                 self.emit(Op::PopHandler);
                 self.emit(Op::IterClose { iter, quiet: false });

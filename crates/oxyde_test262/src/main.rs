@@ -529,6 +529,15 @@ fn host_create_realm(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
 
 /// Installe dans le royaume courant les fonctions sur lesquelles `$262`
 /// s'appuie.
+/// Nom du constructeur d'une valeur levée (`valeur.constructor.name`).
+fn thrown_constructor_name(vm: &mut Vm, thrown: &Value) -> Option<String> {
+    let constructor = vm.get(thrown, "constructor").ok()?;
+    match vm.get(&constructor, "name").ok()? {
+        Value::String(name) => Some(name.to_string()),
+        _ => None,
+    }
+}
+
 fn install_host(vm: &mut Vm) {
     let global = vm.global();
     vm.define_method(global, "print", 1, host_print);
@@ -622,6 +631,14 @@ fn run_once(
             Ok(_) => Outcome::Fail(format!("{expected} attendue, aucune erreur levée")),
             Err(EvalError::Syntax(_)) if expected == "SyntaxError" => Outcome::Pass,
             Err(EvalError::Thrown { message, .. }) if message.starts_with(expected.as_str()) => {
+                Outcome::Pass
+            }
+            // Une erreur qui n'hérite pas d'`Error` (`Test262Error`) ne porte
+            // pas son nom dans sa représentation : le lire sur son constructeur.
+            Err(EvalError::Thrown { value, .. })
+                if thrown_constructor_name(&mut vm, &value).as_deref()
+                    == Some(expected.as_str()) =>
+            {
                 Outcome::Pass
             }
             Err(error) => Outcome::Fail(format!("{expected} attendue, obtenu : {error}")),

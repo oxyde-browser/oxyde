@@ -1410,11 +1410,25 @@ pub(super) fn install(vm: &mut Vm) {
         ("isFinite", 1, number_is_finite),
         ("isInteger", 1, number_is_integer),
         ("isSafeInteger", 1, number_is_safe_integer),
-        ("parseFloat", 1, global_parse_float),
-        ("parseInt", 2, global_parse_int),
     ];
     for (name, arity, func) in statics {
         vm.define_method(ctor, name, *arity, *func);
+    }
+    // `Number.parseFloat` et `Number.parseInt` sont les fonctions globales
+    // elles-mêmes (ECMA-262 §21.1.2.12).
+    let global = Value::Object(vm.global);
+    for name in ["parseFloat", "parseInt"] {
+        match vm.get(&global, name) {
+            Ok(function @ Value::Object(_)) => vm.define_hidden(ctor, name, function),
+            _ => {
+                let func = if name == "parseInt" {
+                    global_parse_int
+                } else {
+                    global_parse_float
+                };
+                vm.define_method(ctor, name, if name == "parseInt" { 2 } else { 1 }, func);
+            }
+        }
     }
     let constants: &[(&str, f64)] = &[
         ("EPSILON", f64::EPSILON),
