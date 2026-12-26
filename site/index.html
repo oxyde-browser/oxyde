@@ -1,265 +1,265 @@
 <!doctype html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{{NOM}} — un navigateur écrit en Rust</title>
-<meta name="description" content="{{NOM}} est un navigateur web écrit en Rust, de l'analyseur HTML au moteur JavaScript. État du projet, mesures de conformité et feuille de route.">
+<title>{{NAME}} — a web browser written in Rust</title>
+<meta name="description" content="{{NAME}} is a web browser written in Rust, from the HTML parser to the JavaScript engine. Project status, conformance measurements and roadmap.">
 <meta name="color-scheme" content="dark">
 <meta name="theme-color" content="#0E1116">
-<link rel="canonical" href="{{ADRESSE_SITE}}">
+<link rel="canonical" href="{{SITE_URL}}">
 <meta property="og:type" content="website">
-<meta property="og:title" content="{{NOM}} — un navigateur écrit en Rust">
-<meta property="og:description" content="De l'analyseur HTML au moteur JavaScript, en Rust uniquement. État du projet, mesures de conformité et feuille de route.">
-<meta property="og:url" content="{{ADRESSE_SITE}}">
-<meta property="og:image" content="{{ADRESSE_SITE}}captures/fenetre-principale.png">
+<meta property="og:title" content="{{NAME}} — a web browser written in Rust">
+<meta property="og:description" content="From the HTML parser to the JavaScript engine, in Rust only. Project status, conformance measurements and roadmap.">
+<meta property="og:url" content="{{SITE_URL}}">
+<meta property="og:image" content="{{SITE_URL}}screenshots/main-window.png">
 <link rel="icon" href="favicon.ico" sizes="48x48">
 <link rel="icon" href="favicon.svg" type="image/svg+xml">
 <link rel="apple-touch-icon" href="apple-touch-icon.png">
-<link rel="preload" href="polices/Inter.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="preload" href="polices/SpaceGrotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/Inter.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/SpaceGrotesk.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css">
 </head>
 <body>
-<a class="evitement" href="#contenu">Aller au contenu</a>
+<a class="skip-link" href="#content">Skip to content</a>
 
-<header class="entete">
-  <div class="cadre entete-ligne">
-    <a class="marque" href="#" aria-label="{{NOM}}, haut de la page">
+<header class="site-header">
+  <div class="wrap header-row">
+    <a class="brand" href="#" aria-label="{{NAME}}, top of the page">
       <img src="favicon.svg" width="22" height="22" alt="">
-      <span>{{NOM}}</span>
+      <span>{{NAME}}</span>
     </a>
-    <nav aria-label="Sections de la page">
-      <a href="#mesures">Mesures</a>
-      <a href="#aujourdhui">Aujourd'hui</a>
+    <nav aria-label="Page sections">
+      <a href="#measures">Measures</a>
+      <a href="#today">Today</a>
       <a href="#architecture">Architecture</a>
-      <a href="#route">Feuille de route</a>
+      <a href="#roadmap">Roadmap</a>
     </nav>
-    <a class="bouton discret" href="{{DEPOT_URL}}">Code source</a>
+    <a class="button quiet" href="{{REPO_URL}}">Source code</a>
   </div>
 </header>
 
-<main id="contenu">
+<main id="content">
 
-<section class="hero cadre">
-  <p class="etiquette"><span class="pastille" aria-hidden="true"></span>Pré-alpha · version {{VERSION}} · Windows</p>
-  <h1>Un navigateur écrit en Rust, de l'analyseur HTML au moteur JavaScript.</h1>
-  <p class="chapeau">{{NOM}} reprend l'architecture de Chromium bloc par bloc, avec du code Rust et des bibliothèques Rust uniquement. Ce n'est pas encore un navigateur de tous les jours : cette page dit où il en est, mesures à l'appui.</p>
+<section class="hero wrap">
+  <p class="badge"><span class="dot" aria-hidden="true"></span>Pre-alpha · version {{VERSION}} · Windows</p>
+  <h1>A web browser written in Rust, from the HTML parser to the JavaScript engine.</h1>
+  <p class="lead">{{NAME}} rebuilds Chromium's architecture block by block, using Rust code and Rust libraries only. It is not an everyday browser yet: this page says where it stands, with the measurements to back it.</p>
   <div class="actions">
-    <a class="bouton plein" href="{{DEPOT_URL}}">Voir le code sur GitHub</a>
-    <a class="bouton" href="#essayer">Le compiler et l'essayer</a>
+    <a class="button primary" href="{{REPO_URL}}">View the code on GitHub</a>
+    <a class="button" href="#try">Build it and try it</a>
   </div>
-  <figure class="vitrine">
-    <img src="captures/fenetre-principale.png" width="1440" height="900" alt="Fenêtre de {{NOM}} en vue scindée : à gauche la colonne des onglets et des espaces, au centre une page de test avec titres, liens et images, à droite example.com.">
-    <figcaption>La fenêtre principale en vue scindée : une page de test au centre, example.com à droite.</figcaption>
+  <figure class="showcase">
+    <img src="screenshots/main-window.png" width="1440" height="900" alt="The {{NAME}} window in split view: the column of tabs and spaces on the left, a test page with headings, links and images in the middle, example.com on the right.">
+    <figcaption>The main window in split view: a test page in the middle, example.com on the right.</figcaption>
   </figure>
 </section>
 
-<section id="mesures" class="bande">
-  <div class="cadre">
-    <p class="surtitre">Mesures</p>
-    <h2>Aucun score n'est estimé.</h2>
-    <p class="intro">Chaque chiffre de cette page est lu dans un rapport du dépôt, produit par une commande que chacun peut relancer. Chacun vient avec ce qu'il ne dit pas.</p>
+<section id="measures" class="band">
+  <div class="wrap">
+    <p class="eyebrow">Measures</p>
+    <h2>No score is estimated.</h2>
+    <p class="intro">Every figure on this page is read from a report in the repository, produced by a command anyone can run again. Each one comes with what it does not tell you.</p>
 
-    <div class="phares">
-      <article class="phare">
+    <div class="headline-figures">
+      <article class="figure-card">
         <h3>JavaScript · test262</h3>
-        <p class="grand">{{T262_PCT}} <span>%</span></p>
-        <div class="jauge" role="img" aria-label="{{T262_PCT}} % de test262"><i style="width: {{T262_BARRE}}%"></i></div>
-        <p>{{T262_OK}} tests réussis sur {{T262_TOTAL}}. Un test ne compte que s'il passe en mode strict et en mode non strict ; aucun n'est écarté, pas même ceux qui demandent une fonctionnalité absente.</p>
-        <a href="{{FICHIERS}}/conformance/test262.md">Détail par dossier</a>
+        <p class="big">{{T262_PCT}}<span>%</span></p>
+        <div class="gauge" role="img" aria-label="{{T262_PCT}}% of test262"><i style="width: {{T262_PCT}}%"></i></div>
+        <p>{{T262_PASSED}} tests passed out of {{T262_TOTAL}}. A test only counts if it passes in both strict and sloppy mode. None is set aside, not even those that need a feature the engine lacks.</p>
+        <a href="{{FILES}}/{{FILE_TEST262}}">Results by folder</a>
       </article>
-      <article class="phare">
-        <h3>Sites courants</h3>
-        <p class="grand">{{SITES_OK}} <span>sur {{SITES_TOTAL}}</span></p>
-        <div class="jauge ambre" role="img" aria-label="{{SITES_OK}} pages lisibles sur {{SITES_TOTAL}}, objectif 40"><i style="width: {{SITES_BARRE}}%"></i><b style="left: 80%"></b></div>
-        <p>Pages d'accueil lisibles parmi cinquante sites courants, au {{SITES_DATE}}. L'alpha en demande 40, marqués sur la jauge. Jugé à l'œil sur capture ; la connexion et l'action principale de chaque site ne sont pas encore essayées.</p>
-        <a href="{{FICHIERS}}/conformance/sites.md">Les cinquante sites, un par un</a>
+      <article class="figure-card">
+        <h3>Everyday sites</h3>
+        <p class="big">{{SITES_PASSED}} <span>of {{SITES_TOTAL}}</span></p>
+        <div class="gauge amber" role="img" aria-label="{{SITES_PASSED}} readable pages out of {{SITES_TOTAL}}, target 40"><i style="width: {{SITES_PCT}}%"></i><b style="left: 80%"></b></div>
+        <p>Readable home pages among fifty everyday sites, as of {{SITES_DATE}}. The alpha asks for 40, marked on the gauge. Judged by eye on a screenshot; signing in and each site's main action are not tried yet.</p>
+        <a href="{{FILES}}/{{FILE_SITES}}">The fifty sites, one by one</a>
       </article>
-      <article class="phare">
-        <h3>Rendu CSS · tests de référence</h3>
-        <p class="grand">{{REF_PCT}} <span>%</span></p>
-        <div class="jauge" role="img" aria-label="{{REF_PCT}} % des tests de référence CSS"><i style="width: {{REF_BARRE}}%"></i></div>
-        <p>{{REF_OK}} tests réussis sur {{REF_TOTAL}}, comparés point par point à leur page de référence. Une réussite dit que les deux pages sont dessinées de la même façon, pas que ce dessin est juste.</p>
-        <a href="{{FICHIERS}}/conformance/wpt-reference.md">Détail par dossier</a>
+      <article class="figure-card">
+        <h3>CSS rendering · reference tests</h3>
+        <p class="big">{{REF_PCT}}<span>%</span></p>
+        <div class="gauge" role="img" aria-label="{{REF_PCT}}% of the CSS reference tests"><i style="width: {{REF_PCT}}%"></i></div>
+        <p>{{REF_PASSED}} tests passed out of {{REF_TOTAL}}, compared pixel by pixel with their reference page. A pass says both pages are drawn the same way, not that the drawing is right.</p>
+        <a href="{{FILES}}/{{FILE_WPT_REFERENCE}}">Results by folder</a>
       </article>
     </div>
 
-    <h3 class="titre-tableau">Web Platform Tests et autres contrôles</h3>
-    <div class="defile" tabindex="0" role="region" aria-label="Tableau des mesures">
-    <table class="mesures">
+    <h3 class="table-title">Web Platform Tests and other checks</h3>
+    <div class="scroller" tabindex="0" role="region" aria-label="Table of measures">
+    <table class="measures">
       <thead>
-        <tr><th scope="col">Suite</th><th scope="col" class="num">Réussis</th><th scope="col" class="num">Taux</th><th scope="col"><span class="masque">Part réussie</span></th></tr>
+        <tr><th scope="col">Suite</th><th scope="col" class="num">Passed</th><th scope="col" class="num">Rate</th><th scope="col"><span class="visually-hidden">Share passed</span></th></tr>
       </thead>
       <tbody>
-        <tr><th scope="row"><a href="{{FICHIERS}}/conformance/wpt.md">DOM</a> <small>dossier <code>dom/</code></small></th><td class="num">{{DOM_OK}} / {{DOM_TOTAL}}</td><td class="num">{{DOM_PCT}} %</td><td><div class="jauge"><i style="width: {{DOM_BARRE}}%"></i></div></td></tr>
-        <tr><th scope="row"><a href="{{FICHIERS}}/conformance/wpt-url.md">Adresses</a> <small>dossier <code>url/</code></small></th><td class="num">{{URL_OK}} / {{URL_TOTAL}}</td><td class="num">{{URL_PCT}} %</td><td><div class="jauge"><i style="width: {{URL_BARRE}}%"></i></div></td></tr>
-        <tr><th scope="row"><a href="{{FICHIERS}}/conformance/wpt-html.md">HTML</a> <small>dossier <code>html/</code></small></th><td class="num">{{HTML_OK}} / {{HTML_TOTAL}}</td><td class="num">{{HTML_PCT}} %</td><td><div class="jauge"><i style="width: {{HTML_BARRE}}%"></i></div></td></tr>
-        <tr><th scope="row"><a href="{{FICHIERS}}/conformance/wpt-encoding.md">Encodages</a> <small>dossier <code>encoding/</code></small></th><td class="num">{{ENC_OK}} / {{ENC_TOTAL}}</td><td class="num">{{ENC_PCT}} %</td><td><div class="jauge"><i style="width: {{ENC_BARRE}}%"></i></div></td></tr>
-        <tr><th scope="row"><a href="{{FICHIERS}}/conformance/wpt-css.md">Mise en page</a> <small>flex, grille, tableaux, positionnement</small></th><td class="num">{{CSS_OK}} / {{CSS_TOTAL}}</td><td class="num">{{CSS_PCT}} %</td><td><div class="jauge"><i style="width: {{CSS_BARRE}}%"></i></div></td></tr>
-        <tr><th scope="row"><a href="{{FICHIERS}}/conformance/wpt-animations.md">Animations</a> <small>transformations, transitions</small></th><td class="num">{{ANIM_OK}} / {{ANIM_TOTAL}}</td><td class="num">{{ANIM_PCT}} %</td><td><div class="jauge"><i style="width: {{ANIM_BARRE}}%"></i></div></td></tr>
-        <tr class="autre"><th scope="row"><a href="{{FICHIERS}}/conformance/dom.md">Interfaces du DOM</a> <small>membres présents, parmi ceux que décrit l'IDL du projet</small></th><td class="num">{{IDL_OK}} / {{IDL_TOTAL}}</td><td class="num">{{IDL_PCT}} %</td><td><div class="jauge bleu"><i style="width: {{IDL_BARRE}}%"></i></div></td></tr>
-        <tr class="autre"><th scope="row"><a href="{{FICHIERS}}/docs/BANCS.md">TLS et certificats</a> <small>serveurs de badssl.com, le {{BANCS_DATE}}</small></th><td class="num">{{TLS_OK}} / {{TLS_TOTAL}}</td><td class="num">{{TLS_PCT}} %</td><td><div class="jauge bleu"><i style="width: {{TLS_BARRE}}%"></i></div></td></tr>
-        <tr class="autre"><th scope="row"><a href="{{FICHIERS}}/docs/BANCS.md">Vie privée</a> <small>en-têtes envoyés, le {{BANCS_DATE}}</small></th><td class="num">{{VIE_OK}} / {{VIE_TOTAL}}</td><td class="num">{{VIE_PCT}} %</td><td><div class="jauge bleu"><i style="width: {{VIE_BARRE}}%"></i></div></td></tr>
+        <tr><th scope="row"><a href="{{FILES}}/{{FILE_WPT_DOM}}">DOM</a> <small><code>dom/</code> folder</small></th><td class="num">{{DOM_PASSED}} / {{DOM_TOTAL}}</td><td class="num">{{DOM_PCT}}%</td><td><div class="gauge"><i style="width: {{DOM_PCT}}%"></i></div></td></tr>
+        <tr><th scope="row"><a href="{{FILES}}/{{FILE_WPT_URL}}">URLs</a> <small><code>url/</code> folder</small></th><td class="num">{{URL_PASSED}} / {{URL_TOTAL}}</td><td class="num">{{URL_PCT}}%</td><td><div class="gauge"><i style="width: {{URL_PCT}}%"></i></div></td></tr>
+        <tr><th scope="row"><a href="{{FILES}}/{{FILE_WPT_HTML}}">HTML</a> <small><code>html/</code> folder</small></th><td class="num">{{HTML_PASSED}} / {{HTML_TOTAL}}</td><td class="num">{{HTML_PCT}}%</td><td><div class="gauge"><i style="width: {{HTML_PCT}}%"></i></div></td></tr>
+        <tr><th scope="row"><a href="{{FILES}}/{{FILE_WPT_ENCODING}}">Encodings</a> <small><code>encoding/</code> folder</small></th><td class="num">{{ENC_PASSED}} / {{ENC_TOTAL}}</td><td class="num">{{ENC_PCT}}%</td><td><div class="gauge"><i style="width: {{ENC_PCT}}%"></i></div></td></tr>
+        <tr><th scope="row"><a href="{{FILES}}/{{FILE_WPT_CSS}}">Layout</a> <small>flex, grid, tables, positioning</small></th><td class="num">{{CSS_PASSED}} / {{CSS_TOTAL}}</td><td class="num">{{CSS_PCT}}%</td><td><div class="gauge"><i style="width: {{CSS_PCT}}%"></i></div></td></tr>
+        <tr><th scope="row"><a href="{{FILES}}/{{FILE_WPT_ANIMATIONS}}">Animations</a> <small>transforms, transitions</small></th><td class="num">{{ANIM_PASSED}} / {{ANIM_TOTAL}}</td><td class="num">{{ANIM_PCT}}%</td><td><div class="gauge"><i style="width: {{ANIM_PCT}}%"></i></div></td></tr>
+        <tr class="other"><th scope="row"><a href="{{FILES}}/{{FILE_DOM_COVERAGE}}">DOM interfaces</a> <small>members present, among those the project's IDL describes</small></th><td class="num">{{IDL_PASSED}} / {{IDL_TOTAL}}</td><td class="num">{{IDL_PCT}}%</td><td><div class="gauge blue"><i style="width: {{IDL_PCT}}%"></i></div></td></tr>
+        <tr class="other"><th scope="row"><a href="{{FILES}}/{{FILE_BENCHMARKS}}">TLS and certificates</a> <small>badssl.com servers, {{BENCH_DATE}}</small></th><td class="num">{{TLS_PASSED}} / {{TLS_TOTAL}}</td><td class="num">{{TLS_PCT}}%</td><td><div class="gauge blue"><i style="width: {{TLS_PCT}}%"></i></div></td></tr>
+        <tr class="other"><th scope="row"><a href="{{FILES}}/{{FILE_BENCHMARKS}}">Privacy</a> <small>request headers sent, {{BENCH_DATE}}</small></th><td class="num">{{PRIVACY_PASSED}} / {{PRIVACY_TOTAL}}</td><td class="num">{{PRIVACY_PCT}}%</td><td><div class="gauge blue"><i style="width: {{PRIVACY_PCT}}%"></i></div></td></tr>
       </tbody>
     </table>
     </div>
-    <p class="note">Les Web Platform Tests sont comptés en fichiers de test entièrement réussis. Le taux en sous-tests est plus flatteur : un fichier qui plante n'en fait échouer aucun. Celui-ci est le plus honnête des deux.</p>
+    <p class="note">Web Platform Tests are counted in test files that pass entirely. The rate in subtests is more flattering, because a file that crashes fails none of them. This one is the more honest of the two.</p>
   </div>
 </section>
 
-<section id="aujourdhui" class="cadre bloc">
-  <p class="surtitre">Aujourd'hui</p>
-  <h2>Ce qui fonctionne déjà.</h2>
-  <div class="quatre">
+<section id="today" class="wrap block">
+  <p class="eyebrow">Today</p>
+  <h2>What already works.</h2>
+  <div class="four">
     <article>
-      <h3>L'interface</h3>
-      <p>Onglets verticaux, onglets épinglés, espaces et vue scindée. Palette de commandes, recherche dans la page, historique, favoris, paramètres, navigation privée. La session est retrouvée au lancement, et le pourtour est accessible aux lecteurs d'écran par AccessKit.</p>
+      <h3>The interface</h3>
+      <p>Vertical tabs, pinned tabs, spaces and split view. Command palette, find in page, history, bookmarks, settings, private browsing. The session comes back at launch, and the window chrome is exposed to screen readers through AccessKit.</p>
     </article>
     <article>
-      <h3>Le rendu</h3>
-      <p>Analyseur HTML du standard WHATWG, cascade CSS, blocs et texte, flex, grille, tableaux, flottants et positionnement à des degrés divers, SVG, transformations. Images PNG, JPEG, WebP et GIF. Le texte passe par Parley, le dessin par Vello sur wgpu et Direct3D 12.</p>
+      <h3>Rendering</h3>
+      <p>An HTML parser that follows the WHATWG standard, the CSS cascade, blocks and text, flex, grid, tables, floats and positioning to varying degrees, SVG, transforms. PNG, JPEG, WebP and GIF images. Text goes through Parley, drawing through Vello on wgpu and Direct3D 12.</p>
     </article>
     <article>
       <h3>JavaScript</h3>
-      <p>Un moteur maison, <code>anatase</code> : analyseur, bytecode à registres, interpréteur, ramasse-miettes. Classes, générateurs, <code>async</code> et <code>await</code>, modules, <code>Proxy</code>, <code>BigInt</code>, tableaux typés, expressions rationnelles, Temporal. Les pages modifient le DOM, écoutent les événements, appellent <code>fetch</code> et envoient des formulaires.</p>
+      <p>An engine of its own, <code>anatase</code>: parser, register bytecode, interpreter, garbage collector. Classes, generators, <code>async</code> and <code>await</code>, modules, <code>Proxy</code>, <code>BigInt</code>, typed arrays, regular expressions, Temporal. Pages change the DOM, listen to events, call <code>fetch</code> and submit forms.</p>
     </article>
     <article>
-      <h3>Le réseau</h3>
-      <p>HTTP/1.1 et HTTP/2 sur TLS, redirections comprises. Les certificats expirés, auto-signés ou au mauvais nom sont refusés, comme TLS 1.0 et 1.1 et les chiffrements obsolètes. Les erreurs ont leurs propres pages.</p>
+      <h3>The network</h3>
+      <p>HTTP/1.1 and HTTP/2 over TLS, redirects included. Expired, self-signed and wrong-host certificates are refused, and so are TLS 1.0 and 1.1 and obsolete ciphers. Errors get pages of their own.</p>
     </article>
   </div>
-  <div class="paire">
+  <div class="pair">
     <figure>
-      <img src="captures/page-scriptee.png" width="1200" height="820" loading="lazy" alt="Page de démonstration dont le contenu est écrit par JavaScript : un compteur, des éléments créés par script et des calculs.">
-      <figcaption>Une page dont le contenu est produit par script.</figcaption>
+      <img src="screenshots/scripted-page.png" width="1200" height="820" loading="lazy" alt="A demonstration page whose content is written by JavaScript: a counter, elements created by script and a few computations.">
+      <figcaption>A page whose content is produced by script.</figcaption>
     </figure>
     <figure>
-      <img src="captures/nouvel-onglet.png" width="1440" height="900" loading="lazy" alt="Page Nouvel onglet : le titre « Où allons-nous ? », un champ de recherche et deux sites épinglés.">
-      <figcaption>La page Nouvel onglet.</figcaption>
+      <img src="screenshots/new-tab.png" width="1440" height="900" loading="lazy" alt="The New Tab page: a heading, a search field and two pinned sites.">
+      <figcaption>The New Tab page.</figcaption>
     </figure>
   </div>
 </section>
 
-<section class="bande regle">
-  <div class="cadre">
-    <p class="surtitre">La règle</p>
-    <h2>Du Rust, et rien d'autre.</h2>
-    <dl class="trois">
+<section class="band">
+  <div class="wrap">
+    <p class="eyebrow">The rule</p>
+    <h2>Rust, and nothing else.</h2>
+    <dl class="three">
       <div>
-        <dt>Aucune dépendance C ou C++ compilée</dt>
-        <dd>Pas de Skia, pas de BoringSSL, pas de HarfBuzz, pas de V8. <code>cargo deny</code> fait respecter la règle à chaque vérification.</dd>
+        <dt>No compiled C or C++ dependency</dt>
+        <dd>No Skia, no BoringSSL, no HarfBuzz, no V8. <code>cargo deny</code> enforces the rule on every check.</dd>
       </div>
       <div>
-        <dt><code>unsafe</code> interdit</dt>
-        <dd>{{CRATES_SURS}} des {{CRATES}} crates sont compilés avec <code>unsafe_code = "forbid"</code>, moteur JavaScript et ramasse-miettes compris.</dd>
+        <dt><code>unsafe</code> is forbidden</dt>
+        <dd>{{SAFE_CRATES}} of the {{CRATES}} crates are compiled with <code>unsafe_code = "forbid"</code>, the JavaScript engine and its garbage collector included.</dd>
       </div>
       <div>
-        <dt>Une seule exception</dt>
-        <dd>Le système. Les crates qui appellent l'API Win32 directement gardent leur code <code>unsafe</code> dans un seul fichier, chaque bloc justifié. Le reste passe par <code>windows-rs</code> : Direct3D 12, fenêtres, sockets, presse-papiers.</dd>
+        <dt>One exception</dt>
+        <dd>The operating system. The crates that call the Win32 API directly keep their <code>unsafe</code> code in a single file, with every block justified. Everything else goes through <code>windows-rs</code>: Direct3D 12, windows, sockets, clipboard.</dd>
       </div>
     </dl>
   </div>
 </section>
 
-<section id="architecture" class="cadre bloc">
-  <p class="surtitre">Architecture</p>
-  <h2>Un crate par bloc de Chromium.</h2>
-  <p class="intro">La chaîne qui mène des octets reçus aux points affichés, avec en regard le bloc de Chromium que chaque crate remplace.</p>
-  <ol class="chaine">
-    <li><code>sagenite</code><span>réseau</span><small>//net</small></li>
-    <li><code>rutilium-html</code><span>analyseur</span><small>analyseur de Blink</small></li>
-    <li><code>rutilium-dom</code><span>arbre</span><small>DOM de Blink</small></li>
-    <li><code>brookite</code><span>cascade</span><small>style de Blink</small></li>
-    <li><code>rutilium-layout</code><span>mise en page</span><small>LayoutNG</small></li>
-    <li><code>rutilium-paint</code><span>liste d'affichage</span><small>paint de Blink</small></li>
-    <li><code>rutilium-gpu</code><span>rastérisation</span><small>Skia, Dawn</small></li>
+<section id="architecture" class="wrap block">
+  <p class="eyebrow">Architecture</p>
+  <h2>One crate per Chromium block.</h2>
+  <p class="intro">The pipeline that turns received bytes into pixels on screen, with the Chromium block each crate stands in for.</p>
+  <ol class="pipeline">
+    <li><code>sagenite</code><span>network</span><small>//net</small></li>
+    <li><code>rutilium-html</code><span>parser</span><small>Blink's parser</small></li>
+    <li><code>rutilium-dom</code><span>tree</span><small>Blink's DOM</small></li>
+    <li><code>brookite</code><span>cascade</span><small>Blink's style engine</small></li>
+    <li><code>rutilium-layout</code><span>layout</span><small>LayoutNG</small></li>
+    <li><code>rutilium-paint</code><span>display list</span><small>Blink's paint</small></li>
+    <li><code>rutilium-gpu</code><span>rasterisation</span><small>Skia, Dawn</small></li>
   </ol>
-  <dl class="autour">
-    <div><dt><code>anatase</code></dt><dd>Moteur JavaScript, à la place de V8.</dd></div>
-    <div><dt><code>rutilium-text</code></dt><dd>Polices, mise en forme et coupure de lignes, à la place de HarfBuzz et ICU.</dd></div>
-    <div><dt><code>rutilium-compositor</code></dt><dd>Arbre de défilement, à la place de cc.</dd></div>
-    <div><dt><code>rutilium-ipc</code></dt><dd>Messages typés entre processus, à la place de Mojo.</dd></div>
-    <div><dt><code>rutilium-sandbox</code></dt><dd>Bac à sable Windows des processus de rendu.</dd></div>
-    <div><dt><code>rutilium-storage</code></dt><dd>Profil sur disque : session, historique, favoris, réglages.</dd></div>
-    <div><dt><code>rutilium-ui</code></dt><dd>L'interface : fenêtre, onglets, palette, écrans du navigateur.</dd></div>
-    <div><dt><code>anatase-test262</code>, <code>rutilium-wpt</code></dt><dd>Les lanceurs qui produisent les mesures de cette page.</dd></div>
+  <dl class="around">
+    <div><dt><code>anatase</code></dt><dd>JavaScript engine, in place of V8.</dd></div>
+    <div><dt><code>rutilium-text</code></dt><dd>Fonts, shaping and line breaking, in place of HarfBuzz and ICU.</dd></div>
+    <div><dt><code>rutilium-compositor</code></dt><dd>Scroll tree, in place of cc.</dd></div>
+    <div><dt><code>rutilium-ipc</code></dt><dd>Typed messages between processes, in place of Mojo.</dd></div>
+    <div><dt><code>rutilium-sandbox</code></dt><dd>Windows sandbox for renderer processes.</dd></div>
+    <div><dt><code>rutilium-storage</code></dt><dd>On-disk profile: session, history, bookmarks, settings.</dd></div>
+    <div><dt><code>rutilium-ui</code></dt><dd>The interface: window, tabs, palette, the browser's own screens.</dd></div>
+    <div><dt><code>anatase-test262</code>, <code>rutilium-wpt</code></dt><dd>The runners that produce the measures on this page.</dd></div>
   </dl>
-  <p><a class="suite" href="{{DEPOT_URL}}#architecture">Le tableau complet des crates et leur état</a></p>
+  <p><a class="more" href="{{REPO_URL}}#readme">The full table of crates and their status</a></p>
 </section>
 
-<section class="bande">
-  <div class="cadre">
-    <p class="surtitre">Limites</p>
-    <h2>Ce qu'il ne fait pas encore.</h2>
-    <ul class="limites">
-      <li><strong>À ne pas utiliser sur des sites non fiables.</strong> L'isolation des sites et le bac à sable ne sont pas terminés. Pas de données sensibles dans {{NOM}} pour l'instant.</li>
-      <li><strong>TLS non audité.</strong> Le fournisseur cryptographique retenu pour rester en Rust pur, <code>rustls-rustcrypto</code>, est une préversion qui n'a pas été auditée.</li>
-      <li><strong>Beaucoup de sites réels ne marchent pas.</strong> Les workers manquent, ainsi qu'une part du DOM. Les cookies ne survivent pas à la fermeture.</li>
-      <li><strong>JavaScript lent.</strong> Un interpréteur sans compilation à la volée : sur les boucles élémentaires mesurées le 14 novembre 2026, six à sept fois plus lent que l'interpréteur de V8. <a href="{{FICHIERS}}/bench/moteur-js.md">Les mesures</a>.</li>
-      <li><strong>Windows seulement, sans installateur.</strong> Aucune version n'est encore publiée : {{NOM}} se compile depuis les sources.</li>
+<section class="band">
+  <div class="wrap">
+    <p class="eyebrow">Limits</p>
+    <h2>What it does not do yet.</h2>
+    <ul class="limits">
+      <li><strong>Not for untrusted sites.</strong> The sandbox is incomplete: renderer processes run with a restricted token and low integrity, but not yet in an AppContainer, and frames from another site live in their page's process. Keep sensitive data out of {{NAME}} for now.</li>
+      <li><strong>Unaudited TLS.</strong> The cryptography provider chosen to stay in pure Rust, <code>rustls-rustcrypto</code>, is a pre-release that has not been audited.</li>
+      <li><strong>Many real sites do not work.</strong> Workers are missing, and so is part of the DOM. Cookies are kept in memory and lost when the browser closes.</li>
+      <li><strong>Slow JavaScript.</strong> An interpreter with no just-in-time compiler: on the elementary loops measured on 14 November 2026, six to seven times slower than V8's interpreter. <a href="{{FILES}}/{{FILE_JS_SPEED}}">The measurements</a>.</li>
+      <li><strong>Windows only, no installer.</strong> No release has been published yet: {{NAME}} is built from source.</li>
     </ul>
   </div>
 </section>
 
-<section id="route" class="cadre bloc">
-  <p class="surtitre">Feuille de route</p>
-  <h2>Trois paliers, dans l'ordre.</h2>
-  <p class="intro">Tant qu'une case n'est pas cochée et mesurée, elle n'est pas faite.</p>
-  <div class="paliers">
-    <section class="palier actif">
+<section id="roadmap" class="wrap block">
+  <p class="eyebrow">Roadmap</p>
+  <h2>Three tiers, in order.</h2>
+  <p class="intro">Until a box is ticked and measured, it is not done.</p>
+  <div class="tiers">
+    <section class="tier active">
       <h3>Alpha</h3>
-      <p>Lire et utiliser les sites courants.</p>
+      <p>Read and use everyday sites.</p>
       <ol>
-        <li><b>H</b><span>Les sites courants se chargent</span><em>ouverte : {{SITES_OK}} sur 40</em></li>
-        <li><b>I</b><span>La page est fidèle</span><em>en cours</em></li>
-        <li><b>J</b><span>Rien ne se perd</span></li>
+        <li><b>H</b><span>Everyday sites load</span><em>open: {{SITES_PASSED}} of 40</em></li>
+        <li><b>I</b><span>The page is faithful</span><em>in progress</em></li>
+        <li><b>J</b><span>Nothing gets lost</span></li>
       </ol>
     </section>
-    <section class="palier">
-      <h3>Bêta</h3>
-      <p>S'en servir tous les jours, le confier à des testeurs.</p>
+    <section class="tier">
+      <h3>Beta</h3>
+      <p>Use it every day, hand it to testers.</p>
       <ol>
-        <li><b>K</b><span>On peut lui faire confiance</span></li>
-        <li><b>L</b><span>Il est assez rapide</span></li>
-        <li><b>M</b><span>Le reste du navigateur</span></li>
-        <li><b>N</b><span>On peut le distribuer</span></li>
+        <li><b>K</b><span>It can be trusted</span></li>
+        <li><b>L</b><span>It is fast enough</span></li>
+        <li><b>M</b><span>The rest of the browser</span></li>
+        <li><b>N</b><span>It can be distributed</span></li>
       </ol>
     </section>
-    <section class="palier">
+    <section class="tier">
       <h3>1.0</h3>
-      <p>Le recommander à quelqu'un, chiffres à l'appui.</p>
+      <p>Recommend it to someone, with figures to back it.</p>
       <ol>
-        <li><b>O</b><span>Médias</span></li>
-        <li><b>P</b><span>Plateforme étendue</span></li>
-        <li><b>Q</b><span>Autres systèmes</span></li>
-        <li><b>R</b><span>Les bancs d'essai publics</span></li>
+        <li><b>O</b><span>Media</span></li>
+        <li><b>P</b><span>Extended platform</span></li>
+        <li><b>Q</b><span>Other systems</span></li>
+        <li><b>R</b><span>Public benchmarks</span></li>
       </ol>
     </section>
   </div>
-  <p><a class="suite" href="{{FICHIERS}}/docs/FEUILLE-DE-ROUTE.md">La feuille de route complète, case par case</a></p>
+  <p><a class="more" href="{{FILES}}/{{FILE_ROADMAP}}">The full roadmap, box by box</a></p>
 </section>
 
-<section id="essayer" class="bande">
-  <div class="cadre essai">
+<section id="try" class="band">
+  <div class="wrap try">
     <div>
-      <p class="surtitre">Essayer</p>
-      <h2>Le compiler depuis les sources.</h2>
-      <p class="intro">Il faut Windows et Rust {{RUST}} ou plus récent. La première compilation prend quelques minutes.</p>
-      <p><a class="suite" href="{{DEPOT_URL}}#lancer">Options de lancement et raccourcis</a></p>
+      <p class="eyebrow">Try it</p>
+      <h2>Build it from source.</h2>
+      <p class="intro">You need Windows and Rust {{RUST}} or later. The first build takes a few minutes.</p>
+      <p><a class="more" href="{{REPO_URL}}#readme">Launch options and shortcuts</a></p>
     </div>
-    <pre tabindex="0" aria-label="Commandes de compilation"><code>git clone https://github.com/{{DEPOT}}.git
-cd {{DEPOT_DOSSIER}}
+    <pre tabindex="0" aria-label="Build commands"><code>git clone https://github.com/{{REPO}}.git
+cd {{REPO_FOLDER}}
 cargo run -p rutilium -- https://example.com</code></pre>
   </div>
 </section>
 
 </main>
 
-<footer class="pied">
-  <div class="cadre">
-    <p>{{NOM}} est distribué sous licence BSD à trois clauses. Inter, Space Grotesk et JetBrains Mono sont sous licence <a href="polices/OFL-Inter.txt">SIL Open Font License 1.1</a>.</p>
-    <p>Chiffres lus dans le dépôt au commit <code>{{COMMIT}}</code> du {{COMMIT_DATE}}. <a href="{{DEPOT_URL}}">Code source</a> · <a href="{{FICHIERS}}/conformance/README.md">Conformité</a> · <a href="{{FICHIERS}}/docs/BANCS.md">Bancs d'essai</a></p>
+<footer class="site-footer">
+  <div class="wrap">
+    <p>{{NAME}} is distributed under the BSD 3-Clause licence. Inter, Space Grotesk and JetBrains Mono are under the <a href="fonts/OFL-Inter.txt">SIL Open Font License 1.1</a>.</p>
+    <p>Figures read from the repository at commit <code>{{COMMIT}}</code>, {{COMMIT_DATE}}. <a href="{{REPO_URL}}">Source code</a> · <a href="{{FILES}}/{{FILE_CONFORMANCE}}">Conformance</a> · <a href="{{FILES}}/{{FILE_BENCHMARKS}}">Benchmarks</a></p>
   </div>
 </footer>
 </body>
