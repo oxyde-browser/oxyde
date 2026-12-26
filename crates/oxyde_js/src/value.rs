@@ -4,7 +4,7 @@
 //! longueurs et index sont bien comptés en unités UTF-16 comme l'exige le
 //! langage, mais un substitut isolé n'est pas représentable.
 
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Chaîne JavaScript immuable et partagée.
 pub type JsStr = Arc<str>;
@@ -130,6 +130,85 @@ pub enum Value {
     /// Interne : liaison `let` / `const` pas encore initialisée, ou trou de
     /// tableau. N'est jamais visible d'un script.
     Hole,
+    /// Interne : chaîne en cours de construction par concaténations. Ne vit
+    /// que dans un registre ou une variable capturée ; toute autre lecture
+    /// la reçoit sous forme de `String`. N'est jamais visible d'un script.
+    Concat(Concat),
+}
+
+/// Chaîne bâtie par concaténations successives (`s += …`).
+///
+/// Recopier la chaîne entière à chaque ajout coûte le carré de sa longueur.
+/// Ici les ajouts s'écrivent à la suite dans un tampon partagé : une valeur
+/// en est un préfixe, et ajouter à la plus longue ne recopie rien. La chaîne
+/// ordinaire n'est produite qu'à la première lecture, puis gardée.
+#[derive(Clone, Debug)]
+pub struct Concat(Arc<ConcatInner>);
+
+#[derive(Debug)]
+struct ConcatInner {
+    buffer: Arc<Mutex<String>>,
+    /// Longueur, en octets, du préfixe du tampon que vaut cette chaîne.
+    len: usize,
+    flat: OnceLock<JsStr>,
+}
+
+impl Concat {
+    /// En deçà de cette longueur en octets, une concaténation rend une
+    /// chaîne ordinaire : le tampon coûterait plus qu'il ne rapporte.
+    pub(crate) const THRESHOLD: usize = 256;
+
+    /// `left` suivi de `right`, dans un nouveau tampon.
+    pub(crate) fn start(left: &str, right: &str) -> Self {
+        let len = left.len() + right.len();
+        let mut buffer = String::with_capacity(len);
+        buffer.push_str(left);
+        buffer.push_str(right);
+        Self(Arc::new(ConcatInner {
+            buffer: Arc::new(Mutex::new(buffer)),
+            len,
+            flat: OnceLock::new(),
+        }))
+    }
+
+    /// Cette chaîne suivie de `right`. Sans recopie si rien n'a encore été
+    /// ajouté à la suite de celle-ci.
+    pub(crate) fn append(&self, right: &str) -> Self {
+        let mut buffer = self.0.buffer.lock().unwrap_or_else(PoisonError::into_inner);
+        if buffer.len() == self.0.len {
+            buffer.push_str(right);
+            let len = buffer.len();
+            drop(buffer);
+            return Self(Arc::new(ConcatInner {
+                buffer: Arc::clone(&self.0.buffer),
+                len,
+                flat: OnceLock::new(),
+            }));
+        }
+        let prefix = buffer.get(..self.0.len).unwrap_or_default();
+        let branch = Self::start(prefix, right);
+        drop(buffer);
+        branch
+    }
+
+    /// La chaîne ordinaire, produite au premier appel.
+    pub(crate) fn flat(&self) -> JsStr {
+        Arc::clone(self.0.flat.get_or_init(|| {
+            let buffer = self.0.buffer.lock().unwrap_or_else(PoisonError::into_inner);
+            Arc::from(buffer.get(..self.0.len).unwrap_or_default())
+        }))
+    }
+
+    /// Longueur en octets.
+    pub(crate) fn len(&self) -> usize {
+        self.0.len
+    }
+}
+
+impl PartialEq for Concat {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.flat() == other.flat()
+    }
 }
 
 impl Value {
@@ -153,8 +232,19 @@ impl Value {
             Self::Bool(b) => *b,
             Self::Number(n) => *n != 0.0 && !n.is_nan(),
             Self::String(s) => !s.is_empty(),
+            Self::Concat(c) => c.len() > 0,
             Self::BigInt(b) => !b.is_zero(),
             Self::Symbol(_) | Self::Object(_) => true,
+        }
+    }
+
+    /// La valeur telle qu'un script la voit : une chaîne en construction
+    /// devient une chaîne ordinaire.
+    #[must_use]
+    pub(crate) fn settled(&self) -> Self {
+        match self {
+            Self::Concat(c) => Self::String(c.flat()),
+            other => other.clone(),
         }
     }
 

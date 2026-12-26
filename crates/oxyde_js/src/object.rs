@@ -33,6 +33,7 @@ impl Vm {
     pub fn get(&mut self, target: &Value, key: &str) -> JsResult {
         match target {
             Value::Object(id) => self.get_with_receiver(*id, key, target),
+            Value::Concat(c) => self.get(&Value::String(c.flat()), key),
             Value::String(s) => {
                 if key == "length" {
                     #[expect(
@@ -277,7 +278,7 @@ impl Vm {
             PropertyKey::Symbol(symbol) => {
                 let start = match target {
                     Value::Object(id) => *id,
-                    Value::String(_) => self.intrinsics.string_proto,
+                    Value::String(_) | Value::Concat(_) => self.intrinsics.string_proto,
                     Value::Number(_) => self.intrinsics.number_proto,
                     Value::Bool(_) => self.intrinsics.boolean_proto,
                     Value::Symbol(_) => self.intrinsics.symbol_proto,
@@ -589,7 +590,7 @@ impl Vm {
                 )));
             }
             // Primitive : seul un mutateur hérité peut agir.
-            Value::String(_) => self.intrinsics.string_proto,
+            Value::String(_) | Value::Concat(_) => self.intrinsics.string_proto,
             Value::Number(_) => self.intrinsics.number_proto,
             Value::Bool(_) => self.intrinsics.boolean_proto,
             Value::Symbol(_) => self.intrinsics.symbol_proto,
@@ -1259,6 +1260,7 @@ impl Vm {
             Value::Number(n) => number_to_string(*n),
             Value::String(s) if depth == 0 => s.to_string(),
             Value::String(s) => format!("'{s}'"),
+            Value::Concat(c) => self.display_depth(&Value::String(c.flat()), depth),
             Value::Symbol(s) => format!("Symbol({})", s.description().unwrap_or("")),
             Value::BigInt(b) => format!("{b}n"),
             Value::Object(id) => {

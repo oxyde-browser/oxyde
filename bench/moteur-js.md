@@ -39,9 +39,13 @@ passage).
 
 - Hors concaténation de chaînes, Oxyde est passé de 6,3 s à 3,6 s ; il reste **6 à 7 fois
   plus lent que l'interpréteur de V8** et 17 fois plus lent que V8 complet.
-- **Concaténation de chaînes** : `s += "ab"` recopie toute la chaîne à chaque tour (coût
-  quadratique). C'est le premier défaut à corriger ; il demande de changer la représentation
-  des chaînes (cordes, ou tampon partagé).
+- **Concaténation de chaînes** : `s += "ab"` recopiait toute la chaîne à chaque tour (coût
+  quadratique). Corrigé le 26 décembre 2026 pour les variables locales et capturées : les
+  ajouts s'écrivent à la suite dans un tampon partagé, et la chaîne n'est produite qu'à sa
+  première lecture. Sur une autre machine que celle du tableau (Linux), l'essai passe de
+  3 087 ms à 38 ms ; la colonne « Oxyde » ci-dessus date d'avant et reste à remesurer sur
+  la machine de référence. Une chaîne bâtie dans une propriété ou une variable globale est
+  encore recopiée à chaque ajout.
 - **Appels** : chaque appel alloue la liste de ses arguments et un cadre complet.
 - **Objets** : chaque objet porte sa propre table de hachage ; il n'y a ni formes partagées
   ni cache d'accès aux propriétés.

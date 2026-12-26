@@ -546,10 +546,16 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       revalider ; un `POST` n'invalide pas la réponse gardée pour la même adresse ; le
       le gain de temps
       n'a pas été mesuré sur de vrais sites.
-- [ ] Moteur JavaScript, ce qui reste avant le JIT du jalon 8 : concaténation de chaînes
-      (quadratique), coût des appels (allocation des arguments), formes d'objets et cache
-      d'accès aux propriétés, compilateur moins naïf. Objectif : l'ordre de grandeur de
-      l'interpréteur de V8.
+- [x] Moteur JavaScript : bâtir une chaîne par `s += …` ne recopie plus toute la chaîne à
+      chaque ajout (coût quadratique : 200 000 ajouts de deux caractères prenaient 3,1 s,
+      38 ms à présent ; une liste HTML de 200 000 lignes, 68 s, 0,18 s à présent). Vaut
+      pour une variable locale ou capturée d'une fonction. LIMITE : une chaîne bâtie dans
+      une propriété (`this.html += …`) ou dans une variable globale est encore recopiée
+      à chaque ajout.
+- [ ] Moteur JavaScript, ce qui reste avant le JIT du jalon 8 : concaténation dans une
+      propriété ou une variable globale (encore quadratique), coût des appels (allocation
+      des arguments), formes d'objets et cache d'accès aux propriétés, compilateur moins
+      naïf. Objectif : l'ordre de grandeur de l'interpréteur de V8.
 - [x] **Saisie dans les pages** : focus (`focus()`, `blur()`, `document.activeElement`,
       `:focus`, `:checked`, `:disabled`, tabulation), champs de texte éditables avec curseur
       (flèches, Début, Fin, Retour arrière, Suppr, `maxlength`, `readonly`, mot de passe

@@ -29,7 +29,7 @@ impl Vm {
             Value::Null => "object",
             Value::Bool(_) => "boolean",
             Value::Number(_) => "number",
-            Value::String(_) => "string",
+            Value::String(_) | Value::Concat(_) => "string",
             Value::Symbol(_) => "symbol",
             Value::BigInt(_) => "bigint",
             Value::Object(id) => {
@@ -114,6 +114,7 @@ impl Vm {
             Value::Bool(b) => f64::from(u8::from(*b)),
             Value::Number(n) => *n,
             Value::String(s) => string_to_number(s),
+            Value::Concat(c) => string_to_number(&c.flat()),
             Value::Symbol(_) => {
                 return Err(self.type_error("impossible de convertir un symbole en nombre"));
             }
@@ -140,6 +141,7 @@ impl Vm {
             Value::Bool(b) => Arc::from(if *b { "true" } else { "false" }),
             Value::Number(n) => Arc::from(number_to_string(*n)),
             Value::String(s) => Arc::clone(s),
+            Value::Concat(c) => c.flat(),
             Value::Symbol(_) => {
                 return Err(self.type_error("impossible de convertir un symbole en chaîne"));
             }
@@ -201,6 +203,7 @@ impl Vm {
     pub(crate) fn to_object(&mut self, value: &Value) -> JsResult {
         let proto = match value {
             Value::Object(_) => return Ok(value.clone()),
+            Value::Concat(c) => return self.to_object(&Value::String(c.flat())),
             Value::Undefined | Value::Null | Value::Hole => {
                 return Err(self.type_error("impossible de convertir undefined ou null en objet"));
             }
