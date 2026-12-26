@@ -2259,7 +2259,7 @@ pub fn collect_style_elements(doc: &Document) -> Vec<Stylesheet> {
             .filter(|n| doc.element(*n).is_some_and(is_style_element))
             .map(move |n| Stylesheet {
                 scope,
-                ..parse_stylesheet(&doc.text_content(n))
+                ..parse_stylesheet(&doc.sheet_text(n))
             })
     };
     let mut sheets: Vec<Stylesheet> = styles_in(doc.root(), None).collect();

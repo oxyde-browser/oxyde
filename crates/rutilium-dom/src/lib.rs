@@ -267,6 +267,10 @@ pub struct Document {
     xml_documents: std::collections::HashSet<NodeId>,
     /// Éléments personnalisés et files de réactions.
     custom: reactions::CustomElements,
+    /// Texte des feuilles de style qu'un script a modifiées par le CSSOM
+    /// (`insertRule`…), par élément `<style>` : le texte de l'élément au
+    /// moment de la modification, et le CSS qui le remplace.
+    sheet_texts: std::collections::HashMap<NodeId, (String, String)>,
     /// Compteur de modifications (voir [`Document::version`]).
     version: u64,
     /// Élément qui a le focus, s'il y en a un.
@@ -358,6 +362,7 @@ impl Document {
             namespaces: Vec::new(),
             xml_documents: std::collections::HashSet::new(),
             custom: reactions::CustomElements::default(),
+            sheet_texts: std::collections::HashMap::new(),
             version: 0,
             focus: None,
             caret: 0,
@@ -1246,6 +1251,36 @@ impl Document {
             .find(|n| self.element(*n).is_some_and(|e| e.is_html(name)))
     }
 
+    /// Remplace, pour le style, le texte de l'élément `<style>` `node` par
+    /// `css` : c'est ce que fait un script qui modifie la feuille par le
+    /// CSSOM sans toucher au texte. `None` rend la main au texte. Le
+    /// remplacement tombe de lui-même dès que le texte de l'élément change.
+    pub fn set_sheet_text(&mut self, node: NodeId, css: Option<&str>) {
+        // Le style change sans mutation de l'arbre : les calculs gardés
+        // d'après la version du document sont périmés.
+        self.version = self.version.wrapping_add(1);
+        match css {
+            Some(css) => {
+                let source = self.text_content(node);
+                self.sheet_texts.insert(node, (source, css.to_owned()));
+            }
+            None => {
+                self.sheet_texts.remove(&node);
+            }
+        }
+    }
+
+    /// Le CSS de la feuille de l'élément `<style>` `node` : son texte, ou
+    /// ce qu'un script en a fait par le CSSOM.
+    #[must_use]
+    pub fn sheet_text(&self, node: NodeId) -> String {
+        let text = self.text_content(node);
+        match self.sheet_texts.get(&node) {
+            Some((source, css)) if *source == text => css.clone(),
+            _ => text,
+        }
+    }
+
     /// Concatène le texte de tous les descendants de `id`.
     #[must_use]
     pub fn text_content(&self, id: NodeId) -> String {
@@ -1328,6 +1363,29 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sheet_text_replaces_the_element_text_until_it_changes() {
+        let mut doc = Document::new();
+        let style = doc.create_element("style", Namespace::Html, Vec::new());
+        let text = doc.create_text("a { top: 0 }");
+        doc.append_child(doc.root(), style);
+        doc.append_child(style, text);
+        assert_eq!(doc.sheet_text(style), "a { top: 0 }");
+        let before = doc.version();
+        doc.set_sheet_text(style, Some("b { top: 1px }"));
+        assert_ne!(doc.version(), before);
+        assert_eq!(doc.sheet_text(style), "b { top: 1px }");
+        // Le texte de l'élément, lui, n'a pas bougé.
+        assert_eq!(doc.text_content(style), "a { top: 0 }");
+        // Le texte change : la feuille repart de lui.
+        doc.set_text_content(style, "c { top: 2px }");
+        assert_eq!(doc.sheet_text(style), "c { top: 2px }");
+        doc.set_sheet_text(style, Some(""));
+        assert_eq!(doc.sheet_text(style), "");
+        doc.set_sheet_text(style, None);
+        assert_eq!(doc.sheet_text(style), "c { top: 2px }");
+    }
 
     fn el(doc: &mut Document, name: &str) -> NodeId {
         doc.create_element(name, Namespace::Html, Vec::new())

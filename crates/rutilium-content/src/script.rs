@@ -2586,6 +2586,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("defineCustomElement", 2, reactions::define)),
         Value::Object(vm.new_function("markCustomElement", 1, reactions::mark)),
         Value::Object(vm.new_function("setReactionHandler", 1, reactions::set_handler)),
+        Value::Object(vm.new_function("setSheetText", 2, dom_ops::set_sheet_text)),
     ];
     vm.call(&components, &Value::Undefined, &helpers)?;
     // Parcours de l'arbre et sélection.
