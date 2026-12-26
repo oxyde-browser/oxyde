@@ -242,6 +242,26 @@ impl Document {
 
     // ---- Files ---------------------------------------------------------------------------
 
+    /// Oublie les éléments libérés `freed` (voir `Document::free_detached`).
+    pub(crate) fn forget_custom(&mut self, freed: &[NodeId]) {
+        for id in freed {
+            self.custom.elements.remove(id);
+        }
+    }
+
+    /// Éléments dont des réactions attendent encore, dans une file ou une
+    /// autre.
+    pub(crate) fn waiting_reactions(&self) -> Vec<NodeId> {
+        let custom = &self.custom;
+        custom
+            .pending
+            .keys()
+            .chain(custom.stack.iter().flatten())
+            .chain(custom.backup.iter())
+            .copied()
+            .collect()
+    }
+
     /// Ouvre une file d'éléments pour l'opération qui commence.
     pub fn push_reaction_queue(&mut self) {
         self.custom.stack.push(Vec::new());

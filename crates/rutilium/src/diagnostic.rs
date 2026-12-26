@@ -25,7 +25,7 @@ use sagenite::HttpRequest;
 use crate::network::{NetFailure, NetResponse};
 
 /// Taille au-delà de laquelle un corps n'est pas gardé.
-const MAX_BODY: usize = 8 * 1024 * 1024;
+const MAX_BODY: usize = 64 * 1024 * 1024;
 
 struct Sink {
     dir: PathBuf,

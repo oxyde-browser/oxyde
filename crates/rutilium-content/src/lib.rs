@@ -953,6 +953,10 @@ struct Find {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ListenerId(u64);
 
+/// Nombre de nœuds vivants en deçà duquel la page ne cherche pas de nœuds
+/// détachés à libérer.
+const NODE_SWEEP_MIN: usize = 4096;
+
 /// Tâche de la boucle d'événements de la page. Toutes passent par la même
 /// file ([`Page::pump_tasks`]) : elles s'exécutent une à une, dans l'ordre
 /// de leur mise en file, et chacune finit par le point de contrôle des
@@ -1041,6 +1045,9 @@ pub struct Page {
     copied: Option<String>,
     /// Élément sous le pointeur au dernier déplacement connu.
     hovered: Option<NodeId>,
+    /// Nombre de nœuds vivants à partir duquel la page cherche des nœuds
+    /// détachés à libérer (voir [`Page::free_detached_nodes`]).
+    next_node_sweep: usize,
     /// Zones qui ont défilé à l'image précédente : celles qui ne bougent
     /// plus à l'image suivante reçoivent `scrollend`.
     scroll_ending: Vec<u32>,
@@ -1548,6 +1555,7 @@ impl Page {
             selection: None,
             copied: None,
             hovered: None,
+            next_node_sweep: NODE_SWEEP_MIN,
             scroll_ending: Vec::new(),
             tasks: std::collections::VecDeque::new(),
             buttons: 0,
@@ -2433,6 +2441,34 @@ impl Page {
             .map(ListenerId)
     }
 
+    /// Libère les nœuds détachés que plus rien ne désigne : ni un script, ni
+    /// la page, ni un détenteur déclaré par `Document::hold_nodes`. Rend le
+    /// nombre de nœuds libérés ; 0 sans moteur de scripts, puisque seul un
+    /// script détache des nœuds. La page l'appelle d'elle-même à la fin de
+    /// [`Page::tick`] quand le nombre de nœuds a doublé.
+    ///
+    /// Un identifiant de nœud détaché que l'embarqueur garderait sans le
+    /// déclarer désigne ensuite un nœud vide.
+    pub fn free_detached_nodes(&mut self) -> usize {
+        let Some(engine) = self.engine.as_mut() else {
+            return 0;
+        };
+        let held: Vec<NodeId> = self
+            .images
+            .keys()
+            .chain(self.canvas_images.keys())
+            .chain(self.svg_images.keys())
+            .chain(self.script_nodes.iter())
+            .chain(self.hovered.iter())
+            .copied()
+            .chain(self.frames.iter().map(|frame| frame.element))
+            .collect();
+        let freed = engine.free_detached_nodes(&mut self.doc, &held);
+        let live = self.doc.len() - self.doc.freed_count();
+        self.next_node_sweep = (live * 2).max(NODE_SWEEP_MIN);
+        freed
+    }
+
     /// Force un passage du ramasse-miettes du moteur de scripts. Rend le
     /// nombre d'enveloppes de nœuds encore vivantes et le nombre d'objets
     /// JavaScript vivants ; `(0, 0)` sans moteur. Sert aux tests et aux
@@ -2535,7 +2571,15 @@ impl Page {
         redraw |= self.pump_scroll();
         self.tasks.push_back(Task::Timers(now));
         redraw |= self.pump_tasks();
-        redraw | self.pump_animations()
+        redraw |= self.pump_animations();
+        // Entre deux images, si l'arène a beaucoup grossi et qu'aucune
+        // tâche n'attend : les nœuds détachés que plus rien ne désigne
+        // rendent leur mémoire.
+        if self.tasks.is_empty() && self.doc.len() - self.doc.freed_count() >= self.next_node_sweep
+        {
+            self.free_detached_nodes();
+        }
+        redraw
     }
 
     /// Distribue les événements `scroll` des zones qui ont défilé, et

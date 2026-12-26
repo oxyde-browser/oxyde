@@ -6,6 +6,8 @@ La page de présentation du projet, servie par GitHub Pages.
 - `index.html`, `style.css` : la page. Les repères `{{…}}` sont remplis à l'assemblage.
 - `assembler.sh` : lit les chiffres dans `conformance/`, `docs/BANCS.md` et `Cargo.toml`, copie les
   captures de `docs/` et écrit la page prête à servir. Il échoue si un chiffre n'est plus trouvé.
+- `favicon.svg`, `favicon.ico`, `apple-touch-icon.png` : icônes de la page, copiées de la série de logos
+  (voir `assets/logos/LISEZ-MOI.md`). `favicon.svg` sert aussi de symbole dans l'en-tête.
 - `polices/` : Inter, Space Grotesk et JetBrains Mono de `assets/fonts/`, réduites au latin et
   converties en WOFF2 (`pyftsubset`), avec leurs licences.
 

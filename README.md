@@ -1,156 +1,163 @@
-# Rutilium
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logos/rutilium/rutilium-logo-fond-sombre.svg">
+    <img src="assets/logos/rutilium/rutilium-logo.svg" alt="Rutilium" width="300">
+  </picture>
+</h1>
 
-Un navigateur web écrit en Rust, de l'analyseur HTML au moteur JavaScript : chaque bloc de
-l'architecture de Chromium (Blink, V8, cc, //net…) est réécrit en Rust, avec des bibliothèques
-Rust uniquement. Cible actuelle : Windows.
+A web browser written in Rust, from the HTML parser to the JavaScript engine: every block of
+Chromium's architecture (Blink, V8, cc, //net…) is rewritten in Rust, using Rust libraries
+only. Current target: Windows.
 
-![Fenêtre principale en vue scindée](docs/fenetre-principale.png)
+![Main window in split view](docs/fenetre-principale.png)
 
-> **Rutilium est en cours de développement et n'est pas encore un navigateur de tous les jours.**
-> Beaucoup de sites réels ne s'affichent pas encore correctement, les cookies ne survivent pas
-> à la fermeture et le bac à sable n'est pas terminé. Ne l'utilisez pas pour des données
-> sensibles. Voir [Où en est Rutilium](#où-en-est-rutilium) et [Avertissements](#avertissements).
+> **Rutilium is under development and is not yet a daily-driver browser.**
+> Many real-world sites do not render correctly yet, cookies do not survive a restart and the
+> sandbox is not finished. Do not use it for sensitive data. See
+> [Where Rutilium stands](#where-rutilium-stands) and [Warnings](#warnings).
 
-## Ce qui le distingue
+## What sets it apart
 
-- **100 % Rust** : aucune dépendance C ou C++ compilée. Seules exceptions, les API du système
-  appelées par `windows-rs` / `windows-sys`. `cargo deny check` fait respecter la règle
-  ([deny.toml](deny.toml)) pour la cible Windows.
-- **`unsafe` interdit** dans 19 crates sur 21 (`unsafe_code = "forbid"`). Les deux exceptions,
-  `rutilium-sandbox` et `rutilium-platform`, appellent Win32 et justifient chaque bloc.
-- **Un moteur JavaScript maison**, `anatase` : analyseur, bytecode à registres, interpréteur,
-  ramasse-miettes, modules, expressions rationnelles, `Temporal`.
-- **Un processus de rendu par onglet**, voué à un site, lancé dans un bac à sable Windows ;
-  un processus réseau à part.
-- **Des chiffres mesurés, jamais estimés** : l'avancement se lit dans les suites publiques
-  (test262, Web Platform Tests), pas à l'œil. Un banc qui ne tourne pas est noté comme tel.
+- **100% Rust**: no compiled C or C++ dependency. The only exceptions are the system APIs
+  called through `windows-rs` / `windows-sys`. `cargo deny check` enforces the rule
+  ([deny.toml](deny.toml)) for the Windows target.
+- **`unsafe` forbidden** in 20 crates out of 22 (`unsafe_code = "forbid"`). The two
+  exceptions, `rutilium-sandbox` and `rutilium-platform`, call Win32 and justify every block.
+- **A home-grown JavaScript engine**, `anatase`: parser, register-based bytecode, interpreter,
+  garbage collector, modules, regular expressions, `Temporal`.
+- **One renderer process per tab**, locked to a site and started inside a Windows sandbox;
+  a separate network process.
+- **Measured figures, never estimates**: progress is read from the public test suites
+  (test262, Web Platform Tests), not judged by eye. A benchmark that does not run is reported
+  as such.
 
-## Où en est Rutilium
+## Where Rutilium stands
 
-Mesures publiées dans le dépôt, à la date de chaque rapport :
+Measurements published in this repository, as of the date of each report:
 
-| Mesure | Résultat | Détail |
+| Measurement | Result | Details |
 |---|---|---|
-| test262 (conformité ECMAScript) | 48 357 tests réussis sur 48 795 (99,1 %) | [conformance/test262.md](conformance/test262.md) |
-| Web Platform Tests, `dom/` | 533 fichiers entièrement réussis sur 736 (72,4 %) | [conformance/wpt.md](conformance/wpt.md) |
-| Web Platform Tests, `html/` | 2 398 fichiers sur 7 308 (32,8 %) | [conformance/wpt-html.md](conformance/wpt-html.md) |
-| Web Platform Tests, mise en page CSS | 587 fichiers sur 2 269 (25,9 %) | [conformance/wpt-css.md](conformance/wpt-css.md) |
-| Web Platform Tests, tests de référence de `css/` (comparaison d'images) | 3 485 tests sur 7 210 (48,3 %) | [conformance/wpt-reference.md](conformance/wpt-reference.md) |
-| Web Platform Tests, transformations, transitions, animations | 70 fichiers sur 363 (19,3 %) | [conformance/wpt-animations.md](conformance/wpt-animations.md) |
-| Web Platform Tests, `url/` | 16 fichiers sur 34 (47,1 %) | [conformance/wpt-url.md](conformance/wpt-url.md) |
-| Web Platform Tests, `encoding/` | 44 fichiers sur 153 (28,8 %) | [conformance/wpt-encoding.md](conformance/wpt-encoding.md) |
-| Couverture du DOM (membres des interfaces décrites par l'IDL de Rutilium) | 329 sur 342 (96,2 %) | [conformance/dom.md](conformance/dom.md) |
-| 50 sites courants, page d'accueil jugée sur capture | 19 lisibles, 13 partielles (15 novembre 2026) | [conformance/sites.md](conformance/sites.md) |
-| TLS face à badssl.com | 18 contrôles conformes sur 19 au dernier rapport ; la révocation, seul échec, est corrigée depuis et le rapport reste à régénérer | [docs/BANCS.md](docs/BANCS.md) |
-| En-têtes envoyés (vie privée) | 7 contrôles conformes sur 8 au dernier rapport ; `Sec-GPC`, seul échec, est envoyé depuis et le rapport reste à régénérer | [docs/BANCS.md](docs/BANCS.md) |
+| test262 (ECMAScript conformance) | 48,501 tests passed out of 48,795 (99.4%) | [conformance/test262.md](conformance/test262.md) |
+| Web Platform Tests, `dom/` | 540 fully passing files out of 774 (69.8%) | [conformance/wpt.md](conformance/wpt.md) |
+| Web Platform Tests, `html/` | 2,398 files out of 7,308 (32.8%) | [conformance/wpt-html.md](conformance/wpt-html.md) |
+| Web Platform Tests, CSS layout | 587 files out of 2,269 (25.9%) | [conformance/wpt-css.md](conformance/wpt-css.md) |
+| Web Platform Tests, `css/` reference tests (image comparison) | 3,485 tests out of 7,210 (48.3%) | [conformance/wpt-reference.md](conformance/wpt-reference.md) |
+| Web Platform Tests, transforms, transitions, animations | 70 files out of 363 (19.3%) | [conformance/wpt-animations.md](conformance/wpt-animations.md) |
+| Web Platform Tests, `custom-elements/` and `shadow-dom/` | 65 files out of 599 (10.9%) | [conformance/wpt-composants.md](conformance/wpt-composants.md) |
+| Web Platform Tests, `url/` | 16 files out of 34 (47.1%) | [conformance/wpt-url.md](conformance/wpt-url.md) |
+| Web Platform Tests, `encoding/` | 44 files out of 153 (28.8%) | [conformance/wpt-encoding.md](conformance/wpt-encoding.md) |
+| DOM coverage (members of the interfaces described by Rutilium's IDL) | 329 out of 342 (96.2%) | [conformance/dom.md](conformance/dom.md) |
+| 50 common sites, home page judged on a screenshot | 19 readable, 13 partial (15 November 2026) | [conformance/sites.md](conformance/sites.md) |
+| TLS against badssl.com | 19 checks compliant out of 19 | [docs/BANCS.md](docs/BANCS.md) |
+| Request headers sent (privacy) | 8 checks compliant out of 8 | [docs/BANCS.md](docs/BANCS.md) |
 
-Pour les Web Platform Tests, le taux compte les fichiers dont tous les sous-tests passent :
-c'est le plus sévère des deux taux publiés. Rutilium ne termine encore aucun des bancs de
-performance publics (Speedometer, JetStream, MotionMark) ; la méthode de comparaison prévue
-est dans [bench/comparaisons.md](bench/comparaisons.md).
+For the Web Platform Tests, the rate counts the files in which every subtest passes: it is the
+stricter of the two published rates. Rutilium does not yet complete any of the public
+performance benchmarks (Speedometer, JetStream, MotionMark); the planned comparison method is
+described in [bench/comparaisons.md](bench/comparaisons.md).
 
-Ce qui marche aujourd'hui, en bref :
+What works today, in short:
 
-- **Pages** : HTML, CSS, mise en page (blocs, flex, grille, tableaux, flottants,
-  positionnement), SVG, images PNG / JPEG / WebP / GIF, formulaires, cadres, scripts classiques
-  et modules, `fetch` et `XMLHttpRequest`. La fidélité se mesure aux taux ci-dessus.
-- **Navigateur** : onglets, onglets épinglés, espaces, vue scindée, onglets verticaux ou
-  horizontaux, historique, favoris, paramètres, palette de commandes, recherche dans la page,
-  navigation privée, reprise de la session, écran « Cet onglet a planté ».
-- **Réseau** : HTTP/1.1, HTTP/2, TLS, cookies en mémoire.
+- **Pages**: HTML, CSS, layout (block, flex, grid, tables, floats, positioning), SVG, PNG /
+  JPEG / WebP / GIF images, forms, frames, classic scripts and modules, `fetch` and
+  `XMLHttpRequest`. Fidelity is what the rates above measure.
+- **Browser**: tabs, pinned tabs, spaces, split view, vertical or horizontal tabs, history,
+  bookmarks, settings, command palette, find in page, private browsing, session restore,
+  "This tab crashed" screen.
+- **Network**: HTTP/1.1, HTTP/2, TLS, in-memory cookies.
 
-Ce qui manque, et dans quel ordre le faire : [docs/FEUILLE-DE-ROUTE.md](docs/FEUILLE-DE-ROUTE.md),
-partie 3. Trois paliers y sont définis (alpha, bêta, 1.0) ; l'alpha n'est pas encore atteint.
+What is missing, and in which order it will be done: [docs/FEUILLE-DE-ROUTE.md](docs/FEUILLE-DE-ROUTE.md),
+part 3. It defines three milestones (alpha, beta, 1.0); alpha has not been reached yet.
 
-## Essayer
+## Try it
 
-Il faut Windows et Rust 1.90 ou plus récent. Depuis une copie du dépôt :
+You need Windows and Rust 1.90 or later. From a checkout of this repository:
 
 ```bash
 cargo run --release -p rutilium -- https://example.com
 ```
 
-Vue scindée et onglet épinglé :
+Split view and a pinned tab:
 
 ```bash
 cargo run -p rutilium -- tests/pages/demo.html --split https://example.com --pin https://docs.rs
 ```
 
-Rendu hors écran (capture de la fenêtre, ou de la page seule avec `--page-only`) :
+Off-screen rendering (a screenshot of the window, or of the page alone with `--page-only`):
 
 ```bash
 cargo run -p rutilium -- --screenshot capture.png --size 1440x900 tests/pages/demo.html
 ```
 
-Les raccourcis clavier, les autres options de la ligne de commande et le profil sont décrits
-dans le wiki : [Utilisation](docs/wiki/Utilisation.md). Les versions publiées, quand il y en
-a, sont dans l'onglet [Releases](../../releases) ; leurs notes sont dans
-[CHANGELOG.md](CHANGELOG.md).
+Keyboard shortcuts, the other command-line options and the profile are described in the wiki:
+[Usage](docs/wiki/Utilisation.md). Published versions, once there are any, are under the
+[Releases](../../releases) tab; their notes are in [CHANGELOG.md](CHANGELOG.md).
 
 | | |
 |---|---|
-| ![Nouvel onglet](docs/nouvel-onglet.png) | ![Page scriptée](docs/page-scriptee.png) |
+| ![New tab](docs/nouvel-onglet.png) | ![Scripted page](docs/page-scriptee.png) |
 
 ## Architecture
 
-Un crate par bloc de Chromium. La chaîne de rendu d'une page :
+One crate per Chromium block. The rendering pipeline of a page:
 
 ```
-octets ─ sagenite ─▶ rutilium-html ─▶ rutilium-dom ─▶ brookite ─▶ rutilium-layout ─▶ rutilium-paint ─▶ rutilium-gpu
-         (//net)      (analyseur)   (arbre)      (cascade)    (LayoutNG)      (liste          (Vello, wgpu,
-                                                               + rutilium-text    d'affichage)    Direct3D 12)
-                                                                 (Parley)
+bytes ─ sagenite ─▶ rutilium-html ─▶ rutilium-dom ─▶ brookite ─▶ rutilium-layout ─▶ rutilium-paint ─▶ rutilium-gpu
+        (//net)     (parser)         (tree)          (cascade)   (LayoutNG)         (display list)    (Vello, wgpu,
+                                                                 + rutilium-text                       Direct3D 12)
+                                                                   (Parley)
 ```
 
-| Crate | Rôle | Équivalent Chromium |
+| Crate | Role | Chromium equivalent |
 |---|---|---|
-| `rutilium` | exécutable : fenêtre, onglets, espaces, chargements, accessibilité | `chrome/` |
-| `rutilium-ui` | interface du navigateur | Views |
-| `rutilium-content` | page : du HTML à la liste d'affichage, images, DOM exposé aux scripts | `content/renderer` |
+| `rutilium` | executable: window, tabs, spaces, loading, accessibility | `chrome/` |
+| `rutilium-ui` | browser interface | Views |
+| `rutilium-content` | page: from HTML to the display list, images, DOM exposed to scripts | `content/renderer` |
 | `sagenite` | HTTP/1.1, HTTP/2, TLS, cookies | `//net`, BoringSSL |
-| `rutilium-html` | tokenizer et construction d'arbre WHATWG | analyseur HTML de Blink |
-| `rutilium-dom` | arbre de nœuds en arène | DOM de Blink |
-| `brookite` | syntaxe, sélecteurs, cascade | moteur de style de Blink |
-| `rutilium-layout` | mise en page | LayoutNG |
-| `rutilium-text` | polices, mise en forme, coupure de lignes (Parley, HarfRust, ICU4X) | HarfBuzz, ICU |
-| `rutilium-paint` | liste d'affichage | paint de Blink |
-| `rutilium-gpu` | rastérisation (Vello sur wgpu) | Skia, Dawn |
-| `rutilium-compositor` | arbre de défilement, composition | cc, Viz |
-| `anatase` | moteur JavaScript | V8 (Ignition, Irregexp) |
-| `rutilium-bindings` | générateur de liaisons Web IDL | bindings de Blink |
-| `rutilium-ipc` | messages typés entre processus | Mojo |
-| `rutilium-sandbox` | bac à sable Windows des processus de rendu et réseau | `//sandbox/win` |
-| `rutilium-storage` | profil sur disque : session, historique, favoris, réglages | `//components/sessions`, `history`, `bookmarks`, `prefs` |
-| `rutilium-platform` | abstraction du système | `//ui/base`, `//base` |
-| `anatase-test262` | lanceur de la suite test262 | `test262` de V8 |
-| `rutilium-wpt` | lanceur des Web Platform Tests | `wptrunner` |
-| `rutilium-bench` | bancs d'essai et rapport publié | Telemetry |
+| `rutilium-html` | WHATWG tokenizer and tree construction | Blink's HTML parser |
+| `rutilium-dom` | arena-based node tree | Blink's DOM |
+| `brookite` | syntax, selectors, cascade | Blink's style engine |
+| `rutilium-layout` | layout | LayoutNG |
+| `rutilium-text` | fonts, shaping, line breaking (Parley, HarfRust, ICU4X) | HarfBuzz, ICU |
+| `rutilium-paint` | display list | Blink's paint |
+| `rutilium-gpu` | rasterization (Vello on wgpu) | Skia, Dawn |
+| `rutilium-compositor` | scroll tree, compositing | cc, Viz |
+| `anatase` | JavaScript engine | V8 (Ignition, Irregexp) |
+| `rutilium-bindings` | Web IDL bindings generator | Blink's bindings |
+| `rutilium-ext` | host binding for WebAssembly extensions: node handles and DOM errors | — |
+| `rutilium-ipc` | typed messages between processes | Mojo |
+| `rutilium-sandbox` | Windows sandbox for the renderer and network processes | `//sandbox/win` |
+| `rutilium-storage` | on-disk profile: session, history, bookmarks, settings | `//components/sessions`, `history`, `bookmarks`, `prefs` |
+| `rutilium-platform` | system abstraction | `//ui/base`, `//base` |
+| `anatase-test262` | test262 runner | V8's `test262` |
+| `rutilium-wpt` | Web Platform Tests runner | `wptrunner` |
+| `rutilium-bench` | benchmarks and the published report | Telemetry |
 
-Plus de détail : [Architecture](docs/wiki/Architecture.md) dans le wiki, et l'en-tête de chaque
-crate (« LIMITES CONNUES »).
+More detail: [Architecture](docs/wiki/Architecture.md) in the wiki, and the header of each
+crate ("LIMITES CONNUES", its known limitations).
 
-## Avertissements
+## Warnings
 
-- **Bac à sable incomplet** : les processus de rendu tournent avec un jeton restreint, une
-  intégrité basse et un objet de travail, mais pas encore dans un `AppContainer` ; les cadres
-  d'un autre site vivent dans le processus de leur page ; il n'y a pas de processus GPU.
-- **TLS** : le fournisseur cryptographique `rustls-rustcrypto` est une préversion non auditée,
-  retenue pour rester en Rust pur. La révocation est contrôlée par liste de révocation (CRL)
-  pour le certificat du serveur seulement, pas pour ses intermédiaires, et en échec doux : si
-  la liste est introuvable, trop lente ou illisible, la connexion est acceptée.
-- **Rien n'est chiffré sur disque** : le profil (session, historique, favoris, réglages) est
-  fait de fichiers texte dans `%LOCALAPPDATA%\Rutilium\Profil`. Deux fenêtres sur le même profil
-  s'écrasent l'une l'autre. Les cookies restent en mémoire et sont perdus à la fermeture.
-- **Pas de mises à jour automatiques** : une préversion ne se corrige pas toute seule.
-- **Processeur au repos avec un pilote AMD** : sur Radeon (pilote 26.10.1), un fil interne du
-  pilote graphique occupe un cœur en permanence après quelques images présentées ; cause non
-  élucidée.
+- **Incomplete sandbox**: renderer processes run with a restricted token, low integrity and a
+  job object, but not yet inside an `AppContainer`; frames from another site live in the
+  process of their page; there is no GPU process.
+- **TLS**: the `rustls-rustcrypto` cryptography provider is an unaudited pre-release, chosen to
+  stay in pure Rust. Revocation is checked through the certificate revocation list (CRL) for
+  the server certificate only, not for its intermediates, and it soft-fails: if the list is
+  missing, too slow or unreadable, the connection is accepted.
+- **Nothing is encrypted on disk**: the profile (session, history, bookmarks, settings) is
+  made of text files in `%LOCALAPPDATA%\Rutilium\Profil`. Two windows on the same profile
+  overwrite each other. Cookies stay in memory and are lost on exit.
+- **No automatic updates**: a pre-release does not fix itself.
+- **Idle CPU with an AMD driver**: on Radeon (driver 26.10.1), an internal thread of the
+  graphics driver keeps one core busy permanently after a few presented frames; the cause is
+  not understood.
 
-Pour signaler une faille : [SECURITY.md](SECURITY.md).
+To report a vulnerability: [SECURITY.md](SECURITY.md).
 
-## Contribuer
+## Contributing
 
-Les vérifications à passer avant toute PR :
+The checks to pass before any PR:
 
 ```bash
 cargo fmt --all -- --check
@@ -159,15 +166,15 @@ cargo test --workspace
 cargo deny check
 ```
 
-La méthode de travail (branches, mesures, règles) est dans [CONTRIBUTING.md](CONTRIBUTING.md).
-Les bancs d'essai se relancent avec `cargo run -p rutilium-bench --release -- tout --publier`
-([docs/BANCS.md](docs/BANCS.md)) ; les suites de conformité, comme indiqué dans
+The way of working (branches, measurements, rules) is in [CONTRIBUTING.md](CONTRIBUTING.md).
+The benchmarks are re-run with `cargo run -p rutilium-bench --release -- tout --publier`
+([docs/BANCS.md](docs/BANCS.md)); the conformance suites, as described in
 [conformance/README.md](conformance/README.md).
 
-## Licences
+## Licenses
 
-Rutilium est distribué sous licence BSD à trois clauses ([LICENSE](LICENSE)).
+Rutilium is distributed under the 3-clause BSD license ([LICENSE](LICENSE)).
 
-Les polices Inter, Space Grotesk et JetBrains Mono, embarquées dans l'exécutable depuis
-`assets/fonts/`, proviennent du dépôt `google/fonts` et sont distribuées sous licence SIL Open
-Font License 1.1 (texte dans chaque dossier, `OFL.txt`).
+The Inter, Space Grotesk and JetBrains Mono fonts, embedded in the executable from
+`assets/fonts/`, come from the `google/fonts` repository and are distributed under the SIL
+Open Font License 1.1 (text in each folder, `OFL.txt`).

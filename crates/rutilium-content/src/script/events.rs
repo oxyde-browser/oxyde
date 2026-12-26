@@ -309,6 +309,34 @@ pub(super) fn remove_event_listener(vm: &mut Vm, this: &Value, args: &[Value]) -
     Ok(Value::Undefined)
 }
 
+/// Nœuds que désigne un écouteur de l'hôte : celui qui l'a posé peut encore
+/// leur distribuer un événement.
+pub(super) fn host_listener_nodes(listeners: &[Listener]) -> impl Iterator<Item = u32> + '_ {
+    listeners.iter().filter_map(|l| match l.target {
+        Target::Node(index) if l.native => Some(index),
+        _ => None,
+    })
+}
+
+/// Retire les écouteurs des nœuds libérés `freed` et rend leurs rappels au
+/// ramasse-miettes : plus rien ne peut leur distribuer d'événement.
+pub(super) fn forget_nodes(vm: &mut Vm, freed: &std::collections::HashSet<u32>) {
+    let Some(h) = host(vm) else { return };
+    let mut callbacks = Vec::new();
+    h.listeners.retain(|l| match l.target {
+        Target::Node(index) if freed.contains(&index) => {
+            if !l.native {
+                callbacks.push(l.callback.clone());
+            }
+            false
+        }
+        _ => true,
+    });
+    for callback in callbacks {
+        vm.remove_root(&callback);
+    }
+}
+
 // ---- Objet Event ---------------------------------------------------------------------------
 
 fn flag(vm: &Vm, event: ObjId, name: &'static str) -> bool {

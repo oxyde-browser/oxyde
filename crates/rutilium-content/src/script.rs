@@ -3155,6 +3155,75 @@ impl ScriptEngine {
         (alive, vm.live_objects())
     }
 
+    /// Libère les nœuds détachés de `doc` que plus rien ne désigne : ni un
+    /// objet JavaScript encore dans le tas, ni une table de la liaison, ni
+    /// `extra` (ce que l'appelant tient de son côté). Les écouteurs posés
+    /// sur un nœud libéré partent avec lui. Rend le nombre de nœuds libérés.
+    ///
+    /// À appeler entre deux tâches seulement. Le ramasse-miettes passe
+    /// d'abord : un objet mort mais pas encore repris retiendrait son nœud.
+    pub(crate) fn free_detached_nodes(&mut self, doc: &mut Document, extra: &[NodeId]) -> usize {
+        let vm = &mut self.vm;
+        vm.collect_garbage();
+        prune_wrappers(vm);
+        let mut indexes: Vec<u64> = Vec::new();
+        let objects = vm.host_objects();
+        let Some(h) = host(vm) else { return 0 };
+        if h.task_depth > 0 {
+            return 0;
+        }
+        for (class, data) in objects {
+            match class {
+                CLASS_NODE | CLASS_STYLE | CLASS_DATASET | CLASS_ATTRS | CLASS_COMPUTED => {
+                    indexes.push(data);
+                }
+                // Le rang de l'attribut occupe les bits hauts.
+                CLASS_LIST => indexes.push(data & 0xFFFF_FFFF),
+                CLASS_LIVE => {
+                    let list = usize::try_from(data).ok().and_then(|at| h.lists.get(at));
+                    indexes.extend(list.map(|list| list.root().index() as u64));
+                }
+                // Les plages sont gardées par le document ; le stockage ne
+                // désigne aucun nœud.
+                _ => {}
+            }
+        }
+        let tables = h
+            .pinned
+            .iter()
+            .chain(h.kinds.keys())
+            .chain(h.doc_realms.keys())
+            .chain(h.frames.keys())
+            .chain(h.frame_sources.keys())
+            .chain(h.canvases.keys())
+            .copied()
+            .chain(events::host_listener_nodes(&h.listeners))
+            .chain(mutation::observed_nodes(&h.observers));
+        indexes.extend(tables.map(u64::from));
+        let mut held: std::collections::HashSet<NodeId> = extra.iter().copied().collect();
+        held.extend(h.current_script);
+        held.extend(h.frame_requests.iter().map(|(node, _)| *node));
+        held.extend(h.frames.values().map(|frame| frame.document));
+        held.extend(
+            indexes
+                .into_iter()
+                .filter_map(|index| doc.id_from_index(usize::try_from(index).ok()?)),
+        );
+        let freed = doc.free_detached(&held);
+        if freed.is_empty() {
+            return 0;
+        }
+        let gone: std::collections::HashSet<u32> = freed
+            .iter()
+            .map(|node| u32::try_from(node.index()).unwrap_or(u32::MAX))
+            .collect();
+        if let Some(h) = host(vm) {
+            h.wrappers.retain(|index, _| !gone.contains(index));
+        }
+        events::forget_nodes(vm, &gone);
+        freed.len()
+    }
+
     /// Exécute une tâche de l'hôte : `task` modifie le document sans passer
     /// par un script, puis la tâche se termine comme les autres, par le
     /// point de contrôle des micro-tâches. Les observateurs de mutation et
