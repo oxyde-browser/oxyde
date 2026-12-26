@@ -2641,6 +2641,13 @@ name = "oxyde_dom"
 version = "0.1.0"
 
 [[package]]
+name = "oxyde_ext"
+version = "0.1.0"
+dependencies = [
+ "oxyde_dom",
+]
+
+[[package]]
 name = "oxyde_gpu"
 version = "0.1.0"
 dependencies = [
