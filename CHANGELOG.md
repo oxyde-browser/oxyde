@@ -21,6 +21,9 @@ of the version.
   `consent.example.com`, a player on `player.example.com`) are now loaded. Frames of another
   site stay empty, unless Rutilium is started with `--cross-site-frames`, an option meant
   for measurements that gives up the separation between sites for those frames.
+- CSS masks: `mask-image`, `mask-position`, `mask-size`, `mask-repeat` and the `mask`
+  shorthand (with their `-webkit-` prefixes), from images and gradients. Icons drawn by a
+  mask over a background colour are no longer solid squares.
 - Global Privacy Control: every request carries `Sec-GPC: 1` and
   `navigator.globalPrivacyControl` is `true`.
 - Repository documentation: rewritten README, contribution guide, security policy, wiki pages

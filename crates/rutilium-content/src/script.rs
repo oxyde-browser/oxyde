@@ -80,6 +80,9 @@ struct Timer {
     callback: Value,
     args: Vec<Value>,
     repeat: Option<Duration>,
+    /// An animation frame callback: it receives the current time, as
+    /// `performance.now()` gives it, instead of stored arguments.
+    frame: bool,
 }
 
 /// État de l'hôte vu par les fonctions natives.
@@ -2027,6 +2030,26 @@ fn fire_mouse_as(
 /// porte des coordonnées nulles. `trusted` : vrai si le clic vient du
 /// navigateur (souris, clavier), faux s'il vient d'un script.
 fn activate(vm: &mut Vm, node: NodeId, pointer: Option<&crate::MouseInput>, trusted: bool) -> bool {
+    with_activation(vm, node, |vm| {
+        fire_mouse_as(
+            vm,
+            "click",
+            Some(node),
+            None,
+            pointer.unwrap_or(&crate::MouseInput::default()),
+            (0.0, 0.0),
+            true,
+            trusted,
+        )
+    })
+}
+
+/// Runs `dispatch`, which dispatches a click on `node` and says whether it
+/// was canceled, between the activation steps (HTML Standard, activation
+/// behavior): a checkbox or radio button changes state before the
+/// listeners run, and afterwards the change is undone if the event was
+/// canceled, or announced, or the form is submitted.
+fn with_activation(vm: &mut Vm, node: NodeId, dispatch: impl FnOnce(&mut Vm) -> bool) -> bool {
     let activation = host(vm).and_then(|h| h.activation.clone());
     let target = wrap(vm, node);
     let hook = |vm: &mut Vm, name: &str, args: &[Value]| {
@@ -2040,22 +2063,24 @@ fn activate(vm: &mut Vm, node: NodeId, pointer: Option<&crate::MouseInput>, trus
         }
     };
     let state = hook(vm, "before", &[target]).unwrap_or(Value::Null);
-    // L'état d'activation vit le temps de la distribution : les écouteurs
-    // et leurs micro-tâches peuvent déclencher le ramasse-miettes.
+    // The activation state lives for the whole dispatch: listeners and
+    // their microtasks can trigger the garbage collector.
     vm.add_root(state.clone());
-    let prevented = fire_mouse_as(
-        vm,
-        "click",
-        Some(node),
-        None,
-        pointer.unwrap_or(&crate::MouseInput::default()),
-        (0.0, 0.0),
-        true,
-        trusted,
-    );
+    let prevented = dispatch(vm);
     hook(vm, "after", &[state.clone(), Value::Bool(prevented)]);
     vm.remove_root(&state);
     prevented
+}
+
+/// True if `event`, about to be dispatched by a script, is an activation
+/// event: a `MouseEvent` of type `click` (DOM Standard §2.9).
+fn is_activation_event(vm: &mut Vm, event: &Value, target: &Value) -> bool {
+    let Some(hooks) = host(vm).and_then(|h| h.activation.clone()) else {
+        return false;
+    };
+    vm.get(&hooks, "isActivation")
+        .and_then(|f| vm.call(&f, &hooks, &[event.clone(), target.clone()]))
+        .is_ok_and(|v| v.truthy())
 }
 
 fn element_click(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
@@ -2078,7 +2103,13 @@ fn click_as_browser(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 
 // ---- Minuteurs et fenêtre --------------------------------------------------------------
 
-fn add_timer(vm: &mut Vm, args: &[Value], repeat: bool, default_delay: f64) -> JsResult {
+fn add_timer(
+    vm: &mut Vm,
+    args: &[Value],
+    repeat: bool,
+    default_delay: f64,
+    frame: bool,
+) -> JsResult {
     let mut callback = arg(args, 0);
     let mut extra = args.get(2..).unwrap_or(&[]).to_vec();
     if callback.as_object().is_none() {
@@ -2118,6 +2149,7 @@ fn add_timer(vm: &mut Vm, args: &[Value], repeat: bool, default_delay: f64) -> J
         callback: callback.clone(),
         args: extra.clone(),
         repeat: repeat.then(|| delay.max(MIN_INTERVAL)),
+        frame,
     });
     vm.add_root(callback);
     for value in extra {
@@ -2127,15 +2159,15 @@ fn add_timer(vm: &mut Vm, args: &[Value], repeat: bool, default_delay: f64) -> J
 }
 
 fn set_timeout(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
-    add_timer(vm, args, false, 0.0)
+    add_timer(vm, args, false, 0.0, false)
 }
 
 fn set_interval(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
-    add_timer(vm, args, true, 0.0)
+    add_timer(vm, args, true, 0.0, false)
 }
 
 fn request_animation_frame(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
-    add_timer(vm, args.get(..1).unwrap_or(&[]), false, 16.0)
+    add_timer(vm, args.get(..1).unwrap_or(&[]), false, 16.0, true)
 }
 
 fn unroot_timer(vm: &mut Vm, timer: &Timer) {
@@ -3394,10 +3426,14 @@ impl ScriptEngine {
                 else {
                     return;
                 };
-                let (callback, args) = (
-                    h.timers[index].callback.clone(),
-                    h.timers[index].args.clone(),
-                );
+                let callback = h.timers[index].callback.clone();
+                let args = if h.timers[index].frame {
+                    // HTML Standard §8.10: the callback receives the
+                    // current high resolution time.
+                    vec![Value::Number(coarsen(h.elapsed_ms()))]
+                } else {
+                    h.timers[index].args.clone()
+                };
                 match h.timers[index].repeat {
                     Some(period) => h.timers[index].due = now + period,
                     None => {

@@ -46,7 +46,7 @@ Measurements published in this repository, as of the date of each report:
 | Web Platform Tests, `custom-elements/` and `shadow-dom/` | 65 files out of 599 (10.9%) | [conformance/wpt-composants.md](conformance/wpt-composants.md) |
 | Web Platform Tests, `url/` | 16 files out of 34 (47.1%) | [conformance/wpt-url.md](conformance/wpt-url.md) |
 | Web Platform Tests, `encoding/` | 44 files out of 153 (28.8%) | [conformance/wpt-encoding.md](conformance/wpt-encoding.md) |
-| DOM coverage (members of the interfaces described by Rutilium's IDL) | 329 out of 342 (96.2%) | [conformance/dom.md](conformance/dom.md) |
+| DOM coverage (members of the interfaces described by Rutilium's IDL) | 336 out of 342 (98.2%) | [conformance/dom.md](conformance/dom.md) |
 | 50 common sites, home page judged on a screenshot | 19 readable, 13 partial (15 November 2026) | [conformance/sites.md](conformance/sites.md) |
 | TLS against badssl.com | 19 checks compliant out of 19 | [docs/BANCS.md](docs/BANCS.md) |
 | Request headers sent (privacy) | 8 checks compliant out of 8 | [docs/BANCS.md](docs/BANCS.md) |

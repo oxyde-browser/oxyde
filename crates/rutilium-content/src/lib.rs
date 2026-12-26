@@ -651,10 +651,12 @@ impl Backgrounds {
     /// encore connues.
     fn discover(&mut self, doc: &Document, styles: &StyleMap, base: &Url) {
         for node in doc.descendants(doc.root()) {
-            let Some(background) = styles.get(node).and_then(|s| s.background.as_deref()) else {
+            let Some(style) = styles.get(node) else {
                 continue;
             };
-            for image in &background.images {
+            // Les images de masque se chargent comme celles de fond.
+            let layers = [style.background.as_deref(), style.mask.as_deref()];
+            for image in layers.into_iter().flatten().flat_map(|l| &l.images) {
                 let brookite::BgImage::Url(raw) = image else {
                     continue;
                 };
@@ -1621,7 +1623,21 @@ impl Page {
 
     /// Fournit le contenu d'une feuille de style externe demandée par
     /// [`Page::pending_stylesheets`]. Renvoie `false` si `url` n'était pas attendue.
+    ///
+    /// The `<link>` elements that asked for the sheet receive a `load` event.
     pub fn set_stylesheet(&mut self, url: &Url, css: &str) -> bool {
+        self.resolve_stylesheet(url, css, "load")
+    }
+
+    /// Tells the page that the external stylesheet at `url`, asked by
+    /// [`Page::pending_stylesheets`], could not be fetched: it counts as an
+    /// empty sheet, and the `<link>` elements that asked for it receive an
+    /// `error` event. Returns `false` if `url` was not awaited.
+    pub fn fail_stylesheet(&mut self, url: &Url) -> bool {
+        self.resolve_stylesheet(url, "", "error")
+    }
+
+    fn resolve_stylesheet(&mut self, url: &Url, css: &str, event: &str) -> bool {
         let mut found = false;
         for slot in &mut self.sheets {
             if let SheetSlot::External { url: u, sheet } = slot
@@ -1640,8 +1656,45 @@ impl Page {
             let previous = std::mem::take(&mut self.fonts);
             self.fonts = collect_fonts(&self.sheets, &self.base, previous);
             self.sync_layout_env();
+            self.dispatch_sheet_event(url, event);
         }
         found
+    }
+
+    /// Fires `kind` (`load` or `error`) on every `<link rel=stylesheet>`
+    /// of the document whose sheet is at `url`. Script loaders wait for
+    /// this event before they go on (a bundler's CSS chunk, for one).
+    ///
+    /// LIMIT: a sheet that arrives before the page has a script engine
+    /// (a `<link>` of the source, fetched before the scripts run) fires
+    /// nothing; neither does `<link rel=preload>`.
+    fn dispatch_sheet_event(&mut self, url: &Url, kind: &str) {
+        let links: Vec<NodeId> = self
+            .doc
+            .descendants(self.doc.root())
+            .filter(|&node| {
+                self.doc.element(node).is_some_and(|el| {
+                    el.is_html("link")
+                        && el
+                            .attr("rel")
+                            .is_some_and(|r| attr_has_token(r, "stylesheet"))
+                        && el
+                            .attr("href")
+                            .and_then(|h| self.base.join(h).ok())
+                            .is_some_and(|target| target == *url)
+                })
+            })
+            .collect();
+        let Some(mut engine) = self.engine.take() else {
+            return;
+        };
+        for link in links {
+            engine.dispatch_from_host(&mut self.doc, link, kind, false, false);
+        }
+        if engine.take_dirty() {
+            self.dirty = true;
+        }
+        self.engine = Some(engine);
     }
 
     /// Adresses des images pas encore chargées, sans doublon : celles des
@@ -3606,6 +3659,34 @@ mod tests {
             .filter_map(|n| doc.text(n))
             .collect();
         text.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+
+    #[test]
+    fn a_stylesheet_link_hears_whether_its_sheet_arrived() {
+        // What a bundler does for a CSS chunk: add the link, wait for `load`.
+        let mut p = page(
+            "<title>start</title><script>\
+             var heard = [];\
+             function add(href) {\
+               var link = document.createElement('link');\
+               link.rel = 'stylesheet'; link.href = href;\
+               link.onload = function () { heard.push('load ' + href); document.title = heard.join(', '); };\
+               link.onerror = function () { heard.push('error ' + href); document.title = heard.join(', '); };\
+               document.head.appendChild(link);\
+             }\
+             add('/a.css'); add('/missing.css');</script>",
+        );
+        p.run_scripts();
+        let pending = p.pending_stylesheets();
+        assert_eq!(pending.len(), 2);
+        assert_eq!(p.title(), "start", "nothing is heard before the answer");
+        assert!(p.set_stylesheet(&pending[0], "p { color: red }"));
+        assert_eq!(p.title(), "load /a.css");
+        assert!(p.fail_stylesheet(&pending[1]));
+        assert_eq!(p.title(), "load /a.css, error /missing.css");
+        // An answer is given once.
+        assert!(!p.fail_stylesheet(&pending[1]));
+        assert_eq!(p.title(), "load /a.css, error /missing.css");
     }
 
     #[test]
