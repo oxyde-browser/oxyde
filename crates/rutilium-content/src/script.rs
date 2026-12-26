@@ -213,8 +213,6 @@ struct DomHost {
     clock: Instant,
     /// Requêtes `fetch` que l'embarqueur n'a pas encore prises en charge.
     fetch_queue: Vec<crate::FetchRequest>,
-    /// Synchronous fetcher lent by the embedder (`importScripts`).
-    blocking_fetcher: Option<crate::BlockingFetcher>,
     /// Requêtes `fetch` en attente de réponse, par identifiant.
     fetches: HashMap<u64, PendingFetch>,
     /// Texte des modules importables, par adresse.
@@ -2696,7 +2694,6 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             next_listener: 0,
             timers: Vec::new(),
             fetch_queue: Vec::new(),
-            blocking_fetcher: None,
             fetches: HashMap::new(),
             modules: HashMap::new(),
             import_map: std::sync::Arc::default(),
@@ -3073,13 +3070,6 @@ impl ScriptEngine {
         host(&mut self.vm)
             .map(|h| std::mem::take(&mut h.cookie_writes))
             .unwrap_or_default()
-    }
-
-    /// Lends, or withdraws, the embedder's synchronous fetcher.
-    pub(crate) fn set_blocking_fetcher(&mut self, fetcher: Option<crate::BlockingFetcher>) {
-        if let Some(h) = host(&mut self.vm) {
-            h.blocking_fetcher = fetcher;
-        }
     }
 
     /// Change le nombre d'instructions accordées à chaque tâche.

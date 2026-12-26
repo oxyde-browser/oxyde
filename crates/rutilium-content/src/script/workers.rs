@@ -59,11 +59,10 @@ pub(super) fn create_worker(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsRes
         }
         let setup = vm.eval_script(include_str!("worker_scope.js"))?;
         let run = Value::Object(vm.new_function("runScript", 1, run_script));
-        let read = Value::Object(vm.new_function("readScript", 1, read_script));
         vm.call(
             &setup,
             &Value::Undefined,
-            &[arg(args, 1), arg(args, 2), arg(args, 3), run, read],
+            &[arg(args, 1), arg(args, 2), arg(args, 3), run],
         )
     })();
     vm.set_realm(previous);
@@ -75,41 +74,6 @@ pub(super) fn create_worker(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsRes
 fn run_script(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let source = vm.to_string(&arg(args, 0))?;
     vm.eval_script(&source)
-}
-
-/// `readScript(address)`: reads the script at `address` on the spot through
-/// the embedder's synchronous fetcher; `undefined` if there is none, if the
-/// address is not `http(s)`, or if the answer is not a success.
-///
-/// KNOWN LIMITS: the page waits for the answer (the worker shares its
-/// thread); the MIME type of the answer is not checked.
-fn read_script(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
-    let address = vm.to_string(&arg(args, 0))?;
-    let Some(h) = host(vm) else {
-        return Ok(Value::Undefined);
-    };
-    let (Some(fetcher), Ok(url)) = (h.blocking_fetcher.clone(), Url::parse(&address)) else {
-        return Ok(Value::Undefined);
-    };
-    if !matches!(url.scheme(), "http" | "https") {
-        return Ok(Value::Undefined);
-    }
-    let request = crate::FetchRequest {
-        id: 0,
-        url,
-        method: "GET".to_owned(),
-        headers: Vec::new(),
-        body: Vec::new(),
-        origin: None,
-        initiator: h.url.clone(),
-        needs_preflight: false,
-    };
-    Ok(match fetcher(&request) {
-        Ok(response) if (200..300).contains(&response.status) => {
-            Value::string(&String::from_utf8_lossy(&response.body))
-        }
-        _ => Value::Undefined,
-    })
 }
 
 /// Octets d'une « chaîne binaire » : un caractère de code 0 à 255 par octet.
