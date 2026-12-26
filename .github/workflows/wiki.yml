@@ -1,0 +1,42 @@
+# Recopie docs/wiki/ dans le wiki GitHub du dépôt.
+# Le wiki doit exister : créer une première page à la main dans l'onglet Wiki.
+name: Wiki
+
+on:
+  push:
+    branches: [main]
+    paths: ['docs/wiki/**']
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: wiki
+  cancel-in-progress: true
+
+jobs:
+  publier:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Recopier les pages
+        env:
+          JETON: ${{ github.token }}
+          DEPOT: ${{ github.repository }}
+          SERVEUR: ${{ github.server_url }}
+        run: |
+          hote="${SERVEUR#https://}"
+          git clone --depth 1 "https://x-access-token:${JETON}@${hote}/${DEPOT}.wiki.git" wiki
+          find wiki -mindepth 1 -maxdepth 1 ! -name .git -exec rm -rf {} +
+          cp -r docs/wiki/. wiki/
+          cd wiki
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "Wiki déjà à jour."
+          else
+            git commit -m "Wiki : recopie de docs/wiki (${GITHUB_SHA::7})"
+            git push
+          fi
