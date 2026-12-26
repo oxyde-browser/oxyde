@@ -115,6 +115,11 @@ pub enum Longhand {
     TransitionDelay,
     TransitionTimingFunction,
     TransformBox,
+    /// Propriété personnalisée (`--nom`) : son nom est dans la valeur.
+    Custom,
+    /// Déclaration qui contient `var()` : sa propriété, pas encore
+    /// analysée, est dans la valeur.
+    Pending,
     BackgroundImage,
     BackgroundPosition,
     BackgroundSize,
@@ -158,6 +163,21 @@ pub enum Value {
     Line(crate::grid::GridLine),
     /// Zones nommées d'une grille.
     Areas(crate::grid::GridAreas),
+    /// Valeur d'une propriété personnalisée, `var()` non résolus.
+    Custom {
+        /// Nom, avec ses deux tirets.
+        name: std::sync::Arc<str>,
+        /// Jetons de la valeur.
+        tokens: crate::custom::Tokens,
+    },
+    /// Valeur qui contient `var()` : à substituer puis à analyser pendant
+    /// la cascade.
+    Pending {
+        /// Nom de la propriété (longue ou raccourcie), en minuscules.
+        name: std::sync::Arc<str>,
+        /// Jetons de la valeur.
+        tokens: crate::custom::Tokens,
+    },
     /// Images de fond, une par couche.
     Images(Vec<crate::background::BgImage<Length>>),
     /// Positions de fond, une par couche.
@@ -193,6 +213,9 @@ pub enum Value {
     Initial,
     /// `unset` / `revert`
     Unset,
+    /// `revert-layer` : la déclaration est sans effet, celles qui la
+    /// précèdent dans la cascade valent (les couches ne sont pas distinguées).
+    RevertLayer,
 }
 
 /// Déclaration d'une propriété longue.
@@ -240,20 +263,61 @@ pub fn parse_declarations(tokens: &[Token]) -> Vec<Declaration> {
         if value.is_empty() || value.iter().any(|t| matches!(t, Token::OpenBrace)) {
             continue;
         }
-        let name = name.to_ascii_lowercase();
-        // Les `calc()` sont évalués avant l'analyse de la propriété.
-        let Some(folded) = crate::values::fold_calc(value) else {
-            continue;
-        };
-        if let Some(pairs) = parse_property(&name, &folded) {
-            out.extend(pairs.into_iter().map(|(property, value)| Declaration {
-                property,
-                value,
+        // Une propriété personnalisée garde ses jetons ; son nom est
+        // sensible à la casse.
+        if name.starts_with("--") {
+            // `--` seul est un nom réservé.
+            if name.len() == 2 {
+                continue;
+            }
+            out.push(Declaration {
+                property: Longhand::Custom,
+                value: Value::Custom {
+                    name: name.as_str().into(),
+                    tokens: value.into(),
+                },
                 important,
-            }));
+            });
+            continue;
         }
+        let name = name.to_ascii_lowercase();
+        // `var()` : la valeur ne sera connue que pendant la cascade.
+        if crate::custom::has_var(value) {
+            out.push(Declaration {
+                property: Longhand::Pending,
+                value: Value::Pending {
+                    name: name.as_str().into(),
+                    tokens: value.into(),
+                },
+                important,
+            });
+            continue;
+        }
+        parse_value(&name, value, important, &mut out);
     }
     out
+}
+
+/// Analyse la valeur `value` de la propriété `name` (en minuscules) et
+/// ajoute à `out` les déclarations longues qu'elle donne ; rien si elle
+/// est invalide.
+pub(crate) fn parse_value(
+    name: &str,
+    value: &[Token],
+    important: bool,
+    out: &mut Vec<Declaration>,
+) {
+    // Les `calc()` sont évalués avant l'analyse de la propriété.
+    let Some(folded) = crate::values::fold_calc(value) else {
+        return;
+    };
+    if let Some(pairs) = parse_property(name, &folded) {
+        out.extend(pairs.into_iter().map(|(property, value)| Declaration {
+            property,
+            value,
+            important,
+        }));
+    }
 }
 
 type Pairs = Vec<(Longhand, Value)>;
@@ -265,7 +329,8 @@ fn css_wide(tokens: &[Token]) -> Option<Value> {
     match word.to_ascii_lowercase().as_str() {
         "inherit" => Some(Value::Inherit),
         "initial" => Some(Value::Initial),
-        "unset" | "revert" | "revert-layer" => Some(Value::Unset),
+        "unset" | "revert" => Some(Value::Unset),
+        "revert-layer" => Some(Value::RevertLayer),
         _ => None,
     }
 }

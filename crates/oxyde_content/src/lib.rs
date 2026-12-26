@@ -7144,6 +7144,34 @@ mod tests {
     }
 
     #[test]
+    fn custom_properties_are_read_and_set_by_scripts() {
+        let mut p = page(
+            "<body><style>:root { --accent: rgb(1, 2, 3); --gap: 4px }
+               #a { color: var(--accent); margin-left: calc(var(--gap) * 2) }</style>
+             <div id=a>a</div>
+             <script>
+               const a = document.getElementById('a');
+               const out = [];
+               const cs = getComputedStyle(a);
+               out.push(cs.color, cs.marginLeft, cs.getPropertyValue('--accent'),
+                 '[' + cs.getPropertyValue('--absente') + ']');
+               a.style.setProperty('--accent', 'rgb(9, 9, 9)');
+               document.documentElement.style.setProperty('--gap', '10px');
+               out.push(getComputedStyle(a).color, getComputedStyle(a).marginLeft,
+                 CSS.supports('color', 'var(--x)'), CSS.supports('--x', 'tout et rien'));
+               document.body.setAttribute('data-out', out.join('|'));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some("rgb(1, 2, 3)|8px|rgb(1, 2, 3)|[]|rgb(9, 9, 9)|20px|true|true")
+        );
+    }
+
+    #[test]
     fn frames_are_painted_inside_their_content_box() {
         use oxyde_paint::DisplayItem;
         let mut text = TextContext::new();
