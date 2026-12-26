@@ -212,6 +212,19 @@ impl Link {
         }
     }
 
+    /// Sends a script's request through the browser and waits for the
+    /// answer. The browser checks it against the site lock like any `fetch`.
+    pub(crate) fn script(
+        &self,
+        request: &rutilium_content::FetchRequest,
+    ) -> Result<rutilium_content::FetchResponse, String> {
+        match self.call(NetworkRequest::Script(Box::new(request.clone()))) {
+            Ok(NetworkReply::Script(answer)) => answer,
+            Ok(_) => Err("unexpected answer from the browser".to_owned()),
+            Err(error) => Err(error.to_string()),
+        }
+    }
+
     /// Valeur de `document.cookie` pour `document`.
     pub(crate) fn cookies(&self, document: &Url) -> Option<String> {
         match self.call(NetworkRequest::Cookies {

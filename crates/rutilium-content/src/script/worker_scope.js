@@ -9,17 +9,19 @@
 //   name                         -> nom du worker (`self.name`) ;
 //   toParent(message, ports)     -> remet un message à l'objet `Worker` ;
 //   toParentError(message, fichier, ligne) -> y signale une erreur non rattrapée ;
-//   runScript(source)            -> exécute `source` comme un script classique de ce royaume.
+//   runScript(source)            -> exécute `source` comme un script classique de ce royaume ;
+//   readScript(address)          -> reads a script on the spot, or returns `undefined`.
 // Elle rend `{ run(source, imports), deliver(message, ports), close() }`.
 //
 // LIMITES CONNUES : le worker partage le fil d'exécution de la page (un
 // worker qui calcule longtemps la fige, dans la limite du budget d'une
-// tâche) ; `importScripts` ne rend que les scripts que le créateur a pu lire
-// d'avance dans le source (adresses écrites en toutes lettres) ; l'objet
+// tâche) ; `importScripts` rend les scripts que le créateur a pu lire
+// d'avance dans le source (adresses écrites en toutes lettres) et lit les
+// autres sur place si l'embarqueur a prêté une lecture synchrone ; l'objet
 // global garde les membres d'une fenêtre qui ne touchent pas au document
 // (`innerWidth`, `scrollTo`…) ; `self instanceof WorkerGlobalScope` est vrai
 // mais le prototype de l'objet global reste celui d'une fenêtre.
-(function (name, toParent, toParentError, runScript) {
+(function (name, toParent, toParentError, runScript, readScript) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -86,7 +88,9 @@
       } catch {
         throw new DOMException("importScripts : adresse invalide", "SyntaxError");
       }
-      const source = imported.get(address);
+      let source = imported.get(address);
+      // Address computed by the script: it could not be read ahead of time.
+      if (source === undefined) source = readScript(address);
       if (source === undefined) {
         throw new DOMException("importScripts : « " + address + " » n'a pas pu être chargé", "NetworkError");
       }
