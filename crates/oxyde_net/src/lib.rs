@@ -2,7 +2,9 @@
 //!
 //! Client HTTP/1.1 et HTTP/2 sur TLS 1.2/1.3 : hyper pour HTTP, rustls pour
 //! TLS avec le fournisseur cryptographique RustCrypto (aucun code C), racines
-//! de confiance Mozilla (`webpki-roots`).
+//! de confiance Mozilla (`webpki-roots`). La révocation des certificats est
+//! contrôlée par listes de révocation (voir le module `revocation`), et
+//! chaque requête porte `Sec-GPC: 1` (Global Privacy Control).
 //!
 //! AVERTISSEMENT DE SÉCURITÉ : `rustls-rustcrypto` est une préversion que ses
 //! auteurs ne déclarent pas auditée. Elle est retenue pour tenir la règle
@@ -19,6 +21,7 @@ use std::time::Duration;
 
 mod cache;
 pub mod cookies;
+mod revocation;
 pub mod stream;
 pub mod suffixes;
 pub mod websocket;
@@ -211,6 +214,8 @@ pub struct Client {
     /// Comme `tls`, mais sans proposer HTTP/2 : pour WebSocket, qui se
     /// négocie en HTTP/1.1.
     tls_http1: TlsConnector,
+    /// Contrôle de révocation des certificats de serveur.
+    revocation: Arc<revocation::Revocation>,
     /// Cookies reçus, joints aux requêtes suivantes.
     jar: std::sync::Mutex<CookieJar>,
     /// Connexions HTTP/2 ouvertes, par hôte et port : une connexion porte
@@ -271,12 +276,13 @@ impl Client {
             .map_err(|e| NetError::Init(e.to_string()))?;
         let mut roots = RootCertStore::empty();
         roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-        let mut config =
-            ClientConfig::builder_with_provider(Arc::new(rustls_rustcrypto::provider()))
-                .with_safe_default_protocol_versions()
-                .map_err(|e| NetError::Init(e.to_string()))?
-                .with_root_certificates(roots)
-                .with_no_client_auth();
+        let roots = Arc::new(roots);
+        let provider = Arc::new(rustls_rustcrypto::provider());
+        let mut config = ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()
+            .map_err(|e| NetError::Init(e.to_string()))?
+            .with_root_certificates(roots.clone())
+            .with_no_client_auth();
         config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
         let mut http1 = config.clone();
         http1.alpn_protocols = vec![b"http/1.1".to_vec()];
@@ -284,6 +290,7 @@ impl Client {
             runtime,
             tls: TlsConnector::from(Arc::new(config)),
             tls_http1: TlsConnector::from(Arc::new(http1)),
+            revocation: Arc::new(revocation::Revocation::new(roots, provider)),
             jar: std::sync::Mutex::new(CookieJar::new()),
             connections: std::sync::Mutex::new(std::collections::HashMap::new()),
             cache: std::sync::Mutex::new(cache::Cache::default()),
@@ -611,6 +618,11 @@ impl Client {
                     "text/html,application/xhtml+xml,text/css,*/*;q=0.8",
                 );
             }
+            // Global Privacy Control : refus de la vente et du partage des
+            // données personnelles. LIMITE : toujours actif, sans réglage.
+            if !has("sec-gpc") {
+                builder = builder.header("sec-gpc", "1");
+            }
             // LIMITE : la langue annoncée est fixe ; elle suivra les paramètres.
             if !has("accept-language") {
                 builder = builder.header(header::ACCEPT_LANGUAGE, "fr-FR,fr;q=0.9,en;q=0.8");
@@ -673,14 +685,23 @@ impl Client {
                 if secure {
                     let name = ServerName::try_from(connect_host.clone())
                         .map_err(|e| NetError::InvalidRequest(e.to_string()))?;
-                    let tls =
-                        self.tls
-                            .connect(name, tcp)
-                            .await
-                            .map_err(|source| NetError::Tls {
-                                host: host.clone(),
-                                source,
-                            })?;
+                    let tls = self
+                        .tls
+                        .connect(name.clone(), tcp)
+                        .await
+                        .map_err(|source| NetError::Tls {
+                            host: host.clone(),
+                            source,
+                        })?;
+                    // Rien n'est envoyé à un serveur dont le certificat est révoqué.
+                    let chain = tls.get_ref().1.peer_certificates().unwrap_or_default();
+                    self.revocation
+                        .check(&name, chain)
+                        .await
+                        .map_err(|error| NetError::Tls {
+                            host: host.clone(),
+                            source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
+                        })?;
                     let http2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
                     let io = TokioIo::new(tls);
                     if http2 {
@@ -1001,7 +1022,8 @@ mod tests {
     }
 
     /// Serveur local qui renvoie, dans le corps, la première ligne de la
-    /// requête, ses en-têtes `x-essai` et `content-type`, puis son corps.
+    /// requête, ses en-têtes `x-essai`, `content-type` et `sec-gpc`, puis son
+    /// corps.
     fn echo(count: usize) -> u16 {
         let listener = TcpListener::bind("127.0.0.1:0").expect("écoute locale");
         let port = listener.local_addr().expect("adresse locale").port();
@@ -1020,7 +1042,9 @@ mod tests {
                         .lines()
                         .filter(|line| {
                             let lower = line.to_ascii_lowercase();
-                            lower.starts_with("x-essai") || lower.starts_with("content-type")
+                            lower.starts_with("x-essai")
+                                || lower.starts_with("content-type")
+                                || lower.starts_with("sec-gpc")
                         })
                         .collect();
                     let text = format!("{first}|{}|{body}", kept.join(";"));
@@ -1033,6 +1057,16 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn global_privacy_control_is_sent() {
+        let port = echo(1);
+        let client = Client::new().expect("client");
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/page")).expect("url");
+        let response = client.get(&url).expect("réponse");
+        let text = String::from_utf8_lossy(&response.body).to_ascii_lowercase();
+        assert!(text.contains("|sec-gpc: 1|"), "{text}");
     }
 
     #[test]
@@ -1075,7 +1109,7 @@ mod tests {
         };
         let response = client.send(&request).expect("réponse");
         let text = String::from_utf8_lossy(&response.body).into_owned();
-        assert_eq!(text, "GET /suite HTTP/1.1||");
+        assert_eq!(text, "GET /suite HTTP/1.1|sec-gpc: 1|");
     }
 
     #[test]
