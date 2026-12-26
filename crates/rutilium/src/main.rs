@@ -254,8 +254,9 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
                 error.title, error.detail, error.code
             ));
         }
+        let mut loaded = loaded;
+        loader::settle(&mut loaded);
         let mut page = loaded.page;
-        loader::settle_fetches(&mut page);
         diagnostic::write_dom(&page.document().dump());
         let before = std::time::Instant::now();
         page.update(
@@ -481,14 +482,14 @@ fn run() -> Result<()> {
                     error.title, error.detail, error.code
                 ));
             }
-            loader::settle_fetches(&mut loaded.page);
+            loader::settle(&mut loaded);
             diagnostic::write_dom(&loaded.page.document().dump());
             return Ok(());
         }
     }
     if args.dump_dom {
         let mut loaded = loader::load_input(args.target.as_deref().unwrap_or("about:newtab"));
-        loader::settle_fetches(&mut loaded.page);
+        loader::settle(&mut loaded);
         diagnostic::write_dom(&loaded.page.document().dump());
         #[expect(clippy::print_stdout, reason = "sortie demandée par --dump-dom")]
         {
