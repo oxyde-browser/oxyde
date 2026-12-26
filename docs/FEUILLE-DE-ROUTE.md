@@ -1126,6 +1126,16 @@ publiés dans [conformance/wpt-reference.md](../conformance/wpt-reference.md).
       `round()`, `mod()`, `rem()` ni fonctions trigonométriques ; pas
       d'interpolation animée d'une comparaison ; la table des expressions ne
       rend pas ses entrées.
+- [x] Couleurs de CSS Color 4 et 5 : `hwb()`, `lab()`, `lch()`, `oklab()`,
+      `oklch()`, `color()` (`srgb`, `srgb-linear`, `display-p3`, `xyz`),
+      `color-mix()` dans tous ses espaces et `light-dark()`. Une couleur hors
+      du gamut sRGB y est ramenée par réduction de chroma. WPT `testharness.js`
+      (mêmes dossiers) : 24 625 → 24 694 sous-tests ; deux réussites dues au
+      hasard perdues dans `css-values/attr-all-types.html` (`attr()` n'existe
+      pas). Limites : tout est converti en sRGB 8 bits dès l'analyse (les
+      valeurs calculées ne gardent pas leur espace) ; pas de syntaxe relative
+      (`rgb(from …)`) ; pas de `currentcolor` dans `color-mix()` ;
+      `light-dark()` rend toujours la couleur claire.
 - [ ] Images : GIF animé, AVIF, chargement paresseux.
 - [ ] `<canvas>` 2D.
 
