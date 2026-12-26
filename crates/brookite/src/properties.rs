@@ -132,6 +132,10 @@ pub enum Longhand {
     BackgroundRepeat,
     BackgroundOrigin,
     BackgroundClip,
+    MaskImage,
+    MaskPosition,
+    MaskSize,
+    MaskRepeat,
     BoxShadow,
     Fill,
     Stroke,
@@ -966,6 +970,46 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
             ])
         }
         "content" => single(Longhand::Content, parse_content(tokens)),
+        // Raccourci `mask` : les couches se lisent comme celles d'un fond. Le
+        // mode, la composition et les boîtes ne sont pas retenus.
+        "mask" | "-webkit-mask" => {
+            if let Some(w) = wide {
+                return Some(
+                    [
+                        Longhand::MaskImage,
+                        Longhand::MaskPosition,
+                        Longhand::MaskSize,
+                        Longhand::MaskRepeat,
+                    ]
+                    .into_iter()
+                    .map(|p| (p, w.clone()))
+                    .collect(),
+                );
+            }
+            let parsed = crate::background::parse_background(tokens);
+            Some(vec![
+                (Longhand::MaskImage, Value::Images(parsed.images)),
+                (Longhand::MaskPosition, Value::Positions(parsed.positions)),
+                (Longhand::MaskSize, Value::BgSizes(parsed.sizes)),
+                (Longhand::MaskRepeat, Value::Repeats(parsed.repeats)),
+            ])
+        }
+        "mask-image" | "-webkit-mask-image" => single(
+            Longhand::MaskImage,
+            crate::background::parse_images(tokens).map(Value::Images),
+        ),
+        "mask-position" | "-webkit-mask-position" => single(
+            Longhand::MaskPosition,
+            crate::background::parse_positions(tokens).map(Value::Positions),
+        ),
+        "mask-size" | "-webkit-mask-size" => single(
+            Longhand::MaskSize,
+            crate::background::parse_sizes(tokens).map(Value::BgSizes),
+        ),
+        "mask-repeat" | "-webkit-mask-repeat" => single(
+            Longhand::MaskRepeat,
+            crate::background::parse_repeats(tokens).map(Value::Repeats),
+        ),
         "background-image" => single(
             Longhand::BackgroundImage,
             crate::background::parse_images(tokens).map(Value::Images),

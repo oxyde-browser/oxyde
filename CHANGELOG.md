@@ -17,6 +17,9 @@ of the version.
 - Certificate revocation: the revocation list (CRL) named by the server certificate is
   consulted before anything is sent, and a revoked certificate is refused
   (`NET::ERR_CERT_REVOKED`). It soft-fails; intermediates are not checked.
+- CSS masks: `mask-image`, `mask-position`, `mask-size`, `mask-repeat` and the `mask`
+  shorthand (with their `-webkit-` prefixes), from images and gradients. Icons drawn by a
+  mask over a background colour are no longer solid squares.
 - Global Privacy Control: every request carries `Sec-GPC: 1` and
   `navigator.globalPrivacyControl` is `true`.
 - Repository documentation: rewritten README, contribution guide, security policy, wiki pages
