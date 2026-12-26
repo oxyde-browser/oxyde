@@ -16,7 +16,8 @@ const DOCUMENT: &str = "implémentation.document";
 /// Emplacement qui garde l'objet `DOMImplementation` d'un document.
 const IMPLEMENTATION: &str = "document.implémentation";
 
-/// Nature d'un document autre que le document HTML de la page.
+/// Nature d'un document autre que le document HTML de la page. Le document
+/// lui-même (`oxyde_dom`) sait s'il est HTML ou XML : `html` en est le reflet.
 #[derive(Clone, Debug)]
 pub(super) struct DocumentKind {
     /// Type MIME rendu par `contentType`.
@@ -47,9 +48,11 @@ pub(super) fn set_windowed_kind(vm: &mut Vm, document: NodeId, content_type: Opt
                     windowed: true,
                 },
             );
+            h.doc.set_html_document(document, false);
         }
         None => {
             h.kinds.remove(&index(document));
+            h.doc.set_html_document(document, true);
         }
     }
 }
@@ -71,7 +74,7 @@ pub(super) fn document_of(vm: &mut Vm, node: NodeId) -> NodeId {
 
 /// Vrai si `document` est un document HTML.
 pub(super) fn is_html_document(vm: &mut Vm, document: NodeId) -> bool {
-    host(vm).is_none_or(|h| h.kinds.get(&index(document)).is_none_or(|kind| kind.html))
+    host(vm).is_none_or(|h| h.doc.is_html_document(document))
 }
 
 /// Espace de noms des éléments que `createElement` crée dans `document` :
@@ -92,6 +95,7 @@ pub(super) fn element_namespace(vm: &mut Vm, document: NodeId) -> Namespace {
 fn new_document(vm: &mut Vm, kind: DocumentKind) -> Option<NodeId> {
     let h = host(vm)?;
     let document = h.doc.create_document();
+    h.doc.set_html_document(document, kind.html);
     h.kinds.insert(index(document), kind);
     if h.realm != 0 {
         h.doc_realms.insert(index(document), h.realm);
@@ -217,21 +221,6 @@ pub(super) fn create_cdata_section(vm: &mut Vm, this: &Value, args: &[Value]) ->
     Ok(created_by(vm, this, node))
 }
 
-/// Vrai si `name` est un nom local d'élément valide (DOM Standard,
-/// « valid element local name »).
-pub(super) fn is_element_local_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(first) if first.is_ascii_alphabetic() => {
-            !chars.any(|c| c.is_ascii_whitespace() || matches!(c, '\0' | '/' | '>'))
-        }
-        Some(first) if matches!(first, ':' | '_') || first >= '\u{80}' => chars.all(|c| {
-            c.is_ascii_alphanumeric() || matches!(c, '-' | '.' | ':' | '_') || c >= '\u{80}'
-        }),
-        _ => false,
-    }
-}
-
 /// Vrai si `name` suit la production `Name` de XML.
 pub(super) fn is_xml_name(name: &str) -> bool {
     let start = |c: char| {
@@ -291,6 +280,7 @@ fn clone_into(vm: &mut Vm, node: NodeId, deep: bool, owner: NodeId) -> Option<No
             xml_interface: false,
             windowed: false,
         });
+        h.doc.set_html_document(copy, kind.html);
         h.kinds.insert(index(copy), kind);
     }
     Some(copy)

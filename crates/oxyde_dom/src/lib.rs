@@ -30,11 +30,20 @@ impl fmt::Debug for NodeId {
     }
 }
 
+mod attr_ops;
 mod attrs;
+mod range_ops;
 mod ranges;
+mod tree;
 
+pub use attr_ops::{
+    NameKind, QualifiedName, is_valid_attribute_local_name, is_valid_element_local_name,
+    is_valid_namespace_prefix,
+};
 pub use attrs::{AttrData, HTML_NS, MATHML_NS, SVG_NS, XML_NS, XMLNS_NS};
+pub use range_ops::BoundaryEdge;
 pub use ranges::{Boundary, IteratorState, LiveRange};
+pub use tree::{DomError, DomErrorKind};
 
 /// État d'élément : boîte de dialogue ouverte par `showModal()` (`:modal`).
 pub const STATE_MODAL: u8 = 1;
@@ -247,6 +256,8 @@ pub struct Document {
     iterators: Vec<IteratorState>,
     /// Adresses des espaces de noms [`Namespace::Other`].
     namespaces: Vec<String>,
+    /// Documents XML de l'arène ; tout autre document est un document HTML.
+    xml_documents: std::collections::HashSet<NodeId>,
     /// Compteur de modifications (voir [`Document::version`]).
     version: u64,
     /// Élément qui a le focus, s'il y en a un.
@@ -336,6 +347,7 @@ impl Document {
             ranges: Vec::new(),
             iterators: Vec::new(),
             namespaces: Vec::new(),
+            xml_documents: std::collections::HashSet::new(),
             version: 0,
             focus: None,
             caret: 0,
