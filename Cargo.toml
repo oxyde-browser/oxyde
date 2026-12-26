@@ -12,6 +12,7 @@ publish = false
 
 [workspace.dependencies]
 oxyde_dom = { path = "crates/oxyde_dom" }
+oxyde_ext = { path = "crates/oxyde_ext" }
 oxyde_html = { path = "crates/oxyde_html" }
 oxyde_css = { path = "crates/oxyde_css" }
 oxyde_layout = { path = "crates/oxyde_layout" }
