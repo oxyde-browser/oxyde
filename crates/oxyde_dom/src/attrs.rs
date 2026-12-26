@@ -188,6 +188,7 @@ impl Document {
         let old = std::mem::replace(&mut attr.value, value.to_owned());
         let name = attr.local().to_owned();
         let ns = attr.ns;
+        self.reactions_after_attribute(element, &name, ns, Some(&old), Some(value));
         self.log(|| Mutation::Attribute {
             target: element,
             name,
@@ -200,10 +201,12 @@ impl Document {
     pub fn push_attr(&mut self, element: NodeId, attribute: Attribute) {
         let name = attribute.local().to_owned();
         let ns = attribute.ns;
+        let value = attribute.value.clone();
         let Some(data) = self.element_mut(element) else {
             return;
         };
         data.attrs.push(attribute);
+        self.reactions_after_attribute(element, &name, ns, None, Some(&value));
         self.log(|| Mutation::Attribute {
             target: element,
             name,
@@ -230,6 +233,7 @@ impl Document {
         let name = removed.local().to_owned();
         let ns = removed.ns;
         let old = removed.value.clone();
+        self.reactions_after_attribute(element, &name, ns, Some(&old), None);
         self.log(|| Mutation::Attribute {
             target: element,
             name,
@@ -299,6 +303,13 @@ impl Document {
                 }
                 let name = attribute.local().to_owned();
                 let ns = attribute.ns;
+                self.reactions_after_attribute(
+                    element,
+                    &name,
+                    ns,
+                    old.as_ref().map(|o| o.value.as_str()),
+                    Some(&attribute.value),
+                );
                 if let Some(slot) = self
                     .element_mut(element)
                     .and_then(|e| e.attrs.get_mut(index))

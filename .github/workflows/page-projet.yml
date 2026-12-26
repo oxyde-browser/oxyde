@@ -1,0 +1,52 @@
+# Page projet (dossier site/).
+#
+# À chaque changement, la page est assemblée pour vérifier que tous ses chiffres
+# se lisent encore dans le dépôt. Elle n'est mise en ligne que sur demande :
+# onglet Actions, « Page projet », « Run workflow », case « publier » cochée.
+# Il faut d'abord choisir « GitHub Actions » comme source dans Settings > Pages.
+name: Page projet
+
+on:
+  pull_request:
+    paths: ["site/**", "conformance/**", "docs/BANCS.md", "docs/*.png", "Cargo.toml", ".github/workflows/page-projet.yml"]
+  push:
+    branches: [main]
+    paths: ["site/**", "conformance/**", "docs/BANCS.md", "docs/*.png", "Cargo.toml", ".github/workflows/page-projet.yml"]
+  workflow_dispatch:
+    inputs:
+      publier:
+        description: Mettre la page en ligne sur GitHub Pages
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: page-projet-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  assembler:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Assembler la page
+        run: sh site/assembler.sh _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  publier:
+    if: github.event_name == 'workflow_dispatch' && inputs.publier && github.ref == 'refs/heads/main'
+    needs: assembler
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.mise-en-ligne.outputs.page_url }}
+    steps:
+      - id: mise-en-ligne
+        uses: actions/deploy-pages@v4
