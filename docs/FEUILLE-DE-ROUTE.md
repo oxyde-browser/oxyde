@@ -1153,6 +1153,16 @@ publiés dans [conformance/wpt-reference.md](../conformance/wpt-reference.md).
       `css-cascade`, `selectors`) : 24 368 → 24 413 sous-tests, sous Linux.
       Limites : `@container` ignoré ; `&` hors de toute règle ne désigne rien ;
       CSSOM des règles imbriquées (`cssRules`) absent.
+- [x] Fonctions de comparaison `min()`, `max()` et `clamp()`, seules ou dans
+      un `calc()`, pour les longueurs et les nombres. Entre unités différentes
+      (`min(100%, 600px)`, `clamp(1rem, 2.5vw, 2rem)`), la comparaison est
+      gardée jusqu'à la valeur calculée, et jusqu'à la mise en page si elle
+      dépend d'un pourcentage. `font-size` admet un `calc()` avec pourcentage.
+      WPT `testharness.js` (mêmes dossiers) : 24 413 → 24 625 sous-tests, aucun
+      perdu. Limites : angles, durées et couleurs non comparés ; pas de
+      `round()`, `mod()`, `rem()` ni fonctions trigonométriques ; pas
+      d'interpolation animée d'une comparaison ; la table des expressions ne
+      rend pas ses entrées.
 - [ ] Images : GIF animé, AVIF, chargement paresseux.
 - [ ] `<canvas>` 2D.
 

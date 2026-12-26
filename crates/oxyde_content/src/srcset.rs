@@ -320,6 +320,7 @@ fn size_length(tokens: &[Token], viewport: Viewport) -> Option<f32> {
         Length::Vw(v) => v * viewport.width / 100.0,
         Length::Vh(v) => v * viewport.height / 100.0,
         Length::Percent(_) => return None,
+        Length::Math(id) => id.evaluate(EM, EM, (viewport.width, viewport.height))?,
         Length::Calc(linear) => {
             if linear.has_percent {
                 return None;

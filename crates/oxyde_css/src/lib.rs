@@ -22,6 +22,7 @@ pub mod animation;
 pub mod background;
 pub mod custom;
 pub mod grid;
+pub mod math;
 pub mod properties;
 pub mod selector;
 pub mod style;
