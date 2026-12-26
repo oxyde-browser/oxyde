@@ -4,7 +4,7 @@ Members of the interfaces described by Rutilium's Web IDL files (`crates/rutiliu
 
 The measure says that a member exists, not that it behaves as the standard requires: that is the role of the Web Platform Tests (see `wpt.md`). Interfaces that Rutilium's IDL does not describe yet (specific HTML elements, `Window`, observers, ranges…) are not counted.
 
-**Total: 329 members available out of 342 (96.2%).**
+**Total: 336 members available out of 342 (98.2%).**
 
 | Interface | Inherits from | Constants | Attributes | Operations |
 |---|---|---:|---:|---:|
@@ -14,12 +14,12 @@ The measure says that a member exists, not that it behaves as the standard requi
 | `NodeList` | — | — | 1 / 1 | 1 / 1 |
 | `HTMLCollection` | — | — | 1 / 1 | 2 / 2 |
 | `Node` | `EventTarget` | 18 / 18 | 14 / 14 | 15 / 15 |
-| `Document` | `Node` | — | 34 / 35 | 27 / 32 |
+| `Document` | `Node` | — | 34 / 35 | 31 / 32 |
 | `XMLDocument` | `Document` | — | — | — |
 | `DOMImplementation` | — | — | — | 4 / 4 |
 | `DocumentType` | `Node` | — | 3 / 3 | 4 / 4 |
 | `DocumentFragment` | `Node` | — | 4 / 4 | 7 / 7 |
-| `Element` | `Node` | — | 25 / 26 | 41 / 42 |
+| `Element` | `Node` | — | 26 / 26 | 42 / 42 |
 | `NamedNodeMap` | — | — | 1 / 1 | 7 / 7 |
 | `Attr` | `Node` | — | 7 / 7 | — |
 | `CharacterData` | `Node` | — | 4 / 4 | 9 / 9 |
@@ -31,11 +31,10 @@ The measure says that a member exists, not that it behaves as the standard requi
 | `Range` | `AbstractRange` | 4 / 4 | 1 / 1 | 21 / 21 |
 | `DOMTokenList` | — | — | 2 / 2 | 7 / 7 |
 | `HTMLElement` | `Element` | — | 17 / 17 | 3 / 3 |
-| `CSSStyleDeclaration` | — | — | 1 / 4 | 3 / 5 |
+| `CSSStyleDeclaration` | — | — | 1 / 4 | 4 / 5 |
 | `Storage` | — | — | 1 / 1 | 5 / 5 |
 
 ## Missing members
 
-- `Document`: lastModified, open, close, write, writeln, execCommand
-- `Element`: shadowRoot, attachShadow
-- `CSSStyleDeclaration`: length, parentRule, cssFloat, item, getPropertyPriority
+- `Document`: lastModified, execCommand
+- `CSSStyleDeclaration`: length, parentRule, cssFloat, getPropertyPriority
