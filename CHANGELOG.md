@@ -20,10 +20,10 @@ la version.
   `navigator.globalPrivacyControl` vaut `true`.
 - Documentation du dépôt : README refait, guide de contribution, politique de sécurité, pages
   du wiki dans `docs/wiki/`, méthode de publication dans `docs/RELEASES.md`.
-- Images et scripts : un élément `<img>` reçoit `load` ou `error`, `naturalWidth`,
-  `naturalHeight` et `complete` disent l'état réel de l'image, et une image créée par
-  `new Image()` est chargée. Un script qui attend ces événements pour montrer une image les
-  reçoit.
+- Images and scripts: an `<img>` element receives `load` or `error`, `naturalWidth`,
+  `naturalHeight` and `complete` report the real state of the image, and an image created
+  with `new Image()` is loaded. A script that waits for these events to show an image gets
+  them.
 
 ### Modifié
 
