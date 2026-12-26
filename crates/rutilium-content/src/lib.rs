@@ -2402,6 +2402,16 @@ impl Page {
             .map(ListenerId)
     }
 
+    /// Force un passage du ramasse-miettes du moteur de scripts. Rend le
+    /// nombre d'enveloppes de nœuds encore vivantes et le nombre d'objets
+    /// JavaScript vivants ; `(0, 0)` sans moteur. Sert aux tests et aux
+    /// mesures de mémoire.
+    pub fn collect_script_garbage(&mut self) -> (usize, usize) {
+        self.engine
+            .as_mut()
+            .map_or((0, 0), |engine| engine.collect_garbage())
+    }
+
     /// Retire un écouteur posé par [`Page::add_event_listener`]. Renvoie
     /// `false` s'il n'existe plus.
     pub fn remove_event_listener(&mut self, id: ListenerId) -> bool {

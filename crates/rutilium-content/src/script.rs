@@ -86,7 +86,19 @@ struct Timer {
 struct DomHost {
     doc: Document,
     url: Url,
-    wrappers: HashMap<u32, ObjId>,
+    /// Enveloppes des nœuds, par index : des références faibles, pour que
+    /// le ramasse-miettes reprenne celles que plus rien ne retient
+    /// (voir [`wrap`]).
+    wrappers: HashMap<u32, anatase::WeakObject>,
+    /// Objet JavaScript qui tient en vie les enveloppes remises pendant la
+    /// tâche en cours : du code Rust peut les garder le temps de la tâche.
+    pins: Option<ObjId>,
+    /// Index des nœuds dont l'enveloppe est déjà épinglée pour cette tâche.
+    pinned: std::collections::HashSet<u32>,
+    /// Profondeur des tâches en cours ([`ScriptEngine::run`]).
+    task_depth: u32,
+    /// Taille de la table des enveloppes qui déclenche son ménage.
+    prune_at: usize,
     /// Nature des documents autres que celui de la page, par index de nœud.
     kinds: HashMap<u32, documents::DocumentKind>,
     /// Collections vivantes créées par les scripts.
@@ -342,15 +354,99 @@ fn this_node(vm: &mut Vm, this: &Value) -> JsResult<NodeId> {
     }
 }
 
+/// Tient l'enveloppe `id` du nœud d'index `index` en vie jusqu'à la fin de
+/// la tâche en cours.
+fn pin(vm: &mut Vm, index: u32, id: ObjId) {
+    let Some(h) = host(vm) else { return };
+    if !h.pinned.insert(index) {
+        return;
+    }
+    let pins = match h.pins {
+        Some(pins) => pins,
+        None => {
+            let pins = vm.new_object();
+            vm.add_root(Value::Object(pins));
+            if let Some(h) = host(vm) {
+                h.pins = Some(pins);
+            }
+            pins
+        }
+    };
+    vm.define_hidden(pins, &index.to_string(), Value::Object(id));
+}
+
+/// Fin d'une tâche : les enveloppes qu'elle a reçues ne sont plus tenues
+/// que par ce qui les référence vraiment.
+fn unpin_all(vm: &mut Vm) {
+    let Some(h) = host(vm) else { return };
+    h.pinned.clear();
+    let crowded = h.wrappers.len() > h.prune_at;
+    if let Some(pins) = h.pins.take() {
+        vm.remove_root(&Value::Object(pins));
+    }
+    if crowded {
+        prune_wrappers(vm);
+    }
+}
+
+/// Retire de la table les enveloppes que le ramasse-miettes a reprises ;
+/// rend le nombre de celles qui vivent encore.
+fn prune_wrappers(vm: &mut Vm) -> usize {
+    let entries: Vec<(u32, anatase::WeakObject)> = host(vm).map_or_else(Vec::new, |h| {
+        h.wrappers
+            .iter()
+            .map(|(index, weak)| (*index, *weak))
+            .collect()
+    });
+    let dead: Vec<u32> = entries
+        .iter()
+        .filter(|(_, weak)| vm.upgrade(*weak).is_none())
+        .map(|(index, _)| *index)
+        .collect();
+    let alive = entries.len() - dead.len();
+    if let Some(h) = host(vm) {
+        for index in dead {
+            h.wrappers.remove(&index);
+        }
+        // Prochain ménage quand la table aura doublé.
+        h.prune_at = alive * 2 + 1024;
+    }
+    alive
+}
+
+/// Vrai si l'enveloppe de `node` ne doit jamais être reprise : un document,
+/// ou un élément personnalisé, dont l'enveloppe porte la classe et l'état
+/// privé que l'hôte ne saurait pas recréer.
+fn keeps_wrapper(doc: &Document, node: NodeId) -> bool {
+    match &doc.node(node).data {
+        NodeData::Document => true,
+        NodeData::Element(element) => {
+            element.name.contains('-') || element.attrs.iter().any(|a| a.name == "is")
+        }
+        _ => false,
+    }
+}
+
 /// Enveloppe JavaScript du nœud `node` (toujours la même pour un nœud donné).
+///
+/// L'enveloppe n'est gardée en vie que par ce qui la référence : un script,
+/// une table de la liaison, ou une modification qu'un script y a faite
+/// (`Vm::root_while_modified`). Sinon le ramasse-miettes la reprend, et la
+/// prochaine demande en crée une autre, que rien ne distingue de la première.
 fn wrap(vm: &mut Vm, node: NodeId) -> Value {
     let index = u32::try_from(node.index()).unwrap_or(u32::MAX);
     let Some(h) = host(vm) else {
         return Value::Null;
     };
-    if let Some(id) = h.wrappers.get(&index) {
-        return Value::Object(*id);
+    if let Some(weak) = h.wrappers.get(&index).copied()
+        && let Some(id) = vm.upgrade(weak)
+    {
+        pin(vm, index, id);
+        return Value::Object(id);
     }
+    let Some(h) = host(vm) else {
+        return Value::Null;
+    };
     // L'enveloppe prend le prototype de l'interface du nœud.
     let interface = match &h.doc.node(node).data {
         NodeData::Document if h.kinds.get(&index).is_some_and(|k| k.xml_interface) => "XMLDocument",
@@ -391,10 +487,17 @@ fn wrap(vm: &mut Vm, node: NodeId) -> Value {
         .or_else(|| protos.get(interface).copied())
         .unwrap_or(node_proto);
     let id = vm.new_host_object(proto, CLASS_NODE, u64::from(index));
-    vm.add_root(Value::Object(id));
-    if let Some(h) = host(vm) {
-        h.wrappers.insert(index, id);
+    let keep = host(vm).is_some_and(|h| keeps_wrapper(&h.doc, node));
+    if keep {
+        vm.add_root(Value::Object(id));
+    } else {
+        vm.root_while_modified(id);
     }
+    let weak = vm.downgrade(id);
+    if let Some(h) = host(vm) {
+        h.wrappers.insert(index, weak);
+    }
+    pin(vm, index, id);
     Value::Object(id)
 }
 
@@ -2385,6 +2488,10 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             doc: blank,
             url: fresh.url,
             wrappers: HashMap::new(),
+            pins: None,
+            pinned: std::collections::HashSet::new(),
+            task_depth: 0,
+            prune_at: 1024,
             kinds: HashMap::new(),
             lists: Vec::new(),
             node_proto: fresh.node_proto,
@@ -2813,6 +2920,7 @@ impl ScriptEngine {
         vm.set_realm(0);
         if let Some(h) = host(vm) {
             std::mem::swap(&mut h.doc, doc);
+            h.task_depth += 1;
         }
         scripts::note_existing(vm);
         // Le temps des animations n'avance pas pendant la tâche.
@@ -2851,10 +2959,25 @@ impl ScriptEngine {
         if let Some(clock) = &clock {
             clock.freeze(false);
         }
-        if let Some(h) = host(vm) {
+        let outermost = host(vm).is_some_and(|h| {
             std::mem::swap(&mut h.doc, doc);
+            h.task_depth = h.task_depth.saturating_sub(1);
+            h.task_depth == 0
+        });
+        if outermost {
+            unpin_all(vm);
         }
         result
+    }
+
+    /// Force un passage du ramasse-miettes et rend ce qu'il reste : le
+    /// nombre d'enveloppes de nœuds vivantes et le nombre d'objets
+    /// JavaScript. Pour les tests et les mesures.
+    pub(crate) fn collect_garbage(&mut self) -> (usize, usize) {
+        let vm = &mut self.vm;
+        vm.collect_garbage();
+        let alive = prune_wrappers(vm);
+        (alive, vm.live_objects())
     }
 
     /// Exécute une tâche de l'hôte : `task` modifie le document sans passer
