@@ -12,6 +12,11 @@ la version.
 
 ### Ajouté
 
+- Révocation des certificats : la liste de révocation (CRL) désignée par le certificat du
+  serveur est consultée avant tout envoi, et un certificat révoqué est refusé
+  (`NET::ERR_CERT_REVOKED`). Échec doux ; les intermédiaires ne sont pas contrôlés.
+- Global Privacy Control : chaque requête porte `Sec-GPC: 1` et
+  `navigator.globalPrivacyControl` vaut `true`.
 - Documentation du dépôt : README refait, guide de contribution, politique de sécurité, pages
   du wiki dans `docs/wiki/`, méthode de publication dans `docs/RELEASES.md`.
 

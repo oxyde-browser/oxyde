@@ -41,8 +41,8 @@ Mesures publiées dans le dépôt, à la date de chaque rapport :
 | Web Platform Tests, `encoding/` | 44 fichiers sur 153 (28,8 %) | [conformance/wpt-encoding.md](conformance/wpt-encoding.md) |
 | Couverture du DOM (membres des interfaces décrites par l'IDL d'Oxyde) | 329 sur 342 (96,2 %) | [conformance/dom.md](conformance/dom.md) |
 | 50 sites courants, page d'accueil jugée sur capture | 19 lisibles, 13 partielles (15 novembre 2026) | [conformance/sites.md](conformance/sites.md) |
-| TLS face à badssl.com | 18 contrôles conformes sur 19 (la révocation manque) | [docs/BANCS.md](docs/BANCS.md) |
-| En-têtes envoyés (vie privée) | 7 contrôles conformes sur 8 (`Sec-GPC` manque) | [docs/BANCS.md](docs/BANCS.md) |
+| TLS face à badssl.com | 18 contrôles conformes sur 19 au dernier rapport ; la révocation, seul échec, est corrigée depuis et le rapport reste à régénérer | [docs/BANCS.md](docs/BANCS.md) |
+| En-têtes envoyés (vie privée) | 7 contrôles conformes sur 8 au dernier rapport ; `Sec-GPC`, seul échec, est envoyé depuis et le rapport reste à régénérer | [docs/BANCS.md](docs/BANCS.md) |
 
 Pour les Web Platform Tests, le taux compte les fichiers dont tous les sous-tests passent :
 c'est le plus sévère des deux taux publiés. Oxyde ne termine encore aucun des bancs de
@@ -135,7 +135,9 @@ crate (« LIMITES CONNUES »).
   intégrité basse et un objet de travail, mais pas encore dans un `AppContainer` ; les cadres
   d'un autre site vivent dans le processus de leur page ; il n'y a pas de processus GPU.
 - **TLS** : le fournisseur cryptographique `rustls-rustcrypto` est une préversion non auditée,
-  retenue pour rester en Rust pur. La révocation des certificats n'est pas vérifiée.
+  retenue pour rester en Rust pur. La révocation est contrôlée par liste de révocation (CRL)
+  pour le certificat du serveur seulement, pas pour ses intermédiaires, et en échec doux : si
+  la liste est introuvable, trop lente ou illisible, la connexion est acceptée.
 - **Rien n'est chiffré sur disque** : le profil (session, historique, favoris, réglages) est
   fait de fichiers texte dans `%LOCALAPPDATA%\Oxyde\Profil`. Deux fenêtres sur le même profil
   s'écrasent l'une l'autre. Les cookies restent en mémoire et sont perdus à la fermeture.

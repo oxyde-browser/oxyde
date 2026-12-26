@@ -4,8 +4,8 @@
 
 Oxyde est en cours de développement et **n'est pas prêt à lire du contenu hostile** : le bac à
 sable n'est pas un `AppContainer`, le fournisseur cryptographique de TLS est une préversion non
-auditée, la révocation des certificats n'est pas vérifiée et il n'y a pas de mises à jour
-automatiques. Ces limites sont connues et suivies à l'étape K de la
+auditée, la révocation des certificats n'est contrôlée que pour le certificat du serveur (par
+CRL, en échec doux, intermédiaires non contrôlés) et il n'y a pas de mises à jour automatiques. Ces limites sont connues et suivies à l'étape K de la
 [feuille de route](docs/FEUILLE-DE-ROUTE.md) : inutile de les signaler.
 
 Seule la branche principale reçoit des corrections ; les préversions publiées ne sont pas

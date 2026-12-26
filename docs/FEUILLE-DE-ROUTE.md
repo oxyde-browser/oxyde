@@ -1264,7 +1264,7 @@ Fin du jalon 7 : les écrans de la maquette qui manquent.
       extensions d'Oxyde sont des modules WebAssembly qui accèdent au DOM des pages par
       des fonctions hôtes Rust, sans couche JavaScript, avec une sécurité par capacités ;
       ce choix remplace les WebExtensions (Manifest V3) prévues jusque-là. Spécification :
-      `docs/architecture/wasm-extensions-dom.md` (PR n° 85) ; suivi : issue n° 64 et ses
+      [architecture/wasm-extensions-dom.md](architecture/wasm-extensions-dom.md) ; suivi : issue n° 64 et ses
       tâches n° 65 à 84. Le socle (DOM core dans `oxyde_dom`, seul chemin de mutation
       partagé par JavaScript, WebAssembly et l'analyseur HTML) se fait dès maintenant,
       sans attendre cette étape.
