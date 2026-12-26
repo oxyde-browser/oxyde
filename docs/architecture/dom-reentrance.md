@@ -1,6 +1,6 @@
 # DOM core : propriété de l'arbre et réentrance
 
-Conception de l'issue [#67](https://github.com/oxyde-browser/oxyde/issues/67). Elle complète
+Conception de l'issue [#67](https://github.com/rutilium/oxyde/issues/67). Elle complète
 [`dom-core-mutations.md`](dom-core-mutations.md) (le seul chemin de mutation, issue #65) et
 prépare les issues #68 (réactions des éléments personnalisés), #70 (boucle d'événements
 commune) et #73 (liaison Wasm).
