@@ -316,16 +316,39 @@ fn parse_font_face(body: &[Token]) -> Option<FontFace> {
                 });
             }
             "src" => {
-                let mut tokens = value.iter().peekable();
-                while let Some(token) = tokens.next() {
-                    match token {
-                        Token::Url(url) => sources.push(url.clone()),
-                        Token::Function(function) if function == "url" => {
-                            if let Some(Token::Str(url)) = tokens.peek() {
-                                sources.push(url.clone());
+                // Une seconde déclaration `src` remplace la première.
+                sources.clear();
+                for entry in crate::syntax::split_top_level(value, &Token::Comma) {
+                    let mut url = None;
+                    let mut readable = true;
+                    let mut tokens = entry.iter().peekable();
+                    while let Some(token) = tokens.next() {
+                        match token {
+                            Token::Url(found) => url = Some(found.clone()),
+                            Token::Function(function) if function.eq_ignore_ascii_case("url") => {
+                                if let Some(Token::Str(found)) = tokens.peek() {
+                                    url = Some(found.clone());
+                                }
                             }
+                            // Indication de format : les formats que le
+                            // texte ne lit pas sont écartés d'emblée.
+                            Token::Function(function)
+                                if function.eq_ignore_ascii_case("format") =>
+                            {
+                                if let Some(Token::Str(format) | Token::Ident(format)) =
+                                    tokens.peek()
+                                {
+                                    readable = !matches!(
+                                        format.to_ascii_lowercase().as_str(),
+                                        "embedded-opentype" | "svg"
+                                    );
+                                }
+                            }
+                            _ => {}
                         }
-                        _ => {}
+                    }
+                    if let Some(url) = url.filter(|_| readable) {
+                        sources.push(url);
                     }
                 }
             }
@@ -624,6 +647,39 @@ mod tests {
         assert_eq!(sheet.rules.len(), 2);
         assert_eq!(sheet.rules[0].selectors.len(), 2);
         assert_eq!(sheet.rules[1].declarations.len(), 4);
+    }
+
+    #[test]
+    fn font_face_sources_skip_unreadable_formats() {
+        let sheet = parse_stylesheet(
+            "@font-face { font-family: \"Icônes\";
+               src: url(i.eot);
+               src: url('i.eot?#iefix') format('embedded-opentype'),
+                    local(Icones),
+                    url(i.woff2) format(\"woff2\"),
+                    url(\"i.woff\") format(woff),
+                    url(i.ttf),
+                    url(i.svg#i) format('svg') }
+             @media screen { @font-face { font-family: Deux mots; src: url(d.otf) } }
+             @font-face { font-family: Seule; src: url(s.eot) format('embedded-opentype') }",
+        );
+        let faces: Vec<(&str, Vec<&str>)> = sheet
+            .font_faces
+            .iter()
+            .map(|face| {
+                (
+                    face.family.as_str(),
+                    face.sources.iter().map(String::as_str).collect(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            faces,
+            [
+                ("Icônes", vec!["i.woff2", "i.woff", "i.ttf"]),
+                ("Deux mots", vec!["d.otf"]),
+            ]
+        );
     }
 
     /// Feuille d'un `<style>`, appliquée à `html` : couleur de `id` (un

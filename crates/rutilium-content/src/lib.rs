@@ -500,14 +500,14 @@ fn collect_fonts(slots: &[SheetSlot], base: &Url, previous: Vec<FontSlot>) -> Ve
             SheetSlot::External { sheet: None, .. } => continue,
         };
         for face in &sheet.font_faces {
-            // La première adresse lisible : les formats compressés sont écartés.
+            // La première adresse lisible : ni EOT ni police SVG.
             let source = face
                 .sources
                 .iter()
                 .filter_map(|source| sheet_base.join(source).ok())
                 .find(|url| {
                     let path = url.path().to_ascii_lowercase();
-                    !path.ends_with(".woff") && !path.ends_with(".woff2")
+                    !path.ends_with(".eot") && !path.ends_with(".svg")
                 });
             let Some(url) = source else { continue };
             let known = fonts
