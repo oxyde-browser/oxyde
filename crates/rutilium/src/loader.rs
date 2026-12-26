@@ -1138,6 +1138,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_frame_created_by_a_script_is_loaded() {
+        // The frame's document is a `data:` address: no network is needed.
+        let page = "data:text/html,<title>waiting</title><body><script>\
+            var f = document.createElement('iframe');\
+            f.src = 'data:text/html,<p>inside</p>';\
+            f.onload = function () { document.title = 'frame loaded'; };\
+            document.body.appendChild(f);\
+            </script>";
+        let mut loaded = load_input(page);
+        settle_fetches(&mut loaded.page);
+        assert_eq!(loaded.page.title(), "frame loaded");
+    }
+
+    #[test]
     fn input_resolution() {
         let resolved = |s: &str| resolve_input(s).map(String::from).unwrap_or_default();
         assert_eq!(resolved("exemple.fr/a?b=1"), "https://exemple.fr/a?b=1");
