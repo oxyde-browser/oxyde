@@ -54,7 +54,7 @@ Relevé dans `crates/oxyde_content/src/script/`, au 16 décembre 2026.
 | 1 | `tree.rs` | Validité avant insertion, « pre-insert », « replace », « replace all », « pre-remove », « move » | **fait** |
 | 2 | `range.rs` | Algorithmes de `Range` : frontières, comparaisons, « insert », « extract », « clone », suppression, `surroundContents`, et leurs refus (module `range_ops`) | **fait** |
 | 3 | `attrs.rs`, `tokens.rs` | Validation des noms, « validate and extract », attributs par nom et par espace de noms, nœuds `Attr`, `NamedNodeMap`, recherche d'espaces de noms, ensembles de jetons de `DOMTokenList` (module `attr_ops`) | **fait** |
-| 4 | `dom_ops.rs`, `documents.rs` | `normalize`, `insertAdjacent…`, `adoptNode`, `importNode`, opérations de `CharacterData` | à faire |
+| 4 | `dom_ops.rs`, `documents.rs` | `isEqualNode`, `compareDocumentPosition`, `insertAdjacent…`, `adoptNode`, `importNode`, opérations de `CharacterData`, `wholeText`, contrôles à la création (`createCDATASection`, `createProcessingInstruction`, `createDocumentType`) (module `node_ops`) | **fait** ; `createDocument` et `createHTMLDocument` bâtissent encore leur arbre avec les primitives |
 | 5 | `script.rs` | Accesseurs qui modifient l'arbre (`textContent`, `innerHTML`, `outerHTML`…) | à faire |
 | 6 | `components.js`, `mutation.rs` | Réactions des éléments personnalisés (issue #68) ; la remise aux observateurs reste côté liaison | à faire |
 | 7 | `events.rs` | Chemin de propagation et dispatch, pour que les extensions reçoivent et émettent des événements | à faire |
@@ -77,6 +77,8 @@ Un module de liaison ne contient aucune logique DOM. Deux signes vérifiables pa
 2. aucun appel aux primitives de l'arène (`insert_before`, `detach`…) : seulement aux
    algorithmes du standard.
 
-Après le lot 3, le premier signe est vrai pour `tree.rs`, `range.rs`, `attrs.rs` et
-`tokens.rs`, et le second pour `range.rs`, `attrs.rs` et `tokens.rs` ; il reste faux ailleurs
-tant que les lots 4 et 5 ne sont pas faits.
+Après le lot 4, le premier signe est vrai pour `tree.rs`, `range.rs`, `attrs.rs`, `tokens.rs`,
+`dom_ops.rs` et `documents.rs`. Le second est vrai pour `range.rs`, `attrs.rs`, `tokens.rs` et
+`dom_ops.rs` ; il reste faux dans `tree.rs` (`remove()`, « convert nodes into a node »), dans
+`documents.rs` (construction des documents neufs) et dans `script.rs` tant que le lot 5 n'est
+pas fait.
