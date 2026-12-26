@@ -16,9 +16,9 @@ la version.
 - Révocation des certificats : la liste de révocation (CRL) désignée par le certificat du
   serveur est consultée avant tout envoi, et un certificat révoqué est refusé
   (`NET::ERR_CERT_REVOKED`). Échec doux ; les intermédiaires ne sont pas contrôlés.
-- Masques CSS : `mask-image`, `mask-position`, `mask-size`, `mask-repeat` et le raccourci
-  `mask` (avec leurs préfixes `-webkit-`), par images et par dégradés. Les icônes dessinées
-  par un masque sur une couleur de fond ne sont plus des carrés pleins.
+- CSS masks: `mask-image`, `mask-position`, `mask-size`, `mask-repeat` and the `mask`
+  shorthand (with their `-webkit-` prefixes), from images and gradients. Icons drawn by a
+  mask over a background colour are no longer solid squares.
 - Global Privacy Control : chaque requête porte `Sec-GPC: 1` et
   `navigator.globalPrivacyControl` vaut `true`.
 - Documentation du dépôt : README refait, guide de contribution, politique de sécurité, pages
