@@ -393,6 +393,32 @@ struct Contribution {
     end: usize,
     min: f32,
     max: f32,
+    /// Contribution minimale : la taille minimale imposée à l'élément
+    /// (`min-width: 50px`), à défaut `min`. C'est elle que reçoit une piste à
+    /// minimum `auto`.
+    minimum: f32,
+    /// Vrai si la taille et la taille minimale de l'élément sur cet axe sont
+    /// `auto` : son minimum automatique est nul dès qu'il couvre plusieurs
+    /// pistes dont une flexible (CSS Grid §6.6).
+    auto_min: bool,
+}
+
+/// Taille de boîte de bordure qu'impose à elle seule la taille minimale en
+/// pixels de `style` (`min-width` si `horizontal`, sinon `min-height`) :
+/// celle d'un contenu vide.
+fn outer_minimum(style: &ComputedStyle, horizontal: bool, width: f32) -> f32 {
+    let pad = edges_px(style.padding, width);
+    let bw = style.border_widths();
+    let (min, extras) = if horizontal {
+        (style.min_width, pad.left + pad.right + bw.left + bw.right)
+    } else {
+        (style.min_height, pad.top + pad.bottom + bw.top + bw.bottom)
+    };
+    match min {
+        Size::Px(v) if style.border_box => v.max(extras),
+        Size::Px(v) => v + extras,
+        _ => extras,
+    }
 }
 
 /// Dimensionne les pistes d'un axe (§12.3 à §12.8). `available` : taille du
@@ -456,15 +482,28 @@ fn size_tracks(
         // Un élément qui couvre une piste flexible ne compte que pour ses minimums.
         let spans_flex = tracks[range.clone()].iter().any(|t| t.flex().is_some());
         // Tailles de base : ce qui manque au contenu minimal est réparti
-        // entre les pistes à minimum intrinsèque.
+        // entre les pistes à minimum intrinsèque. Quand l'élément couvre des
+        // pistes flexibles, elles seules grandissent (§12.5), à proportion
+        // de leur facteur ; une piste flexible à minimum fixe
+        // (`minmax(0, 1fr)`) ne doit rien au contenu.
+        let auto_flex_min =
+            |track: &Track| track.flex().is_some() && !matches!(track.size.min, Breadth::Length(_));
         let growable: Vec<usize> = range
             .clone()
-            .filter(|i| intrinsic_min(&tracks[*i]) || (spans_flex && tracks[*i].flex().is_some()))
+            .filter(|i| {
+                if spans_flex {
+                    auto_flex_min(&tracks[*i])
+                } else {
+                    intrinsic_min(&tracks[*i])
+                }
+            })
             .collect();
-        if !growable.is_empty() {
+        let no_minimum = contribution.auto_min && spans_flex && range.len() > 1;
+        if !growable.is_empty() && !no_minimum {
             let wanted = |track: &Track| match track.size.min {
                 Breadth::MaxContent => contribution.max,
-                _ => contribution.min,
+                Breadth::MinContent | Breadth::FitContent(_) => contribution.min,
+                _ => contribution.minimum,
             };
             let target = growable
                 .iter()
@@ -473,12 +512,17 @@ fn size_tracks(
             let current: f32 = tracks[range.clone()].iter().map(|t| t.base).sum::<f32>() + gaps;
             let missing = target - current;
             if missing > 0.0 {
+                let factors: f32 = growable.iter().filter_map(|i| tracks[*i].flex()).sum();
                 #[expect(
                     clippy::cast_precision_loss,
                     reason = "nombre de pistes petit devant 2^24"
                 )]
-                let share = missing / growable.len() as f32;
+                let equal = missing / growable.len() as f32;
                 for index in &growable {
+                    let share = match tracks[*index].flex() {
+                        Some(factor) if spans_flex && factors > 0.0 => missing * factor / factors,
+                        _ => equal,
+                    };
                     tracks[*index].base += share;
                 }
             }
@@ -603,18 +647,48 @@ fn size_tracks(
                 }
                 fraction
             }
-            // Taille non imposée : la plus grande part qu'exige un contenu.
-            None => flexible
-                .iter()
-                .map(|i| {
-                    let factor = tracks[*i].flex().unwrap_or(0.0);
-                    if factor > 0.0 {
-                        tracks[*i].base / factor.max(1.0)
-                    } else {
-                        0.0
-                    }
-                })
-                .fold(0.0_f32, f32::max),
+            // Taille non imposée : la plus grande part qu'exige une piste,
+            // ou le contenu d'un élément qui couvre une piste flexible
+            // (§12.7.1) : son contenu, moins ses pistes fixes, divisé par la
+            // somme de ses facteurs. Le contenu minimal est pris, la norme
+            // veut le maximal : la largeur de contenu minimale d'une grille
+            // se lit sur ce même calcul.
+            None => {
+                let by_track = flexible
+                    .iter()
+                    .map(|i| {
+                        let factor = tracks[*i].flex().unwrap_or(0.0);
+                        if factor > 0.0 {
+                            tracks[*i].base / factor.max(1.0)
+                        } else {
+                            0.0
+                        }
+                    })
+                    .fold(0.0_f32, f32::max);
+                let by_item = contributions
+                    .iter()
+                    .filter_map(|contribution| {
+                        let range = contribution.start..contribution.end.min(tracks.len());
+                        let crossed = tracks.get(range.clone())?;
+                        let factors: f32 = crossed.iter().filter_map(Track::flex).sum();
+                        if factors <= 0.0 {
+                            return None;
+                        }
+                        let fixed: f32 = crossed
+                            .iter()
+                            .filter(|t| t.flex().is_none())
+                            .map(|t| t.base)
+                            .sum();
+                        #[expect(
+                            clippy::cast_precision_loss,
+                            reason = "nombre de pistes petit devant 2^24"
+                        )]
+                        let inner_gaps = gap * range.len().saturating_sub(1) as f32;
+                        Some((contribution.min - fixed - inner_gaps).max(0.0) / factors.max(1.0))
+                    })
+                    .fold(0.0_f32, f32::max);
+                by_track.max(by_item)
+            }
         };
         for index in flexible {
             let factor = tracks[index].flex().unwrap_or(0.0);
@@ -815,6 +889,15 @@ impl Engine<'_> {
                 end: position(b, first_column),
                 min: min + margins,
                 max: max + margins,
+                minimum: match item.style.min_width {
+                    // Une largeur imposée fixe déjà la contribution.
+                    Size::Px(_) if !matches!(item.style.width, Size::Px(_)) => {
+                        outer_minimum(&item.style, true, width).min(min) + margins
+                    }
+                    _ => min + margins,
+                },
+                auto_min: matches!(item.style.min_width, Size::Auto)
+                    && !matches!(item.style.width, Size::Px(_)),
             });
         }
         let stretch_columns = matches!(
@@ -873,6 +956,14 @@ impl Engine<'_> {
                 end: position(rb, first_row),
                 min: h + margins,
                 max: h + margins,
+                minimum: match item.style.min_height {
+                    Size::Px(_) if !matches!(item.style.height, Size::Px(_)) => {
+                        outer_minimum(&item.style, false, width).min(h) + margins
+                    }
+                    _ => h + margins,
+                },
+                auto_min: matches!(item.style.min_height, Size::Auto)
+                    && !matches!(item.style.height, Size::Px(_)),
             });
         }
         let stretch_rows = matches!(style.align_content, Alignment::Normal | Alignment::Stretch);
@@ -1190,5 +1281,66 @@ impl Engine<'_> {
         let fragment = self.layout_item(node, &style, space, depth);
         item.out_of_flow = self.out_of_flow.split_off(waiting);
         item.fragment = Some(fragment);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fr(factor: f32) -> TrackSize<Size> {
+        TrackSize {
+            min: Breadth::Fr(factor),
+            max: Breadth::Fr(factor),
+        }
+    }
+
+    fn fixed_fr(min: f32, factor: f32) -> TrackSize<Size> {
+        TrackSize {
+            min: Breadth::Length(Size::Px(min)),
+            max: Breadth::Fr(factor),
+        }
+    }
+
+    /// Pistes d'une grille de 60 px qui porte un seul élément de contenu
+    /// 100 px, étendu sur toutes les pistes.
+    fn sized(tracks: &[TrackSize<Size>], minimum: f32, auto_min: bool) -> Vec<f32> {
+        let item = Contribution {
+            start: 0,
+            end: tracks.len(),
+            min: 100.0,
+            max: 100.0,
+            minimum,
+            auto_min,
+        };
+        size_tracks(tracks, &[item], Some(60.0), 0.0, true)
+    }
+
+    #[test]
+    fn flexible_tracks_take_content_only_through_an_automatic_minimum() {
+        // `1fr` vaut `minmax(auto, 1fr)` : le contenu l'emporte.
+        assert_eq!(sized(&[fr(1.0)], 100.0, true), [100.0]);
+        // `minmax(0, 1fr)` ne doit rien au contenu.
+        assert_eq!(sized(&[fixed_fr(0.0, 1.0)], 100.0, true), [60.0]);
+        assert_eq!(sized(&[fixed_fr(75.0, 1.0)], 100.0, true), [75.0]);
+        // Une taille minimale imposée remplace le contenu.
+        assert_eq!(sized(&[fr(0.0)], 50.0, false), [50.0]);
+    }
+
+    #[test]
+    fn an_item_spanning_flexible_tracks_grows_them_by_their_factor() {
+        // Minimum automatique : nul dès que l'élément couvre plusieurs
+        // pistes dont une flexible ; l'espace libre fait le reste.
+        assert_eq!(sized(&[fr(1.0), fr(3.0)], 100.0, true), [15.0, 45.0]);
+        assert_eq!(sized(&[fr(0.0), fr(0.0)], 100.0, true), [0.0, 0.0]);
+        // Minimum imposé : réparti selon les facteurs, à parts égales
+        // quand ils sont nuls, et seulement entre les pistes à minimum
+        // automatique.
+        assert_eq!(sized(&[fr(1.0), fr(3.0)], 100.0, false), [25.0, 75.0]);
+        assert_eq!(sized(&[fr(0.0), fr(0.0)], 100.0, false), [50.0, 50.0]);
+        assert_eq!(
+            sized(&[fr(1.0), fixed_fr(25.0, 1.0)], 100.0, false),
+            [75.0, 25.0]
+        );
     }
 }
