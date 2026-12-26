@@ -1,5 +1,5 @@
-# Construit l'exécutable Windows et prépare une release en brouillon
-# quand une étiquette v* est poussée. Méthode : docs/RELEASES.md.
+# Builds the Windows executable and prepares a draft release
+# when a v* tag is pushed. Process: docs/RELEASES.md.
 name: Release
 
 on:
@@ -14,14 +14,14 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Installer Rust
+      - name: Install Rust
         shell: bash
         run: |
           rustup toolchain install stable --profile minimal
           rustup default stable
-      - name: Construire
+      - name: Build
         run: cargo build --release --locked -p rutilium
-      - name: Composer l'archive et les notes
+      - name: Assemble the archive and the notes
         shell: bash
         env:
           ETIQUETTE: ${{ github.ref_name }}
@@ -34,18 +34,18 @@ jobs:
             cp "$f" "${dossier}/licences-polices/$(basename "$(dirname "$f")")-OFL.txt"
           done
           7z a "${dossier}.zip" "${dossier}"
-          # Notes : la section du journal qui porte cette version.
+          # Notes: the changelog section that carries this version.
           awk -v v="${version}" '
             /^## / { dans = (index($0, "## " v " ") == 1 || $0 == "## " v) }
             dans && !/^## / { print }
           ' CHANGELOG.md > notes.md
           if [ ! -s notes.md ]; then
-            echo "Aucune section ${version} dans CHANGELOG.md" >&2
+            echo "No ${version} section in CHANGELOG.md" >&2
             exit 1
           fi
-          printf '\n---\nExécutable Windows non signé, sans mises à jour automatiques. Rutilium est en cours de développement : ne pas l'"'"'utiliser pour des données sensibles.\n' >> notes.md
+          printf '\n---\nUnsigned Windows executable, with no automatic updates. Rutilium is under development: do not use it for sensitive data.\n' >> notes.md
           echo "ARCHIVE=${dossier}.zip" >> "$GITHUB_ENV"
-      - name: Créer la release en brouillon
+      - name: Create the draft release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

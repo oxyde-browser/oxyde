@@ -1,46 +1,46 @@
-# Publier une version
+# Publishing a version
 
-## Numéros
+## Numbers
 
-- Tant que le palier alpha de la [feuille de route](FEUILLE-DE-ROUTE.md) n'est pas atteint :
-  préversions `v0.1.0-alpha.N`, publiées comme « pre-release » sur GitHub.
-- Le palier alpha atteint donne `v0.1.0` ; le palier bêta, `v0.5.0` ; la 1.0, `v1.0.0`.
-  Ces deux derniers numéros sont une proposition, à confirmer le moment venu.
-- Le numéro vit dans `Cargo.toml` (`[workspace.package] version`) et dans la chaîne
-  `User-Agent` : les deux changent ensemble.
+- Until the alpha milestone of the [roadmap](FEUILLE-DE-ROUTE.md) is reached: pre-releases
+  `v0.1.0-alpha.N`, published as "pre-release" on GitHub.
+- Reaching the alpha milestone gives `v0.1.0`; the beta milestone, `v0.5.0`; 1.0, `v1.0.0`.
+  The last two numbers are a proposal, to be confirmed when the time comes.
+- The number lives in `Cargo.toml` (`[workspace.package] version`) and in the `User-Agent`
+  string: the two change together.
 
-## Ce que contient une version
+## What a version contains
 
-- Ses notes, tirées de la section correspondante de [CHANGELOG.md](../CHANGELOG.md), avec les
-  chiffres de conformité du jour et les limites connues.
-- Une archive `rutilium-<version>-windows-x86_64.zip` : l'exécutable, `LICENSE`, `README.md` et
-  les licences des polices. L'exécutable n'est pas signé : les notes le disent.
-- Le code source, que GitHub joint de lui-même.
+- Its notes, taken from the corresponding section of [CHANGELOG.md](../CHANGELOG.md), with
+  the conformance figures of the day and the known limitations.
+- An archive `rutilium-<version>-windows-x86_64.zip`: the executable, `LICENSE`, `README.md`
+  and the font licenses. The executable is not signed: the notes say so.
+- The source code, which GitHub attaches by itself.
 
-## Marche à suivre
+## Steps
 
-Pour la première préversion seulement : faire d'abord le ménage des branches noté à l'étape S
-de la feuille de route.
+For the first pre-release only: first do the branch clean-up recorded in step S of the
+roadmap.
 
-1. Sur `main`, relancer les quatre vérifications et les suites de conformité touchées depuis
-   la dernière version ; aucun taux ne recule.
-2. Dans `CHANGELOG.md`, renommer « À venir » en `<version> — <date>` et rouvrir une section
-   « À venir » vide. Mettre à jour la version dans `Cargo.toml`. Fusionner cette PR.
-3. Poser l'étiquette sur le commit de fusion et la pousser :
+1. On `main`, re-run the four checks and the conformance suites touched since the last
+   version; no rate goes down.
+2. In `CHANGELOG.md`, rename "Unreleased" to `<version> — <date>` and open a new, empty
+   "Unreleased" section. Update the version in `Cargo.toml`. Merge this PR.
+3. Put the tag on the merge commit and push it:
 
    ```bash
    git tag -a v0.1.0-alpha.1 -m "Rutilium 0.1.0-alpha.1"
    git push origin v0.1.0-alpha.1
    ```
 
-4. Le flux `.github/workflows/release.yml` construit l'exécutable sous Windows, compose
-   l'archive et crée la release en **brouillon**, avec les notes du journal.
-5. Essayer l'archive à la main sur une machine propre (lancement, une page, fermeture), puis
-   publier le brouillon depuis l'onglet Releases.
+4. The `.github/workflows/release.yml` workflow builds the executable on Windows, assembles
+   the archive and creates the release as a **draft**, with the notes from the changelog.
+5. Try the archive by hand on a clean machine (launch, one page, exit), then publish the
+   draft from the Releases tab.
 
-Une version publiée ne se réécrit pas : une erreur se corrige par la version suivante.
+A published version is not rewritten: a mistake is fixed by the next version.
 
-## Ce qui viendra avec l'étape N
+## What will come with step N
 
-Installateur signé, mises à jour automatiques avec retour en arrière, canaux (nocturne, bêta,
-stable), rapports de plantage. D'ici là, une préversion ne se met pas à jour seule.
+Signed installer, automatic updates with rollback, channels (nightly, beta, stable), crash
+reports. Until then, a pre-release does not update itself.
