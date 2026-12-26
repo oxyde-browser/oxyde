@@ -556,6 +556,21 @@ pub fn append_scrolled(
                 );
                 clip_depth += 1;
             }
+            DisplayItem::PushMask { rect } => {
+                // « Destination dans source » : le calque ouvert autour ne
+                // garde que ce que le masque couvre.
+                scene.push_layer(
+                    Fill::NonZero,
+                    vello::peniko::BlendMode::new(
+                        vello::peniko::Mix::Normal,
+                        vello::peniko::Compose::DestIn,
+                    ),
+                    1.0,
+                    transform,
+                    &shape_of(*rect, 0.0),
+                );
+                clip_depth += 1;
+            }
             DisplayItem::Gradient { rect, radius, fill } => {
                 let point = |(x, y): (f32, f32)| (f64::from(x), f64::from(y));
                 let stops: Vec<peniko::ColorStop> = fill

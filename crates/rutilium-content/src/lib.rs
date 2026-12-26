@@ -619,10 +619,12 @@ impl Backgrounds {
     /// encore connues.
     fn discover(&mut self, doc: &Document, styles: &StyleMap, base: &Url) {
         for node in doc.descendants(doc.root()) {
-            let Some(background) = styles.get(node).and_then(|s| s.background.as_deref()) else {
+            let Some(style) = styles.get(node) else {
                 continue;
             };
-            for image in &background.images {
+            // Les images de masque se chargent comme celles de fond.
+            let layers = [style.background.as_deref(), style.mask.as_deref()];
+            for image in layers.into_iter().flatten().flat_map(|l| &l.images) {
                 let brookite::BgImage::Url(raw) = image else {
                     continue;
                 };
