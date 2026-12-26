@@ -36,7 +36,8 @@
 //   mutations, parfois avant ceux de son hôte.
 // - `DOMParser` : un document XML mal formé rend un document `parsererror`
 //   (à la manière de Firefox), sans le début du document fautif.
-// - `template.content` : le fragment appartient au document de la page.
+// - `template.content` : le contenu reste sous l'élément tant qu'un script
+//   n'a pas lu `content` ; il passe alors dans un document sans fenêtre.
 // - `document.write()` : le document est déjà analysé en entier quand les
 //   scripts s'exécutent ; pendant un script, le texte écrit est analysé à
 //   part et inséré juste après ce script (dans `<body>` s'il s'agit de
@@ -171,12 +172,33 @@
   // ---- template.content ------------------------------------------------------------------------------------
   // Le contenu d'un gabarit vit dans un fragment à part : il n'est ni
   // affiché ni trouvé par les recherches dans le document.
+  // Le fragment appartient à un document sans fenêtre, propre au document
+  // du gabarit : ce qu'on y crée ou insère n'est pas mis à niveau.
   const contents = new WeakMap();
+  const inertDocuments = new WeakMap();
+  const inertDocument = (owner) => {
+    if (owner.defaultView === null) return owner;
+    let inert = inertDocuments.get(owner);
+    if (inert === undefined) {
+      inert = owner.implementation.createHTMLDocument("");
+      inert.documentElement.remove();
+      inertDocuments.set(owner, inert);
+    }
+    return inert;
+  };
+  const HTML = "http://www.w3.org/1999/xhtml";
+  // Vrai si `element` attend encore sous son `<template>`.
+  const insideTemplate = (element) => {
+    for (let node = element.parentNode; node !== null; node = node.parentNode) {
+      if (node.localName === "template" && node.namespaceURI === HTML) return true;
+    }
+    return false;
+  };
   define(global.HTMLTemplateElement.prototype, "content", {
     get() {
       let fragment = contents.get(this);
       if (fragment === undefined) {
-        fragment = this.ownerDocument.createDocumentFragment();
+        fragment = inertDocument(this.ownerDocument).createDocumentFragment();
         contents.set(this, fragment);
       }
       // Des enfants posés depuis (analyseur, `innerHTML`) remplacent le contenu.
@@ -305,7 +327,9 @@
   function upgradeTree(node) {
     for (const element of withDescendants(node)) {
       const definition = definitionOf(element);
-      if (definition !== undefined && !upgraded.has(element)) upgrade(element, definition);
+      if (definition !== undefined && !upgraded.has(element) && !insideTemplate(element)) {
+        upgrade(element, definition);
+      }
     }
   }
   // Réactions que le document a mises en file : le moteur les remet ici
@@ -555,7 +579,9 @@
       discover();
       // Les éléments déjà dans le document sont mis à niveau, dans l'ordre.
       // Par nom d'élément, pas par sélecteur : un nom peut porter un point.
-      for (const element of Array.from(document.getElementsByTagName(text))) upgrade(element, definition);
+      for (const element of Array.from(document.getElementsByTagName(text))) {
+        if (!insideTemplate(element)) upgrade(element, definition);
+      }
       for (const root of shadowRoots) {
         for (const element of root.querySelectorAll("*")) {
           if (element.localName === text) upgrade(element, definition);
@@ -619,6 +645,19 @@
     }
     return false;
   };
+  // Insère `node` par `insert` comme l'analyseur : un élément entre dans le
+  // document avant ses enfants, pour que `connectedCallback` le voie vide.
+  function place(node, insert) {
+    if (definitions.size === 0 || node.nodeType !== 1 || node.firstChild === null
+        || node.localName === "template") {
+      insert(node);
+      return;
+    }
+    const children = Array.from(node.childNodes);
+    node.replaceChildren();
+    insert(node);
+    for (const child of children) place(child, (c) => node.appendChild(c));
+  }
   // Écrit `text` à la suite du script `script`, comme le ferait l'analyseur.
   function writeAfterScript(doc, script, text) {
     if (cursor === null || cursor.script !== script) {
@@ -632,13 +671,15 @@
         || (node.nodeType === 1 && METADATA.has(node.localName));
       if (inHead(cursor.script) && !metadata && doc.body !== null) {
         if (cursor.body === null || cursor.body.parentNode !== doc.body) {
-          doc.body.insertBefore(node, doc.body.firstChild);
+          place(node, (n) => doc.body.insertBefore(n, doc.body.firstChild));
         } else {
-          cursor.body.after(node);
+          const after = cursor.body;
+          place(node, (n) => after.after(n));
         }
         cursor.body = node;
       } else if (cursor.last.parentNode !== null) {
-        cursor.last.after(node);
+        const after = cursor.last;
+        place(node, (n) => after.after(n));
         cursor.last = node;
       }
     }
