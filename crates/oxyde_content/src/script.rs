@@ -1629,6 +1629,23 @@ fn fire_mouse(
     delta: (f32, f32),
     cancelable: bool,
 ) -> bool {
+    fire_mouse_as(vm, kind, target, related, input, delta, cancelable, true)
+}
+
+/// Comme [`fire_mouse`] ; `trusted` : faux quand l'événement vient d'un
+/// script (`element.click()`), qui ne doit pas passer pour un geste de
+/// l'utilisateur (`isTrusted`).
+#[allow(clippy::too_many_arguments)]
+fn fire_mouse_as(
+    vm: &mut Vm,
+    kind: &str,
+    target: Option<NodeId>,
+    related: Option<NodeId>,
+    input: &crate::MouseInput,
+    delta: (f32, f32),
+    cancelable: bool,
+    trusted: bool,
+) -> bool {
     let Some(hooks) = host(vm).and_then(|h| h.hooks.clone()) else {
         return false;
     };
@@ -1655,7 +1672,7 @@ fn fire_mouse(
     {
         Ok(event) => {
             let document = host(vm).map(|h| h.doc.root());
-            events::fire_built(vm, target.or(document), &event)
+            events::fire_built(vm, target.or(document), &event, trusted)
         }
         Err(thrown) => {
             report(vm, &thrown);
@@ -1666,8 +1683,9 @@ fn fire_mouse(
 
 /// Clic sur `node` : `pointer` décrit le pointeur pour un clic de
 /// l'utilisateur ; sans lui (`element.click()`, touche Entrée) l'événement
-/// porte des coordonnées nulles.
-fn activate(vm: &mut Vm, node: NodeId, pointer: Option<&crate::MouseInput>) -> bool {
+/// porte des coordonnées nulles. `trusted` : vrai si le clic vient du
+/// navigateur (souris, clavier), faux s'il vient d'un script.
+fn activate(vm: &mut Vm, node: NodeId, pointer: Option<&crate::MouseInput>, trusted: bool) -> bool {
     let activation = host(vm).and_then(|h| h.activation.clone());
     let target = wrap(vm, node);
     let hook = |vm: &mut Vm, name: &str, args: &[Value]| {
@@ -1684,7 +1702,7 @@ fn activate(vm: &mut Vm, node: NodeId, pointer: Option<&crate::MouseInput>) -> b
     // L'état d'activation vit le temps de la distribution : les écouteurs
     // et leurs micro-tâches peuvent déclencher le ramasse-miettes.
     vm.add_root(state.clone());
-    let prevented = fire_mouse(
+    let prevented = fire_mouse_as(
         vm,
         "click",
         Some(node),
@@ -1692,6 +1710,7 @@ fn activate(vm: &mut Vm, node: NodeId, pointer: Option<&crate::MouseInput>) -> b
         pointer.unwrap_or(&crate::MouseInput::default()),
         (0.0, 0.0),
         true,
+        trusted,
     );
     hook(vm, "after", &[state.clone(), Value::Bool(prevented)]);
     vm.remove_root(&state);
@@ -1701,7 +1720,18 @@ fn activate(vm: &mut Vm, node: NodeId, pointer: Option<&crate::MouseInput>) -> b
 fn element_click(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     // Comme un clic de l'utilisateur : la case se coche, le bouton envoie.
-    activate(vm, node, None);
+    // Mais l'événement vient d'un script : il n'est pas « de confiance ».
+    activate(vm, node, None, false);
+    Ok(Value::Undefined)
+}
+
+/// `clickAsBrowser(élément)` des interfaces d'éléments : le clic que le
+/// navigateur émet de lui-même (soumission implicite d'un formulaire),
+/// « de confiance » à la différence de `element.click()`.
+fn click_as_browser(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    if let Some(node) = node_of(vm, &arg(args, 0)) {
+        activate(vm, node, None, true);
+    }
     Ok(Value::Undefined)
 }
 
@@ -2522,6 +2552,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("locationHref", 0, location_href)),
         Value::Object(vm.new_function("navigate", 3, navigate)),
         Value::Object(vm.new_function("setElementState", 3, dom_ops::set_element_state)),
+        Value::Object(vm.new_function("clickAsBrowser", 1, click_as_browser)),
     ];
     let activation = vm.call(&elements, &Value::Undefined, &helpers)?;
     vm.add_root(activation.clone());
@@ -3040,7 +3071,7 @@ impl ScriptEngine {
                     let event = vm.get(&pair, "0").unwrap_or(Value::Undefined);
                     let origin = vm.get(&pair, "1").unwrap_or(Value::Undefined);
                     let node = node_of(vm, &origin);
-                    events::fire_built(vm, node, &event)
+                    events::fire_built(vm, node, &event, true)
                 }
                 Ok(_) => false,
                 Err(thrown) => {
@@ -3067,7 +3098,7 @@ impl ScriptEngine {
             // Le focus va à l'élément cliqué, ou quitte celui qui l'avait.
             let target = host(vm).and_then(|h| focus::focus_target(&h.doc, node));
             focus::move_focus(vm, target);
-            let prevented = activate(vm, node, pointer);
+            let prevented = activate(vm, node, pointer, true);
             // Second clic d'un double clic.
             if let Some(pointer) = pointer.filter(|pointer| pointer.detail == 2) {
                 fire_mouse(vm, "dblclick", Some(node), None, pointer, (0.0, 0.0), true);
