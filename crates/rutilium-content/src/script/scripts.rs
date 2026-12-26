@@ -245,6 +245,7 @@ fn start(vm: &mut Vm, node: NodeId, checkpoint: bool) {
                     reject: Value::Undefined,
                     script: Some(node),
                     module: None,
+                    realm: h.realm,
                 },
             );
         }

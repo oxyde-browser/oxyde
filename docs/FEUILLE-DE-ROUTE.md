@@ -235,7 +235,8 @@ Remaining:
   linked style sheets and images, and cannot be clicked or scrolled; for lack of a process
   of its own (milestone 5), a frame of another site stays empty unless
   `--cross-site-frames` is given (measurements only: the engine alone then stands between
-  the two sites); `sandbox` gives no opaque origin; transferable objects do not cross
+  the two sites); a frame of another origin has its own storage areas but no cookies yet;
+  `sandbox` gives no opaque origin; transferable objects do not cross
   origins; `X-Frame-Options` and `frame-ancestors` are not enforced.
 - **Tied to layout (milestone 6)**: painting of and typing into form controls and focus
   (done, step H), `getComputedStyle`, dimensions (`clientWidth`, `scrollTop`…),

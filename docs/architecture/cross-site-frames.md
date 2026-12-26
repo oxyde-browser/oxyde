@@ -47,10 +47,23 @@ object of one origin is ever handed to code of another**, trusted or not:
   new realm and a new document: references kept to the old ones lead to an empty window.
 - `contentDocument` and `frameElement` are `null` across origins.
 
+State that used to be kept once per page is kept per window or per origin:
+
+| State | Rule |
+| --- | --- |
+| `fetch`, `XMLHttpRequest` | The response is checked against the origin of the window that asked, and built in its realm |
+| `document.cookie` | The embedder keeps the cookies of the page only: a document of another origin reads an empty string and its writes are ignored |
+| `localStorage`, `sessionStorage` | One pair of areas per origin |
+| `document.activeElement` | The focused node only if it is in the asking document; the `<iframe>` that leads to it from above; nothing from elsewhere |
+| `document.currentScript` | Only a script of the asking document |
+| `BroadcastChannel`, selection, `elementFromPoint` | Already per window |
+| Uncaught errors | Reported to the window whose code threw |
+| Navigation | A window may navigate the page and its own descendant frames |
+
 Which frames are loaded at all is the embedder's choice
 (`rutilium_content::set_frame_filter`); the browser accepts those of the page's site.
 
-Known gaps: `sandbox` gives no opaque origin; transferable objects (ports, buffers) are
+Known gaps: a frame of another origin has no cookies of its own; `sandbox` gives no opaque origin; transferable objects (ports, buffers) are
 refused across origins; `X-Frame-Options` and `frame-ancestors` are not enforced; a script
 that kept the window of a frame from before its load keeps the old, empty one.
 

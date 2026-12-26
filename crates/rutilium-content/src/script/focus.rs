@@ -168,7 +168,7 @@ pub(super) fn element_blur(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResu
 pub(super) fn focused_element(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
     let seen = host(vm).and_then(|h| {
         let doc = &h.doc;
-        let mut node = doc.focus()?;
+        let mut node = own_focus(h)?;
         // Borne : pas plus de sauts que de nœuds.
         for _ in 0..=doc.len() {
             match doc
@@ -187,10 +187,39 @@ pub(super) fn focused_element(vm: &mut Vm, _this: &Value, _args: &[Value]) -> Js
     })
 }
 
+/// The focused node as the document of the current window may see it: the
+/// node itself if it is in that document, the `<iframe>` element that leads
+/// to it if it is in the document of a frame below, nothing otherwise. The
+/// page and its frames share one tree of nodes and one focus: a window must
+/// not be handed a node of another document.
+fn own_focus(h: &super::DomHost) -> Option<NodeId> {
+    let doc = &h.doc;
+    let mut node = doc.focus()?;
+    // Bound: no more hops than frames.
+    for _ in 0..=h.frames.len() {
+        // The document that holds the node, through shadow trees.
+        let mut root = doc.ancestors(node).last().unwrap_or(node);
+        for _ in 0..=doc.len() {
+            match doc.shadow_host(root) {
+                Some(shadow_host) => {
+                    root = doc.ancestors(shadow_host).last().unwrap_or(shadow_host);
+                }
+                None => break,
+            }
+        }
+        if root == h.document {
+            return Some(node);
+        }
+        let (key, _) = h.frames.iter().find(|(_, frame)| frame.document == root)?;
+        node = doc.id_from_index(*key as usize)?;
+    }
+    None
+}
+
 /// Élément qui a réellement le focus, fût-il dans un arbre fantôme, ou
 /// `null` : pour `ShadowRoot.activeElement`.
 pub(super) fn deep_focused_element(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
-    Ok(match host(vm).and_then(|h| h.doc.focus()) {
+    Ok(match host(vm).and_then(|h| own_focus(h)) {
         Some(node) => wrap(vm, node),
         None => Value::Null,
     })

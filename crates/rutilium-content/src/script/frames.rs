@@ -242,11 +242,40 @@ pub(super) fn same_origin_realms(vm: &mut Vm, a: usize, b: usize) -> bool {
 
 /// Serialized origin of the realm `realm`, as `location.origin` and
 /// `MessageEvent.origin` give it.
-fn origin_text(vm: &mut Vm, realm: usize) -> String {
+pub(super) fn origin_text(vm: &mut Vm, realm: usize) -> String {
     origin_url(vm, realm).map_or_else(
         || "null".to_owned(),
         |url| url.origin().ascii_serialization(),
     )
+}
+
+/// True if the document `document` has the origin of the page: what the
+/// embedder keeps for the page alone (its cookies) is then its own too.
+pub(super) fn shares_page_origin(vm: &mut Vm, document: NodeId) -> bool {
+    let realm = realm_of_document(vm, document);
+    same_origin_realms(vm, realm, 0)
+}
+
+/// True if the window of the realm `realm` is `ancestor` or one of its
+/// descendants in the tree of frames.
+fn descends_from(vm: &mut Vm, realm: usize, ancestor: usize) -> bool {
+    let mut current = realm;
+    for _ in 0..=MAX_FRAMES {
+        if current == ancestor {
+            return true;
+        }
+        let parent = host(vm).and_then(|h| {
+            h.frames
+                .values()
+                .find(|frame| frame.realm == current)
+                .map(|frame| frame.parent_realm)
+        });
+        match parent {
+            Some(parent) if parent != current => current = parent,
+            _ => return false,
+        }
+    }
+    false
 }
 
 /// Number of the browsing context whose current window is the global of
@@ -324,7 +353,8 @@ pub(super) fn window_for(vm: &mut Vm, viewer: usize, target: usize) -> Value {
 /// - `"child", context, rank`: its frame of that rank, or `undefined`;
 /// - `"post", context, text, wanted`: delivers a message packed as text;
 ///   returns `undefined`, or `"Name\nmessage"` for the exception to throw;
-/// - `"navigate", context, url`: navigates that browsing context.
+/// - `"navigate", context, url`: navigates that browsing context, if it is
+///   the page or a descendant of the calling window.
 pub(super) fn foreign(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let op = vm.to_string(&super::arg(args, 0))?;
     let viewer = vm.realm();
@@ -409,6 +439,11 @@ pub(super) fn foreign(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                 return Ok(Value::Undefined);
             };
             if !matches!(url.scheme(), "http" | "https") {
+                return Ok(Value::Undefined);
+            }
+            // A window may navigate the page and its own descendants, not
+            // the frames of others.
+            if context != 0 && !descends_from(vm, target, viewer) {
                 return Ok(Value::Undefined);
             }
             let Some(h) = host(vm) else {

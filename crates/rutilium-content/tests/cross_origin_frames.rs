@@ -4,7 +4,7 @@
 
 use std::time::{Duration, Instant};
 
-use rutilium_content::{Navigation, Page};
+use rutilium_content::{FetchResponse, Navigation, Page};
 use url::Url;
 
 const PAGE: &str = "https://www.exemple.test/page.html";
@@ -39,6 +39,17 @@ fn load(html: &str, frames: &[(&str, &str)]) -> Page {
         page.load_ready_frames();
     }
     for round in 1..8 {
+        // The network answers every request with a body that names its
+        // address, and no `Access-Control-Allow-Origin`.
+        for request in page.take_fetches() {
+            let response = FetchResponse {
+                url: request.url.clone(),
+                status: 200,
+                headers: Vec::new(),
+                body: format!("body of {}", request.url.path()).into_bytes(),
+            };
+            page.complete_fetch(request.id, Ok(response));
+        }
         let _ = page.tick(Instant::now() + Duration::from_secs(round));
     }
     page
@@ -218,4 +229,130 @@ fn an_error_thrown_in_a_frame_of_another_origin_stays_there() {
         journal(&page),
         "frame saw first error;frame saw frame error;"
     );
+}
+
+#[test]
+fn a_fetch_is_checked_against_the_origin_of_the_window_that_asks() {
+    let page = load(
+        &format!(
+            "<body><p id='journal'></p>
+             <script>{NOTE}
+               addEventListener('message', (e) => note(e.data));
+               fetch('/private').then((r) => r.text()).then((t) => note('page', t), (e) => note('page', e.name));
+             </script>
+             <iframe src='https://consent.exemple.test/a.html'></iframe>"
+        ),
+        &[(
+            "https://consent.exemple.test/a.html",
+            "<script>
+               const tell = (what) => (value) => parent.postMessage(what + ' ' + (value.name || value), '*');
+               fetch('https://www.exemple.test/private').then((r) => r.text()).then(tell('theirs'), tell('theirs'));
+               fetch('/own').then((r) => r.text()).then(tell('own'), tell('own'));
+               const xhr = new XMLHttpRequest();
+               xhr.open('GET', 'https://www.exemple.test/private');
+               xhr.onload = () => parent.postMessage('xhr read ' + xhr.responseText, '*');
+               xhr.onerror = () => parent.postMessage('xhr refused', '*');
+               xhr.send();
+             </script>",
+        )],
+    );
+    let journal = journal(&page);
+    let mut lines: Vec<&str> = journal.split(';').filter(|l| !l.is_empty()).collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            "own body of /own",
+            "page body of /private",
+            "theirs TypeError",
+            "xhr refused"
+        ]
+    );
+}
+
+#[test]
+fn cookies_and_storage_are_not_shared_between_origins() {
+    let mut page = load(
+        &format!(
+            "<body><p id='journal'></p>
+             <script>{NOTE}
+               document.cookie = 'pc=PAGE';
+               localStorage.setItem('k', 'page local');
+               sessionStorage.setItem('k', 'page session');
+               addEventListener('message', (e) => {{
+                 note(e.data);
+                 note('page', document.cookie, localStorage.getItem('k'), localStorage.getItem('f'),
+                   sessionStorage.getItem('k'), sessionStorage.getItem('f'), localStorage.length);
+               }});
+             </script>
+             <iframe src='https://consent.exemple.test/a.html'></iframe>"
+        ),
+        &[(
+            "https://consent.exemple.test/a.html",
+            "<script>
+               const before = [document.cookie, localStorage.getItem('k'), sessionStorage.getItem('k'),
+                 localStorage.length];
+               document.cookie = 'fc=FRAME';
+               localStorage.setItem('f', 'frame local');
+               sessionStorage.setItem('f', 'frame session');
+               parent.postMessage('frame ' + JSON.stringify(before) + ' ' + JSON.stringify(document.cookie)
+                 + ' ' + localStorage.getItem('f'), '*');
+             </script>",
+        )],
+    );
+    assert_eq!(
+        journal(&page),
+        "frame [\"\",null,null,0] \"\" frame local;page pc=PAGE page local null page session null 1;"
+    );
+    // The embedder is only told of the page's own cookie.
+    assert_eq!(page.take_cookie_writes(), ["pc=PAGE"]);
+}
+
+#[test]
+fn a_frame_cannot_navigate_the_frame_of_another() {
+    let mut page = load(
+        "<body><p id='journal'></p>
+           <iframe id='a' src='https://consent.exemple.test/a.html'></iframe>
+           <iframe id='b' src='https://player.exemple.test/b.html'></iframe>",
+        &[
+            (
+                "https://consent.exemple.test/a.html",
+                "<script>var mark = 'a';</script>",
+            ),
+            (
+                "https://player.exemple.test/b.html",
+                "<script>parent[0].location.href = 'https://player.exemple.test/evil.html';</script>",
+            ),
+        ],
+    );
+    assert!(
+        page.pending_frames().is_empty(),
+        "{:?}",
+        page.pending_frames()
+    );
+    assert!(page.take_navigations().is_empty());
+}
+
+#[test]
+fn the_focused_element_of_the_page_is_not_shown_to_a_frame() {
+    let page = load(
+        &format!(
+            "<body><p id='journal'></p><input id='champ'>
+             <script>{NOTE}
+               document.getElementById('champ').focus();
+               addEventListener('message', (e) => note(e.data, document.activeElement.id));
+             </script>
+             <iframe src='https://consent.exemple.test/a.html'></iframe>"
+        ),
+        &[(
+            "https://consent.exemple.test/a.html",
+            "<body><script>
+               const active = document.activeElement;
+               parent.postMessage([active && active.localName, active && active.ownerDocument === document,
+                 String(document.currentScript && document.currentScript.ownerDocument === document)].join(' '), '*');
+             </script>",
+        )],
+    );
+    // `currentScript` is not set for the scripts of a frame yet.
+    assert_eq!(journal(&page), "body true null champ;");
 }
