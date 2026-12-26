@@ -261,9 +261,7 @@ impl Vm {
             } else {
                 "undefined"
             };
-            return Err(self.type_error(&format!(
-                "impossible de lire une propriété de {shown}"
-            )));
+            return Err(self.type_error(&format!("impossible de lire une propriété de {shown}")));
         }
         let key = self.to_key(key)?;
         self.get_key(target, &key)
@@ -529,10 +527,8 @@ impl Vm {
         let mut current = Some(id);
         for _ in 0..10_000 {
             let Some(obj) = current else { return false };
-            if matches!(
-                self.heap.get(obj).kind,
-                Kind::Proxy(_) | Kind::Host { .. }
-            ) || self.has_own(obj, key)
+            if matches!(self.heap.get(obj).kind, Kind::Proxy(_) | Kind::Host { .. })
+                || self.has_own(obj, key)
             {
                 return true;
             }

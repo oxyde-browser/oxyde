@@ -176,6 +176,15 @@ fn object_arg(vm: &mut Vm, args: &[Value], what: &str) -> JsResult<ObjId> {
 }
 
 fn object_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    // Appelé par `super()` d'une classe dérivée (ECMA-262 §20.1.1.1) :
+    // l'argument est ignoré, l'instance est un objet neuf.
+    if vm.is_constructing()
+        && let Value::Object(target) = vm.native_new_target.clone()
+        && let Ok(Value::Object(own)) = vm.get(&Value::Object(vm.global), "Object")
+        && target != own
+    {
+        return Ok(Value::Object(vm.new_object()));
+    }
     match arg(args, 0) {
         Value::Undefined | Value::Null | Value::Hole => Ok(Value::Object(vm.new_object())),
         other => vm.to_object(&other),
@@ -606,8 +615,8 @@ pub(super) fn object_proto_to_string(vm: &mut Vm, this: &Value, _args: &[Value])
         Value::Bool(_) => "Boolean",
         Value::Number(_) => "Number",
         Value::String(_) => "String",
-        Value::Symbol(_) => "Symbol",
-        Value::BigInt(_) => "BigInt",
+        // Sans étiquette `Symbol.toStringTag`, ce sont des objets ordinaires.
+        Value::Symbol(_) | Value::BigInt(_) => "Object",
         Value::Object(id) => match &vm.heap.get(*id).kind {
             Kind::Array(_) => "Array",
             Kind::Proxy(_) if array::is_array(vm, this) => "Array",

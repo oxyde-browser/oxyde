@@ -3467,3 +3467,70 @@ fn string_slices_and_searches_use_utf16_positions() {
         "100000,aé😀b,aé,aé😀b,b,1,4,9,99992,99995,false,true,true,1,128512,56832"
     );
 }
+
+#[test]
+fn arrows_share_this_new_target_and_super_with_their_constructor() {
+    assert_eq!(
+        eval(
+            "var out = [];
+             class A { constructor() { this.a = 1; } }
+             // `super()` appelé depuis une fonction fléchée lie le `this` du constructeur.
+             class B extends A { constructor() { (() => super())(); this.b = 2; } }
+             var b = new B(); out.push(b.a, b.b, b instanceof B);
+             // Une flèche créée avant `super()` voit `this` une fois lié, pas avant.
+             class C extends A {
+               constructor() {
+                 var f = () => this, early;
+                 try { f(); } catch (e) { early = e.name; }
+                 super();
+                 out.push(early, f() === this);
+               }
+             }
+             new C();
+             // `super()` ne lie `this` qu'une fois, d'où qu'il soit appelé.
+             class D extends A { constructor() { var f = () => super(); f(); try { f(); } catch (e) { out.push(e.name); } } }
+             new D();
+             // `new.target` d'une flèche est celui de la fonction qui l'entoure.
+             function F() { return (() => new.target)(); }
+             out.push(F() === undefined, new F() === F);
+             out.join()"
+        ),
+        "1,2,true,ReferenceError,true,ReferenceError,true,true"
+    );
+}
+
+#[test]
+fn test262_fifth_batch() {
+    assert_eq!(
+        eval(
+            "var out = [];
+             // `for…in` ne visite pas une clé supprimée en cours de route.
+             var o = { a: 1, b: 2, c: 3 }, seen = '';
+             for (var k in o) { delete o.b; seen += k; }
+             out.push(seen);
+             // L'opérande gauche de `>` et `<=` est converti le premier.
+             var x = { valueOf() { throw 'x'; } }, y = { valueOf() { throw 'y'; } };
+             try { x > y; } catch (e) { out.push(e); }
+             try { x <= y; } catch (e) { out.push(e); }
+             // `null[clé]` échoue sans convertir la clé.
+             try { null[{ toString() { throw 'clé'; } }]; } catch (e) { out.push(e instanceof TypeError); }
+             // `decodeURI` garde les caractères réservés, `decodeURIComponent` non.
+             out.push(decodeURI('%3B%41%C3%A9'), decodeURIComponent('%3B%41%C3%A9'));
+             for (var bad of ['%', '%4', '%C3', '%C3%41', '%ED%A0%80', '%80'])
+               try { decodeURIComponent(bad); out.push('accepté'); } catch (e) { out.push(e.name === 'URIError'); }
+             // Un `return()` pendant une déstructuration ferme l'itérateur.
+             var closed = 0, it = { next() { return { done: false }; }, return() { closed++; return {}; } };
+             var iterable = { [Symbol.iterator]() { return it; } };
+             function* g() { var [v = yield] = iterable; }
+             var gen = g(); gen.next(); gen.return(); out.push(closed);
+             // Une classe dérivée d'`Object` ne rend pas l'objet reçu en argument.
+             class O extends Object {}
+             var arg = { p: 1 }, made = new O(arg);
+             out.push(made === arg, Object.getPrototypeOf(arg) === Object.prototype, made instanceof O);
+             out.push(Number.parseFloat === parseFloat, Number.parseInt === parseInt,
+                      TypeError.prototype.hasOwnProperty('message'));
+             out.join()"
+        ),
+        "ac,x,x,true,%3BAé,;Aé,true,true,true,true,true,true,1,false,true,true,true,true,true"
+    );
+}
