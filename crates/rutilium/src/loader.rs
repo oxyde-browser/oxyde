@@ -441,6 +441,18 @@ pub(crate) fn fetch_for_script_blocking(
 pub(crate) fn fetch_for_script(
     request: &rutilium_content::FetchRequest,
 ) -> Result<rutilium_content::FetchResponse, String> {
+    // A script element whose `src` is a `data:` address: nothing to fetch,
+    // the address is the answer.
+    if request.url.scheme() == "data" {
+        return read_data_url(&request.url)
+            .map(|body| rutilium_content::FetchResponse {
+                url: request.url.clone(),
+                status: 200,
+                headers: Vec::new(),
+                body,
+            })
+            .map_err(|error| error.detail);
+    }
     // La page ne demande que du http(s) ; on le revérifie avant d'ouvrir une connexion.
     if !matches!(request.url.scheme(), "http" | "https") {
         return Err(format!("protocole « {} » refusé", request.url.scheme()));
@@ -1187,6 +1199,34 @@ pub(crate) fn blank_page() -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_script_added_with_a_data_address_runs() {
+        // What a loader does when the server inlines a bundle in the page:
+        // it adds a script element whose address is the bundle itself.
+        use base64::Engine as _;
+        let encode = |source: &str| base64::engine::general_purpose::STANDARD.encode(source);
+        let bundle = encode("document.title += ' bundle';");
+        let page = encode(&format!(
+            "<title>start</title><script>\
+             var s = document.createElement('script');\
+             s.src = 'data:application/x-javascript; charset=utf-8;base64,{bundle}';\
+             s.onload = function () {{ document.title += ' load'; }};\
+             s.onerror = function () {{ document.title += ' error'; }};\
+             document.head.appendChild(s);\
+             var bad = document.createElement('script');\
+             bad.src = 'data:text/javascript;base64,@@@';\
+             bad.onerror = function () {{ document.title += ' refused'; }};\
+             document.head.appendChild(bad);</script>"
+        ));
+        let mut loaded = load_input(&format!("data:text/html;base64,{page}"));
+        settle(&mut loaded);
+        let title = loaded.page.title();
+        assert!(title.starts_with("start"), "{title}");
+        assert!(title.contains(" bundle load"), "{title}");
+        assert!(title.contains(" refused"), "{title}");
+        assert!(!title.contains(" error"), "{title}");
+    }
 
     #[test]
     fn a_distant_timer_fires_before_an_offscreen_rendering() {
