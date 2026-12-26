@@ -469,6 +469,9 @@ fn hsl_to_rgb(h: f32, s: f32, l: f32) -> (u8, u8, u8) {
 }
 
 fn color_function(name: &str, args: &[Token]) -> Option<Color> {
+    if crate::color::handles(name) {
+        return crate::color::function(name, args);
+    }
     let args = color_args(args)?;
     if args.len() != 3 && args.len() != 4 {
         return None;
