@@ -491,7 +491,7 @@ impl Document {
         } else {
             child
         };
-        self.insert_before(parent, node, reference);
+        self.while_moving(|doc| doc.insert_before(parent, node, reference));
         Ok(())
     }
 }

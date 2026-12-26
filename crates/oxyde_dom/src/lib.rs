@@ -35,6 +35,7 @@ mod attrs;
 mod node_ops;
 mod range_ops;
 mod ranges;
+mod reactions;
 mod tree;
 
 pub use attr_ops::{
@@ -48,6 +49,7 @@ pub use node_ops::{
 };
 pub use range_ops::BoundaryEdge;
 pub use ranges::{Boundary, IteratorState, LiveRange};
+pub use reactions::{CustomDefinition, Reaction};
 pub use tree::{DomError, DomErrorKind};
 
 /// État d'élément : boîte de dialogue ouverte par `showModal()` (`:modal`).
@@ -263,6 +265,8 @@ pub struct Document {
     namespaces: Vec<String>,
     /// Documents XML de l'arène ; tout autre document est un document HTML.
     xml_documents: std::collections::HashSet<NodeId>,
+    /// Éléments personnalisés et files de réactions.
+    custom: reactions::CustomElements,
     /// Compteur de modifications (voir [`Document::version`]).
     version: u64,
     /// Élément qui a le focus, s'il y en a un.
@@ -353,6 +357,7 @@ impl Document {
             iterators: Vec::new(),
             namespaces: Vec::new(),
             xml_documents: std::collections::HashSet::new(),
+            custom: reactions::CustomElements::default(),
             version: 0,
             focus: None,
             caret: 0,
@@ -474,6 +479,8 @@ impl Document {
             .filter_map(|n| self.element(*n))
             .flat_map(|e| e.attrs.iter().filter_map(|a| a.node))
             .collect();
+        let previous = self.node(id).owner;
+        self.reactions_after_adoption(&moved, previous, owner);
         moved.extend(handles);
         for node in moved {
             self.node_mut(node).owner = owner;
@@ -937,6 +944,7 @@ impl Document {
                     None
                 }
             };
+            self.reactions_after_attribute(id, name, Namespace::None, old.as_deref(), Some(value));
             self.log(|| Mutation::Attribute {
                 target: id,
                 name: name.to_owned(),
@@ -1078,6 +1086,7 @@ impl Document {
             (n.parent, n.prev_sibling, n.next_sibling)
         };
         let Some(parent) = parent else { return };
+        self.reactions_before_removal(child);
         self.ranges_before_removal(child, parent);
         self.iterators_before_removal(child);
         self.log(|| Mutation::Children {
@@ -1155,6 +1164,7 @@ impl Document {
             self.node(parent).owner
         };
         self.set_owner(child, owner);
+        self.reactions_after_insertion(child);
         self.ranges_after_insertion(child, parent);
         let (previous, next) = {
             let inserted = self.node(child);
