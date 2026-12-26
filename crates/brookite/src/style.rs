@@ -2658,6 +2658,33 @@ mod tests {
     }
 
     #[test]
+    fn invalid_var_fallbacks_drop_the_declaration() {
+        for bad in [
+            "var(--a,;)",
+            "var(--a,!)",
+            "var(--a, \"\n",
+            "var(--a, url(\"\n",
+        ] {
+            let (doc, map) = styled(&format!(
+                "<style>p {{ --a: red; color: green; color: {bad} }}</style><p>t</p>"
+            ));
+            assert_eq!(
+                style_of(&doc, &map, "p").color,
+                Color::rgb(0, 128, 0),
+                "{bad}"
+            );
+        }
+        let (doc, map) =
+            styled("<style>p {\n color: red;\n --a: green;\n color: var(--a , </style><p>t</p>");
+        assert_eq!(style_of(&doc, &map, "p").color, Color::rgb(0, 128, 0));
+        // Dans un bloc imbriqué, « ; » et « ! » restent permis.
+        let (doc, map) = styled(
+            "<style>p { --a: red; --b: { x; y! }; color: green; color: var(--a, [;]) }</style><p>t</p>",
+        );
+        assert_eq!(style_of(&doc, &map, "p").color, Color::rgb(255, 0, 0));
+    }
+
+    #[test]
     fn ua_defaults() {
         let (doc, map) = styled("<h1>t</h1><p>a <b>b</b> <a href=x>l</a></p><script>x</script>");
         let h1 = style_of(&doc, &map, "h1");
