@@ -254,18 +254,16 @@ impl Document {
         offset: u32,
         count: u32,
     ) -> Result<String, DomError> {
-        let units: Vec<u16> = self
-            .character_data(node)
-            .map(|t| t.encode_utf16().collect())
-            .unwrap_or_default();
-        let offset = offset as usize;
-        if offset > units.len() {
-            return Err(index_size(PAST_THE_DATA));
+        // Un nœud sans données vaut un texte vide.
+        if self.character_data(node).is_none() {
+            return if offset == 0 {
+                Ok(String::new())
+            } else {
+                Err(index_size(PAST_THE_DATA))
+            };
         }
-        let end = offset.saturating_add(count as usize).min(units.len());
-        Ok(String::from_utf16_lossy(
-            units.get(offset..end).unwrap_or(&[]),
-        ))
+        self.substring_data(node, offset, count)
+            .ok_or_else(|| index_size(PAST_THE_DATA))
     }
 
     /// `replaceData(offset, count, data)` : la base de toutes les
@@ -557,6 +555,32 @@ mod tests {
                 .map_err(|e| e.kind),
             Err(DomErrorKind::Syntax)
         );
+    }
+
+    #[test]
+    fn ascii_and_other_texts_answer_alike() {
+        // Les deux chemins (ASCII, transcodage) rendent les mêmes réponses.
+        for (text, tail) in [("abcdef", "ef"), ("abcdéf", "éf")] {
+            let mut doc = Document::new();
+            let node = doc.create_text(text);
+            assert_eq!(
+                doc.substring_character_data(node, 1, 2).as_deref(),
+                Ok("bc")
+            );
+            assert_eq!(
+                doc.substring_character_data(node, 4, 99).as_deref(),
+                Ok(tail)
+            );
+            assert_eq!(doc.substring_character_data(node, 6, 1).as_deref(), Ok(""));
+            assert!(doc.substring_character_data(node, 7, 1).is_err());
+            assert_eq!(doc.replace_character_data(node, 1, 2, "é"), Ok(()));
+            assert_eq!(
+                doc.substring_character_data(node, 0, 3).as_deref(),
+                Ok("aéd")
+            );
+            assert_eq!(doc.data_len(node), 5);
+            assert!(doc.replace_character_data(node, 6, 0, "x").is_err());
+        }
     }
 
     #[test]
