@@ -282,6 +282,9 @@ pub fn parse_declarations(tokens: &[Token]) -> Vec<Declaration> {
         if !custom && (value.is_empty() || value.iter().any(|t| matches!(t, Token::OpenBrace))) {
             continue;
         }
+        if (custom || crate::custom::has_var(value)) && !crate::custom::is_valid_value(value) {
+            continue;
+        }
         // Une propriété personnalisée garde ses jetons ; son nom est
         // sensible à la casse.
         if name.starts_with("--") {
