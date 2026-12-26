@@ -602,12 +602,48 @@ pub(crate) fn settle_fetches(page: &mut Page) {
         }
         quiet = if active { 0 } else { quiet + 1 };
         let waiting = outstanding > 0 && last_answer.elapsed() < STALLED;
-        if (quiet >= QUIET_ROUNDS && !waiting) || start.elapsed() > DEADLINE {
+        // A page is not settled before the virtual time is spent: a timer
+        // set for one second ahead must still fire, even though nothing
+        // happens in the meantime. Virtual rounds cost no real waiting.
+        if (quiet >= QUIET_ROUNDS && !waiting && !counted) || start.elapsed() > DEADLINE {
             break;
         }
     }
     journal("stabilisation de la page", start);
     report_console(page);
+}
+
+/// Lets the page of `loaded` settle for an off-screen rendering, like
+/// [`settle_fetches`], and follows the navigations its scripts ask for
+/// meanwhile (`location.href = …`, a form submitted by a script, a reload):
+/// what is rendered is the page the user would end up on. Verification
+/// pages that submit a form to reach the real page rely on this.
+///
+/// LIMIT: history traversals are ignored, and a chain of navigations is cut
+/// after a few hops.
+pub(crate) fn settle(loaded: &mut Loaded) {
+    /// Navigations followed before the page is rendered as it is.
+    const MAX_HOPS: usize = 5;
+    for _ in 0..MAX_HOPS {
+        settle_fetches(&mut loaded.page);
+        // The last request wins, as it would in a window.
+        let next = loaded
+            .page
+            .take_navigations()
+            .into_iter()
+            .filter_map(|navigation| match navigation {
+                rutilium_content::Navigation::Load { url, post, .. } => Some((url, post)),
+                rutilium_content::Navigation::Reload => Some((loaded.page.url().clone(), None)),
+                _ => None,
+            })
+            .next_back();
+        let Some((url, post)) = next else {
+            return;
+        };
+        journal(&format!("navigation vers {url}"), Instant::now());
+        *loaded = load_with(url, post);
+    }
+    settle_fetches(&mut loaded.page);
 }
 
 /// Nombre de ressources d'une page demandées en même temps.
@@ -1095,6 +1131,28 @@ pub(crate) fn blank_page() -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_distant_timer_fires_before_an_offscreen_rendering() {
+        // Nothing happens for a second and a half: the page must not be
+        // taken for settled before the timer is due.
+        let mut loaded = load_input(
+            "data:text/html,<title>waiting</title><script>\
+             setTimeout(function () { document.title = 'fired'; }, 1500);</script>",
+        );
+        settle(&mut loaded);
+        assert_eq!(loaded.page.title(), "fired");
+    }
+
+    #[test]
+    fn an_offscreen_rendering_follows_a_script_navigation() {
+        let mut loaded = load_input(
+            "data:text/html,<title>first</title><script>\
+             location.href = 'data:text/html,<title>second</title>';</script>",
+        );
+        settle(&mut loaded);
+        assert_eq!(loaded.page.title(), "second");
+    }
 
     #[test]
     fn input_resolution() {
