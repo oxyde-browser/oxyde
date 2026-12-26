@@ -127,16 +127,19 @@ cohérence croisée) ; plusieurs sont déjà couvertes par les Web Platform Test
 
 ## 6. Ce que l'on retient de Servo
 
-L'étude complète est l'issue #69 ; les points ci-dessous viennent de la connaissance générale
-de l'architecture `script` de Servo et **restent à confirmer par cette étude**.
+L'étude complète est dans [etude-servo-script.md](etude-servo-script.md) (issue #69), faite sur
+les sources. Elle confirme les points ci-dessous et ajoute un écart à corriger : le standard
+et Servo mettent en file des éléments, chacun avec sa file de réactions, là où notre première
+version met en file des couples (élément, réaction).
 
 - **Servo met chaque nœud derrière des cellules à emprunt vérifié à l'exécution**
   (`DomRefCell`) parce que ses nœuds sont des objets gérés par le ramasse-miettes de
   SpiderMonkey, atteignables par plusieurs chemins. Une réentrance mal placée y est un panic.
   Oxyde n'a pas ce risque sous cette forme : l'arène a un seul propriétaire et l'emprunt est
   vérifié à la compilation (3.2). C'est l'avantage à ne pas perdre.
-- **Servo marque dans les signatures les fonctions qui peuvent exécuter du script** (un jeton
-  `CanGc` passé en argument). Nous obtenons le même marquage sans jeton : une fonction qui
+- **Servo marque dans les signatures les fonctions qui peuvent exécuter du script** : elles
+  prennent `&mut JSContext`, et un emprunt pris par `safe_borrow_mut` retient un `&JSContext`
+  qui les rend inappelables tant qu'il vit. Nous obtenons le même marquage : une fonction qui
   peut exécuter du code utilisateur prend `&mut Vm` ; une fonction qui prend `&mut Document`
   ne le peut pas.
 - **La pile de réactions des éléments personnalisés de Servo suit le standard HTML** : une
