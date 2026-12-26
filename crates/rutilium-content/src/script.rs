@@ -1990,6 +1990,26 @@ fn fire_mouse_as(
 /// porte des coordonnées nulles. `trusted` : vrai si le clic vient du
 /// navigateur (souris, clavier), faux s'il vient d'un script.
 fn activate(vm: &mut Vm, node: NodeId, pointer: Option<&crate::MouseInput>, trusted: bool) -> bool {
+    with_activation(vm, node, |vm| {
+        fire_mouse_as(
+            vm,
+            "click",
+            Some(node),
+            None,
+            pointer.unwrap_or(&crate::MouseInput::default()),
+            (0.0, 0.0),
+            true,
+            trusted,
+        )
+    })
+}
+
+/// Runs `dispatch`, which dispatches a click on `node` and says whether it
+/// was canceled, between the activation steps (HTML Standard, activation
+/// behavior): a checkbox or radio button changes state before the
+/// listeners run, and afterwards the change is undone if the event was
+/// canceled, or announced, or the form is submitted.
+fn with_activation(vm: &mut Vm, node: NodeId, dispatch: impl FnOnce(&mut Vm) -> bool) -> bool {
     let activation = host(vm).and_then(|h| h.activation.clone());
     let target = wrap(vm, node);
     let hook = |vm: &mut Vm, name: &str, args: &[Value]| {
@@ -2003,22 +2023,24 @@ fn activate(vm: &mut Vm, node: NodeId, pointer: Option<&crate::MouseInput>, trus
         }
     };
     let state = hook(vm, "before", &[target]).unwrap_or(Value::Null);
-    // L'état d'activation vit le temps de la distribution : les écouteurs
-    // et leurs micro-tâches peuvent déclencher le ramasse-miettes.
+    // The activation state lives for the whole dispatch: listeners and
+    // their microtasks can trigger the garbage collector.
     vm.add_root(state.clone());
-    let prevented = fire_mouse_as(
-        vm,
-        "click",
-        Some(node),
-        None,
-        pointer.unwrap_or(&crate::MouseInput::default()),
-        (0.0, 0.0),
-        true,
-        trusted,
-    );
+    let prevented = dispatch(vm);
     hook(vm, "after", &[state.clone(), Value::Bool(prevented)]);
     vm.remove_root(&state);
     prevented
+}
+
+/// True if `event`, about to be dispatched by a script, is an activation
+/// event: a `MouseEvent` of type `click` (DOM Standard §2.9).
+fn is_activation_event(vm: &mut Vm, event: &Value, target: &Value) -> bool {
+    let Some(hooks) = host(vm).and_then(|h| h.activation.clone()) else {
+        return false;
+    };
+    vm.get(&hooks, "isActivation")
+        .and_then(|f| vm.call(&f, &hooks, &[event.clone(), target.clone()]))
+        .is_ok_and(|v| v.truthy())
 }
 
 fn element_click(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
