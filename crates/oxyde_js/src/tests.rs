@@ -3697,3 +3697,93 @@ fn test262_seventh_batch() {
         "TypeError,TypeError,true,ReferenceError,1,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,3,function"
     );
 }
+
+#[test]
+fn modules_with_top_level_await_evaluate_in_order() {
+    // Un module qui attend ne retient pas son voisin : `b` s'exécute avant
+    // la reprise de `a`, et `main` après les deux.
+    assert_eq!(
+        eval_modules(
+            &[
+                (
+                    "main",
+                    "import './a'; import './b'; journal.push('main'); globalThis.out = journal.join();"
+                ),
+                (
+                    "a",
+                    "globalThis.journal = ['a1']; await 0; await 0; journal.push('a2');"
+                ),
+                ("b", "journal.push('b');"),
+            ],
+            "out"
+        ),
+        "a1,b,a2,main"
+    );
+    // Un `await` dans une fonction fléchée n'est pas celui du module, et la
+    // dernière expression du module n'en retarde pas la fin.
+    assert_eq!(
+        eval_modules(
+            &[(
+                "main",
+                "globalThis.n = (globalThis.n || 0) + 1;
+                 import('./main').then(async (ns) => { await 0; globalThis.out = n + ':' + typeof ns; });"
+            )],
+            "out"
+        ),
+        "1:object"
+    );
+    // L'échec d'un module qui attendait atteint celui qui l'importe, et un
+    // `import()` ultérieur du même module est rejeté par la même valeur.
+    assert_eq!(
+        eval_modules(
+            &[
+                (
+                    "main",
+                    "globalThis.out = [];
+                     try { await import('./parent'); } catch (e) { out.push(e); }
+                     try { await import('./enfant'); } catch (e) { out.push(e); }
+                     out = out.join() + ',' + typeof parentFait;"
+                ),
+                ("parent", "import './enfant'; globalThis.parentFait = true;"),
+                ("enfant", "await 0; throw 'raté';"),
+            ],
+            "out"
+        ),
+        "raté,raté,undefined"
+    );
+    // Importer dynamiquement un module encore en attente : la promesse suit
+    // la fin de son évaluation.
+    assert_eq!(
+        eval_modules(
+            &[
+                (
+                    "main",
+                    "import { pret } from './lent';
+                     globalThis.out = [pret, (await import('./lent')).pret].join();"
+                ),
+                (
+                    "lent",
+                    "export let pret = false; globalThis.tot = import('./lent').then((ns) => ns.pret);
+                     await 0; pret = true;"
+                ),
+            ],
+            "out + ',' + typeof tot"
+        ),
+        "true,true,object"
+    );
+    // Une erreur levée sans attendre est rendue par `eval_module`.
+    assert!(
+        eval_modules(
+            &[
+                ("main", "import './casse';"),
+                ("casse", "throw new RangeError('non');")
+            ],
+            "1"
+        )
+        .starts_with("ERREUR")
+    );
+    assert!(
+        eval_modules(&[("main", "await 0; throw new RangeError('non');")], "1")
+            .starts_with("ERREUR")
+    );
+}

@@ -11,11 +11,9 @@
 //! `import()` charge le module dans une microtâche : la promesse rendue
 //! n'est jamais réglée pendant l'appel.
 //!
-//! LIMITES CONNUES : pas d'attributs
-//! d'importation (`with { type: "json" }`) ; une déclaration
-//! `export default function () {}` anonyme n'est pas hissée ; affecter une
-//! liaison importée est ignoré au lieu de lever `TypeError` ; deux
-//! `export *` qui fournissent le même nom ne sont pas signalés comme ambigus.
+//! L'évaluation suit les modules cycliques de la norme (ECMA-262
+//! §16.2.1.5.3) : un module qui emploie `await` au premier niveau rend la
+//! main, ses frères s'exécutent, et ceux qui l'importent attendent sa fin.
 
 use std::sync::Arc;
 
@@ -111,6 +109,11 @@ pub(crate) struct ModuleInfo {
     /// elles le nombre d'`import defer`.
     pub(crate) uses: Vec<u32>,
     pub(crate) deferred: Vec<u32>,
+    /// Nombre de demandes lues, et pour chaque module demandé le rang de sa
+    /// première demande et celui de la première qui n'est pas `import defer`.
+    sequence: u32,
+    first_use: Vec<u32>,
+    eager_use: Vec<Option<u32>>,
     pub(crate) imports: Vec<Import>,
     /// (nom exporté, liaison locale).
     pub(crate) local_exports: Vec<(JsStr, JsStr)>,
@@ -126,16 +129,52 @@ pub(crate) struct ModuleInfo {
 impl ModuleInfo {
     /// Index de `specifier` dans les modules demandés, ajouté au besoin.
     pub(crate) fn request(&mut self, specifier: &str) -> usize {
+        self.sequence += 1;
         if let Some(index) = self.requests.iter().position(|r| &**r == specifier) {
             if let Some(count) = self.uses.get_mut(index) {
                 *count += 1;
+            }
+            if let Some(eager @ None) = self.eager_use.get_mut(index) {
+                *eager = Some(self.sequence);
             }
             return index;
         }
         self.requests.push(Arc::from(specifier));
         self.uses.push(1);
         self.deferred.push(0);
+        self.first_use.push(self.sequence);
+        self.eager_use.push(Some(self.sequence));
         self.requests.len() - 1
+    }
+
+    /// La dernière demande lue, celle du module `index`, était un
+    /// `import defer`.
+    pub(crate) fn mark_deferred(&mut self, index: usize) {
+        if let Some(count) = self.deferred.get_mut(index) {
+            *count += 1;
+        }
+        if let Some(eager) = self.eager_use.get_mut(index)
+            && *eager == Some(self.sequence)
+        {
+            *eager = None;
+        }
+    }
+
+    /// Modules demandés dans l'ordre où ils s'évaluent : un module importé
+    /// à la fois par `import defer` et par un import ordinaire l'est à la
+    /// place du second.
+    fn evaluation_order(&self) -> Vec<usize> {
+        let rank = |index: usize| {
+            self.eager_use
+                .get(index)
+                .copied()
+                .flatten()
+                .or_else(|| self.first_use.get(index).copied())
+                .unwrap_or(0)
+        };
+        let mut order: Vec<usize> = (0..self.requests.len()).collect();
+        order.sort_by_key(|index| rank(*index));
+        order
     }
 
     /// Vrai si la demande `index` n'est faite que par des `import defer` :
@@ -157,8 +196,22 @@ enum ModuleState {
     Loaded,
     Linked,
     Evaluating,
+    /// Évalué, mais lui ou une de ses dépendances attend encore (`await`
+    /// de premier niveau).
+    EvaluatingAsync,
     Evaluated,
     Failed(Value),
+}
+
+/// Place d'un module dans l'évaluation asynchrone (`[[AsyncEvaluationOrder]]`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AsyncRank {
+    /// Le module s'évalue de façon synchrone.
+    Unset,
+    /// Il attend, ou ses dépendances attendent : rang dans l'ordre de départ.
+    Rank(u64),
+    /// Son évaluation asynchrone est finie.
+    Done,
 }
 
 /// Module chargé dans une machine.
@@ -176,6 +229,20 @@ pub(crate) struct ModuleRecord {
     namespace: Option<ObjId>,
     /// Espace de noms différé (`import defer`), distinct de l'ordinaire.
     deferred_namespace: Option<ObjId>,
+    /// Parcours en profondeur de l'évaluation : rang de visite, et plus
+    /// petit rang atteint (détection des cycles).
+    dfs_index: usize,
+    dfs_ancestor: usize,
+    /// Premier module visité du cycle auquel celui-ci appartient.
+    cycle_root: Option<JsStr>,
+    async_rank: AsyncRank,
+    /// Promesse de la fin de l'évaluation, si elle a été demandée pour ce
+    /// module (`[[TopLevelCapability]]`).
+    capability: Option<ObjId>,
+    /// Modules qui attendent la fin de celui-ci.
+    async_parents: Vec<JsStr>,
+    /// Nombre de dépendances dont ce module attend la fin.
+    pending_async: usize,
 }
 
 impl ModuleRecord {
@@ -184,6 +251,7 @@ impl ModuleRecord {
         out.push(Value::Object(self.scope));
         out.extend(self.namespace.map(Value::Object));
         out.extend(self.deferred_namespace.map(Value::Object));
+        out.extend(self.capability.map(Value::Object));
         if let ModuleState::Failed(value) = &self.state {
             out.push(value.clone());
         }
@@ -206,6 +274,74 @@ pub fn module_requests(source: &str) -> Result<Vec<String>, SyntaxError> {
         }
     }
     Ok(requests)
+}
+
+/// Identifiant de module porté par une fonction native (`data[at]`).
+fn module_id(data: &[Value], at: usize) -> Option<JsStr> {
+    match data.get(at) {
+        Some(Value::String(id)) => Some(Arc::clone(id)),
+        _ => None,
+    }
+}
+
+/// Le corps du module `data[0]`, qui attendait, s'est terminé.
+fn module_body_fulfilled(vm: &mut Vm, data: &[Value], _this: &Value, _args: &[Value]) -> JsResult {
+    if let Some(id) = module_id(data, 0) {
+        vm.async_module_fulfilled(&id);
+    }
+    Ok(Value::Undefined)
+}
+
+/// Le corps du module `data[0]`, qui attendait, a levé `args[0]`.
+fn module_body_rejected(vm: &mut Vm, data: &[Value], _this: &Value, args: &[Value]) -> JsResult {
+    if let Some(id) = module_id(data, 0) {
+        let thrown = args.first().cloned().unwrap_or(Value::Undefined);
+        vm.async_module_rejected(&id, &thrown);
+    }
+    Ok(Value::Undefined)
+}
+
+/// Le module `data[1]` est évalué : son espace de noms tient la promesse
+/// d'`import()` `data[0]`.
+fn import_fulfilled(vm: &mut Vm, data: &[Value], _this: &Value, _args: &[Value]) -> JsResult {
+    let (Some(promise), Some(id)) = (data.first().and_then(Value::as_object), module_id(data, 1))
+    else {
+        return Ok(Value::Undefined);
+    };
+    let deferred = data.get(2) == Some(&Value::Bool(true));
+    match vm.module_namespace_of(&id, deferred) {
+        Ok(namespace) => vm.resolve_promise(promise, Value::Object(namespace)),
+        Err(thrown) => vm.settle(promise, true, thrown),
+    }
+    Ok(Value::Undefined)
+}
+
+/// L'évaluation a échoué : la promesse d'`import()` `data[0]` est rejetée.
+fn import_rejected(vm: &mut Vm, data: &[Value], _this: &Value, args: &[Value]) -> JsResult {
+    if let Some(promise) = data.first().and_then(Value::as_object) {
+        let thrown = args.first().cloned().unwrap_or(Value::Undefined);
+        vm.settle(promise, true, thrown);
+    }
+    Ok(Value::Undefined)
+}
+
+/// `import.defer()` : attend l'une après l'autre les promesses du tableau
+/// `data[3]`, puis tient `data[0]` avec l'espace de noms différé de `data[1]`.
+fn import_defer_step(vm: &mut Vm, data: &[Value], this: &Value, args: &[Value]) -> JsResult {
+    let (Some(promise), Some(waiting)) = (data.first().and_then(Value::as_object), data.get(3))
+    else {
+        return Ok(Value::Undefined);
+    };
+    let pop = vm.get(waiting, "pop")?;
+    match vm.call(&pop, waiting, &[])? {
+        Value::Object(next) => {
+            let step = vm.new_native_data(import_defer_step, data.to_vec());
+            let failed = vm.new_native_data(import_rejected, vec![Value::Object(promise)]);
+            vm.promise_then(next, step, failed, None);
+            Ok(Value::Undefined)
+        }
+        _ => import_fulfilled(vm, data, this, args),
+    }
 }
 
 /// Ce que désigne un nom exporté (`ResolveExport`, ECMA-262 §16.2.1.7.3.2).
@@ -368,25 +504,6 @@ impl Vm {
 
     /// Suite de [`Vm::run_import`], une fois le module disponible.
     fn run_import_now(&mut self, promise: ObjId, specifier: &JsStr, referrer: &JsStr, source: u8) {
-        if source == 2 {
-            // `import.defer(…)` : chargé et lié, évalué au premier usage.
-            let before = self.modules.len();
-            let loaded = self
-                .load_request(specifier, referrer, 0)
-                .and_then(|id| self.link_modules().map(|()| id))
-                .and_then(|id| {
-                    self.evaluate_async_parts(&id, &mut Vec::new(), 0)?;
-                    self.module_namespace_of(&id, true)
-                });
-            match loaded {
-                Ok(namespace) => self.resolve_promise(promise, Value::Object(namespace)),
-                Err(thrown) => {
-                    self.modules.truncate(before);
-                    self.settle(promise, true, thrown);
-                }
-            }
-            return;
-        }
         if source == 1 {
             let thrown = match self.load_only(specifier, referrer) {
                 Ok(()) => self.error(
@@ -398,10 +515,52 @@ impl Vm {
             self.settle(promise, true, thrown);
             return;
         }
-        match self.import_namespace(specifier, referrer) {
-            Ok(namespace) => self.resolve_promise(promise, Value::Object(namespace)),
-            Err(thrown) => self.settle(promise, true, thrown),
+        // Un chargement ou une liaison qui échoue ne laisse aucun module à
+        // moitié chargé : les importations suivantes repartent d'un état sain.
+        let before = self.modules.len();
+        let loaded = self
+            .load_request(specifier, referrer, 0)
+            .and_then(|id| self.link_modules().map(|()| id));
+        let id = match loaded {
+            Ok(id) => id,
+            Err(thrown) => {
+                self.modules.truncate(before);
+                self.settle(promise, true, thrown);
+                return;
+            }
+        };
+        let failed = self.new_native_data(import_rejected, vec![Value::Object(promise)]);
+        if source == 2 {
+            // `import.defer(…)` : chargé et lié, évalué au premier usage ;
+            // seuls partent tout de suite les modules du graphe qui
+            // emploient `await` au premier niveau, et l'import les attend.
+            let mut asynchronous = Vec::new();
+            self.async_dependencies(&id, &mut Vec::new(), &mut asynchronous);
+            let mut waiting: Vec<Value> = asynchronous
+                .iter()
+                .map(|dep| Value::Object(self.evaluate_module(dep)))
+                .collect();
+            waiting.reverse();
+            let waiting = self.new_array(waiting);
+            let step = self.new_native_data(
+                import_defer_step,
+                vec![
+                    Value::Object(promise),
+                    Value::String(id),
+                    Value::Bool(true),
+                    waiting,
+                ],
+            );
+            let started = self.promise_resolve(&Value::Undefined);
+            self.promise_then(started, step, failed, None);
+            return;
         }
+        let evaluated = self.evaluate_module(&id);
+        let done = self.new_native_data(
+            import_fulfilled,
+            vec![Value::Object(promise), Value::String(id)],
+        );
+        self.promise_then(evaluated, done, failed, None);
     }
 
     /// Charge le module que désigne `request` (un spécificateur, suivi le cas
@@ -461,6 +620,13 @@ impl Vm {
                 state: ModuleState::Loaded,
                 namespace: None,
                 deferred_namespace: None,
+                dfs_index: 0,
+                dfs_ancestor: 0,
+                cycle_root: None,
+                async_rank: AsyncRank::Unset,
+                capability: None,
+                async_parents: Vec::new(),
+                pending_async: 0,
             },
         );
         Ok(key)
@@ -494,39 +660,32 @@ impl Vm {
                 return Err(thrown);
             }
         };
-        self.evaluate_module(&id, 0)?;
+        self.evaluate_module_sync(&id)?;
         self.module_namespace(&id)
     }
 
-    /// Attend la fin d'un module qui emploie `await` au premier niveau :
-    /// `completion` est alors la promesse de son corps, et les microtâches
-    /// sont exécutées jusqu'à ce qu'elle soit réglée.
-    ///
-    /// LIMITE : les modules qui l'importent attendent sa fin, mais ses
-    /// modules frères aussi, alors que le standard les laisse s'exécuter.
-    fn await_module(&mut self, completion: &Value) -> JsResult<()> {
-        let Some(promise) = completion.as_object() else {
-            return Ok(());
+    /// Évalue le module `id` et rend ce qu'il a levé. Pour les appelants
+    /// qui ne savent pas attendre (espace de noms différé, `ShadowRealm`) :
+    /// un module qui attend encore est tenu pour évalué.
+    fn evaluate_module_sync(&mut self, id: &JsStr) -> JsResult<()> {
+        let promise = self.evaluate_module(id);
+        self.module_outcome(promise).unwrap_or(Ok(()))
+    }
+
+    /// Sort de la promesse d'évaluation `promise` : `None` si elle attend
+    /// encore. Un rejet lu ici est tenu pour traité.
+    fn module_outcome(&mut self, promise: ObjId) -> Option<JsResult<()>> {
+        let Kind::Promise(data) = &mut self.heap.get_mut(promise).kind else {
+            return Some(Ok(()));
         };
-        if let Kind::Promise(data) = &mut self.heap.get_mut(promise).kind {
-            data.handled = true;
-        }
-        loop {
-            match &self.heap.get(promise).kind {
-                Kind::Promise(data) => match &data.state {
-                    PromiseState::Pending => {}
-                    PromiseState::Fulfilled(_) => return Ok(()),
-                    PromiseState::Rejected(reason) => return Err(reason.clone()),
-                },
-                _ => return Ok(()),
+        match &data.state {
+            PromiseState::Pending => None,
+            PromiseState::Fulfilled(_) => Some(Ok(())),
+            PromiseState::Rejected(reason) => {
+                let reason = reason.clone();
+                data.handled = true;
+                Some(Err(reason))
             }
-            if self.is_interrupted() {
-                return Ok(());
-            }
-            let Some(job) = self.jobs.pop_front() else {
-                return Ok(());
-            };
-            self.without_gc(|vm| vm.run_job(job));
         }
     }
 
@@ -564,20 +723,32 @@ impl Vm {
     /// exception levée par un module).
     pub fn eval_module(&mut self, source: &str, id: &str) -> Result<(), EvalError> {
         let id: JsStr = Arc::from(id);
-        let result = match parser::parse_module(source) {
-            Err(error) if !self.modules.contains_key(&id) => Err(EvalError::Syntax(error)),
-            _ => self
-                .load_module(&id, source, 0)
-                .and_then(|()| self.link_modules())
-                .and_then(|()| self.evaluate_module(&id, 0))
-                .map_err(|value| {
-                    let message = self.display(&value);
-                    EvalError::Thrown { value, message }
-                }),
+        if let Err(error) = parser::parse_module(source)
+            && !self.modules.contains_key(&id)
+        {
+            self.run_microtasks();
+            return Err(EvalError::Syntax(error));
+        }
+        let started = self
+            .load_module(&id, source, 0)
+            .and_then(|()| self.link_modules())
+            .map(|()| self.evaluate_module(&id));
+        // Ce que le module a levé sans attendre est connu tout de suite.
+        let mut outcome = match started {
+            Ok(promise) => self.module_outcome(promise).ok_or(promise),
+            Err(thrown) => Ok(Err(thrown)),
         };
         // Fin de la tâche : les réactions de promesses en attente s'exécutent.
         self.run_microtasks();
-        result
+        // Un module qui attend encore après cela (minuteur, réseau) finira
+        // plus tard ; son échec éventuel sera un rejet non traité.
+        if let Err(promise) = outcome {
+            outcome = Ok(self.module_outcome(promise).unwrap_or(Ok(())));
+        }
+        outcome.unwrap_or(Ok(())).map_err(|value| {
+            let message = self.display(&value);
+            EvalError::Thrown { value, message }
+        })
     }
 
     /// Analyse et enregistre le module `id` et, récursivement, ses dépendances.
@@ -630,6 +801,13 @@ impl Vm {
                 state: ModuleState::Loaded,
                 namespace: None,
                 deferred_namespace: None,
+                dfs_index: 0,
+                dfs_ancestor: 0,
+                cycle_root: None,
+                async_rank: AsyncRank::Unset,
+                capability: None,
+                async_parents: Vec::new(),
+                pending_async: 0,
             },
         );
         let mut deps = Vec::with_capacity(info.requests.len());
@@ -926,35 +1104,32 @@ impl Vm {
         Ok(namespace)
     }
 
-    /// Évalue, dans le graphe d'un module différé, ce qui ne peut pas
-    /// attendre : les modules qui emploient `await` au premier niveau, que
-    /// l'usage synchrone d'un espace de noms ne saurait lancer.
-    fn evaluate_async_parts(
-        &mut self,
-        id: &JsStr,
-        seen: &mut Vec<JsStr>,
-        depth: usize,
-    ) -> JsResult<()> {
+    /// Relève dans `out`, pour le graphe d'un module différé, ce qui ne
+    /// peut pas attendre son premier usage : les modules qui emploient
+    /// `await` au premier niveau, que l'usage synchrone d'un espace de noms
+    /// ne saurait lancer (`GatherAsynchronousTransitiveDependencies`).
+    fn async_dependencies(&self, id: &JsStr, seen: &mut Vec<JsStr>, out: &mut Vec<JsStr>) {
         if seen.contains(id) {
-            return Ok(());
+            return;
         }
         seen.push(Arc::clone(id));
         let Some(record) = self.modules.get(id) else {
-            return Ok(());
+            return;
         };
         if !matches!(record.state, ModuleState::Loaded | ModuleState::Linked) {
-            return Ok(());
+            return;
         }
-        let (info, deps) = (Arc::clone(&record.info), record.deps.clone());
-        if info.has_top_level_await {
-            return self.evaluate_module(id, depth);
+        if record.info.has_top_level_await {
+            if !out.contains(id) {
+                out.push(Arc::clone(id));
+            }
+            return;
         }
-        for (index, dep) in deps.iter().enumerate() {
-            if !info.defer_only(index) {
-                self.evaluate_async_parts(dep, seen, depth + 1)?;
+        for (index, dep) in record.deps.iter().enumerate() {
+            if !record.info.defer_only(index) {
+                self.async_dependencies(dep, seen, out);
             }
         }
-        Ok(())
     }
 
     /// Vrai si le module `id` ou l'une de ses dépendances est en cours
@@ -968,8 +1143,10 @@ impl Vm {
             return false;
         };
         match record.state {
-            ModuleState::Evaluating => true,
+            ModuleState::Evaluating | ModuleState::EvaluatingAsync => true,
             ModuleState::Evaluated | ModuleState::Failed(_) => false,
+            // Un module qui attendra ne peut pas s'évaluer d'un trait.
+            ModuleState::Loaded | ModuleState::Linked if record.info.has_top_level_await => true,
             ModuleState::Loaded | ModuleState::Linked => {
                 let deps = record.deps.clone();
                 deps.iter().any(|dep| self.evaluating(dep, seen))
@@ -1012,19 +1189,75 @@ impl Vm {
                 "le module différé « {id} » est en cours d'évaluation"
             )));
         }
-        self.evaluate_module(&id, 0)?;
+        self.evaluate_module_sync(&id)?;
         self.deferred_namespaces.remove(&object);
         Ok(())
     }
 
-    /// Évalue le module `id` après ses dépendances.
-    fn evaluate_module(&mut self, id: &JsStr, depth: usize) -> JsResult<()> {
+    /// `Evaluate` (ECMA-262 §16.2.1.5.3) : lance l'évaluation du module
+    /// `id` et rend la promesse de sa fin, tenue aussitôt si rien dans son
+    /// graphe n'attend.
+    pub(crate) fn evaluate_module(&mut self, id: &JsStr) -> ObjId {
+        let mut id = Arc::clone(id);
+        if let Some(record) = self.modules.get(&id)
+            && matches!(
+                record.state,
+                ModuleState::EvaluatingAsync | ModuleState::Evaluated | ModuleState::Failed(_)
+            )
+            && let Some(root) = &record.cycle_root
+        {
+            id = Arc::clone(root);
+        }
+        if let Some(known) = self.modules.get(&id).and_then(|record| record.capability) {
+            return known;
+        }
+        let capability = self.new_promise();
+        if let Some(record) = self.modules.get_mut(&id) {
+            record.capability = Some(capability);
+        }
+        let mut stack = Vec::new();
+        match self.inner_evaluation(&id, &mut stack, 0, 0) {
+            Ok(_) => {
+                let waits = self
+                    .modules
+                    .get(&id)
+                    .is_some_and(|record| matches!(record.async_rank, AsyncRank::Rank(_)));
+                if !waits {
+                    self.settle(capability, false, Value::Undefined);
+                }
+            }
+            Err(thrown) => {
+                stack.push(Arc::clone(&id));
+                for failed in stack {
+                    if let Some(record) = self.modules.get_mut(&failed) {
+                        record.state = ModuleState::Failed(thrown.clone());
+                        record.cycle_root = Some(Arc::clone(&failed));
+                    }
+                }
+                self.settle(capability, true, thrown);
+            }
+        }
+        capability
+    }
+
+    /// `InnerModuleEvaluation` : évalue `id` après ses dépendances. `stack`
+    /// porte les modules du parcours dont le cycle n'est pas encore clos,
+    /// `index` le rang de la prochaine visite ; rend le rang suivant.
+    fn inner_evaluation(
+        &mut self,
+        id: &JsStr,
+        stack: &mut Vec<JsStr>,
+        mut index: usize,
+        depth: usize,
+    ) -> JsResult<usize> {
         let Some(record) = self.modules.get_mut(id) else {
             return Err(self.type_error(&format!("module « {id} » non chargé")));
         };
         match &record.state {
             // Déjà évalué, ou en cours (cycle d'importations) : rien à faire.
-            ModuleState::Evaluated | ModuleState::Evaluating => return Ok(()),
+            ModuleState::Evaluated | ModuleState::EvaluatingAsync | ModuleState::Evaluating => {
+                return Ok(index);
+            }
             ModuleState::Failed(thrown) => return Err(thrown.clone()),
             ModuleState::Loaded | ModuleState::Linked => {}
         }
@@ -1032,34 +1265,240 @@ impl Vm {
             return Err(self.error("RangeError", "modules trop imbriqués"));
         }
         record.state = ModuleState::Evaluating;
-        let (scope, deps, proto) = (record.scope, record.deps.clone(), record.proto.take());
-        let info = Arc::clone(&record.info);
-        let mut result = Ok(());
-        for (index, dep) in deps.iter().enumerate() {
-            // Demandée seulement par `import defer` : évaluée à son premier usage.
-            result = if info.defer_only(index) {
-                self.evaluate_async_parts(dep, &mut Vec::new(), depth + 1)
-            } else {
-                self.evaluate_module(dep, depth + 1)
+        record.dfs_index = index;
+        record.dfs_ancestor = index;
+        record.pending_async = 0;
+        index += 1;
+        let (info, deps) = (Arc::clone(&record.info), record.deps.clone());
+        stack.push(Arc::clone(id));
+        // Une dépendance demandée seulement par `import defer` s'évalue à
+        // son premier usage, sauf ce qui, dans son graphe, doit attendre.
+        let mut required: Vec<JsStr> = Vec::new();
+        for at in info.evaluation_order() {
+            let Some(dep) = deps.get(at) else {
+                continue;
             };
-            if result.is_err() {
-                break;
+            if info.defer_only(at) {
+                self.async_dependencies(dep, &mut Vec::new(), &mut required);
+            } else if !required.contains(dep) {
+                required.push(Arc::clone(dep));
             }
         }
-        if result.is_ok()
-            && let Some(proto) = proto
-        {
-            // Dans un module, `this` vaut `undefined` au premier niveau.
-            result = self
-                .run_top_level(proto, Some(scope), Value::Undefined)
-                .and_then(|completion| self.await_module(&completion));
-        }
-        if let Some(record) = self.modules.get_mut(id) {
-            record.state = match &result {
-                Ok(()) => ModuleState::Evaluated,
-                Err(thrown) => ModuleState::Failed(thrown.clone()),
+        for dep in &required {
+            index = self.inner_evaluation(dep, stack, index, depth + 1)?;
+            let Some(found) = self.modules.get(dep) else {
+                continue;
             };
+            // Dans le cycle en cours, la dépendance compte elle-même ;
+            // sinon c'est la racine de son cycle qui dit où elle en est.
+            let (awaited, ancestor) = if matches!(found.state, ModuleState::Evaluating) {
+                (Arc::clone(dep), Some(found.dfs_ancestor))
+            } else {
+                (
+                    found.cycle_root.clone().unwrap_or_else(|| Arc::clone(dep)),
+                    None,
+                )
+            };
+            let Some(awaited_record) = self.modules.get_mut(&awaited) else {
+                continue;
+            };
+            if let ModuleState::Failed(thrown) = &awaited_record.state {
+                return Err(thrown.clone());
+            }
+            let waits = matches!(awaited_record.async_rank, AsyncRank::Rank(_));
+            if waits {
+                awaited_record.async_parents.push(Arc::clone(id));
+            }
+            if let Some(record) = self.modules.get_mut(id) {
+                if let Some(ancestor) = ancestor {
+                    record.dfs_ancestor = record.dfs_ancestor.min(ancestor);
+                }
+                if waits {
+                    record.pending_async += 1;
+                }
+            }
         }
-        result
+        let pending = self
+            .modules
+            .get(id)
+            .map_or(0, |record| record.pending_async);
+        if pending > 0 || info.has_top_level_await {
+            self.module_async_rank += 1;
+            let rank = self.module_async_rank;
+            if let Some(record) = self.modules.get_mut(id) {
+                record.async_rank = AsyncRank::Rank(rank);
+            }
+            if pending == 0 {
+                self.execute_async_module(id);
+            }
+        } else {
+            self.execute_module(id)?;
+        }
+        let closes_cycle = self
+            .modules
+            .get(id)
+            .is_some_and(|record| record.dfs_ancestor == record.dfs_index);
+        if closes_cycle {
+            while let Some(member) = stack.pop() {
+                if let Some(record) = self.modules.get_mut(&member) {
+                    record.state = if matches!(record.async_rank, AsyncRank::Rank(_)) {
+                        ModuleState::EvaluatingAsync
+                    } else {
+                        ModuleState::Evaluated
+                    };
+                    record.cycle_root = Some(Arc::clone(id));
+                }
+                if member == *id {
+                    break;
+                }
+            }
+        }
+        Ok(index)
+    }
+
+    /// Exécute le corps du module `id`, qui n'attend rien.
+    fn execute_module(&mut self, id: &JsStr) -> JsResult<()> {
+        let Some(record) = self.modules.get_mut(id) else {
+            return Ok(());
+        };
+        let (scope, proto) = (record.scope, record.proto.take());
+        if let Some(proto) = proto {
+            // Dans un module, `this` vaut `undefined` au premier niveau.
+            self.run_top_level(proto, Some(scope), Value::Undefined)?;
+        }
+        Ok(())
+    }
+
+    /// `ExecuteAsyncModule` : lance le corps du module `id`, qui emploie
+    /// `await` ; la suite vient quand sa promesse est réglée.
+    fn execute_async_module(&mut self, id: &JsStr) {
+        let Some(record) = self.modules.get_mut(id) else {
+            return;
+        };
+        let (scope, proto) = (record.scope, record.proto.take());
+        let completion = match proto {
+            Some(proto) => self.run_top_level(proto, Some(scope), Value::Undefined),
+            None => Ok(Value::Undefined),
+        };
+        let promise = match completion {
+            Ok(value) => self.promise_resolve(&value),
+            Err(thrown) => {
+                let promise = self.new_promise();
+                self.settle(promise, true, thrown);
+                promise
+            }
+        };
+        let key = Value::String(Arc::clone(id));
+        let fulfilled = self.new_native_data(module_body_fulfilled, vec![key.clone()]);
+        let rejected = self.new_native_data(module_body_rejected, vec![key]);
+        self.promise_then(promise, fulfilled, rejected, None);
+    }
+
+    /// `AsyncModuleExecutionFulfilled` : le module `id` a fini d'attendre ;
+    /// ceux qui n'attendaient plus que lui s'exécutent, dans l'ordre où
+    /// leur évaluation avait commencé.
+    fn async_module_fulfilled(&mut self, id: &JsStr) {
+        let Some(record) = self.modules.get_mut(id) else {
+            return;
+        };
+        if matches!(record.state, ModuleState::Failed(_)) {
+            return;
+        }
+        record.async_rank = AsyncRank::Done;
+        record.state = ModuleState::Evaluated;
+        if let Some(capability) = record.capability {
+            self.settle(capability, false, Value::Undefined);
+        }
+        let mut ready: Vec<(u64, JsStr)> = Vec::new();
+        self.gather_ancestors(id, &mut ready);
+        ready.sort_by_key(|(rank, _)| *rank);
+        for (_, parent) in ready {
+            let Some(record) = self.modules.get(&parent) else {
+                continue;
+            };
+            if matches!(record.state, ModuleState::Failed(_)) {
+                continue;
+            }
+            if record.info.has_top_level_await {
+                self.execute_async_module(&parent);
+                continue;
+            }
+            match self.execute_module(&parent) {
+                Err(thrown) => self.async_module_rejected(&parent, &thrown),
+                Ok(()) => {
+                    let Some(record) = self.modules.get_mut(&parent) else {
+                        continue;
+                    };
+                    record.async_rank = AsyncRank::Done;
+                    record.state = ModuleState::Evaluated;
+                    if let Some(capability) = record.capability {
+                        self.settle(capability, false, Value::Undefined);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `GatherAvailableAncestors` : ajoute à `ready` les modules qui
+    /// attendaient `id` et n'attendent plus rien, avec leur rang.
+    fn gather_ancestors(&mut self, id: &JsStr, ready: &mut Vec<(u64, JsStr)>) {
+        let parents = self
+            .modules
+            .get(id)
+            .map(|record| record.async_parents.clone())
+            .unwrap_or_default();
+        for parent in parents {
+            if ready.iter().any(|(_, known)| *known == parent) {
+                continue;
+            }
+            let root = self
+                .modules
+                .get(&parent)
+                .and_then(|record| record.cycle_root.clone())
+                .unwrap_or_else(|| Arc::clone(&parent));
+            let root_failed = self
+                .modules
+                .get(&root)
+                .is_some_and(|record| matches!(record.state, ModuleState::Failed(_)));
+            if root_failed {
+                continue;
+            }
+            let Some(record) = self.modules.get_mut(&parent) else {
+                continue;
+            };
+            record.pending_async = record.pending_async.saturating_sub(1);
+            if record.pending_async > 0 {
+                continue;
+            }
+            let rank = match record.async_rank {
+                AsyncRank::Rank(rank) => rank,
+                AsyncRank::Unset | AsyncRank::Done => 0,
+            };
+            let synchronous = !record.info.has_top_level_await;
+            ready.push((rank, Arc::clone(&parent)));
+            if synchronous {
+                self.gather_ancestors(&parent, ready);
+            }
+        }
+    }
+
+    /// `AsyncModuleExecutionRejected` : le module `id` a échoué en
+    /// attendant ; ceux qui l'attendaient échouent avec lui.
+    fn async_module_rejected(&mut self, id: &JsStr, thrown: &Value) {
+        let Some(record) = self.modules.get_mut(id) else {
+            return;
+        };
+        if matches!(record.state, ModuleState::Failed(_)) {
+            return;
+        }
+        record.state = ModuleState::Failed(thrown.clone());
+        record.async_rank = AsyncRank::Done;
+        let parents = record.async_parents.clone();
+        if let Some(capability) = record.capability {
+            self.settle(capability, true, thrown.clone());
+        }
+        for parent in parents {
+            self.async_module_rejected(&parent, thrown);
+        }
     }
 }
