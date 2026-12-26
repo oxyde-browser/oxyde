@@ -298,6 +298,8 @@ pub struct Vm {
     pub(crate) lazy_temporal: Vec<ObjId>,
     /// Espaces de noms différés dont le module n'est pas encore évalué.
     pub(crate) deferred_namespaces: std::collections::HashMap<ObjId, JsStr>,
+    /// Rang donné au prochain module à l'évaluation asynchrone.
+    pub(crate) module_async_rank: u64,
     /// Fonction de l'hôte qui fournit le texte des modules importés.
     pub(crate) module_loader: Option<crate::module::ModuleLoader>,
     /// Préparation des `import()` par l'hôte.
@@ -586,6 +588,7 @@ impl Vm {
             template_objects: std::collections::HashMap::new(),
             regex_input: None,
             deferred_namespaces: std::collections::HashMap::new(),
+            module_async_rank: 0,
             lazy_temporal: Vec::new(),
             regexp_legacy: crate::builtins::regexp::LegacyStatics::default(),
             typed_protos: Vec::new(),

@@ -4,7 +4,7 @@ Suite [tc39/test262](https://github.com/tc39/test262), révision `102924a26277`,
 
 Un test n'est réussi que s'il passe dans tous ses modes (strict et non strict). Aucun test n'est écarté : ceux qui demandent une fonctionnalité absente échouent.
 
-**Total : 48493 réussis sur 48795 (99.4 %).**
+**Total : 48501 réussis sur 48795 (99.4 %).**
 
 | Dossier | Tests | Réussis | Taux |
 |---|---:|---:|---:|
@@ -83,17 +83,17 @@ Un test n'est réussi que s'il passe dans tous ses modes (strict et non strict).
 | `language/directive-prologue` | 62 | 62 | 100.0 % |
 | `language/eval-code` | 347 | 344 | 99.1 % |
 | `language/export` | 3 | 3 | 100.0 % |
-| `language/expressions` | 11156 | 11123 | 99.7 % |
+| `language/expressions` | 11156 | 11124 | 99.7 % |
 | `language/function-code` | 217 | 217 | 100.0 % |
 | `language/future-reserved-words` | 55 | 55 | 100.0 % |
 | `language/global-code` | 42 | 42 | 100.0 % |
 | `language/identifier-resolution` | 14 | 13 | 92.9 % |
 | `language/identifiers` | 268 | 268 | 100.0 % |
-| `language/import` | 129 | 121 | 93.8 % |
+| `language/import` | 129 | 123 | 95.3 % |
 | `language/keywords` | 25 | 25 | 100.0 % |
 | `language/line-terminators` | 41 | 41 | 100.0 % |
 | `language/literals` | 536 | 536 | 100.0 % |
-| `language/module-code` | 599 | 589 | 98.3 % |
+| `language/module-code` | 599 | 594 | 99.2 % |
 | `language/punctuators` | 11 | 11 | 100.0 % |
 | `language/reserved-words` | 27 | 27 | 100.0 % |
 | `language/rest-parameters` | 11 | 11 | 100.0 % |

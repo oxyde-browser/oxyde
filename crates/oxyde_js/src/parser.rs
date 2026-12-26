@@ -547,10 +547,8 @@ impl Parser {
         }
         let request = self.from_clause(info)?;
         self.semicolon()?;
-        if phase == 2
-            && let Some(count) = info.deferred.get_mut(request)
-        {
-            *count += 1;
+        if phase == 2 {
+            info.mark_deferred(request);
         }
         for (name, local) in bindings {
             if info.imports.iter().any(|i| i.local == local) {
@@ -2317,6 +2315,8 @@ impl Parser {
         // Dans le corps, `await` redevient un identifiant ordinaire, même au
         // sein d'un bloc `static`.
         self.in_static_block = false;
+        // Un `await` du corps est celui de la flèche, pas celui du module.
+        let outer_await = self.top_level_await;
         let block = self.is_punct("{");
         let body = if block {
             self.function_body().and_then(|(body, directive)| {
@@ -2330,6 +2330,7 @@ impl Parser {
         };
         let strict = self.strict;
         self.restore_state(saved);
+        self.top_level_await = outer_await;
         let body = body?;
         if block {
             // L'accolade fermante, lue hors du mode strict éventuel du corps.
