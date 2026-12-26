@@ -10,18 +10,20 @@
 //   deepFocused()               -> l'élément qui a le focus, fût-il dans un arbre fantôme ;
 //   shadowRootList()            -> [racine, ouverte, …] pour chaque arbre fantôme du document ;
 //   parseXmlDocument(texte, type) -> nouveau document XML de type `type`, ou, si `texte`
-//                                  est mal formé, le message de la faute (une chaîne).
+//                                  est mal formé, le message de la faute (une chaîne) ;
+//   defineCustomElement(nom, attributs) -> enregistre la définition dans le document, qui met
+//                                  dès lors en file les réactions de ses éléments ;
+//   markCustomElement(élément)  -> l'élément est personnalisé : ses mutations réagissent ;
+//   setReactionHandler(fonction) -> la fonction que le moteur appelle pour chaque réaction.
 //
 // LIMITES CONNUES
-// - Éléments personnalisés : les rappels `connectedCallback` et
-//   `disconnectedCallback` partent à la fin de la tâche (par un observateur
-//   de mutations), pas au moment même du changement ;
-//   `attributeChangedCallback` part pendant `setAttribute`,
-//   `removeAttribute` et `toggleAttribute`, mais en fin de tâche pour un
-//   attribut changé autrement (`el.id = …`, `classList`, `dataset`) ; un élément créé par l'analyseur ou par `innerHTML` est mis à
-//   niveau à ce moment-là aussi ; pas d'éléments natifs personnalisés
-//   (`extends`, attribut `is`), pas de `adoptedCallback`, pas
-//   d'`ElementInternals`.
+// - Éléments personnalisés : le document met les réactions en file à
+//   chaque mutation et le moteur les remet ici à la fin de l'opération
+//   qui les a causées (voir `reactions.rs`) ; ce fichier ne garde que les
+//   définitions, les constructeurs et l'appel des rappels. Pas d'éléments
+//   natifs personnalisés (`extends`, attribut `is`), pas
+//   d'`ElementInternals` ; une copie (`cloneNode`) n'est mise à niveau
+//   qu'à son insertion dans le document.
 // - Shadow DOM : `adoptedStyleSheets` est rendu par des éléments `<style>`
 //   ajoutés à l'arbre (voir plus bas) ; l'arbre fantôme déclaratif
 //   (`<template shadowrootmode>`) n'est pris qu'à l'analyse du document de
@@ -34,7 +36,8 @@
 //   mutations, parfois avant ceux de son hôte.
 // - `DOMParser` : un document XML mal formé rend un document `parsererror`
 //   (à la manière de Firefox), sans le début du document fautif.
-// - `template.content` : le fragment appartient au document de la page.
+// - `template.content` : le contenu reste sous l'élément tant qu'un script
+//   n'a pas lu `content` ; il passe alors dans un document sans fenêtre.
 // - `document.write()` : le document est déjà analysé en entier quand les
 //   scripts s'exécutent ; pendant un script, le texte écrit est analysé à
 //   part et inséré juste après ce script (dans `<body>` s'il s'agit de
@@ -44,7 +47,8 @@
 //   Hors d'un script (minuteur, événement), `write()` remplace le document,
 //   sans retirer ses écouteurs ni relancer `load`.
 (function (parseHtmlDocument, attachShadowRoot, shadowRootOf, shadowHostOf, assignedSlotOf,
-  assignedNodesOf, deepFocused, shadowRootList, parseXmlDocument) {
+  assignedNodesOf, deepFocused, shadowRootList, parseXmlDocument, defineCustomElement,
+  markCustomElement, setReactionHandler) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -168,12 +172,33 @@
   // ---- template.content ------------------------------------------------------------------------------------
   // Le contenu d'un gabarit vit dans un fragment à part : il n'est ni
   // affiché ni trouvé par les recherches dans le document.
+  // Le fragment appartient à un document sans fenêtre, propre au document
+  // du gabarit : ce qu'on y crée ou insère n'est pas mis à niveau.
   const contents = new WeakMap();
+  const inertDocuments = new WeakMap();
+  const inertDocument = (owner) => {
+    if (owner.defaultView === null) return owner;
+    let inert = inertDocuments.get(owner);
+    if (inert === undefined) {
+      inert = owner.implementation.createHTMLDocument("");
+      inert.documentElement.remove();
+      inertDocuments.set(owner, inert);
+    }
+    return inert;
+  };
+  const HTML = "http://www.w3.org/1999/xhtml";
+  // Vrai si `element` attend encore sous son `<template>`.
+  const insideTemplate = (element) => {
+    for (let node = element.parentNode; node !== null; node = node.parentNode) {
+      if (node.localName === "template" && node.namespaceURI === HTML) return true;
+    }
+    return false;
+  };
   define(global.HTMLTemplateElement.prototype, "content", {
     get() {
       let fragment = contents.get(this);
       if (fragment === undefined) {
-        fragment = this.ownerDocument.createDocumentFragment();
+        fragment = inertDocument(this.ownerDocument).createDocumentFragment();
         contents.set(this, fragment);
       }
       // Des enfants posés depuis (analyseur, `innerHTML`) remplacent le contenu.
@@ -223,7 +248,6 @@
   const byConstructor = new Map(); // constructeur -> définition
   const waiting = new Map();       // nom -> { promise, resolve }
   const upgraded = new WeakSet();
-  const connected = new WeakSet();
   // Élément en cours de mise à niveau : c'est lui que rend `super()`.
   let upgrading = null;
 
@@ -239,6 +263,7 @@
     if (element === null) {
       element = rawCreateElement.call(document, definition.name);
       upgraded.add(element);
+      markCustomElement(element);
     }
     Object.setPrototypeOf(element, new.target.prototype);
     return element;
@@ -266,6 +291,7 @@
   function upgrade(element, definition) {
     if (upgraded.has(element)) return;
     upgraded.add(element);
+    markCustomElement(element);
     upgrading = element;
     try {
       const made = new definition.constructor();
@@ -280,10 +306,7 @@
         react(element, "attributeChangedCallback", [attribute.name, null, attribute.value, attribute.namespaceURI]);
       }
     }
-    if (element.isConnected) {
-      connected.add(element);
-      react(element, "connectedCallback", []);
-    }
+    if (element.isConnected) react(element, "connectedCallback", []);
   }
   const definitionOf = (node) => (node.nodeType === 1 && node.namespaceURI === "http://www.w3.org/1999/xhtml"
     ? definitions.get(node.localName) : undefined);
@@ -300,122 +323,42 @@
     }
     return all;
   };
-  function entered(node) {
+  // `customElements.upgrade(racine)` : met à niveau ce qui peut l'être.
+  function upgradeTree(node) {
     for (const element of withDescendants(node)) {
       const definition = definitionOf(element);
-      if (definition === undefined) continue;
-      if (!upgraded.has(element)) {
+      if (definition !== undefined && !upgraded.has(element) && !insideTemplate(element)) {
         upgrade(element, definition);
-      } else if (element.isConnected && !connected.has(element)) {
-        connected.add(element);
-        react(element, "connectedCallback", []);
       }
     }
   }
-  function left(node) {
-    for (const element of withDescendants(node)) {
-      if (connected.has(element) && !element.isConnected) {
-        connected.delete(element);
-        react(element, "disconnectedCallback", []);
-      }
+  // Réactions que le document a mises en file : le moteur les remet ici
+  // une à une, à la fin de l'opération qui les a causées.
+  setReactionHandler((element, kind, a, b, c, d) => {
+    if (kind === "upgrade") {
+      const definition = definitionOf(element);
+      if (definition !== undefined) upgrade(element, definition);
+      return;
     }
-  }
-  // `moveBefore()` : un élément personnalisé déplacé sans quitter le
-  // document reçoit `connectedMoveCallback`, à défaut
-  // `disconnectedCallback` puis `connectedCallback`.
-  for (const owner of [global.Element, global.Document, global.DocumentFragment]) {
-    const nativeMove = owner.prototype.moveBefore;
-    if (typeof nativeMove !== "function") continue;
-    define(owner.prototype, "moveBefore", {
-      value: function moveBefore(node, child) {
-        const result = nativeMove.apply(this, arguments);
-        if (definitions.size > 0 && node !== null && typeof node === "object" && node.isConnected) {
-          for (const element of withDescendants(node)) {
-            if (!connected.has(element)) continue;
-            if (typeof element.connectedMoveCallback === "function") {
-              react(element, "connectedMoveCallback", []);
-            } else {
-              react(element, "disconnectedCallback", []);
-              react(element, "connectedCallback", []);
-            }
-          }
+    if (!upgraded.has(element)) return;
+    switch (kind) {
+      case "connected": react(element, "connectedCallback", []); break;
+      case "disconnected": react(element, "disconnectedCallback", []); break;
+      case "moved":
+        // À défaut de `connectedMoveCallback` : sortie puis entrée.
+        if (typeof element.connectedMoveCallback === "function") {
+          react(element, "connectedMoveCallback", []);
+        } else {
+          react(element, "disconnectedCallback", []);
+          react(element, "connectedCallback", []);
         }
-        return result;
-      },
-      writable: true, enumerable: true, configurable: true,
-    });
-  }
-  // `attributeChangedCallback` part pendant l'appel qui change l'attribut
-  // (`setAttribute`, `removeAttribute`…), comme le veut le standard : des
-  // bibliothèques s'en remettent à cet ordre pour ne pas se répondre sans fin
-  // (elles lèvent un drapeau le temps de l'appel). L'observateur verra la même
-  // mutation en fin de tâche : `reacted` lui dit de la passer.
-  const reacted = new Map();
-  for (const [name, at] of [["setAttribute", 0], ["removeAttribute", 0], ["toggleAttribute", 0],
-    ["setAttributeNS", 1], ["removeAttributeNS", 1]]) {
-    const native = global.Element.prototype[name];
-    if (typeof native !== "function") continue;
-    define(global.Element.prototype, name, {
-      value: { [name]: function (...args) {
-        const definition = upgraded.has(this) ? definitionOf(this) : undefined;
-        if (definition === undefined || args.length <= at) return native.apply(this, args);
-        let attribute = String(args[at]);
-        attribute = at === 0 ? attribute.toLowerCase() : attribute.slice(attribute.indexOf(":") + 1);
-        if (!definition.observed.has(attribute)) return native.apply(this, args);
-        const before = this.getAttribute(attribute);
-        const result = native.apply(this, args);
-        const after = this.getAttribute(attribute);
-        if (before !== null || after !== null) {
-          if (observer !== null && this.isConnected) {
-            let counts = reacted.get(this);
-            if (counts === undefined) reacted.set(this, counts = new Map());
-            counts.set(attribute, (counts.get(attribute) ?? 0) + 1);
-          }
-          react(this, "attributeChangedCallback", [attribute, before, after, at === 1 ? args[0] ?? null : null]);
-        }
-        return result;
-      } }[name],
-      writable: true, enumerable: true, configurable: true,
-    });
-    define(global.Element.prototype[name], "length", { value: native.length, configurable: true });
-  }
-  // Vrai si la mutation de `name` sur `element` a déjà eu son rappel.
-  const alreadyReacted = (element, name) => {
-    const counts = reacted.get(element);
-    const count = counts?.get(name);
-    if (count === undefined) return false;
-    if (count > 1) counts.set(name, count - 1);
-    else {
-      counts.delete(name);
-      if (counts.size === 0) reacted.delete(element);
+        break;
+      case "adopted": react(element, "adoptedCallback", [a, b]); break;
+      case "attribute": react(element, "attributeChangedCallback", [a, b, c, d]); break;
     }
-    return true;
-  };
-  // Racines fantômes connues : l'observateur les suit comme le document.
+  });
+  // Racines fantômes connues.
   const shadowRoots = [];
-  const OBSERVED = { childList: true, subtree: true, attributes: true, attributeOldValue: true };
-  // Un seul observateur suit le document, dès la première définition.
-  let observer = null;
-  function watch() {
-    if (observer !== null) return;
-    observer = new MutationObserver((records) => {
-      for (const record of records) {
-        if (record.type === "childList") {
-          for (const node of record.removedNodes) left(node);
-          for (const node of record.addedNodes) entered(node);
-        } else if (record.type === "attributes" && upgraded.has(record.target)) {
-          const definition = definitionOf(record.target);
-          if (definition !== undefined && definition.observed.has(record.attributeName)
-            && !alreadyReacted(record.target, record.attributeName)) {
-            react(record.target, "attributeChangedCallback", [record.attributeName, record.oldValue,
-              record.target.getAttribute(record.attributeName), record.attributeNamespace]);
-          }
-        }
-      }
-    });
-    observer.observe(document, OBSERVED);
-    for (const root of shadowRoots) observer.observe(root, OBSERVED);
-  }
 
   // ---- Shadow DOM -------------------------------------------------------------------------------------------
   // L'arbre fantôme lui-même est tenu par le moteur ; ici, ses interfaces.
@@ -446,7 +389,6 @@
         clonable: false, serializable: false,
       });
       shadowRoots.push(root);
-      if (observer !== null) observer.observe(root, OBSERVED);
       watchSlots(root);
     }
   }
@@ -565,7 +507,6 @@
       });
       shadowRoots.push(root);
       knownRoots += 1;
-      if (observer !== null) observer.observe(root, OBSERVED);
       watchSlots(root);
       return root;
     },
@@ -634,11 +575,13 @@
       const definition = { name: text, constructor, observed };
       definitions.set(text, definition);
       byConstructor.set(constructor, definition);
-      watch();
+      defineCustomElement(text, Array.from(observed));
       discover();
       // Les éléments déjà dans le document sont mis à niveau, dans l'ordre.
       // Par nom d'élément, pas par sélecteur : un nom peut porter un point.
-      for (const element of Array.from(document.getElementsByTagName(text))) upgrade(element, definition);
+      for (const element of Array.from(document.getElementsByTagName(text))) {
+        if (!insideTemplate(element)) upgrade(element, definition);
+      }
       for (const root of shadowRoots) {
         for (const element of root.querySelectorAll("*")) {
           if (element.localName === text) upgrade(element, definition);
@@ -672,7 +615,7 @@
       return pending.promise;
     }
     upgrade(root) {
-      entered(root);
+      upgradeTree(root);
     }
   }
   define(CustomElementRegistry.prototype, Symbol.toStringTag, { value: "CustomElementRegistry", configurable: true });
@@ -702,6 +645,19 @@
     }
     return false;
   };
+  // Insère `node` par `insert` comme l'analyseur : un élément entre dans le
+  // document avant ses enfants, pour que `connectedCallback` le voie vide.
+  function place(node, insert) {
+    if (definitions.size === 0 || node.nodeType !== 1 || node.firstChild === null
+        || node.localName === "template") {
+      insert(node);
+      return;
+    }
+    const children = Array.from(node.childNodes);
+    node.replaceChildren();
+    insert(node);
+    for (const child of children) place(child, (c) => node.appendChild(c));
+  }
   // Écrit `text` à la suite du script `script`, comme le ferait l'analyseur.
   function writeAfterScript(doc, script, text) {
     if (cursor === null || cursor.script !== script) {
@@ -715,13 +671,15 @@
         || (node.nodeType === 1 && METADATA.has(node.localName));
       if (inHead(cursor.script) && !metadata && doc.body !== null) {
         if (cursor.body === null || cursor.body.parentNode !== doc.body) {
-          doc.body.insertBefore(node, doc.body.firstChild);
+          place(node, (n) => doc.body.insertBefore(n, doc.body.firstChild));
         } else {
-          cursor.body.after(node);
+          const after = cursor.body;
+          place(node, (n) => after.after(n));
         }
         cursor.body = node;
       } else if (cursor.last.parentNode !== null) {
-        cursor.last.after(node);
+        const after = cursor.last;
+        place(node, (n) => after.after(n));
         cursor.last = node;
       }
     }

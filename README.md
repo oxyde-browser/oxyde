@@ -1,17 +1,76 @@
 # Oxyde
 
-Navigateur web écrit en Rust : une réécriture de l'architecture de Chromium (Blink, V8, cc, //net…)
-avec du code Rust et des bibliothèques Rust uniquement. Cible actuelle : Windows.
-
-Maquette de référence : « Oxyde — navigateur Rust » (Claude Design).
+Un navigateur web écrit en Rust, de l'analyseur HTML au moteur JavaScript : chaque bloc de
+l'architecture de Chromium (Blink, V8, cc, //net…) est réécrit en Rust, avec des bibliothèques
+Rust uniquement. Cible actuelle : Windows.
 
 ![Fenêtre principale en vue scindée](docs/fenetre-principale.png)
 
-## Lancer
+> **Oxyde est en cours de développement et n'est pas encore un navigateur de tous les jours.**
+> Beaucoup de sites réels ne s'affichent pas encore correctement, les cookies ne survivent pas
+> à la fermeture et le bac à sable n'est pas terminé. Ne l'utilisez pas pour des données
+> sensibles. Voir [Où en est Oxyde](#où-en-est-oxyde) et [Avertissements](#avertissements).
+
+## Ce qui le distingue
+
+- **100 % Rust** : aucune dépendance C ou C++ compilée. Seules exceptions, les API du système
+  appelées par `windows-rs` / `windows-sys`. `cargo deny check` fait respecter la règle
+  ([deny.toml](deny.toml)) pour la cible Windows.
+- **`unsafe` interdit** dans 19 crates sur 21 (`unsafe_code = "forbid"`). Les deux exceptions,
+  `oxyde_sandbox` et `oxyde_platform`, appellent Win32 et justifient chaque bloc.
+- **Un moteur JavaScript maison**, `oxyde_js` : analyseur, bytecode à registres, interpréteur,
+  ramasse-miettes, modules, expressions rationnelles, `Temporal`.
+- **Un processus de rendu par onglet**, voué à un site, lancé dans un bac à sable Windows ;
+  un processus réseau à part.
+- **Des chiffres mesurés, jamais estimés** : l'avancement se lit dans les suites publiques
+  (test262, Web Platform Tests), pas à l'œil. Un banc qui ne tourne pas est noté comme tel.
+
+## Où en est Oxyde
+
+Mesures publiées dans le dépôt, à la date de chaque rapport :
+
+| Mesure | Résultat | Détail |
+|---|---|---|
+| test262 (conformité ECMAScript) | 48 357 tests réussis sur 48 795 (99,1 %) | [conformance/test262.md](conformance/test262.md) |
+| Web Platform Tests, `dom/` | 533 fichiers entièrement réussis sur 736 (72,4 %) | [conformance/wpt.md](conformance/wpt.md) |
+| Web Platform Tests, `html/` | 2 398 fichiers sur 7 308 (32,8 %) | [conformance/wpt-html.md](conformance/wpt-html.md) |
+| Web Platform Tests, mise en page CSS | 587 fichiers sur 2 269 (25,9 %) | [conformance/wpt-css.md](conformance/wpt-css.md) |
+| Web Platform Tests, tests de référence de `css/` (comparaison d'images) | 3 485 tests sur 7 210 (48,3 %) | [conformance/wpt-reference.md](conformance/wpt-reference.md) |
+| Web Platform Tests, transformations, transitions, animations | 70 fichiers sur 363 (19,3 %) | [conformance/wpt-animations.md](conformance/wpt-animations.md) |
+| Web Platform Tests, `url/` | 16 fichiers sur 34 (47,1 %) | [conformance/wpt-url.md](conformance/wpt-url.md) |
+| Web Platform Tests, `encoding/` | 44 fichiers sur 153 (28,8 %) | [conformance/wpt-encoding.md](conformance/wpt-encoding.md) |
+| Couverture du DOM (membres des interfaces décrites par l'IDL d'Oxyde) | 329 sur 342 (96,2 %) | [conformance/dom.md](conformance/dom.md) |
+| 50 sites courants, page d'accueil jugée sur capture | 19 lisibles, 13 partielles (15 novembre 2026) | [conformance/sites.md](conformance/sites.md) |
+| TLS face à badssl.com | 18 contrôles conformes sur 19 au dernier rapport ; la révocation, seul échec, est corrigée depuis et le rapport reste à régénérer | [docs/BANCS.md](docs/BANCS.md) |
+| En-têtes envoyés (vie privée) | 7 contrôles conformes sur 8 au dernier rapport ; `Sec-GPC`, seul échec, est envoyé depuis et le rapport reste à régénérer | [docs/BANCS.md](docs/BANCS.md) |
+
+Pour les Web Platform Tests, le taux compte les fichiers dont tous les sous-tests passent :
+c'est le plus sévère des deux taux publiés. Oxyde ne termine encore aucun des bancs de
+performance publics (Speedometer, JetStream, MotionMark) ; la méthode de comparaison prévue
+est dans [bench/comparaisons.md](bench/comparaisons.md).
+
+Ce qui marche aujourd'hui, en bref :
+
+- **Pages** : HTML, CSS, mise en page (blocs, flex, grille, tableaux, flottants,
+  positionnement), SVG, images PNG / JPEG / WebP / GIF, formulaires, cadres, scripts classiques
+  et modules, `fetch` et `XMLHttpRequest`. La fidélité se mesure aux taux ci-dessus.
+- **Navigateur** : onglets, onglets épinglés, espaces, vue scindée, onglets verticaux ou
+  horizontaux, historique, favoris, paramètres, palette de commandes, recherche dans la page,
+  navigation privée, reprise de la session, écran « Cet onglet a planté ».
+- **Réseau** : HTTP/1.1, HTTP/2, TLS, cookies en mémoire.
+
+Ce qui manque, et dans quel ordre le faire : [docs/FEUILLE-DE-ROUTE.md](docs/FEUILLE-DE-ROUTE.md),
+partie 3. Trois paliers y sont définis (alpha, bêta, 1.0) ; l'alpha n'est pas encore atteint.
+
+## Essayer
+
+Il faut Windows et Rust 1.90 ou plus récent. Depuis une copie du dépôt :
 
 ```bash
-cargo run -p oxyde -- https://example.com
+cargo run --release -p oxyde -- https://example.com
 ```
+
+Vue scindée et onglet épinglé :
 
 ```bash
 cargo run -p oxyde -- tests/pages/demo.html --split https://example.com --pin https://docs.rs
@@ -23,40 +82,14 @@ Rendu hors écran (capture de la fenêtre, ou de la page seule avec `--page-only
 cargo run -p oxyde -- --screenshot capture.png --size 1440x900 tests/pages/demo.html
 ```
 
-Arbre DOM au format des tests html5lib :
+Les raccourcis clavier, les autres options de la ligne de commande et le profil sont décrits
+dans le wiki : [Utilisation](docs/wiki/Utilisation.md). Les versions publiées, quand il y en
+a, sont dans l'onglet [Releases](../../releases) ; leurs notes sont dans
+[CHANGELOG.md](CHANGELOG.md).
 
-```bash
-cargo run -p oxyde -- --dump-dom tests/pages/demo.html
-
-# Où passe le temps d'une page lente : journal des étapes et des scripts longs
-OXYDE_JOURNAL=1 cargo run --release -p oxyde -- --dump-dom https://exemple.test/
-```
-
-### Raccourcis
-
-| Raccourci | Action |
+| | |
 |---|---|
-| Ctrl L | saisir une adresse ou une recherche |
-| Ctrl K | palette de commandes : onglets, historique, favoris, commandes |
-| Ctrl F | chercher dans la page ; Entrée et Maj Entrée parcourent les occurrences |
-| Ctrl V, Ctrl A | coller, tout sélectionner (pendant la saisie) |
-| glisser, double clic, Ctrl A, Ctrl C | sélectionner du texte dans la page, un mot, tout ; copier |
-| Maj flèches, Ctrl A, C, X, V | dans un champ d'une page : sélectionner, copier, couper, coller |
-| clic droit | menu de la page : lien, copier, coller, précédent, suivant, actualiser |
-| Ctrl T / Ctrl W | nouvel onglet / fermer l'onglet |
-| Ctrl Maj T | rouvrir le dernier onglet fermé |
-| Ctrl Maj P | épingler ou désépingler l'onglet |
-| Ctrl D | ajouter la page aux favoris, ou l'en retirer |
-| Ctrl H / Ctrl Maj O | ouvrir l'historique / les favoris |
-| Ctrl , | ouvrir les paramètres |
-| Ctrl Maj S | scinder la vue, ou la réunir |
-| Ctrl Maj N | nouvelle fenêtre de navigation privée |
-| Ctrl Tab | onglet suivant |
-| Ctrl R, F5 | actualiser |
-| Alt ← / Alt → | page précédente / suivante |
-
-Une saisie qui n'est pas une adresse lance une recherche sur DuckDuckGo (version HTML, qui
-fonctionne sans JavaScript). Le choix du moteur sera un réglage de l'écran Paramètres.
+| ![Nouvel onglet](docs/nouvel-onglet.png) | ![Page scriptée](docs/page-scriptee.png) |
 
 ## Architecture
 
@@ -69,118 +102,72 @@ octets ─ oxyde_net ─▶ oxyde_html ─▶ oxyde_dom ─▶ oxyde_css ─▶ 
                                                                  (Parley)
 ```
 
-| Crate | Rôle | Équivalent Chromium | État |
-|---|---|---|---|
-| `oxyde` | exécutable : fenêtre, onglets, espaces, chargements, accessibilité | `chrome/` | fonctionne, mono-processus |
-| `oxyde_ui` | interface dessinée d'après la maquette | Views | écrans Fenêtre principale, Nouvel onglet, Pages d'erreur, Historique, Favoris, Paramètres, Palette de commandes, Navigation privée, Premier lancement, Onglets horizontaux |
-| `oxyde_content` | page : du HTML à la liste d'affichage, décodage d'images, DOM exposé aux scripts | `content/renderer` | fonctionne |
-| `oxyde_net` | HTTP/1.1, HTTP/2, TLS | `//net`, BoringSSL | GET, redirections ; voir limites |
-| `oxyde_html` | tokenizer + construction d'arbre WHATWG | analyseur HTML de Blink | l'essentiel du standard |
-| `oxyde_dom` | arbre de nœuds en arène | DOM de Blink | modifiable par script |
-| `oxyde_css` | syntaxe, sélecteurs, cascade | moteur de style de Blink | ~40 propriétés |
-| `oxyde_layout` | blocs, flux en ligne, éléments remplacés, fragments | LayoutNG | bloc + en ligne ; voir limites |
-| `oxyde_text` | polices, mise en forme, coupure de lignes | HarfBuzz, ICU | via Parley / HarfRust / ICU4X |
-| `oxyde_paint` | liste d'affichage | paint de Blink | rectangles, bordures, texte, images |
-| `oxyde_gpu` | rastérisation | Skia, Dawn | Vello sur wgpu |
-| `oxyde_js` | moteur JavaScript : analyseur, bytecode à registres, interpréteur, ramasse-miettes, modules, expressions rationnelles | V8 (Ignition, Irregexp) | 98,6 % de test262 ; voir limites |
-| `oxyde_bindings` | générateur de liaisons Web IDL : analyse des fichiers `.webidl`, table des interfaces du DOM | bindings de Blink | interfaces générées ; corps des opérations encore écrits à la main |
-| `oxyde_test262` | lanceur de la suite de conformité ECMAScript | `test262` de V8 | fonctionne |
-| `oxyde_wpt` | lanceur des Web Platform Tests (`testharness.js`) | `wptrunner` | fonctionne pour `dom/` |
-| `oxyde_ipc` | messages typés entre processus : codec binaire, trames, canal vers un processus enfant | Mojo | fonctionne — pas encore de mémoire partagée |
-| `oxyde_sandbox` | bac à sable Windows des processus de rendu : jeton restreint, intégrité basse, objet de travail | `//sandbox/win` | fonctionne — pas encore d'`AppContainer` |
-| `oxyde_storage` | profil sur disque : session, historique, favoris, réglages | `//components/sessions`, `history`, `bookmarks`, `prefs` | fonctionne — fichiers texte, sans verrou ni chiffrement |
-| `oxyde_compositor` | arbre de défilement : décalages appliqués à la composition, molette | cc, Viz | fonctionne — calques et animations hors du fil principal à faire |
-| `oxyde_bench` | bancs d'essai et rapport publié | Telemetry, perf bots | fonctionne |
-| `oxyde_platform` | abstraction du système : heure locale | `//ui/base`, `//base` | heure locale sous Windows ; le reste au jalon 10 |
+| Crate | Rôle | Équivalent Chromium |
+|---|---|---|
+| `oxyde` | exécutable : fenêtre, onglets, espaces, chargements, accessibilité | `chrome/` |
+| `oxyde_ui` | interface du navigateur | Views |
+| `oxyde_content` | page : du HTML à la liste d'affichage, images, DOM exposé aux scripts | `content/renderer` |
+| `oxyde_net` | HTTP/1.1, HTTP/2, TLS, cookies | `//net`, BoringSSL |
+| `oxyde_html` | tokenizer et construction d'arbre WHATWG | analyseur HTML de Blink |
+| `oxyde_dom` | arbre de nœuds en arène | DOM de Blink |
+| `oxyde_css` | syntaxe, sélecteurs, cascade | moteur de style de Blink |
+| `oxyde_layout` | mise en page | LayoutNG |
+| `oxyde_text` | polices, mise en forme, coupure de lignes (Parley, HarfRust, ICU4X) | HarfBuzz, ICU |
+| `oxyde_paint` | liste d'affichage | paint de Blink |
+| `oxyde_gpu` | rastérisation (Vello sur wgpu) | Skia, Dawn |
+| `oxyde_compositor` | arbre de défilement, composition | cc, Viz |
+| `oxyde_js` | moteur JavaScript | V8 (Ignition, Irregexp) |
+| `oxyde_bindings` | générateur de liaisons Web IDL | bindings de Blink |
+| `oxyde_ipc` | messages typés entre processus | Mojo |
+| `oxyde_sandbox` | bac à sable Windows des processus de rendu et réseau | `//sandbox/win` |
+| `oxyde_storage` | profil sur disque : session, historique, favoris, réglages | `//components/sessions`, `history`, `bookmarks`, `prefs` |
+| `oxyde_platform` | abstraction du système | `//ui/base`, `//base` |
+| `oxyde_test262` | lanceur de la suite test262 | `test262` de V8 |
+| `oxyde_wpt` | lanceur des Web Platform Tests | `wptrunner` |
+| `oxyde_bench` | bancs d'essai et rapport publié | Telemetry |
+
+Plus de détail : [Architecture](docs/wiki/Architecture.md) dans le wiki, et l'en-tête de chaque
+crate (« LIMITES CONNUES »).
 
 ## Avertissements
 
-- **Pas de bac à sable ni d'isolation des sites** : tout tourne dans un seul processus. Ne pas
-  utiliser Oxyde pour naviguer sur des sites non fiables ni pour des données sensibles.
+- **Bac à sable incomplet** : les processus de rendu tournent avec un jeton restreint, une
+  intégrité basse et un objet de travail, mais pas encore dans un `AppContainer` ; les cadres
+  d'un autre site vivent dans le processus de leur page ; il n'y a pas de processus GPU.
 - **TLS** : le fournisseur cryptographique `rustls-rustcrypto` est une préversion non auditée,
-  retenue pour rester en Rust pur. À réévaluer avant toute diffusion.
-- **JavaScript partiel** : `oxyde_js` exécute les scripts classiques (classes, fermetures,
-  déstructuration, `Map`/`Set`, JSON, `Symbol`, itérateurs, générateurs, `Promise`,
-  `async`/`await`, générateurs async, expressions rationnelles, `BigInt`, tableaux typés, membres
-  privés et blocs statiques de classe, `Proxy`, descripteurs de propriétés, mode strict) et les pages peuvent modifier le DOM, écouter
-  `click`, poser des minuteurs, appeler `fetch` et `XMLHttpRequest`, envoyer des formulaires
-  (on peut taper dans leurs champs : focus, curseur, Tab, Entrée, cases, listes)
-  et charger des modules (`<script type="module">`, `import`/`export`, `import()`, `await`
-  de premier niveau). Manquent encore les workers
-  et une part du DOM : beaucoup de sites réels ne fonctionnent donc
-  pas encore. Ce qui sépare Oxyde d'un navigateur de tous les jours est listé dans
-  [docs/FEUILLE-DE-ROUTE.md](docs/FEUILLE-DE-ROUTE.md), partie 3. Conformité mesurée : 98,7 % de test262
-  ([conformance/test262.md](conformance/test262.md)) ; 96,2 % des membres des interfaces du DOM
-  décrites par l'IDL d'Oxyde sont disponibles ([conformance/dom.md](conformance/dom.md)) ; sur le
-  dossier `dom/` des Web Platform Tests, 309 fichiers de test entièrement réussis sur 693 (44,6 %)
-  ([conformance/wpt.md](conformance/wpt.md)).
+  retenue pour rester en Rust pur. La révocation est contrôlée par liste de révocation (CRL)
+  pour le certificat du serveur seulement, pas pour ses intermédiaires, et en échec doux : si
+  la liste est introuvable, trop lente ou illisible, la connexion est acceptée.
+- **Rien n'est chiffré sur disque** : le profil (session, historique, favoris, réglages) est
+  fait de fichiers texte dans `%LOCALAPPDATA%\Oxyde\Profil`. Deux fenêtres sur le même profil
+  s'écrasent l'une l'autre. Les cookies restent en mémoire et sont perdus à la fermeture.
+- **Pas de mises à jour automatiques** : une préversion ne se corrige pas toute seule.
 - **Processeur au repos avec un pilote AMD** : sur Radeon (pilote 26.10.1), un fil interne du
-  pilote graphique (`amdvlk64.dll` en Vulkan, `amdxc64.dll` en Direct3D 12) occupe un cœur en
-  permanence après quelques images présentées. Le code d'Oxyde, lui, dort entre deux
-  événements ; cause exacte non élucidée.
-- **Profil** : les onglets (épinglés, espaces, onglets fermés), l'historique et les favoris sont
-  conservés dans `%LOCALAPPDATA%\Oxyde\Profil` (`--profile DOSSIER` pour un autre dossier,
-  `--no-profile` pour ne rien conserver). Au retour, seul l'onglet affiché est rechargé ; les
-  autres attendent d'être ouverts. Les favoris n'ont ni dossiers ni import ; les cookies, eux,
-  vivent toujours en mémoire. Deux fenêtres sur le même profil s'écrasent l'une
-  l'autre.
+  pilote graphique occupe un cœur en permanence après quelques images présentées ; cause non
+  élucidée.
 
-Les écarts connus par rapport aux standards sont listés dans [conformance/README.md](conformance/README.md)
-et en tête de chaque crate (« LIMITES CONNUES »).
+Pour signaler une faille : [SECURITY.md](SECURITY.md).
 
-## Règle « 100 % Rust »
+## Contribuer
 
-Aucune dépendance C ou C++ compilée. Seules exceptions : les API du système appelées via
-`windows-rs` / `windows-sys` (Direct3D 12, fenêtres, sockets, presse-papiers, UI Automation).
-`unsafe` est interdit dans tous les crates du workspace (`unsafe_code = "forbid"`).
-`cargo deny check` fait respecter cette règle ([deny.toml](deny.toml)) pour la cible Windows.
-Sur Android et Linux, `winit` amène du code C : à traiter avec les portages du jalon 10.
-
-## Polices
-
-Inter, Space Grotesk et JetBrains Mono sont embarquées dans l'exécutable depuis `assets/fonts/`.
-Elles proviennent du dépôt `google/fonts` et sont distribuées sous licence SIL Open Font License 1.1
-(texte dans chaque dossier, `OFL.txt`).
-
-## Vérifications
+Les vérifications à passer avant toute PR :
 
 ```bash
 cargo fmt --all -- --check
-```
-
-```bash
 cargo clippy --workspace --all-targets -- -D warnings
-```
-
-```bash
 cargo test --workspace
-```
-
-```bash
 cargo deny check
 ```
 
-## Bancs d'essai
+La méthode de travail (branches, mesures, règles) est dans [CONTRIBUTING.md](CONTRIBUTING.md).
+Les bancs d'essai se relancent avec `cargo run -p oxyde_bench --release -- tout --publier`
+([docs/BANCS.md](docs/BANCS.md)) ; les suites de conformité, comme indiqué dans
+[conformance/README.md](conformance/README.md).
 
-Performances de la chaîne de rendu, sécurité TLS (badssl.com), vie privée (en-têtes envoyés) et
-état des bancs publics (BrowserBench, APEXMark, Web Platform Tests, test262…) :
-**[docs/BANCS.md](docs/BANCS.md)**. Pour régénérer le rapport :
+## Licences
 
-```bash
-cargo run -p oxyde_bench --release -- tout --publier
-```
+Oxyde est distribué sous licence BSD à trois clauses ([LICENSE](LICENSE)).
 
-## Jalons
-
-1. **Socle** — fait.
-2. **Premier pixel** — fait : HTML, CSS, blocs et texte, défilement, images PNG / JPEG / WebP / GIF.
-3. **Interface de la maquette** — fait : fenêtre principale (barre de titre, onglets, onglets
-   épinglés, espaces, barre d'adresse, vue scindée), page Nouvel onglet, pages d'erreur,
-   accessibilité du pourtour via AccessKit, polices de la maquette embarquées.
-4. JavaScript (`oxyde_js`, Web IDL, DOM scriptable)
-5. Multi-processus et bac à sable
-6. Mise en page complète (flex, grille, tableaux, flottants, positionnement) et compositeur
-7. Fonctions du navigateur (paramètres, historique, favoris, téléchargements, mots de passe…)
-8. Performances JavaScript (compilateurs à la volée, ramasse-miettes générationnel, WebAssembly)
-9. Plateforme web étendue (stockage, média, WebGL/WebGPU, WebRTC, DevTools, extensions, PDF)
-10. Linux, macOS, Android, iOS/iPadOS
+Les polices Inter, Space Grotesk et JetBrains Mono, embarquées dans l'exécutable depuis
+`assets/fonts/`, proviennent du dépôt `google/fonts` et sont distribuées sous licence SIL Open
+Font License 1.1 (texte dans chaque dossier, `OFL.txt`).

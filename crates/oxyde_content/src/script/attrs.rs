@@ -3,37 +3,25 @@
 //! `NamedNodeMap`, `createElementNS`, `getElementsByTagName(NS)` et la
 //! recherche d'espaces de noms (`lookupNamespaceURI`…).
 //!
+//! Les contrôles et les algorithmes du standard sont dans `oxyde_dom` : ce
+//! module convertit les arguments, appelle le document, traduit un refus en
+//! `DOMException` et tient les enveloppes (`Attr`, `NamedNodeMap`).
+//!
 //! LIMITES CONNUES : les collections rendues par `getElementsByTagName` sont
 //! des instantanés, pas des collections vivantes ; les propriétés nommées
 //! d'un `NamedNodeMap` ne s'énumèrent pas.
 
-use oxyde_dom::{Attribute, Document, Namespace, NodeData, NodeId, XML_NS, XMLNS_NS};
+use oxyde_dom::{Document, DomError, NodeId};
 use oxyde_js::{HostKey, JsResult, Value, Vm};
 
-use super::documents::{created_by, is_element_local_name, is_html_document};
+use super::documents::created_by;
 use super::dom_ops::offset_arg;
-use super::{CLASS_ATTRS, arg, dom_exception, host, node_arg, string, this_node, wrap, wrap_opt};
+use super::{CLASS_ATTRS, arg, dom_result, host, node_arg, string, this_node, wrap, wrap_opt};
 
 /// Emplacement qui garde l'objet `attributes` d'un élément.
 const ATTRIBUTES: &str = "élément.attributs";
 
-// ---- Noms -------------------------------------------------------------------------------
-
-/// « Valid attribute local name ».
-fn is_attribute_local_name(name: &str) -> bool {
-    !name.is_empty()
-        && !name
-            .chars()
-            .any(|c| c.is_ascii_whitespace() || matches!(c, '\0' | '/' | '=' | '>'))
-}
-
-/// « Valid namespace prefix ».
-fn is_namespace_prefix(prefix: &str) -> bool {
-    !prefix.is_empty()
-        && !prefix
-            .chars()
-            .any(|c| c.is_ascii_whitespace() || matches!(c, '\0' | '/' | '>'))
-}
+// ---- Arguments --------------------------------------------------------------------------
 
 /// Argument `DOMString?` d'espace de noms : `null` et la chaîne vide valent
 /// « aucun ».
@@ -41,52 +29,6 @@ fn namespace_arg(vm: &mut Vm, value: &Value) -> JsResult<String> {
     Ok(match value {
         Value::Null | Value::Undefined => String::new(),
         other => vm.to_string(other)?.to_string(),
-    })
-}
-
-/// Nom extrait d'un nom qualifié : espace de noms, préfixe, nom local.
-struct Extracted {
-    ns: Namespace,
-    prefix: Option<String>,
-    local: String,
-}
-
-/// « Validate and extract » un espace de noms et un nom qualifié, pour un
-/// élément (`element`) ou un attribut.
-fn extract(vm: &mut Vm, namespace: &str, qualified: &str, element: bool) -> JsResult<Extracted> {
-    let (prefix, local) = match qualified.split_once(':') {
-        Some((prefix, local)) => (Some(prefix), local),
-        None => (None, qualified),
-    };
-    let valid = prefix.is_none_or(is_namespace_prefix)
-        && if element {
-            is_element_local_name(local)
-        } else {
-            is_attribute_local_name(local)
-        };
-    if !valid {
-        return Err(dom_exception(
-            vm,
-            "InvalidCharacterError",
-            "nom qualifié invalide",
-        ));
-    }
-    let misplaced = (prefix.is_some() && namespace.is_empty())
-        || (prefix == Some("xml") && namespace != XML_NS)
-        || ((qualified == "xmlns" || prefix == Some("xmlns")) && namespace != XMLNS_NS)
-        || (namespace == XMLNS_NS && qualified != "xmlns" && prefix != Some("xmlns"));
-    if misplaced {
-        return Err(dom_exception(
-            vm,
-            "NamespaceError",
-            "le préfixe ne s'accorde pas avec l'espace de noms",
-        ));
-    }
-    let ns = host(vm).map_or(Namespace::None, |h| h.doc.namespace(namespace));
-    Ok(Extracted {
-        ns,
-        prefix: prefix.map(str::to_owned),
-        local: local.to_owned(),
     })
 }
 
@@ -100,31 +42,24 @@ fn this_element(vm: &mut Vm, this: &Value) -> JsResult<NodeId> {
     }
 }
 
-/// Vrai si `element` est un élément HTML d'un document HTML : ses noms
-/// d'attributs se comparent en minuscules.
-fn is_html_element(vm: &mut Vm, element: NodeId) -> bool {
-    let Some(h) = host(vm) else { return true };
-    if h.doc
-        .element(element)
-        .is_none_or(|e| e.ns != Namespace::Html)
-    {
-        return false;
+/// Applique `operation` au document, note que la page a changé et lève la
+/// `DOMException` d'un refus.
+fn apply<T>(
+    vm: &mut Vm,
+    operation: impl FnOnce(&mut Document) -> Result<T, DomError>,
+) -> JsResult<T> {
+    let Some(h) = host(vm) else {
+        return Err(vm.error("TypeError", "document indisponible"));
+    };
+    let outcome = operation(&mut h.doc);
+    if outcome.is_ok() {
+        h.dirty = true;
     }
-    let owner = h.doc.owner(element);
-    is_html_document(vm, owner)
+    dom_result(vm, outcome)
 }
 
-/// Nom qualifié tel que `element` le compare.
-fn adjusted(vm: &mut Vm, element: NodeId, name: &str) -> String {
-    if is_html_element(vm, element) {
-        name.to_ascii_lowercase()
-    } else {
-        name.to_owned()
-    }
-}
-
-fn invalid_name(vm: &mut Vm) -> Value {
-    dom_exception(vm, "InvalidCharacterError", "nom d'attribut invalide")
+fn optional_string(value: Option<&str>) -> Value {
+    value.map_or(Value::Null, Value::string)
 }
 
 // ---- Element : attributs par nom --------------------------------------------------------
@@ -132,12 +67,9 @@ fn invalid_name(vm: &mut Vm) -> Value {
 pub(super) fn get_attribute(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let element = this_element(vm, this)?;
     let name = vm.to_string(&arg(args, 0))?;
-    let name = adjusted(vm, element, &name);
-    let value = host(vm).and_then(|h| {
-        let index = h.doc.attr_index(element, &name)?;
-        Some(h.doc.element(element)?.attrs.get(index)?.value.clone())
-    });
-    Ok(value.map_or(Value::Null, |v| Value::string(&v)))
+    Ok(optional_string(
+        host(vm).and_then(|h| h.doc.get_attribute(element, &name)),
+    ))
 }
 
 pub(super) fn set_attribute(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
@@ -147,30 +79,16 @@ pub(super) fn set_attribute(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResu
     }
     let name = vm.to_string(&arg(args, 0))?;
     let value = vm.to_string(&arg(args, 1))?;
-    if !is_attribute_local_name(&name) {
-        return Err(invalid_name(vm));
-    }
-    let name = adjusted(vm, element, &name);
-    if let Some(h) = host(vm) {
-        match h.doc.attr_index(element, &name) {
-            Some(index) => h.doc.set_attr_at(element, index, &value),
-            None => h
-                .doc
-                .push_attr(element, Attribute::new(name, value.to_string())),
-        }
-        h.dirty = true;
-    }
+    apply(vm, |doc| doc.set_attribute(element, &name, &value))?;
     Ok(Value::Undefined)
 }
 
 pub(super) fn remove_attribute(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let element = this_element(vm, this)?;
     let name = vm.to_string(&arg(args, 0))?;
-    let name = adjusted(vm, element, &name);
     if let Some(h) = host(vm)
-        && let Some(index) = h.doc.attr_index(element, &name)
+        && h.doc.remove_attribute(element, &name)
     {
-        h.doc.remove_attr_at(element, index);
         h.dirty = true;
     }
     Ok(Value::Undefined)
@@ -179,37 +97,20 @@ pub(super) fn remove_attribute(vm: &mut Vm, this: &Value, args: &[Value]) -> JsR
 pub(super) fn has_attribute(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let element = this_element(vm, this)?;
     let name = vm.to_string(&arg(args, 0))?;
-    let name = adjusted(vm, element, &name);
     Ok(Value::Bool(host(vm).is_some_and(|h| {
-        h.doc.attr_index(element, &name).is_some()
+        h.doc.find_attribute(element, &name).is_some()
     })))
 }
 
 pub(super) fn toggle_attribute(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let element = this_element(vm, this)?;
     let name = vm.to_string(&arg(args, 0))?;
-    if !is_attribute_local_name(&name) {
-        return Err(invalid_name(vm));
-    }
-    let name = adjusted(vm, element, &name);
     let force = args
         .get(1)
         .filter(|v| **v != Value::Undefined)
         .map(Value::truthy);
-    let Some(h) = host(vm) else {
-        return Ok(Value::Bool(false));
-    };
-    let present = h.doc.attr_index(element, &name);
-    let wanted = force.unwrap_or(present.is_none());
-    match (present, wanted) {
-        (None, true) => h.doc.push_attr(element, Attribute::new(name, "")),
-        (Some(index), false) => {
-            h.doc.remove_attr_at(element, index);
-        }
-        _ => {}
-    }
-    h.dirty = true;
-    Ok(Value::Bool(wanted))
+    let present = apply(vm, |doc| doc.toggle_attribute(element, &name, force))?;
+    Ok(Value::Bool(present))
 }
 
 pub(super) fn has_attributes(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
@@ -230,22 +131,25 @@ pub(super) fn get_attribute_names(vm: &mut Vm, this: &Value, _args: &[Value]) ->
 
 // ---- Element : attributs par espace de noms ----------------------------------------------
 
+/// Espace de noms et nom local : arguments 0 et 1.
+fn ns_args(vm: &mut Vm, args: &[Value]) -> JsResult<(String, String)> {
+    let namespace = namespace_arg(vm, &arg(args, 0))?;
+    let local = vm.to_string(&arg(args, 1))?.to_string();
+    Ok((namespace, local))
+}
+
 /// Rang de l'attribut désigné par (`namespace`, `local`) : arguments 0 et 1.
 fn index_ns(vm: &mut Vm, element: NodeId, args: &[Value]) -> JsResult<Option<usize>> {
-    let namespace = namespace_arg(vm, &arg(args, 0))?;
-    let local = vm.to_string(&arg(args, 1))?;
-    Ok(host(vm).and_then(|h| {
-        let ns = h.doc.namespace(&namespace);
-        h.doc.attr_index_ns(element, ns, &local)
-    }))
+    let (namespace, local) = ns_args(vm, args)?;
+    Ok(host(vm).and_then(|h| h.doc.find_attribute_ns(element, &namespace, &local)))
 }
 
 pub(super) fn get_attribute_ns(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let element = this_element(vm, this)?;
-    let index = index_ns(vm, element, args)?;
-    let value =
-        host(vm).and_then(|h| Some(h.doc.element(element)?.attrs.get(index?)?.value.clone()));
-    Ok(value.map_or(Value::Null, |v| Value::string(&v)))
+    let (namespace, local) = ns_args(vm, args)?;
+    Ok(optional_string(host(vm).and_then(|h| {
+        h.doc.get_attribute_ns(element, &namespace, &local)
+    })))
 }
 
 pub(super) fn has_attribute_ns(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
@@ -261,32 +165,18 @@ pub(super) fn set_attribute_ns(vm: &mut Vm, this: &Value, args: &[Value]) -> JsR
     let namespace = namespace_arg(vm, &arg(args, 0))?;
     let qualified = vm.to_string(&arg(args, 1))?;
     let value = vm.to_string(&arg(args, 2))?;
-    let name = extract(vm, &namespace, &qualified, false)?;
-    if let Some(h) = host(vm) {
-        match h.doc.attr_index_ns(element, name.ns, &name.local) {
-            Some(index) => h.doc.set_attr_at(element, index, &value),
-            None => h.doc.push_attr(
-                element,
-                Attribute {
-                    name: qualified.to_string(),
-                    value: value.to_string(),
-                    ns: name.ns,
-                    prefix: name.prefix,
-                    node: None,
-                },
-            ),
-        }
-        h.dirty = true;
-    }
+    apply(vm, |doc| {
+        doc.set_attribute_ns(element, &namespace, &qualified, &value)
+    })?;
     Ok(Value::Undefined)
 }
 
 pub(super) fn remove_attribute_ns(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let element = this_element(vm, this)?;
-    if let Some(index) = index_ns(vm, element, args)?
-        && let Some(h) = host(vm)
+    let (namespace, local) = ns_args(vm, args)?;
+    if let Some(h) = host(vm)
+        && h.doc.remove_attribute_ns(element, &namespace, &local)
     {
-        h.doc.remove_attr_at(element, index);
         h.dirty = true;
     }
     Ok(Value::Undefined)
@@ -312,8 +202,7 @@ fn attr_arg(vm: &mut Vm, value: &Value) -> JsResult<NodeId> {
 pub(super) fn get_attribute_node(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let element = this_element(vm, this)?;
     let name = vm.to_string(&arg(args, 0))?;
-    let name = adjusted(vm, element, &name);
-    let index = host(vm).and_then(|h| h.doc.attr_index(element, &name));
+    let index = host(vm).and_then(|h| h.doc.find_attribute(element, &name));
     Ok(wrap_attr(vm, element, index))
 }
 
@@ -326,26 +215,7 @@ pub(super) fn get_attribute_node_ns(vm: &mut Vm, this: &Value, args: &[Value]) -
 /// « Set an attribute » : fait porter `attr` par `element` ; rend l'ancien
 /// nœud remplacé, ou `null`.
 fn set_attr_node(vm: &mut Vm, element: NodeId, attr: NodeId) -> JsResult {
-    let Some(h) = host(vm) else {
-        return Ok(Value::Null);
-    };
-    let Some(data) = h.doc.attr_data(attr).cloned() else {
-        return Ok(Value::Null);
-    };
-    if data.element.is_some_and(|owner| owner != element) {
-        return Err(dom_exception(
-            vm,
-            "InUseAttributeError",
-            "cet attribut appartient déjà à un autre élément",
-        ));
-    }
-    let existing = h.doc.attr_index_ns(element, data.ns, &data.local);
-    let old = existing.and_then(|index| h.doc.attr_node(element, index));
-    if old == Some(attr) {
-        return Ok(wrap(vm, attr));
-    }
-    h.doc.attach_attr(element, attr, existing);
-    h.dirty = true;
+    let old = apply(vm, |doc| doc.set_attribute_node(element, attr))?;
     Ok(wrap_opt(vm, old))
 }
 
@@ -358,39 +228,15 @@ pub(super) fn set_attribute_node(vm: &mut Vm, this: &Value, args: &[Value]) -> J
 pub(super) fn remove_attribute_node(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let element = this_element(vm, this)?;
     let attr = attr_arg(vm, &arg(args, 0))?;
-    let index = host(vm).and_then(|h| {
-        h.doc
-            .element(element)?
-            .attrs
-            .iter()
-            .position(|a| a.node == Some(attr))
-    });
-    let Some(index) = index else {
-        return Err(dom_exception(
-            vm,
-            "NotFoundError",
-            "cet attribut n'appartient pas à l'élément",
-        ));
-    };
-    if let Some(h) = host(vm) {
-        h.doc.remove_attr_at(element, index);
-        h.dirty = true;
-    }
+    apply(vm, |doc| doc.remove_attribute_node(element, attr))?;
     Ok(arg(args, 0))
 }
 
 pub(super) fn create_attribute(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let document = this_node(vm, this)?;
     let name = vm.to_string(&arg(args, 0))?;
-    if !is_attribute_local_name(&name) {
-        return Err(invalid_name(vm));
-    }
-    let local = if is_html_document(vm, document) {
-        name.to_ascii_lowercase()
-    } else {
-        name.to_string()
-    };
-    let node = host(vm).map(|h| h.doc.create_attr(&local, Namespace::None, None));
+    let created = host(vm).map(|h| h.doc.create_attribute(document, &name));
+    let node = created.map(|outcome| dom_result(vm, outcome)).transpose()?;
     Ok(created_by(vm, this, node))
 }
 
@@ -401,11 +247,8 @@ pub(super) fn create_attribute_ns(vm: &mut Vm, this: &Value, args: &[Value]) -> 
     }
     let namespace = namespace_arg(vm, &arg(args, 0))?;
     let qualified = vm.to_string(&arg(args, 1))?;
-    let name = extract(vm, &namespace, &qualified, false)?;
-    let node = host(vm).map(|h| {
-        h.doc
-            .create_attr(&name.local, name.ns, name.prefix.as_deref())
-    });
+    let created = host(vm).map(|h| h.doc.create_attribute_ns(&namespace, &qualified));
+    let node = created.map(|outcome| dom_result(vm, outcome)).transpose()?;
     Ok(created_by(vm, this, node))
 }
 
@@ -488,8 +331,7 @@ pub(super) fn map_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult
     ) {
         return None;
     }
-    let name = adjusted(vm, element, key);
-    let index = host(vm)?.doc.attr_index(element, &name)?;
+    let index = host(vm)?.doc.find_attribute(element, key)?;
     Some(Ok(wrap_attr(vm, element, Some(index))))
 }
 
@@ -509,7 +351,8 @@ pub(super) fn map_keys(vm: &mut Vm, data: u64) -> Vec<String> {
         .unwrap_or_default();
     let mut keys: Vec<String> = (0..names.len()).map(|index| index.to_string()).collect();
     for name in names {
-        if adjusted(vm, element, &name) == name && !keys.contains(&name) {
+        let served = host(vm).is_some_and(|h| h.doc.adjusted_attr_name(element, &name) == name);
+        if served && !keys.contains(&name) {
             keys.push(name);
         }
     }
@@ -553,8 +396,7 @@ pub(super) fn map_item(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 pub(super) fn map_get(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let element = map_element(vm, this)?;
     let name = vm.to_string(&arg(args, 0))?;
-    let name = adjusted(vm, element, &name);
-    let index = host(vm).and_then(|h| h.doc.attr_index(element, &name));
+    let index = host(vm).and_then(|h| h.doc.find_attribute(element, &name));
     Ok(wrap_attr(vm, element, index))
 }
 
@@ -570,35 +412,20 @@ pub(super) fn map_set(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     set_attr_node(vm, element, attr)
 }
 
-/// Retire l'attribut de rang `index` et rend son nœud.
-fn map_take(vm: &mut Vm, element: NodeId, index: Option<usize>) -> JsResult {
-    let Some(index) = index else {
-        return Err(dom_exception(
-            vm,
-            "NotFoundError",
-            "l'élément n'a pas cet attribut",
-        ));
-    };
-    let removed = wrap_attr(vm, element, Some(index));
-    if let Some(h) = host(vm) {
-        h.doc.remove_attr_at(element, index);
-        h.dirty = true;
-    }
-    Ok(removed)
-}
-
 pub(super) fn map_remove(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let element = map_element(vm, this)?;
     let name = vm.to_string(&arg(args, 0))?;
-    let name = adjusted(vm, element, &name);
-    let index = host(vm).and_then(|h| h.doc.attr_index(element, &name));
-    map_take(vm, element, index)
+    let removed = apply(vm, |doc| doc.remove_named_item(element, &name))?;
+    Ok(wrap(vm, removed))
 }
 
 pub(super) fn map_remove_ns(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let element = map_element(vm, this)?;
-    let index = index_ns(vm, element, args)?;
-    map_take(vm, element, index)
+    let (namespace, local) = ns_args(vm, args)?;
+    let removed = apply(vm, |doc| {
+        doc.remove_named_item_ns(element, &namespace, &local)
+    })?;
+    Ok(wrap(vm, removed))
 }
 
 // ---- Éléments par nom ---------------------------------------------------------------------
@@ -609,112 +436,34 @@ pub(super) fn create_element_ns(vm: &mut Vm, this: &Value, args: &[Value]) -> Js
     }
     let namespace = namespace_arg(vm, &arg(args, 0))?;
     let qualified = vm.to_string(&arg(args, 1))?;
-    let name = extract(vm, &namespace, &qualified, true)?;
-    let node = host(vm).map(|h| {
-        h.doc
-            .create_element_ns(&name.local, name.ns, name.prefix.as_deref())
-    });
+    let created = host(vm).map(|h| h.doc.create_element_qualified(&namespace, &qualified));
+    let node = created.map(|outcome| dom_result(vm, outcome)).transpose()?;
     Ok(created_by(vm, this, node))
 }
 
 // ---- Recherche d'espaces de noms ----------------------------------------------------------
 
-/// Élément d'où part la recherche d'un espace de noms pour `node`.
-fn lookup_start(doc: &Document, node: NodeId) -> Option<NodeId> {
-    match &doc.node(node).data {
-        NodeData::Element(_) => Some(node),
-        NodeData::Document => doc.children(node).find(|c| doc.element(*c).is_some()),
-        NodeData::Doctype { .. } | NodeData::Fragment => None,
-        NodeData::Attr(attr) => attr.element,
-        _ => doc
-            .node(node)
-            .parent
-            .filter(|parent| doc.element(*parent).is_some()),
-    }
-}
-
-fn parent_element(doc: &Document, node: NodeId) -> Option<NodeId> {
-    doc.node(node)
-        .parent
-        .filter(|parent| doc.element(*parent).is_some())
-}
-
-/// « Locate a namespace » : adresse de l'espace de noms que `prefix` désigne
-/// (ou de l'espace par défaut si `prefix` est `None`) vu de `element`.
-fn locate_namespace(doc: &Document, element: NodeId, prefix: Option<&str>) -> Option<String> {
-    match prefix {
-        Some("xml") => return Some(XML_NS.to_owned()),
-        Some("xmlns") => return Some(XMLNS_NS.to_owned()),
-        _ => {}
-    }
-    let mut current = Some(element);
-    while let Some(node) = current {
-        let data = doc.element(node)?;
-        if data.ns != Namespace::None && data.prefix.as_deref() == prefix {
-            return doc.namespace_uri(data.ns).map(str::to_owned);
-        }
-        let declared = data.attrs.iter().find(|a| {
-            a.ns == Namespace::Xmlns
-                && match prefix {
-                    Some(prefix) => a.prefix.as_deref() == Some("xmlns") && a.local() == prefix,
-                    None => a.prefix.is_none() && a.local() == "xmlns",
-                }
-        });
-        if let Some(attribute) = declared {
-            return (!attribute.value.is_empty()).then(|| attribute.value.clone());
-        }
-        current = parent_element(doc, node);
-    }
-    None
-}
-
 pub(super) fn lookup_namespace_uri(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     let prefix = namespace_arg(vm, &arg(args, 0))?;
     let prefix = (!prefix.is_empty()).then_some(prefix);
-    let found = host(vm).and_then(|h| {
-        let start = lookup_start(&h.doc, node)?;
-        locate_namespace(&h.doc, start, prefix.as_deref())
-    });
-    Ok(found.map_or(Value::Null, |uri| Value::string(&uri)))
+    Ok(optional_string(host(vm).and_then(|h| {
+        h.doc.lookup_namespace_uri(node, prefix.as_deref())
+    })))
 }
 
 pub(super) fn is_default_namespace(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     let namespace = namespace_arg(vm, &arg(args, 0))?;
-    let default = host(vm).and_then(|h| {
-        let start = lookup_start(&h.doc, node)?;
-        locate_namespace(&h.doc, start, None)
-    });
-    Ok(Value::Bool(default.unwrap_or_default() == namespace))
+    Ok(Value::Bool(host(vm).is_some_and(|h| {
+        h.doc.is_default_namespace(node, &namespace)
+    })))
 }
 
 pub(super) fn lookup_prefix(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     let namespace = namespace_arg(vm, &arg(args, 0))?;
-    if namespace.is_empty() {
-        return Ok(Value::Null);
-    }
-    let found = host(vm).and_then(|h| {
-        let doc = &h.doc;
-        let mut current = lookup_start(doc, node);
-        while let Some(element) = current {
-            let data = doc.element(element)?;
-            if doc.namespace_uri(data.ns) == Some(namespace.as_str())
-                && let Some(prefix) = &data.prefix
-            {
-                return Some(prefix.clone());
-            }
-            let declared = data
-                .attrs
-                .iter()
-                .find(|a| a.prefix.as_deref() == Some("xmlns") && a.value == namespace);
-            if let Some(attribute) = declared {
-                return Some(attribute.local().to_owned());
-            }
-            current = parent_element(doc, element);
-        }
-        None
-    });
-    Ok(found.map_or(Value::Null, |prefix| Value::string(&prefix)))
+    Ok(optional_string(
+        host(vm).and_then(|h| h.doc.lookup_prefix(node, &namespace)),
+    ))
 }
