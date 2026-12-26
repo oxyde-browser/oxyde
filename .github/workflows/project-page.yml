@@ -1,0 +1,52 @@
+# Project page (site/ folder).
+#
+# On every change the page is built, to check that all its figures can still be
+# read from the repository. It only goes online on request: Actions tab,
+# "Project page", "Run workflow", with the "publish" box ticked.
+# First choose "GitHub Actions" as the source in Settings > Pages.
+name: Project page
+
+on:
+  pull_request:
+    paths: ["site/**", "conformance/**", "docs/**", "bench/*.md", "Cargo.toml", ".github/workflows/project-page.yml"]
+  push:
+    branches: [main]
+    paths: ["site/**", "conformance/**", "docs/**", "bench/*.md", "Cargo.toml", ".github/workflows/project-page.yml"]
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Put the page online on GitHub Pages
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: project-page-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the page
+        run: sh site/build.sh _site
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && inputs.publish && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v4
