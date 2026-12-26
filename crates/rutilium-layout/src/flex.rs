@@ -585,8 +585,16 @@ impl Engine<'_> {
         let Some(node) = item.node else {
             // Texte anonyme.
             let waiting = self.out_of_flow.len();
-            let layout =
-                self.layout_inline(&item.text, &item.style, item.parent, 0.0, 0.0, width, depth);
+            let layout = self.layout_inline(
+                &item.text,
+                &item.style,
+                item.parent,
+                0.0,
+                0.0,
+                width,
+                crate::first_line_indent(&item.style, width),
+                depth,
+            );
             self.out_of_flow.truncate(waiting);
             if row {
                 let widths = layout.layout.calculate_content_widths();
@@ -665,7 +673,16 @@ impl Engine<'_> {
             // Texte anonyme : une boîte sans nœud autour des lignes.
             let w = content_w.unwrap_or(width);
             let waiting = self.out_of_flow.len();
-            let layout = self.layout_inline(&item.text, &style, item.parent, 0.0, 0.0, w, depth);
+            let layout = self.layout_inline(
+                &item.text,
+                &style,
+                item.parent,
+                0.0,
+                0.0,
+                w,
+                crate::first_line_indent(&style, w),
+                depth,
+            );
             item.out_of_flow = self.out_of_flow.split_off(waiting);
             let used_w = if row || cross.is_some() {
                 w

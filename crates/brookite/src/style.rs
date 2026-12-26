@@ -476,6 +476,11 @@ pub struct ComputedStyle {
     pub letter_spacing: f32,
     /// `word-spacing`, en pixels ajoutés entre deux mots.
     pub word_spacing: f32,
+    /// `text-indent` : retrait de la première ligne d'un bloc.
+    pub text_indent: Size,
+    /// `text-indent: … each-line` : le retrait vaut aussi après chaque saut
+    /// de ligne forcé.
+    pub text_indent_each_line: bool,
     /// `word-break`
     pub word_break: WordBreak,
     /// `overflow-wrap`
@@ -674,6 +679,8 @@ impl ComputedStyle {
             text_transform: TextTransform::None,
             letter_spacing: 0.0,
             word_spacing: 0.0,
+            text_indent: Size::Px(0.0),
+            text_indent_each_line: false,
             word_break: WordBreak::Normal,
             overflow_wrap: OverflowWrap::Normal,
             underline: false,
@@ -852,6 +859,8 @@ impl ComputedStyle {
             text_transform: parent.text_transform,
             letter_spacing: parent.letter_spacing,
             word_spacing: parent.word_spacing,
+            text_indent: parent.text_indent,
+            text_indent_each_line: parent.text_indent_each_line,
             word_break: parent.word_break,
             overflow_wrap: parent.overflow_wrap,
             // `text-decoration` n'est pas hérité mais se propage aux boîtes
@@ -970,6 +979,8 @@ fn is_inherited(property: Longhand) -> bool {
             | Longhand::TextTransform
             | Longhand::LetterSpacing
             | Longhand::WordSpacing
+            | Longhand::TextIndent
+            | Longhand::TextIndentEachLine
             | Longhand::WordBreak
             | Longhand::OverflowWrap
             | Longhand::ListStyleType
@@ -1030,6 +1041,10 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         Longhand::TextTransform => style.text_transform = from.text_transform,
         Longhand::LetterSpacing => style.letter_spacing = from.letter_spacing,
         Longhand::WordSpacing => style.word_spacing = from.word_spacing,
+        Longhand::TextIndent => style.text_indent = from.text_indent,
+        Longhand::TextIndentEachLine => {
+            style.text_indent_each_line = from.text_indent_each_line;
+        }
         Longhand::WordBreak => style.word_break = from.word_break,
         Longhand::OverflowWrap => style.overflow_wrap = from.overflow_wrap,
         Longhand::TextDecorationLine => {
@@ -1323,6 +1338,12 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 } else {
                     style.word_spacing = px;
                 }
+            }
+        }
+        Longhand::TextIndentEachLine => style.text_indent_each_line = ident == "each-line",
+        Longhand::TextIndent => {
+            if let Value::Length(l) = &decl.value {
+                style.text_indent = length_px(*l, fs, cx);
             }
         }
         Longhand::WordBreak => {

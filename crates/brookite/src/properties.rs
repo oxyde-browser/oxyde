@@ -123,6 +123,8 @@ pub enum Longhand {
     TextTransform,
     LetterSpacing,
     WordSpacing,
+    TextIndent,
+    TextIndentEachLine,
     WordBreak,
     OverflowWrap,
     Content,
@@ -1048,6 +1050,29 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
         ),
         "letter-spacing" => single(Longhand::LetterSpacing, one().and_then(spacing)),
         "word-spacing" => single(Longhand::WordSpacing, one().and_then(spacing)),
+        // Une longueur et, au plus une fois, `each-line`, dans un ordre
+        // quelconque. `hanging` n'est pas géré : la déclaration tombe.
+        "text-indent" => {
+            if let Some(w) = wide {
+                return Some(vec![
+                    (Longhand::TextIndent, w.clone()),
+                    (Longhand::TextIndentEachLine, w),
+                ]);
+            }
+            let (mut length, mut each_line) = (None, false);
+            for token in tokens.iter().filter(|t| **t != Token::Whitespace) {
+                match ident_of(token).as_deref() {
+                    Some("each-line") if !each_line => each_line = true,
+                    _ if length.is_none() => length = Some(length_value(token, true)?),
+                    _ => return None,
+                }
+            }
+            let line = if each_line { "each-line" } else { "normal" };
+            Some(vec![
+                (Longhand::TextIndent, length?),
+                (Longhand::TextIndentEachLine, Value::Ident(line.to_owned())),
+            ])
+        }
         "word-break" => {
             // `break-word`, ancienne valeur : c'est `overflow-wrap: anywhere`.
             if let [Token::Ident(word)] = tokens

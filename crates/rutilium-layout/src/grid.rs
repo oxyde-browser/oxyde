@@ -1146,8 +1146,16 @@ impl Engine<'_> {
     ) -> (f32, f32) {
         let waiting = self.out_of_flow.len();
         let Some(node) = item.node else {
-            let layout =
-                self.layout_inline(&item.text, &item.style, item.parent, 0.0, 0.0, width, depth);
+            let layout = self.layout_inline(
+                &item.text,
+                &item.style,
+                item.parent,
+                0.0,
+                0.0,
+                width,
+                crate::first_line_indent(&item.style, width),
+                depth,
+            );
             self.out_of_flow.truncate(waiting);
             let widths = layout.layout.calculate_content_widths();
             return (widths.min.ceil(), widths.max.ceil());
@@ -1195,8 +1203,16 @@ impl Engine<'_> {
         let style = Arc::clone(&item.style);
         let waiting = self.out_of_flow.len();
         let Some(node) = item.node else {
-            let layout =
-                self.layout_inline(&item.text, &style, item.parent, 0.0, 0.0, area_w, depth);
+            let layout = self.layout_inline(
+                &item.text,
+                &style,
+                item.parent,
+                0.0,
+                0.0,
+                area_w,
+                crate::first_line_indent(&style, area_w),
+                depth,
+            );
             item.out_of_flow = self.out_of_flow.split_off(waiting);
             let h = area_h.unwrap_or_else(|| layout.layout.height());
             item.fragment = Some(BoxFragment {
