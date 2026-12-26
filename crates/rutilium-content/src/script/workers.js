@@ -27,9 +27,14 @@
   function importedAddresses(source, base) {
     const found = [];
     const calls = /importScripts\s*\(([^)]*)\)/g;
+    // An argument counts only when it is one whole string literal: the
+    // pieces of a computed address (`"/li" + "b.js"`) are not addresses, and
+    // reading them would send requests the page never asked for.
+    const literal = /^(["'`])((?:\\.|(?!\1)[^\\\n])*)\1$/;
     for (let call = calls.exec(source); call !== null; call = calls.exec(source)) {
-      const literals = /(["'`])((?:\\.|(?!\1)[^\\\n])*)\1/g;
-      for (let item = literals.exec(call[1]); item !== null; item = literals.exec(call[1])) {
+      for (const argument of call[1].split(",")) {
+        const item = literal.exec(argument.trim());
+        if (item === null || (item[1] === "`" && item[2].includes("${"))) continue;
         try {
           found.push(new global.URL(item[2], base).href);
         } catch {

@@ -422,6 +422,19 @@ pub(crate) fn post_http(
     Ok((response.url, body))
 }
 
+/// Runs a script's request and waits for the answer, for what a page needs
+/// on the spot (`importScripts`). A renderer process opens no connection: it
+/// asks the browser through its link, which applies the site lock and uses
+/// the browser's cookie jar. Elsewhere the request is sent from here.
+pub(crate) fn fetch_for_script_blocking(
+    request: &rutilium_content::FetchRequest,
+) -> Result<rutilium_content::FetchResponse, String> {
+    match crate::renderer::child::link() {
+        Some(link) => link.script(request),
+        None => fetch_for_script(request),
+    }
+}
+
 /// Exécute une requête `fetch` émise par un script, précédée de sa
 /// pré-vérification CORS si la page la demande. L'échec est décrit par un
 /// message destiné au script (`TypeError`).
@@ -932,6 +945,8 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
     journal("document reçu", started);
     let xml = xml_type_of(&url);
     let mut page = Page::from_source(url, &html, xml);
+    // A worker's `importScripts` reads a computed address on the spot.
+    page.set_blocking_fetcher(std::sync::Arc::new(fetch_for_script_blocking));
     let document = page.url().clone();
     if let Some(cookies) = read_cookies(&document) {
         page.set_cookies(&cookies);
