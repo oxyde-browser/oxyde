@@ -406,7 +406,7 @@ fn drain_console(page: &mut Page, driver: &mut Driver) -> bool {
 /// Exécute le test `rel` et écrit ses lignes de résultat sur la sortie.
 fn run_child(suite: &Path, rel: &str) -> ExitCode {
     let Some((mut page, encoding)) = open(suite, rel) else {
-        println!("WPT-X\tfichier illisible");
+        println!("WPT-X\tunreadable file");
         return ExitCode::FAILURE;
     };
 
@@ -439,7 +439,7 @@ fn run_child(suite: &Path, rel: &str) -> ExitCode {
     if finished {
         ExitCode::SUCCESS
     } else {
-        println!("WPT-X\tle harnais n'a pas terminé");
+        println!("WPT-X\tthe harness did not finish");
         ExitCode::FAILURE
     }
 }
@@ -768,9 +768,9 @@ fn run_one(exe: &Path, suite: &Path, test: &str, mode: &str) -> Outcome {
     }
     match harness {
         Some((0, _)) => Outcome::Done(subtests),
-        Some((2, _)) => Outcome::HarnessError(subtests, "délai du harnais dépassé".to_owned()),
+        Some((2, _)) => Outcome::HarnessError(subtests, "harness timeout exceeded".to_owned()),
         Some((_, message)) => Outcome::HarnessError(subtests, message),
-        None if killed => Outcome::NoResult("boucle sans fin (processus tué)".to_owned()),
+        None if killed => Outcome::NoResult("endless loop (process killed)".to_owned()),
         None if !note.is_empty() => Outcome::NoResult(note),
         None => Outcome::NoResult(match status.and_then(|s| s.code()) {
             Some(code) => format!("plantage (code {code:#x})"),
@@ -816,7 +816,7 @@ fn percent(part: usize, whole: usize) -> String {
     }
     // Arrondi au dixième en entiers : pas de flottant, pas de surprise.
     let tenths = (part * 1000 + whole / 2) / whole;
-    format!("{},{} %", tenths / 10, tenths % 10)
+    format!("{}.{}%", tenths / 10, tenths % 10)
 }
 
 /// Rapport en Markdown. `publish` donne la forme stable, destinée à
@@ -842,15 +842,15 @@ fn render(
     let _ = writeln!(out, "# Web Platform Tests\n");
     let _ = writeln!(
         out,
-        "Produit par `cargo run --release -p rutilium-wpt -- --publier {}`, sur la suite\n\
-         `web-platform-tests/wpt` déposée dans `vendor/wpt`. Seuls les tests `testharness.js`\n\
-         destinés à une fenêtre sont exécutés ; un fichier est « entièrement réussi » quand le\n\
-         harnais va au bout et que tous ses sous-tests passent.\n",
+        "Produced by `cargo run --release -p rutilium-wpt -- --publier {}`, on the\n\
+         `web-platform-tests/wpt` suite placed in `vendor/wpt`. Only the `testharness.js` tests\n\
+         meant for a window are run; a file is \"fully passing\" when the harness\n\
+         completes and all its subtests pass.\n",
         dirs.join(" ")
     );
     let _ = writeln!(
         out,
-        "**Sous-tests réussis : {} / {} ({})** — fichiers entièrement réussis : {} / {} ({}).\n",
+        "**Subtests passed: {} / {} ({})** — fully passing files: {} / {} ({}).\n",
         total.passed,
         total.subtests,
         percent(total.passed, total.subtests),
@@ -860,11 +860,11 @@ fn render(
     );
     let _ = writeln!(
         out,
-        "Le taux en sous-tests surestime la conformité : un fichier qui plante ou que le harnais\n\
-         abandonne ne rapporte aucun sous-test, donc n'en fait échouer aucun. Le taux en fichiers\n\
-         est le plus honnête des deux.\n"
+        "The subtest rate overestimates conformance: a file that crashes or that the harness\n\
+         gives up on reports no subtest, so it makes none fail. The file rate is the more\n\
+         honest of the two.\n"
     );
-    let _ = writeln!(out, "| Dossier | Fichiers réussis | Sous-tests réussis |");
+    let _ = writeln!(out, "| Directory | Files passing | Subtests passed |");
     let _ = writeln!(out, "|---|---:|---:|");
     for (dir, t) in &by_dir {
         let _ = writeln!(
@@ -877,17 +877,17 @@ fn render(
             percent(t.passed, t.subtests)
         );
     }
-    let _ = writeln!(out, "\n## Fichiers non entièrement réussis\n");
-    let _ = writeln!(out, "| Fichier | Sous-tests | Cause |");
+    let _ = writeln!(out, "\n## Files not fully passing\n");
+    let _ = writeln!(out, "| File | Subtests | Cause |");
     let _ = writeln!(out, "|---|---:|---|");
     let mut details = String::new();
     let mut detailed = 0usize;
     for (test, outcome) in results {
         let (subtests, cause): (&[Subtest], String) = match outcome {
             Outcome::Done(s) if !s.is_empty() && s.iter().all(|t| t.pass) => continue,
-            Outcome::Done(s) if s.is_empty() => (s, "aucun sous-test".to_owned()),
+            Outcome::Done(s) if s.is_empty() => (s, "no subtest".to_owned()),
             Outcome::Done(s) => (s, String::new()),
-            Outcome::HarnessError(s, m) => (s, format!("harnais : {}", cell(m))),
+            Outcome::HarnessError(s, m) => (s, format!("harness: {}", cell(m))),
             Outcome::NoResult(m) => (&[], cell(m)),
         };
         let passed = subtests.iter().filter(|s| s.pass).count();
@@ -901,11 +901,11 @@ fn render(
                 break;
             }
             detailed += 1;
-            let _ = writeln!(details, "- `{test}` — {} : {}", t.name, t.message);
+            let _ = writeln!(details, "- `{test}` — {}: {}", t.name, t.message);
         }
     }
     if !publish && !details.is_empty() {
-        let _ = writeln!(out, "\n## Premiers échecs\n\n{details}");
+        let _ = writeln!(out, "\n## First failures\n\n{details}");
     }
     out
 }
@@ -932,7 +932,7 @@ fn render_reference(
             Outcome::Done(s) | Outcome::HarnessError(s, _) => match s.first() {
                 Some(t) if t.pass => Ok(t.message == reftest::UNIFORM),
                 Some(t) => Err(t.message.clone()),
-                None => Err("aucun résultat".to_owned()),
+                None => Err("no result".to_owned()),
             },
             Outcome::NoResult(m) => Err(m.clone()),
         }
@@ -957,18 +957,18 @@ fn render_reference(
         }
     }
     let mut out = String::new();
-    let _ = writeln!(out, "# Web Platform Tests : tests de référence\n");
+    let _ = writeln!(out, "# Web Platform Tests: reference tests\n");
     let _ = writeln!(
         out,
-        "Produit par `cargo run --release -p rutilium-wpt -- --ref --publier {}`, sur la suite\n\
-         `web-platform-tests/wpt` déposée dans `vendor/wpt`. Chaque test est dessiné dans une\n\
-         fenêtre de 800 × 600 points, puis comparé point par point à la page qu'il désigne\n\
-         par `<link rel=\"match\">` (ou `mismatch` : elles doivent alors différer).\n",
+        "Produced by `cargo run --release -p rutilium-wpt -- --ref --publier {}`, on the\n\
+         `web-platform-tests/wpt` suite placed in `vendor/wpt`. Each test is drawn in a\n\
+         800 × 600 pixel window, then compared pixel by pixel with the page it designates\n\
+         through `<link rel=\"match\">` (or `mismatch`: they must then differ).\n",
         dirs.join(" ")
     );
     let _ = writeln!(
         out,
-        "**Tests réussis : {} / {} ({})**, dont {} sur une page d'une seule couleur.\n",
+        "**Tests passed: {} / {} ({})**, including {} on a single-color page.\n",
         total.passed,
         total.files,
         percent(total.passed, total.files),
@@ -976,20 +976,20 @@ fn render_reference(
     );
     let _ = writeln!(
         out,
-        "Une réussite dit que le test et sa référence sont dessinés de la même façon, pas que\n\
-         ce dessin est juste : deux pages vides sont identiques. Les réussites « sur une page\n\
-         d'une seule couleur » sont comptées à part pour cette raison ; certaines sont\n\
-         légitimes (le test attend une page blanche), d'autres non.\n"
+        "A pass says that the test and its reference are drawn the same way, not that the\n\
+         drawing is right: two empty pages are identical. Passes \"on a single-color page\"\n\
+         are counted separately for this reason; some are legitimate (the test expects a\n\
+         blank page), others are not.\n"
     );
     if total.missing > 0 {
         let _ = writeln!(
             out,
-            "{} tests échouent sans avoir été comparés : leur référence n'est pas dans la copie\n\
-             locale de la suite.\n",
+            "{} tests fail without having been compared: their reference is not in the local\n\
+             copy of the suite.\n",
             total.missing
         );
     }
-    let _ = writeln!(out, "| Dossier | Tests réussis | dont page unie |");
+    let _ = writeln!(out, "| Directory | Tests passed | of which single-color |");
     let _ = writeln!(out, "|---|---:|---:|");
     for (dir, count) in &by_dir {
         let _ = writeln!(
@@ -1002,7 +1002,7 @@ fn render_reference(
         );
     }
     if !publish {
-        let _ = writeln!(out, "\n## Premiers échecs\n");
+        let _ = writeln!(out, "\n## First failures\n");
         for (test, cause) in results
             .iter()
             .filter_map(|(test, outcome)| Some((test, status(outcome).err()?)))

@@ -11,9 +11,9 @@
 
 use rutilium_paint::Rect;
 
-use crate::{ChromeState, DISPLAY_FONT, Hit, Label, OnboardingView, Painter, Role, rect, theme};
-
-const STEPS: [&str; 2] = ["Reprendre vos favoris", "Choisir la couleur d'accent"];
+use crate::{
+    ChromeState, DISPLAY_FONT, Hit, Label, Lang, OnboardingView, Painter, Role, rect, theme,
+};
 
 /// Bouton à texte ; `primary` : sur fond d'accent.
 fn button(p: &mut Painter<'_>, right: f32, y: f32, text: &str, hit: Hit, primary: bool) -> f32 {
@@ -40,7 +40,7 @@ fn button(p: &mut Painter<'_>, right: f32, y: f32, text: &str, hit: Hit, primary
 /// Colonne de gauche : logo, titre, étapes.
 fn introduction(p: &mut Painter<'_>, view: &OnboardingView<'_>, x: f32, y: f32, w: f32) {
     p.logo(x, y, 18.0);
-    let title = "Bienvenue dans Rutilium";
+    let title = p.tr("Welcome to Rutilium", "Bienvenue dans Rutilium");
     let heading = Label::new(title, 48.0, theme::TEXT)
         .weight(600.0)
         .family(DISPLAY_FONT)
@@ -49,7 +49,11 @@ fn introduction(p: &mut Painter<'_>, view: &OnboardingView<'_>, x: f32, y: f32, 
     let height = p.paragraph(&heading, x, y, w);
     p.describe(rect(x, y, w, height), Role::Heading, title);
     y += height + 24.0;
-    for (index, name) in STEPS.iter().enumerate() {
+    let steps = [
+        p.tr("Bring your bookmarks", "Reprendre vos favoris"),
+        p.tr("Pick an accent color", "Choisir la couleur d'accent"),
+    ];
+    for (index, name) in steps.iter().enumerate() {
         let circle = rect(x, y, 28.0, 28.0);
         let number = (index + 1).to_string();
         let current = index == view.step;
@@ -93,9 +97,12 @@ fn card(p: &mut Painter<'_>, view: &OnboardingView<'_>, frame: Rect) {
     let w = frame.w - 64.0;
     let mut y = frame.y + 32.0;
     let legend = if view.step == 0 {
-        "Importer depuis un autre navigateur"
+        p.tr(
+            "Import from another browser",
+            "Importer depuis un autre navigateur",
+        )
     } else {
-        "Couleur d'accent"
+        p.tr("Accent color", "Couleur d'accent")
     };
     p.label(
         &Label::new(legend, 20.0, theme::TEXT)
@@ -146,10 +153,23 @@ fn card(p: &mut Painter<'_>, view: &OnboardingView<'_>, frame: Rect) {
         y -= 4.0;
     } else {
         let note = match view.imported {
-            Some(0) => "Aucun favori n'a été trouvé à importer.".to_owned(),
-            Some(1) => "1 favori importé.".to_owned(),
-            Some(count) => format!("{count} favoris importés."),
-            None => "Elle colore les éléments actifs de l'interface.".to_owned(),
+            Some(0) => p
+                .tr(
+                    "No bookmarks were found to import.",
+                    "Aucun favori n'a été trouvé à importer.",
+                )
+                .to_owned(),
+            Some(1) => p.tr("1 bookmark imported.", "1 favori importé.").to_owned(),
+            Some(count) => match p.lang {
+                Lang::En => format!("{count} bookmarks imported."),
+                Lang::Fr => format!("{count} favoris importés."),
+            },
+            None => p
+                .tr(
+                    "It colors the active parts of the interface.",
+                    "Elle colore les éléments actifs de l'interface.",
+                )
+                .to_owned(),
         };
         p.label(
             &Label::new(&note, 14.0, theme::TEXT_SECONDARY),
@@ -188,9 +208,9 @@ fn card(p: &mut Painter<'_>, view: &OnboardingView<'_>, frame: Rect) {
     let right = frame.x + frame.w - 32.0;
     let importing = view.step == 0 && view.selected + 1 < view.sources.len();
     let primary = match (view.step, importing) {
-        (0, true) => "Importer et continuer",
-        (0, false) => "Continuer",
-        _ => "Terminer",
+        (0, true) => p.tr("Import and continue", "Importer et continuer"),
+        (0, false) => p.tr("Continue", "Continuer"),
+        _ => p.tr("Finish", "Terminer"),
     };
     let width = button(p, right, y, primary, Hit::OnboardingNext, true);
     if view.step == 0 {
@@ -198,7 +218,7 @@ fn card(p: &mut Painter<'_>, view: &OnboardingView<'_>, frame: Rect) {
             p,
             right - width - 8.0,
             y,
-            "Passer",
+            p.tr("Skip", "Passer"),
             Hit::OnboardingSkip,
             false,
         );

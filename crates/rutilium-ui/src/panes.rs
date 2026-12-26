@@ -3,8 +3,8 @@
 use rutilium_paint::Rect;
 
 use crate::{
-    ChromeState, DISPLAY_FONT, ErrorStyle, ErrorView, Hit, Label, MONO_FONT, Painter, Role, rect,
-    tab_title, theme,
+    ChromeState, DISPLAY_FONT, ErrorStyle, ErrorView, Hit, Label, Lang, MONO_FONT, Painter, Role,
+    rect, tab_title, theme,
 };
 
 pub(crate) const ICON_SEARCH: &str = "M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM10 10l3.5 3.5";
@@ -83,7 +83,7 @@ fn private_tab(p: &mut Painter<'_>, state: &ChromeState<'_>, tab: usize, page: R
     let x = page.x + (page.w - column_w) / 2.0;
     let mut y = page.y + 96.0f32.min(page.h * 0.12).max(32.0);
 
-    let heading = "Navigation privée";
+    let heading = p.tr("Private browsing", "Navigation privée");
     p.label(
         &Label::new(heading, 32.0, theme::TEXT)
             .weight(600.0)
@@ -116,7 +116,10 @@ fn private_tab(p: &mut Painter<'_>, state: &ChromeState<'_>, tab: usize, page: R
     );
     let text_x = field.x + 16.0 + 18.0 + 12.0;
     let max_w = field.x + field.w - 16.0 - text_x;
-    let placeholder = "Rechercher ou saisir une adresse";
+    let placeholder = p.tr(
+        "Search or enter an address",
+        "Rechercher ou saisir une adresse",
+    );
     if focused {
         edit_field(p, state, text_x, field.y, field.h, max_w, 16.0, placeholder);
     } else {
@@ -137,19 +140,34 @@ fn private_tab(p: &mut Painter<'_>, state: &ChromeState<'_>, tab: usize, page: R
     // Deux cartes côte à côte, l'une sous l'autre si la place manque.
     let cards = [
         (
-            "Rutilium n'enregistre pas",
+            p.tr("Rutilium does not save", "Rutilium n'enregistre pas"),
             [
-                "Votre historique de navigation",
-                "Les cookies et les données de sites",
-                "Les onglets ouverts dans cette fenêtre",
+                p.tr("Your browsing history", "Votre historique de navigation"),
+                p.tr(
+                    "Cookies and site data",
+                    "Les cookies et les données de sites",
+                ),
+                p.tr(
+                    "The tabs open in this window",
+                    "Les onglets ouverts dans cette fenêtre",
+                ),
             ],
         ),
         (
-            "Votre activité reste visible",
+            p.tr(
+                "Your activity is still visible to",
+                "Votre activité reste visible",
+            ),
             [
-                "Des sites que vous visitez",
-                "De votre employeur ou de votre école",
-                "De votre fournisseur d'accès à Internet",
+                p.tr("The sites you visit", "Des sites que vous visitez"),
+                p.tr(
+                    "Your employer or school",
+                    "De votre employeur ou de votre école",
+                ),
+                p.tr(
+                    "Your internet provider",
+                    "De votre fournisseur d'accès à Internet",
+                ),
             ],
         ),
     ];
@@ -203,7 +221,7 @@ fn private_tab(p: &mut Painter<'_>, state: &ChromeState<'_>, tab: usize, page: R
         2.0 * card_h + 16.0
     } + 32.0;
 
-    let note = "Les favoris ajoutés sont conservés. Tout le reste est effacé à la fermeture de cette fenêtre.";
+    let note = p.tr("Bookmarks you add are kept. Everything else is erased when this window closes.", "Les favoris ajoutés sont conservés. Tout le reste est effacé à la fermeture de cette fenêtre.");
     let height = p.paragraph(
         &Label::new(note, 14.0, theme::PRIVATE_MUTED),
         x,
@@ -236,7 +254,7 @@ pub(crate) fn new_tab(
     let x = page.x + (page.w - column_w) / 2.0;
     let mut y = page.y + 96.0f32.min(page.h * 0.12).max(32.0);
 
-    let heading = "Où allons-nous ?";
+    let heading = p.tr("Where to?", "Où allons-nous ?");
     p.label(
         &Label::new(heading, 32.0, theme::TEXT)
             .weight(600.0)
@@ -269,7 +287,10 @@ pub(crate) fn new_tab(
     let text_x = field.x + 16.0 + 18.0 + 12.0;
     let hint_w = 56.0;
     let max_w = field.x + field.w - 16.0 - hint_w - text_x;
-    let placeholder = "Rechercher ou saisir une adresse";
+    let placeholder = p.tr(
+        "Search or enter an address",
+        "Rechercher ou saisir une adresse",
+    );
     if focused {
         edit_field(p, state, text_x, field.y, field.h, max_w, 16.0, placeholder);
     } else {
@@ -293,7 +314,7 @@ pub(crate) fn new_tab(
         .filter(|i| state.tabs[*i].pinned)
         .collect();
     if !pinned.is_empty() {
-        section_title(p, "ÉPINGLÉS", x, y, column_w);
+        section_title(p, p.tr("PINNED", "ÉPINGLÉS"), x, y, column_w);
         y += 16.0 + 12.0;
         // Autant de colonnes d'au moins 150 px que la largeur le permet.
         #[expect(
@@ -331,7 +352,7 @@ pub(crate) fn new_tab(
                 t.title,
                 14.0,
             );
-            let title = tab_title(t);
+            let title = tab_title(t, p.lang);
             p.label(
                 &Label::new(title, 14.0, theme::TEXT),
                 tile.x + 60.0,
@@ -348,7 +369,13 @@ pub(crate) fn new_tab(
 
     // Fermés récemment.
     if !state.closed.is_empty() {
-        section_title(p, "FERMÉS RÉCEMMENT", x, y, column_w);
+        section_title(
+            p,
+            p.tr("RECENTLY CLOSED", "FERMÉS RÉCEMMENT"),
+            x,
+            y,
+            column_w,
+        );
         y += 16.0 + 8.0;
         for (k, closed) in state.closed.iter().enumerate().take(6) {
             let row = rect(x, y, column_w, 44.0);
@@ -367,7 +394,7 @@ pub(crate) fn new_tab(
             );
             // Le plus récent est celui que rouvre le raccourci clavier.
             let aside = if k == 0 {
-                "Ctrl Maj T pour rouvrir"
+                p.tr("Ctrl Shift T to reopen", "Ctrl Maj T pour rouvrir")
             } else {
                 closed.host
             };
@@ -391,7 +418,10 @@ pub(crate) fn new_tab(
                 row,
                 Hit::Reopen(k),
                 Role::Button,
-                &format!("Rouvrir {}", closed.title),
+                &match p.lang {
+                    Lang::En => format!("Reopen {}", closed.title),
+                    Lang::Fr => format!("Rouvrir {}", closed.title),
+                },
             );
             y += 44.0 + 4.0;
         }
@@ -452,17 +482,26 @@ pub(crate) fn error(
 
     // Boutons d'action.
     let (primary, secondary) = match error.style {
-        ErrorStyle::Network => ("Réessayer", Some("Diagnostic réseau de Windows")),
+        ErrorStyle::Network => (
+            p.tr("Try again", "Réessayer"),
+            Some(p.tr(
+                "Windows network diagnostics",
+                "Diagnostic réseau de Windows",
+            )),
+        ),
         ErrorStyle::Certificate => (
-            "Revenir en lieu sûr",
+            p.tr("Back to safety", "Revenir en lieu sûr"),
             Some(if error.detail.is_some() {
-                "Masquer les détails"
+                p.tr("Hide details", "Masquer les détails")
             } else {
-                "Afficher les détails"
+                p.tr("Show details", "Afficher les détails")
             }),
         ),
-        ErrorStyle::Other => ("Réessayer", None),
-        ErrorStyle::Crashed => ("Recharger la page", Some("Fermer l'onglet")),
+        ErrorStyle::Other => (p.tr("Try again", "Réessayer"), None),
+        ErrorStyle::Crashed => (
+            p.tr("Reload page", "Recharger la page"),
+            Some(p.tr("Close tab", "Fermer l'onglet")),
+        ),
     };
     let (primary_fill, primary_text, secondary_fill) = if certificate {
         (

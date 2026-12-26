@@ -1,137 +1,137 @@
 # Web Platform Tests
 
-Produit par `cargo run --release -p rutilium-wpt -- --publier custom-elements shadow-dom`, sur la suite
-`web-platform-tests/wpt` déposée dans `vendor/wpt`. Seuls les tests `testharness.js`
-destinés à une fenêtre sont exécutés ; un fichier est « entièrement réussi » quand le
-harnais va au bout et que tous ses sous-tests passent.
+Produced by `cargo run --release -p rutilium-wpt -- --publier custom-elements shadow-dom`, on the
+`web-platform-tests/wpt` suite placed in `vendor/wpt`. Only the `testharness.js` tests
+meant for a window are run; a file is "fully passing" when the harness
+completes and all its subtests pass.
 
-**Sous-tests réussis : 2857 / 5591 (51,1 %)** — fichiers entièrement réussis : 65 / 599 (10,9 %).
+**Subtests passed: 2857 / 5591 (51.1%)** — fully passing files: 65 / 599 (10.9%).
 
-Le taux en sous-tests surestime la conformité : un fichier qui plante ou que le harnais
-abandonne ne rapporte aucun sous-test, donc n'en fait échouer aucun. Le taux en fichiers
-est le plus honnête des deux.
+The subtest rate overestimates conformance: a file that crashes or that the harness
+gives up on reports no subtest, so it makes none fail. The file rate is the more
+honest of the two.
 
-| Dossier | Fichiers réussis | Sous-tests réussis |
+| Directory | Files passing | Subtests passed |
 |---|---:|---:|
-| `custom-elements` | 4 / 52 | 228 / 683 (33,4 %) |
-| `custom-elements/form-associated` | 1 / 28 | 2 / 130 (1,5 %) |
-| `custom-elements/htmlconstructor` | 0 / 2 | 1 / 20 (5,0 %) |
-| `custom-elements/parser` | 4 / 18 | 21 / 56 (37,5 %) |
-| `custom-elements/reactions` | 6 / 29 | 128 / 335 (38,2 %) |
-| `custom-elements/reactions/customized-builtins` | 1 / 28 | 1 / 151 (0,7 %) |
-| `custom-elements/registries` | 1 / 57 | 2165 / 3006 (72,0 %) |
-| `custom-elements/state` | 0 / 6 | 2 / 18 (11,1 %) |
-| `custom-elements/upgrading` | 1 / 7 | 11 / 29 (37,9 %) |
-| `shadow-dom` | 19 / 76 | 198 / 503 (39,4 %) |
-| `shadow-dom/declarative` | 3 / 20 | 8 / 53 (15,1 %) |
-| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets` | 0 / 37 | 1 / 57 (1,8 %) |
-| `shadow-dom/focus` | 3 / 38 | 28 / 109 (25,7 %) |
-| `shadow-dom/focus-navigation` | 4 / 23 | 11 / 46 (23,9 %) |
-| `shadow-dom/focus-navigation/menu/tentative` | 0 / 1 | 0 / 1 (0,0 %) |
-| `shadow-dom/focus-navigation/reading-flow` | 7 / 98 | 14 / 138 (10,1 %) |
-| `shadow-dom/focus-navigation/tentative` | 2 / 4 | 2 / 4 (50,0 %) |
-| `shadow-dom/leaktests` | 1 / 4 | 11 / 16 (68,8 %) |
-| `shadow-dom/reference-target/tentative` | 0 / 17 | 0 / 114 (0,0 %) |
-| `shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/attributes` | 0 / 1 | 0 / 1 (0,0 %) |
-| `shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/methods` | 0 / 2 | 0 / 2 (0,0 %) |
-| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes` | 0 / 7 | 0 / 11 (0,0 %) |
-| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods` | 0 / 5 | 0 / 8 (0,0 %) |
-| `shadow-dom/untriaged/events` | 1 / 1 | 1 / 1 (100,0 %) |
-| `shadow-dom/untriaged/events/event-dispatch` | 0 / 2 | 0 / 2 (0,0 %) |
-| `shadow-dom/untriaged/events/event-retargeting` | 1 / 2 | 2 / 3 (66,7 %) |
-| `shadow-dom/untriaged/events/retargeting-focus-events` | 0 / 3 | 0 / 8 (0,0 %) |
-| `shadow-dom/untriaged/events/retargeting-relatedtarget` | 0 / 3 | 0 / 3 (0,0 %) |
-| `shadow-dom/untriaged/html-elements-in-shadow-trees/html-forms` | 0 / 3 | 0 / 6 (0,0 %) |
-| `shadow-dom/untriaged/html-elements-in-shadow-trees/inert-html-elements` | 0 / 2 | 0 / 2 (0,0 %) |
-| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation` | 6 / 14 | 22 / 59 (37,3 %) |
-| `shadow-dom/untriaged/styles` | 0 / 4 | 0 / 7 (0,0 %) |
-| `shadow-dom/untriaged/user-interaction/active-element` | 0 / 2 | 0 / 2 (0,0 %) |
-| `shadow-dom/untriaged/user-interaction/editing` | 0 / 1 | 0 / 3 (0,0 %) |
-| `shadow-dom/untriaged/user-interaction/ranges-and-selections` | 0 / 2 | 0 / 4 (0,0 %) |
+| `custom-elements` | 4 / 52 | 228 / 683 (33.4%) |
+| `custom-elements/form-associated` | 1 / 28 | 2 / 130 (1.5%) |
+| `custom-elements/htmlconstructor` | 0 / 2 | 1 / 20 (5.0%) |
+| `custom-elements/parser` | 4 / 18 | 21 / 56 (37.5%) |
+| `custom-elements/reactions` | 6 / 29 | 128 / 335 (38.2%) |
+| `custom-elements/reactions/customized-builtins` | 1 / 28 | 1 / 151 (0.7%) |
+| `custom-elements/registries` | 1 / 57 | 2165 / 3006 (72.0%) |
+| `custom-elements/state` | 0 / 6 | 2 / 18 (11.1%) |
+| `custom-elements/upgrading` | 1 / 7 | 11 / 29 (37.9%) |
+| `shadow-dom` | 19 / 76 | 198 / 503 (39.4%) |
+| `shadow-dom/declarative` | 3 / 20 | 8 / 53 (15.1%) |
+| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets` | 0 / 37 | 1 / 57 (1.8%) |
+| `shadow-dom/focus` | 3 / 38 | 28 / 109 (25.7%) |
+| `shadow-dom/focus-navigation` | 4 / 23 | 11 / 46 (23.9%) |
+| `shadow-dom/focus-navigation/menu/tentative` | 0 / 1 | 0 / 1 (0.0%) |
+| `shadow-dom/focus-navigation/reading-flow` | 7 / 98 | 14 / 138 (10.1%) |
+| `shadow-dom/focus-navigation/tentative` | 2 / 4 | 2 / 4 (50.0%) |
+| `shadow-dom/leaktests` | 1 / 4 | 11 / 16 (68.8%) |
+| `shadow-dom/reference-target/tentative` | 0 / 17 | 0 / 114 (0.0%) |
+| `shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/attributes` | 0 / 1 | 0 / 1 (0.0%) |
+| `shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/methods` | 0 / 2 | 0 / 2 (0.0%) |
+| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes` | 0 / 7 | 0 / 11 (0.0%) |
+| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods` | 0 / 5 | 0 / 8 (0.0%) |
+| `shadow-dom/untriaged/events` | 1 / 1 | 1 / 1 (100.0%) |
+| `shadow-dom/untriaged/events/event-dispatch` | 0 / 2 | 0 / 2 (0.0%) |
+| `shadow-dom/untriaged/events/event-retargeting` | 1 / 2 | 2 / 3 (66.7%) |
+| `shadow-dom/untriaged/events/retargeting-focus-events` | 0 / 3 | 0 / 8 (0.0%) |
+| `shadow-dom/untriaged/events/retargeting-relatedtarget` | 0 / 3 | 0 / 3 (0.0%) |
+| `shadow-dom/untriaged/html-elements-in-shadow-trees/html-forms` | 0 / 3 | 0 / 6 (0.0%) |
+| `shadow-dom/untriaged/html-elements-in-shadow-trees/inert-html-elements` | 0 / 2 | 0 / 2 (0.0%) |
+| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation` | 6 / 14 | 22 / 59 (37.3%) |
+| `shadow-dom/untriaged/styles` | 0 / 4 | 0 / 7 (0.0%) |
+| `shadow-dom/untriaged/user-interaction/active-element` | 0 / 2 | 0 / 2 (0.0%) |
+| `shadow-dom/untriaged/user-interaction/editing` | 0 / 1 | 0 / 3 (0.0%) |
+| `shadow-dom/untriaged/user-interaction/ranges-and-selections` | 0 / 2 | 0 / 4 (0.0%) |
 
-## Fichiers non entièrement réussis
+## Files not fully passing
 
-| Fichier | Sous-tests | Cause |
+| File | Subtests | Cause |
 |---|---:|---|
 | `custom-elements/CustomElementRegistry-constructor-and-callbacks-are-held-strongly.html` | 1 / 5 |  |
 | `custom-elements/CustomElementRegistry-getName.html` | 1 / 4 |  |
-| `custom-elements/CustomElementRegistry.html` | 31 / 46 | harnais : Uncaught Error: assert_true: expected true got false |
+| `custom-elements/CustomElementRegistry.html` | 31 / 46 | harness: Uncaught Error: assert_true: expected true got false |
 | `custom-elements/Document-createElement-customized-builtins.html` | 0 / 4 |  |
 | `custom-elements/Document-createElement-svg.svg` | 1 / 2 |  |
-| `custom-elements/Document-createElement.html` | 11 / 36 | harnais : délai du harnais dépassé |
+| `custom-elements/Document-createElement.html` | 11 / 36 | harness: harness timeout exceeded |
 | `custom-elements/Document-createElementNS-customized-builtins.html` | 0 / 3 |  |
 | `custom-elements/Document-createElementNS-prefix-timing.html` | 0 / 3 |  |
 | `custom-elements/Document-createElementNS.html` | 2 / 4 |  |
-| `custom-elements/ElementInternals-accessibility-values.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/ElementInternals-accessibility.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/ElementInternals-accessibility.tentative.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/ElementInternals-role.html` | 0 / 68 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/ElementInternals-accessibility-values.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/ElementInternals-accessibility.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/ElementInternals-accessibility.tentative.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/ElementInternals-role.html` | 0 / 68 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
 | `custom-elements/HTMLElement-attachInternals.html` | 0 / 4 |  |
 | `custom-elements/HTMLElement-constructor-customized-builtins.html` | 0 / 2 |  |
 | `custom-elements/HTMLElement-constructor.html` | 7 / 12 |  |
-| `custom-elements/adopted-callback.html` | 33 / 71 | harnais : délai du harnais dépassé |
+| `custom-elements/adopted-callback.html` | 33 / 71 | harness: harness timeout exceeded |
 | `custom-elements/attribute-changed-callback.html` | 10 / 13 |  |
 | `custom-elements/builtin-coverage.html` | 0 / 110 |  |
-| `custom-elements/connected-callback-before-insertion-steps.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `custom-elements/connected-callback-before-insertion-steps.html` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/connected-callbacks-html-fragment-parsing.html` | 0 / 8 |  |
-| `custom-elements/connected-callbacks.html` | 33 / 40 | harnais : délai du harnais dépassé |
+| `custom-elements/connected-callbacks.html` | 33 / 40 | harness: harness timeout exceeded |
 | `custom-elements/createElement-reentrant-construction.window.js` | 1 / 2 |  |
 | `custom-elements/cross-realm-callback-report-exception.html` | 0 / 5 |  |
 | `custom-elements/custom-element-reaction-queue.html` | 2 / 6 |  |
 | `custom-elements/customized-built-in-constructor-exceptions.html` | 0 / 5 |  |
-| `custom-elements/disconnected-callbacks.html` | 33 / 40 | harnais : délai du harnais dépassé |
-| `custom-elements/element-internals-aria-element-reflection-shadow-including-root.tentative.html` | 0 / 7 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/element-internals-aria-element-reflection.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/disconnected-callbacks.html` | 33 / 40 | harness: harness timeout exceeded |
+| `custom-elements/element-internals-aria-element-reflection-shadow-including-root.tentative.html` | 0 / 7 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/element-internals-aria-element-reflection.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
 | `custom-elements/element-internals-behaviors.tentative.html` | 6 / 18 |  |
-| `custom-elements/element-internals-shadowroot.html` | 0 / 7 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/element-internals-shadowroot.html` | 0 / 7 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
 | `custom-elements/enqueue-custom-element-callback-reactions-inside-another-callback.html` | 7 / 8 |  |
 | `custom-elements/form-associated/ElementInternals-NotSupportedError.html` | 0 / 1 |  |
-| `custom-elements/form-associated/ElementInternals-behavior-accessibility.tentative.html` | 0 / 0 | harnais : Uncaught ReferenceError: HTMLSubmitButtonBehavior n'est pas défini |
-| `custom-elements/form-associated/ElementInternals-form.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/form-associated/ElementInternals-labels.html` | 0 / 3 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/form-associated/ElementInternals-setFormValue-nullish-value.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/form-associated/ElementInternals-setFormValue.html` | 0 / 55 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/ElementInternals-behavior-accessibility.tentative.html` | 0 / 0 | harness: Uncaught ReferenceError: HTMLSubmitButtonBehavior n'est pas défini |
+| `custom-elements/form-associated/ElementInternals-form.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/ElementInternals-labels.html` | 0 / 3 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/ElementInternals-setFormValue-nullish-value.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/ElementInternals-setFormValue.html` | 0 / 55 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
 | `custom-elements/form-associated/ElementInternals-setValidity-normalize-newlines.html` | 0 / 2 |  |
 | `custom-elements/form-associated/ElementInternals-submit-behavior-default-invalidation.tentative.html` | 0 / 3 |  |
-| `custom-elements/form-associated/ElementInternals-submit-behavior-dialog.tentative.html` | 0 / 0 | harnais : Uncaught ReferenceError: HTMLSubmitButtonBehavior n'est pas défini |
-| `custom-elements/form-associated/ElementInternals-submit-behavior.tentative.html` | 0 / 0 | harnais : Uncaught ReferenceError: HTMLSubmitButtonBehavior n'est pas défini |
+| `custom-elements/form-associated/ElementInternals-submit-behavior-dialog.tentative.html` | 0 / 0 | harness: Uncaught ReferenceError: HTMLSubmitButtonBehavior n'est pas défini |
+| `custom-elements/form-associated/ElementInternals-submit-behavior.tentative.html` | 0 / 0 | harness: Uncaught ReferenceError: HTMLSubmitButtonBehavior n'est pas défini |
 | `custom-elements/form-associated/ElementInternals-target-element-is-held-strongly.html` | 0 / 1 |  |
-| `custom-elements/form-associated/ElementInternals-validation.html` | 0 / 14 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/form-associated/disabled-delegatesFocus.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/ElementInternals-validation.html` | 0 / 14 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/disabled-delegatesFocus.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
 | `custom-elements/form-associated/fieldset-elements-after-upgrade.html` | 0 / 1 |  |
 | `custom-elements/form-associated/fieldset-elements-during-construction.html` | 0 / 1 |  |
 | `custom-elements/form-associated/fieldset-elements.html` | 0 / 1 |  |
-| `custom-elements/form-associated/form-associated-callback-form-attribute-removal.html` | 0 / 3 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/form-associated-callback-form-attribute-removal.html` | 0 / 3 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
 | `custom-elements/form-associated/form-associated-callback-order-move.html` | 0 / 3 |  |
 | `custom-elements/form-associated/form-associated-callback-order.html` | 0 / 6 |  |
-| `custom-elements/form-associated/form-associated-callback.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/form-associated/form-disabled-callback.html` | 1 / 10 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/form-associated/form-disabled-legend.html` | 0 / 6 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/form-associated-callback.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/form-disabled-callback.html` | 1 / 10 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/form-disabled-legend.html` | 0 / 6 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
 | `custom-elements/form-associated/form-elements-namedItem.html` | 0 / 3 |  |
 | `custom-elements/form-associated/form-reset-callback.html` | 0 / 3 |  |
 | `custom-elements/form-associated/form-upgrade-reactions.html` | 0 / 6 |  |
 | `custom-elements/form-associated/label-delegatesFocus.html` | 0 / 2 |  |
-| `custom-elements/form-associated/upgrade-pseudo-class-invalidation.html` | 0 / 5 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/upgrade-pseudo-class-invalidation.html` | 0 / 5 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
 | `custom-elements/htmlconstructor/newtarget-customized-builtins.html` | 0 / 10 |  |
 | `custom-elements/htmlconstructor/newtarget.html` | 1 / 10 |  |
 | `custom-elements/microtasks-and-constructors.html` | 4 / 5 |  |
 | `custom-elements/parser/parser-constructs-custom-element-synchronously.html` | 0 / 1 |  |
 | `custom-elements/parser/parser-constructs-custom-elements-with-prefix.xhtml` | 0 / 1 |  |
-| `custom-elements/parser/parser-custom-element-in-foreign-content.html` | 0 / 0 | harnais : Uncaught Bad |
+| `custom-elements/parser/parser-custom-element-in-foreign-content.html` | 0 / 0 | harness: Uncaught Bad |
 | `custom-elements/parser/parser-fallsback-to-unknown-element.html` | 0 / 4 |  |
 | `custom-elements/parser/parser-sets-attributes-after-autonomous-constructor.html` | 1 / 3 |  |
 | `custom-elements/parser/parser-sets-attributes-after-built-in-constructor.html` | 0 / 9 |  |
 | `custom-elements/parser/parser-sets-attributes-after-built-in-html-script-constructor.html` | 0 / 7 |  |
 | `custom-elements/parser/parser-sets-attributes-and-children.html` | 2 / 5 |  |
-| `custom-elements/parser/parser-uses-constructed-element.html` | 0 / 0 | harnais : Uncaught TypeError: le constructeur de <instantiates-itself-before-super> a rendu un autre objet |
-| `custom-elements/parser/parser-uses-create-an-element-for-a-token-svg.svg` | 0 / 0 | harnais : délai du harnais dépassé |
+| `custom-elements/parser/parser-uses-constructed-element.html` | 0 / 0 | harness: Uncaught TypeError: le constructeur de <instantiates-itself-before-super> a rendu un autre objet |
+| `custom-elements/parser/parser-uses-create-an-element-for-a-token-svg.svg` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/parser/parser-uses-registry-of-owner-document.html` | 9 / 10 |  |
 | `custom-elements/parser/serializing-html-fragments-customized-builtins.html` | 0 / 3 |  |
 | `custom-elements/parser/xml-parser-custom-element-reparents-during-construction.xhtml` | 0 / 2 |  |
 | `custom-elements/parser/xml-parser-customized-builtin-input.xhtml` | 0 / 2 |  |
 | `custom-elements/perform-microtask-checkpoint-before-construction-xml-parser.xhtml` | 0 / 1 |  |
 | `custom-elements/perform-microtask-checkpoint-before-construction.html` | 0 / 2 |  |
-| `custom-elements/pseudo-class-defined-customized-builtins.html` | 0 / 4 | harnais : Uncaught NotSupportedError: les éléments natifs personnalisés ne sont pas pris en charge |
+| `custom-elements/pseudo-class-defined-customized-builtins.html` | 0 / 4 | harness: Uncaught NotSupportedError: les éléments natifs personnalisés ne sont pas pris en charge |
 | `custom-elements/pseudo-class-defined.html` | 7 / 24 |  |
 | `custom-elements/range-and-constructors.html` | 0 / 2 |  |
 | `custom-elements/reaction-enqueued-after-nested-reactions-customized-builtins.html` | 0 / 1 |  |
@@ -164,40 +164,40 @@ est le plus honnête des deux.
 | `custom-elements/reactions/customized-builtins/HTMLBaseElement.html` | 0 / 4 |  |
 | `custom-elements/reactions/customized-builtins/HTMLButtonElement.html` | 0 / 20 |  |
 | `custom-elements/reactions/customized-builtins/HTMLCanvasElement.html` | 0 / 4 |  |
-| `custom-elements/reactions/customized-builtins/HTMLDataElement.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `custom-elements/reactions/customized-builtins/HTMLDataElement.html` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/reactions/customized-builtins/HTMLDetailsElement.html` | 0 / 2 |  |
-| `custom-elements/reactions/customized-builtins/HTMLEmbedElement.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `custom-elements/reactions/customized-builtins/HTMLEmbedElement.html` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/reactions/customized-builtins/HTMLFieldSetElement.html` | 0 / 4 |  |
 | `custom-elements/reactions/customized-builtins/HTMLImageElement.html` | 0 / 22 |  |
 | `custom-elements/reactions/customized-builtins/HTMLLIElement.html` | 0 / 6 |  |
 | `custom-elements/reactions/customized-builtins/HTMLLabelElement.html` | 0 / 2 |  |
-| `custom-elements/reactions/customized-builtins/HTMLMapElement.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `custom-elements/reactions/customized-builtins/HTMLMapElement.html` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/reactions/customized-builtins/HTMLMediaElement.html` | 0 / 28 |  |
 | `custom-elements/reactions/customized-builtins/HTMLMetaElement.html` | 0 / 6 |  |
-| `custom-elements/reactions/customized-builtins/HTMLMeterElement.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `custom-elements/reactions/customized-builtins/HTMLModElement.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `custom-elements/reactions/customized-builtins/HTMLMeterElement.html` | 0 / 0 | harness: harness timeout exceeded |
+| `custom-elements/reactions/customized-builtins/HTMLModElement.html` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/reactions/customized-builtins/HTMLOListElement.html` | 0 / 6 |  |
 | `custom-elements/reactions/customized-builtins/HTMLOptGroupElement.html` | 0 / 4 |  |
-| `custom-elements/reactions/customized-builtins/HTMLParamElement.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `custom-elements/reactions/customized-builtins/HTMLProgressElement.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `custom-elements/reactions/customized-builtins/HTMLParamElement.html` | 0 / 0 | harness: harness timeout exceeded |
+| `custom-elements/reactions/customized-builtins/HTMLProgressElement.html` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/reactions/customized-builtins/HTMLQuoteElement.html` | 0 / 4 |  |
 | `custom-elements/reactions/customized-builtins/HTMLSlotElement.html` | 0 / 2 |  |
-| `custom-elements/reactions/customized-builtins/HTMLSourceElement.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `custom-elements/reactions/customized-builtins/HTMLSourceElement.html` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/reactions/customized-builtins/HTMLStyleElement.html` | 0 / 2 |  |
 | `custom-elements/reactions/customized-builtins/HTMLTableCellElement.html` | 0 / 16 |  |
-| `custom-elements/reactions/customized-builtins/HTMLTableColElement.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `custom-elements/reactions/customized-builtins/HTMLTableColElement.html` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/reactions/customized-builtins/HTMLTimeElement.html` | 0 / 2 |  |
-| `custom-elements/registries/Construct.html` | 0 / 3 | harnais : Uncaught TypeError: le constructeur de <d-e> a rendu un autre objet |
+| `custom-elements/registries/Construct.html` | 0 / 3 | harness: Uncaught TypeError: le constructeur de <d-e> a rendu un autre objet |
 | `custom-elements/registries/CustomElementRegistry-define.html` | 1 / 3 |  |
 | `custom-elements/registries/CustomElementRegistry-initialize.html` | 0 / 13 |  |
 | `custom-elements/registries/CustomElementRegistry-multi-register.html` | 0 / 2 |  |
-| `custom-elements/registries/CustomElementRegistry-upgrade.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/registries/Document-createElement.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `custom-elements/registries/Document-createElementNS.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `custom-elements/registries/CustomElementRegistry-upgrade.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/registries/Document-createElement.html` | 0 / 0 | harness: harness timeout exceeded |
+| `custom-elements/registries/Document-createElementNS.html` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/registries/Document-customElementRegistry.html` | 0 / 4 |  |
-| `custom-elements/registries/Document-importNode-cross-document.window.js` | 0 / 15 | harnais : Test named 'Cloning with global registry' specified 1 'cleanup' function, and 1 failed. |
+| `custom-elements/registries/Document-importNode-cross-document.window.js` | 0 / 15 | harness: Test named 'Cloning with global registry' specified 1 'cleanup' function, and 1 failed. |
 | `custom-elements/registries/Document-importNode-explicit-registry.window.js` | 0 / 4 |  |
-| `custom-elements/registries/Document-importNode.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/registries/Document-importNode.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
 | `custom-elements/registries/Element-attachShadow-disabled-shadow.window.js` | 2 / 7 |  |
 | `custom-elements/registries/Element-customElementRegistry-exceptions.html` | 0 / 3 |  |
 | `custom-elements/registries/Element-customElementRegistry.html` | 0 / 11 |  |
@@ -211,8 +211,8 @@ est le plus honnête des deux.
 | `custom-elements/registries/adoption-inherited-scoped-registry.window.js` | 0 / 14 |  |
 | `custom-elements/registries/adoption-null-registry-element.window.js` | 0 / 3 |  |
 | `custom-elements/registries/adoption-null-registry-shadow-root.window.js` | 0 / 7 |  |
-| `custom-elements/registries/adoption.window.js` | 0 / 36 | harnais : Test named 'Adoption with global registry' specified 1 'cleanup' function, and 1 failed. |
-| `custom-elements/registries/constructor-direct-call-fallback-registry.window.js` | 1 / 2 | harnais : Uncaught TypeError: le constructeur de <scoped-element-2> a rendu un autre objet |
+| `custom-elements/registries/adoption.window.js` | 0 / 36 | harness: Test named 'Adoption with global registry' specified 1 'cleanup' function, and 1 failed. |
+| `custom-elements/registries/constructor-direct-call-fallback-registry.window.js` | 1 / 2 | harness: Uncaught TypeError: le constructeur de <scoped-element-2> a rendu un autre objet |
 | `custom-elements/registries/constructor-from-another-window.window.js` | 1 / 3 |  |
 | `custom-elements/registries/constructor-reentry-createElement.window.js` | 1 / 4 |  |
 | `custom-elements/registries/constructor-reentry-with-different-definition.html` | 0 / 4 |  |
@@ -233,7 +233,7 @@ est le plus honnête des deux.
 | `custom-elements/registries/scoped-custom-element-registry-xml-serialization-in-xhtml.xhtml` | 8 / 32 |  |
 | `custom-elements/registries/scoped-custom-element-registry-xml-serialization.html` | 5 / 26 |  |
 | `custom-elements/registries/scoped-registry-append.html` | 0 / 17 |  |
-| `custom-elements/registries/scoped-registry-define-upgrade-criteria.html` | 6 / 14 | harnais : Test named 'Adding definition to scoped registry affects associated shadow roots in other frame trees' specified 1 'clea |
+| `custom-elements/registries/scoped-registry-define-upgrade-criteria.html` | 6 / 14 | harness: Test named 'Adding definition to scoped registry affects associated shadow roots in other frame trees' specified 1 'clea |
 | `custom-elements/registries/scoped-registry-define-upgrade-order.html` | 3 / 7 |  |
 | `custom-elements/registries/scoped-registry-effective-global-registry.html` | 0 / 66 |  |
 | `custom-elements/registries/scoped-registry-foreign-elements.window.js` | 0 / 7 |  |
@@ -245,22 +245,22 @@ est le plus honnête des deux.
 | `custom-elements/registries/valid-custom-element-names.html` | 2059 / 2371 |  |
 | `custom-elements/shadow-descendant-lifecycle-order.html` | 0 / 2 |  |
 | `custom-elements/state/ElementInternals-states.html` | 0 / 4 |  |
-| `custom-elements/state/state-css-selector-invalidation.html` | 0 / 6 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/state/state-css-selector-nth-of.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/state/state-css-selector-shadow-dom.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/state/state-css-selector.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/state/state-css-selector-invalidation.html` | 0 / 6 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/state/state-css-selector-nth-of.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/state/state-css-selector-shadow-dom.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/state/state-css-selector.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
 | `custom-elements/state/state-pseudo-class.html` | 2 / 8 |  |
 | `custom-elements/throw-on-dynamic-markup-insertion-counter-construct-xml-parser.xhtml` | 0 / 11 |  |
-| `custom-elements/throw-on-dynamic-markup-insertion-counter-construct.html` | 0 / 11 | harnais : délai du harnais dépassé |
+| `custom-elements/throw-on-dynamic-markup-insertion-counter-construct.html` | 0 / 11 | harness: harness timeout exceeded |
 | `custom-elements/throw-on-dynamic-markup-insertion-counter-cross-document.html` | 8 / 24 |  |
 | `custom-elements/throw-on-dynamic-markup-insertion-counter-reactions-xml-parser.xhtml` | 0 / 11 |  |
 | `custom-elements/throw-on-dynamic-markup-insertion-counter-reactions.html` | 0 / 11 |  |
-| `custom-elements/upgrading.html` | 19 / 28 | harnais : délai du harnais dépassé |
+| `custom-elements/upgrading.html` | 19 / 28 | harness: harness timeout exceeded |
 | `custom-elements/upgrading/Document-importNode-customized-builtins.html` | 0 / 2 |  |
 | `custom-elements/upgrading/Document-importNode.html` | 0 / 2 |  |
 | `custom-elements/upgrading/Node-cloneNode-customized-builtins.html` | 0 / 1 |  |
 | `custom-elements/upgrading/Node-cloneNode.html` | 1 / 13 |  |
-| `custom-elements/upgrading/upgrade-custom-element-error-event.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `custom-elements/upgrading/upgrade-custom-element-error-event.html` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/upgrading/upgrading-parser-created-element.html` | 5 / 6 |  |
 | `shadow-dom/Document-caretPositionFromPoint-input-type-change.tentative.html` | 0 / 1 |  |
 | `shadow-dom/Document-caretPositionFromPoint.tentative.html` | 1 / 14 |  |
@@ -277,13 +277,13 @@ est le plus honnête des deux.
 | `shadow-dom/Node-prototype-cloneNode.html` | 2 / 4 |  |
 | `shadow-dom/ShadowRoot-interface.html` | 8 / 12 |  |
 | `shadow-dom/Slottable-mixin.html` | 3 / 4 |  |
-| `shadow-dom/accesskey.tentative.html` | 0 / 2 | harnais : délai du harnais dépassé |
+| `shadow-dom/accesskey.tentative.html` | 0 / 2 | harness: harness timeout exceeded |
 | `shadow-dom/assign-slottables-after-removing-shadow-tree-from-document.html` | 0 / 1 |  |
-| `shadow-dom/attach-shadow-non-html-namespace.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `shadow-dom/attach-shadow-non-html-namespace.html` | 0 / 0 | harness: harness timeout exceeded |
 | `shadow-dom/capturing-and-bubbling-event-listeners-across-shadow-trees.html` | 1 / 5 |  |
 | `shadow-dom/declarative/declarative-after-attachshadow.html` | 0 / 1 |  |
-| `shadow-dom/declarative/declarative-shadow-dom-attachment.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `shadow-dom/declarative/declarative-shadow-dom-available-to-element-internals.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `shadow-dom/declarative/declarative-shadow-dom-attachment.html` | 0 / 0 | harness: harness timeout exceeded |
+| `shadow-dom/declarative/declarative-shadow-dom-available-to-element-internals.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
 | `shadow-dom/declarative/declarative-shadow-dom-basic.html` | 2 / 22 |  |
 | `shadow-dom/declarative/declarative-shadow-dom-repeats-slot-assignment.html` | 0 / 2 |  |
 | `shadow-dom/declarative/declarative-shadow-dom-repeats.html` | 0 / 3 |  |
@@ -292,8 +292,8 @@ est le plus honnête des deux.
 | `shadow-dom/declarative/declarative-shadow-dom-slot-assignment.html` | 0 / 8 |  |
 | `shadow-dom/declarative/declarative-shadow-dom-write-to-iframe.html` | 0 / 1 |  |
 | `shadow-dom/declarative/declarative-with-disabled-shadow.html` | 0 / 1 |  |
-| `shadow-dom/declarative/gethtml-ordering.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `shadow-dom/declarative/gethtml.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `shadow-dom/declarative/gethtml-ordering.html` | 0 / 0 | harness: harness timeout exceeded |
+| `shadow-dom/declarative/gethtml.html` | 0 / 0 | harness: harness timeout exceeded |
 | `shadow-dom/declarative/innerhtml-before-closing-tag.html` | 0 / 1 |  |
 | `shadow-dom/declarative/innerhtml-on-ordinary-template.html` | 0 / 1 |  |
 | `shadow-dom/declarative/move-template-before-closing-tag.html` | 2 / 3 |  |
@@ -316,28 +316,28 @@ est le plus honnête des deux.
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-basic.html` | 0 / 2 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-clonenode-async-fetch.html` | 0 / 1 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-clonenode.html` | 0 / 13 |  |
-| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-fetched-module.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-fetched-module.html` | 0 / 0 | harness: harness timeout exceeded |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-idl-absent-and-empty.html` | 1 / 2 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-idl-feature-detection.html` | 0 / 1 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-idl-reflection.html` | 0 / 2 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-invalid-specifier.html` | 0 / 2 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-modulepreload-async.html` | 0 / 1 |  |
-| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-modulepreload-basic.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-modulepreload-failure.html` | 0 / 2 | harnais : délai du harnais dépassé |
-| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-modulepreload-identity.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-modulepreload-nested.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-modulepreload-ordering.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-modulepreload-shared.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-modulepreload-basic.html` | 0 / 1 | harness: harness timeout exceeded |
+| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-modulepreload-failure.html` | 0 / 2 | harness: harness timeout exceeded |
+| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-modulepreload-identity.html` | 0 / 1 | harness: harness timeout exceeded |
+| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-modulepreload-nested.html` | 0 / 1 | harness: harness timeout exceeded |
+| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-modulepreload-ordering.html` | 0 / 1 | harness: harness timeout exceeded |
+| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-modulepreload-shared.html` | 0 / 1 | harness: harness timeout exceeded |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-multiple.html` | 0 / 2 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-nested-async.html` | 0 / 1 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-nested-sync.html` | 0 / 1 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-placeholder-identity.html` | 0 / 1 |  |
-| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-same-document.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-same-document.html` | 0 / 0 | harness: harness timeout exceeded |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-serialization.html` | 0 / 4 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-svg-use.html` | 0 / 2 |  |
 | `shadow-dom/dragenter-related-target.html` | 0 / 1 |  |
 | `shadow-dom/dragleave-related-target.html` | 0 / 1 |  |
-| `shadow-dom/event-composed-path-after-dom-mutation.html` | 1 / 2 | harnais : délai du harnais dépassé |
+| `shadow-dom/event-composed-path-after-dom-mutation.html` | 1 / 2 | harness: harness timeout exceeded |
 | `shadow-dom/event-composed-path-with-related-target.html` | 2 / 13 |  |
 | `shadow-dom/event-composed-path.html` | 1 / 11 |  |
 | `shadow-dom/event-composed.html` | 2 / 9 |  |
@@ -463,18 +463,18 @@ est le plus honnête des deux.
 | `shadow-dom/focus-navigation/tentative/focus-scroller-layout-update.html` | 0 / 1 |  |
 | `shadow-dom/focus/DocumentOrShadowRoot-activeElement.html` | 0 / 6 |  |
 | `shadow-dom/focus/blur-on-shadow-host-delegatesFocus.html` | 1 / 2 |  |
-| `shadow-dom/focus/click-focus-delegatesFocus-click.html` | 2 / 6 | harnais : délai du harnais dépassé |
+| `shadow-dom/focus/click-focus-delegatesFocus-click.html` | 2 / 6 | harness: harness timeout exceeded |
 | `shadow-dom/focus/click-focus-delegatesFocus-tabindex-varies.html` | 0 / 1 |  |
 | `shadow-dom/focus/click-focus-delegatesFocus-tabindex-zero.html` | 0 / 1 |  |
-| `shadow-dom/focus/click-focus-slot-ancestor.html` | 0 / 3 | harnais : délai du harnais dépassé |
+| `shadow-dom/focus/click-focus-slot-ancestor.html` | 0 / 3 | harness: harness timeout exceeded |
 | `shadow-dom/focus/delegatesFocus-tabindex-change.html` | 0 / 1 |  |
 | `shadow-dom/focus/focus-autofocus.html` | 1 / 5 |  |
 | `shadow-dom/focus/focus-click-on-shadow-host.html` | 0 / 1 |  |
-| `shadow-dom/focus/focus-delegatesFocus-display-contents.html` | 0 / 0 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `shadow-dom/focus/focus-delegatesFocus-display-contents.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
 | `shadow-dom/focus/focus-method-delegatesFocus.html` | 2 / 15 |  |
 | `shadow-dom/focus/focus-method-with-delegatesFocus.html` | 5 / 8 |  |
 | `shadow-dom/focus/focus-pseudo-matches-on-shadow-host.html` | 8 / 20 |  |
-| `shadow-dom/focus/focus-scroll-under-delegatesFocus.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `shadow-dom/focus/focus-scroll-under-delegatesFocus.html` | 0 / 1 | harness: harness timeout exceeded |
 | `shadow-dom/focus/focus-selector-delegatesFocus.html` | 4 / 12 |  |
 | `shadow-dom/focus/focus-shadowhost-display-none.html` | 0 / 2 |  |
 | `shadow-dom/focus/focus-slot-box-generated-tabindex-0.html` | 0 / 1 |  |
@@ -511,12 +511,12 @@ est le plus honnête des deux.
 | `shadow-dom/leaktests/window-frames.html` | 0 / 1 |  |
 | `shadow-dom/manual-slot-assignment-with-details.html` | 0 / 1 |  |
 | `shadow-dom/offsetParent-across-shadow-boundaries.html` | 18 / 22 |  |
-| `shadow-dom/pointer-event-retargeting-leak.https.html` | 2 / 16 | harnais : Uncaught TypeError: undefined n'est pas une fonction |
-| `shadow-dom/reference-target/tentative/aria-labelledby.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `shadow-dom/pointer-event-retargeting-leak.https.html` | 2 / 16 | harness: Uncaught TypeError: undefined n'est pas une fonction |
+| `shadow-dom/reference-target/tentative/aria-labelledby.html` | 0 / 0 | harness: harness timeout exceeded |
 | `shadow-dom/reference-target/tentative/commandfor.html` | 0 / 3 |  |
 | `shadow-dom/reference-target/tentative/dom-mutation.html` | 0 / 15 |  |
-| `shadow-dom/reference-target/tentative/event-path.html` | 0 / 24 | harnais : Uncaught { message: 'assert_true: ToggleEvent with source should be composed expected true got false', stack: 'Error' } |
-| `shadow-dom/reference-target/tentative/form.html` | 0 / 8 | harnais : Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `shadow-dom/reference-target/tentative/event-path.html` | 0 / 24 | harness: Uncaught { message: 'assert_true: ToggleEvent with source should be composed expected true got false', stack: 'Error' } |
+| `shadow-dom/reference-target/tentative/form.html` | 0 / 8 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
 | `shadow-dom/reference-target/tentative/gethtml-serialization.html` | 0 / 4 |  |
 | `shadow-dom/reference-target/tentative/interestfor.tentative.html` | 0 / 3 |  |
 | `shadow-dom/reference-target/tentative/label-descendant-dynamic-updates.html` | 0 / 18 |  |
@@ -524,9 +524,9 @@ est le plus honnête des deux.
 | `shadow-dom/reference-target/tentative/label-for.html` | 0 / 14 |  |
 | `shadow-dom/reference-target/tentative/label-lifetime.html` | 0 / 3 |  |
 | `shadow-dom/reference-target/tentative/popovertarget.html` | 0 / 3 |  |
-| `shadow-dom/reference-target/tentative/property-reflection-idl-setters.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `shadow-dom/reference-target/tentative/property-reflection-imperative-setup.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `shadow-dom/reference-target/tentative/property-reflection.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `shadow-dom/reference-target/tentative/property-reflection-idl-setters.html` | 0 / 0 | harness: harness timeout exceeded |
+| `shadow-dom/reference-target/tentative/property-reflection-imperative-setup.html` | 0 / 0 | harness: harness timeout exceeded |
+| `shadow-dom/reference-target/tentative/property-reflection.html` | 0 / 0 | harness: harness timeout exceeded |
 | `shadow-dom/reference-target/tentative/reference-target-basics.html` | 0 / 6 |  |
 | `shadow-dom/reference-target/tentative/shadowrootreferencetarget-idl-reflection.html` | 0 / 5 |  |
 | `shadow-dom/retarget-cross-document-shadow-root.html` | 0 / 6 |  |
@@ -534,8 +534,8 @@ est le plus honnête des deux.
 | `shadow-dom/scroll-to-the-fragment-in-shadow-tree.html` | 4 / 10 |  |
 | `shadow-dom/shadow-root-clonable.html` | 3 / 6 |  |
 | `shadow-dom/slot-moved-across-documents-style-recalc.html` | 2 / 3 |  |
-| `shadow-dom/slotchange-event.html` | 6 / 32 | harnais : Uncaught { message: 'assert_equals: slotchange must not be fired on a slot element if the assigned nodes changed after t |
-| `shadow-dom/slotchange.html` | 9 / 17 | harnais : délai du harnais dépassé |
+| `shadow-dom/slotchange-event.html` | 6 / 32 | harness: Uncaught { message: 'assert_equals: slotchange must not be fired on a slot element if the assigned nodes changed after t |
+| `shadow-dom/slotchange.html` | 9 / 17 | harness: harness timeout exceeded |
 | `shadow-dom/slots-fallback-in-document.html` | 1 / 2 |  |
 | `shadow-dom/slots-fallback.html` | 6 / 13 |  |
 | `shadow-dom/slots.html` | 12 / 26 |  |
@@ -571,12 +571,12 @@ est le plus honnête des deux.
 | `shadow-dom/untriaged/html-elements-in-shadow-trees/inert-html-elements/test-002.html` | 0 / 1 |  |
 | `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/dom-tree-accessors-001.html` | 1 / 14 |  |
 | `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/ownerdocument-001.html` | 1 / 6 |  |
-| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/ownerdocument-002.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/ownerdocument-002.html` | 0 / 0 | harness: harness timeout exceeded |
 | `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-005.html` | 0 / 2 |  |
 | `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-007.html` | 0 / 2 |  |
 | `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-009.html` | 0 / 14 |  |
 | `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-011.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/window-named-properties-003.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/window-named-properties-003.html` | 0 / 0 | harness: harness timeout exceeded |
 | `shadow-dom/untriaged/styles/test-001.html` | 0 / 2 |  |
 | `shadow-dom/untriaged/styles/test-003.html` | 0 / 3 |  |
 | `shadow-dom/untriaged/styles/test-005.html` | 0 / 1 |  |

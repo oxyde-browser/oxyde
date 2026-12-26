@@ -25,6 +25,7 @@ use super::protocol::{
     EditAction, FromRenderer, KeyMessage, MouseKind, NetworkReply, NetworkRequest, SelectGesture,
     SocketOrder, ToRenderer, pack_modifiers,
 };
+use crate::lang::tr;
 use crate::loader::{self, LoadError};
 
 /// Fin d'un chargement mené par un processus de rendu.
@@ -141,7 +142,8 @@ pub(crate) fn disable_sandbox() {
 /// désactivé ou si le système le refuse — ce qui est alors signalé.
 fn launch() -> std::io::Result<rutilium_sandbox::Spawned> {
     let executable = std::env::current_exe()?;
-    let mut arguments = vec!["--type=renderer"];
+    let language = crate::lang::argument();
+    let mut arguments = vec!["--type=renderer", language.as_str()];
     if super::cross_site_frames() {
         arguments.push("--cross-site-frames");
     }
@@ -266,8 +268,11 @@ impl RemotePage {
             });
         if spawned.is_err() {
             let refused = LoadError::other(
-                "La page n'a pas pu être chargée",
-                "aucun fil disponible pour la requête".to_owned(),
+                tr(
+                    "This page could not be loaded",
+                    "La page n'a pas pu être chargée",
+                ),
+                "no thread available for the request".to_owned(),
                 "ERR_FAILED",
             );
             let _ = self.sender.send(&ToRenderer::Network {
@@ -530,14 +535,14 @@ impl RemotePage {
 fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
     let invalid = |url: &str| {
         NetworkReply::Resource(Err(LoadError::other(
-            "Adresse invalide",
+            tr("Invalid address", "Adresse invalide"),
             url.to_owned(),
             "ERR_INVALID_URL",
         )))
     };
     let refused = |url: &Url, why: &str| {
         NetworkReply::Resource(Err(LoadError::other(
-            "Accès refusé",
+            tr("Access denied", "Accès refusé"),
             format!("{url} — {why}"),
             "ERR_ACCESS_DENIED",
         )))
@@ -587,7 +592,7 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
                 return invalid(&url);
             };
             if !expected(&target) {
-                return refused(&target, "navigation que le navigateur n'a pas demandée.");
+                return refused(&target, "the browser did not ask for this navigation.");
             }
             commit(&target, loader::fetch_from(&target, None))
         }
@@ -604,11 +609,14 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
                 // With `--cross-site-frames`, the process also holds frames
                 // of other sites, which ask for their own resources.
                 if !lock.allows(&initiator) && !super::cross_site_frames() {
-                    return refused(&target, "ressource demandée au nom d'un autre site.");
+                    return refused(
+                        &target,
+                        "the resource was requested on behalf of another site.",
+                    );
                 }
                 // Un fichier local n'est lu que pour un document local.
                 if target.scheme() == "file" && initiator.scheme() != "file" {
-                    return refused(&target, "une page web ne peut pas lire un fichier local.");
+                    return refused(&target, "a web page cannot read a local file.");
                 }
             }
             NetworkReply::Resource(
@@ -625,18 +633,18 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
                 return invalid(&url);
             };
             if !matches!(target.scheme(), "http" | "https") {
-                return refused(&target, "un formulaire ne s'envoie qu'au web.");
+                return refused(&target, "a form can only be sent to the web.");
             }
             if !expected(&target) {
-                return refused(&target, "navigation que le navigateur n'a pas demandée.");
+                return refused(&target, "the browser did not ask for this navigation.");
             }
             commit(&target, loader::post_http(&target, &form))
         }
         NetworkRequest::Script(request) => {
             if !locked(lock).allows(&request.initiator) && !super::cross_site_frames() {
-                return NetworkReply::Script(
-                    Err("requête émise au nom d'un autre site".to_owned()),
-                );
+                return NetworkReply::Script(Err(
+                    "the request was sent on behalf of another site".to_owned()
+                ));
             }
             NetworkReply::Script(loader::fetch_for_script(&request))
         }

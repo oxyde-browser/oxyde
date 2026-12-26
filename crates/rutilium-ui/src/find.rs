@@ -7,17 +7,18 @@
 
 use rutilium_paint::Rect;
 
-use crate::{ChromeState, FindView, Hit, ICON_CLOSE, Label, Painter, Role, panes, rect, theme};
+use crate::{
+    ChromeState, FindView, Hit, ICON_CLOSE, Label, Lang, Painter, Role, panes, rect, theme,
+};
 
 /// Loupe de 16 px.
 const ICON_SEARCH: &str = "M11 7a4 4 0 1 1-8 0 4 4 0 0 1 8 0zM10 10l3.5 3.5";
 const ICON_UP: &str = "M4 10l4-4 4 4";
 const ICON_DOWN: &str = "M4 6l4 4 4-4";
 
-const PLACEHOLDER: &str = "Rechercher dans la page";
-
 /// Dessine la barre de recherche dans le volet `pane`.
 pub(crate) fn build(p: &mut Painter<'_>, state: &ChromeState<'_>, view: &FindView<'_>, pane: Rect) {
+    let placeholder = p.tr("Find in page", "Rechercher dans la page");
     let width = (pane.w - 32.0).clamp(0.0, 400.0);
     if width < 160.0 {
         return;
@@ -40,9 +41,21 @@ pub(crate) fn build(p: &mut Painter<'_>, state: &ChromeState<'_>, view: &FindVie
 
     // Boutons, de droite à gauche.
     let buttons = [
-        (Hit::FindClose, ICON_CLOSE, "Fermer la recherche"),
-        (Hit::FindNext, ICON_DOWN, "Occurrence suivante"),
-        (Hit::FindPrevious, ICON_UP, "Occurrence précédente"),
+        (
+            Hit::FindClose,
+            ICON_CLOSE,
+            p.tr("Close find bar", "Fermer la recherche"),
+        ),
+        (
+            Hit::FindNext,
+            ICON_DOWN,
+            p.tr("Next match", "Occurrence suivante"),
+        ),
+        (
+            Hit::FindPrevious,
+            ICON_UP,
+            p.tr("Previous match", "Occurrence précédente"),
+        ),
     ];
     let mut right = bar.x + bar.w - 8.0;
     let mut targets = Vec::with_capacity(buttons.len());
@@ -65,9 +78,12 @@ pub(crate) fn build(p: &mut Painter<'_>, state: &ChromeState<'_>, view: &FindVie
     let status = if query.is_empty() {
         String::new()
     } else if view.count == 0 {
-        "Aucun résultat".to_owned()
+        p.tr("No results", "Aucun résultat").to_owned()
     } else {
-        format!("{} sur {}", view.current, view.count)
+        match p.lang {
+            Lang::En => format!("{} of {}", view.current, view.count),
+            Lang::Fr => format!("{} sur {}", view.current, view.count),
+        }
     };
     let status_label = Label::new(&status, 13.0, theme::TEXT_MUTED);
     let status_w = p.measure(&status_label);
@@ -81,16 +97,16 @@ pub(crate) fn build(p: &mut Painter<'_>, state: &ChromeState<'_>, view: &FindVie
     let text_w = (status_x - 10.0 - text_x).max(0.0);
     let field = rect(text_x, bar.y, text_w, bar.h);
     if view.focused {
-        panes::edit_field(p, state, text_x, bar.y, bar.h, text_w, 14.0, PLACEHOLDER);
+        panes::edit_field(p, state, text_x, bar.y, bar.h, text_w, 14.0, placeholder);
     } else {
         let (text, color) = if query.is_empty() {
-            (PLACEHOLDER, theme::TEXT_MUTED)
+            (placeholder, theme::TEXT_MUTED)
         } else {
             (query, theme::TEXT)
         };
         p.label(&Label::new(text, 14.0, color), text_x, bar.y, bar.h, text_w);
     }
-    p.target(field, Hit::FindInput, Role::TextInput, PLACEHOLDER);
+    p.target(field, Hit::FindInput, Role::TextInput, placeholder);
     p.last_widget(|widget| widget.value = Some(query.to_owned()));
     if !status.is_empty() {
         p.describe(rect(status_x, bar.y, status_w, bar.h), Role::Text, &status);
