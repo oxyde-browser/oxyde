@@ -1290,6 +1290,7 @@ mod tests {
                 DisplayItem::PushOpacity { .. } => Some("calque"),
                 DisplayItem::Rect { color, .. } if color.r == 1 => Some("fond"),
                 DisplayItem::PushMask { .. } => Some("masque"),
+                DisplayItem::PushClip { .. } => Some("clip"),
                 DisplayItem::Gradient { .. } => Some("dégradé"),
                 DisplayItem::PopClip => Some("fin"),
                 _ => None,
@@ -1298,7 +1299,17 @@ mod tests {
         // Le second élément vise un `<mask>` de SVG, non géré : il reste peint.
         assert_eq!(
             order,
-            ["calque", "fond", "masque", "dégradé", "fin", "fin", "fond"]
+            [
+                "calque",
+                "fond",
+                "masque",
+                "clip",
+                "dégradé",
+                "fin",
+                "fin",
+                "fin",
+                "fond"
+            ]
         );
     }
 

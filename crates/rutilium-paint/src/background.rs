@@ -509,9 +509,15 @@ pub(crate) fn paint_mask(list: &mut DisplayList, b: &BoxFragment) {
             h: b.border_box.h + 2.0 * margin,
         },
     });
+    // `mask-clip: border-box`: nothing of the box shows outside its border.
+    list.items.push(DisplayItem::PushClip {
+        rect: b.border_box,
+        radius: b.style.border_radius,
+    });
     for layer in mask.layers().iter().rev() {
         paint_layer(list, b, layer);
     }
+    list.items.push(DisplayItem::PopClip);
     list.items.push(DisplayItem::PopClip);
 }
 
