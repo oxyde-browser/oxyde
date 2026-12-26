@@ -264,13 +264,19 @@ fn network_error(url: &Url, error: &NetFailure) -> LoadError {
     }
 }
 
-fn fetch_http(url: &Url, initiator: Option<&Url>) -> Result<(Url, Vec<u8>), LoadError> {
+fn fetch_http(
+    url: &Url,
+    initiator: Option<&Url>,
+    strict: bool,
+) -> Result<(Url, Vec<u8>), LoadError> {
     let request = sagenite::HttpRequest {
         initiator: initiator.cloned(),
         ..sagenite::HttpRequest::get(url)
     };
     let response = network::send(&request).map_err(|e| network_error(url, &e))?;
-    if response.status >= 400 && response.body.is_empty() {
+    // Une page d'erreur s'affiche ; le corps d'une réponse en erreur n'est
+    // en revanche ni un script ni une feuille de style.
+    if response.status >= 400 && (strict || response.body.is_empty()) {
         return Err(LoadError::other(
             "La page n'a pas pu être chargée",
             format!(
@@ -365,11 +371,11 @@ pub(crate) fn load_late_resources(page: &mut Page) -> bool {
     if sheets.is_empty() && images.is_empty() {
         return false;
     }
-    for (sheet_url, fetched) in sheets.iter().zip(fetch_many(&sheets, &document)) {
+    for (sheet_url, fetched) in sheets.iter().zip(fetch_many(&sheets, &document, true)) {
         let css = fetched.map(|(_, bytes)| decode(&bytes)).unwrap_or_default();
         page.set_stylesheet(sheet_url, &css);
     }
-    for (image_url, fetched) in images.iter().zip(fetch_many(&images, &document)) {
+    for (image_url, fetched) in images.iter().zip(fetch_many(&images, &document, true)) {
         let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
         page.set_image(image_url, image);
     }
@@ -488,8 +494,13 @@ pub(crate) fn settle_fetches(page: &mut Page) {
 const PARALLEL_FETCHES: usize = 16;
 
 /// Récupère les ressources `urls` du document `initiator`, plusieurs à la
-/// fois ; les résultats sont rendus dans l'ordre de `urls`.
-pub(crate) fn fetch_many(urls: &[Url], initiator: &Url) -> Vec<Result<(Url, Vec<u8>), LoadError>> {
+/// fois ; les résultats sont rendus dans l'ordre de `urls`. `strict` : voir
+/// [`fetch_resource`].
+pub(crate) fn fetch_many(
+    urls: &[Url],
+    initiator: &Url,
+    strict: bool,
+) -> Vec<Result<(Url, Vec<u8>), LoadError>> {
     let mut results = Vec::with_capacity(urls.len());
     for batch in urls.chunks(PARALLEL_FETCHES) {
         // Un processus de rendu n'a qu'un fil : il émet ses demandes d'un
@@ -498,14 +509,14 @@ pub(crate) fn fetch_many(urls: &[Url], initiator: &Url) -> Vec<Result<(Url, Vec<
         let remote = |url: &Url| !matches!(url.scheme(), "data" | "about");
         if let Some(link) = crate::renderer::child::link() {
             let asked: Vec<Url> = batch.iter().filter(|url| remote(url)).cloned().collect();
-            let mut answers = link.get_many(&asked, initiator).into_iter();
+            let mut answers = link.get_many(&asked, initiator, strict).into_iter();
             for url in batch {
                 results.push(if remote(url) {
                     answers
                         .next()
-                        .unwrap_or_else(|| fetch_from(url, Some(initiator)))
+                        .unwrap_or_else(|| fetch_resource(url, Some(initiator), strict))
                 } else {
-                    fetch_from(url, Some(initiator))
+                    fetch_resource(url, Some(initiator), strict)
                 });
             }
             continue;
@@ -513,7 +524,7 @@ pub(crate) fn fetch_many(urls: &[Url], initiator: &Url) -> Vec<Result<(Url, Vec<
         let fetched: Vec<_> = std::thread::scope(|scope| {
             let workers: Vec<_> = batch
                 .iter()
-                .map(|url| scope.spawn(move || fetch_from(url, Some(initiator))))
+                .map(|url| scope.spawn(move || fetch_resource(url, Some(initiator), strict)))
                 .collect();
             workers
                 .into_iter()
@@ -544,19 +555,32 @@ pub(crate) fn fetch(url: &Url) -> Result<(Url, Vec<u8>), LoadError> {
 /// `initiator` (feuille de style, image, script) : les cookies d'un autre
 /// site ne l'accompagnent pas.
 pub(crate) fn fetch_from(url: &Url, initiator: Option<&Url>) -> Result<(Url, Vec<u8>), LoadError> {
+    fetch_resource(url, initiator, false)
+}
+
+/// Comme [`fetch_from`]. `strict` : une réponse HTTP en erreur (code 400 ou
+/// plus) est un échec même si elle a un corps. C'est ce qu'il faut pour un
+/// script, un module, une feuille de style, une police ou une image : le
+/// corps est alors la page d'erreur du serveur, pas la ressource. Un
+/// document ou un cadre affiche au contraire cette page.
+pub(crate) fn fetch_resource(
+    url: &Url,
+    initiator: Option<&Url>,
+    strict: bool,
+) -> Result<(Url, Vec<u8>), LoadError> {
     // Un processus de rendu n'ouvre ni fichier ni connexion : il demande au
     // navigateur. Les adresses `data:` et `about:` ne sortent pas du processus.
     if let Some(link) = crate::renderer::child::link()
         && !matches!(url.scheme(), "data" | "about")
     {
-        return link.get(url, initiator);
+        return link.get(url, initiator, strict);
     }
     match url.scheme() {
         "file" => read_file(url).map(|bytes| (url.clone(), bytes)),
         // Les pages internes (nouvel onglet) sont dessinées par l'interface.
         "about" => Ok((url.clone(), Vec::new())),
         "data" => read_data_url(url).map(|bytes| (url.clone(), bytes)),
-        "http" | "https" => fetch_http(url, initiator),
+        "http" | "https" => fetch_http(url, initiator, strict),
         other => Err(LoadError::other(
             "Protocole non pris en charge",
             format!("Le chargement en « {other}: » n'est pas disponible ({url})."),
@@ -795,24 +819,24 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
         page.set_cookies(&cookies);
     }
     let sheets = page.pending_stylesheets();
-    for (sheet_url, fetched) in sheets.iter().zip(fetch_many(&sheets, &document)) {
+    for (sheet_url, fetched) in sheets.iter().zip(fetch_many(&sheets, &document, true)) {
         // Une feuille indisponible est ignorée : la page s'affiche sans elle.
         let css = fetched.map(|(_, bytes)| decode(&bytes)).unwrap_or_default();
         page.set_stylesheet(sheet_url, &css);
     }
     let fonts = page.pending_fonts();
-    for (font_url, fetched) in fonts.iter().zip(fetch_many(&fonts, &document)) {
+    for (font_url, fetched) in fonts.iter().zip(fetch_many(&fonts, &document, true)) {
         // Une police indisponible laisse place aux polices du système.
         page.set_font(font_url, fetched.ok().map(|(_, bytes)| bytes));
     }
     let images = page.pending_images();
-    for (image_url, fetched) in images.iter().zip(fetch_many(&images, &document)) {
+    for (image_url, fetched) in images.iter().zip(fetch_many(&images, &document, true)) {
         // Une image indisponible ou illisible laisse place à son texte alternatif.
         let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
         page.set_image(image_url, image);
     }
     let frames = page.pending_frames();
-    for (frame_url, fetched) in frames.iter().zip(fetch_many(&frames, &document)) {
+    for (frame_url, fetched) in frames.iter().zip(fetch_many(&frames, &document, false)) {
         // Un cadre indisponible reste vide. Sans encodage déclaré, un cadre
         // de même origine hérite de celui de la page.
         let parent = (frame_url.origin() == document.origin()).then_some(encoding);
@@ -827,7 +851,7 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
         page.set_frame_typed(frame_url, html.as_deref(), xml);
     }
     let scripts = page.pending_scripts();
-    for (script_url, fetched) in scripts.iter().zip(fetch_many(&scripts, &document)) {
+    for (script_url, fetched) in scripts.iter().zip(fetch_many(&scripts, &document, true)) {
         // Un script indisponible est sauté ; les suivants s'exécutent quand même.
         let source = fetched.ok().map(|(_, bytes)| decode(&bytes));
         page.set_script(script_url, source);
@@ -839,7 +863,7 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
             break;
         }
         for module_url in pending {
-            let source = fetch_from(&module_url, Some(&document))
+            let source = fetch_resource(&module_url, Some(&document), true)
                 .ok()
                 .map(|(_, bytes)| decode(&bytes));
             page.set_module(&module_url, source);
