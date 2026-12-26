@@ -5,9 +5,8 @@
 //! produire sa liste d'affichage pour une taille de fenêtre donnée.
 //!
 //! LIMITES CONNUES : encodage supposé UTF-8, pas de mise en page incrémentale
-//! (tout est recalculé à chaque changement), images limitées à `<img src>`
-//! (pas de `srcset`, `<picture>` ni d'images CSS), images animées réduites à
-//! leur première image ; les images et feuilles externes ajoutées par un
+//! (tout est recalculé à chaque changement), densité de l'écran supposée égale à 1
+//! pour `srcset`, images animées réduites à leur première image ; les images et feuilles externes ajoutées par un
 //! script ne sont pas chargées. Pour les scripts, voir le module `script`.
 
 mod cors;
@@ -15,6 +14,7 @@ mod cors;
 mod dom_idl;
 mod pseudo;
 mod script;
+mod srcset;
 mod svg;
 pub mod wire;
 
@@ -587,8 +587,9 @@ pub(crate) fn layout_snapshot(
             .copied()
             .or_else(|| {
                 let el = doc.element(node).filter(|el| el.is_html("img"))?;
-                let target = image_target(el, &env.base)?;
-                env.known_sizes.get(target.as_str()).copied()
+                let (target, density) = image_target(doc, node, el, &env.base, viewport)?;
+                let (width, height) = env.known_sizes.get(target.as_str()).copied()?;
+                Some((width / density, height / density))
             })
             .or_else(|| {
                 svg::is_outer_root(doc, node)
@@ -641,6 +642,8 @@ impl Backgrounds {
                             url,
                             resolved: false,
                             image: None,
+                            density: 1.0,
+                            responsive: false,
                         },
                     );
                 }
@@ -667,6 +670,10 @@ struct ImageSlot {
     /// Vrai une fois la ressource reçue (décodée ou non).
     resolved: bool,
     image: Option<Image>,
+    /// Pixels d'image par pixel CSS (`srcset`) : divise la taille propre.
+    density: f32,
+    /// Vrai si la source dépend de la fenêtre (`srcset`, `<picture>`).
+    responsive: bool,
 }
 
 /// Script classique du document, dans l'ordre du source.
@@ -1194,18 +1201,18 @@ fn in_noscript(doc: &Document, node: NodeId) -> bool {
         .any(|a| doc.element(a).is_some_and(|e| e.is_html("noscript")))
 }
 
-/// Adresse de l'image d'un `<img>` : son `src`, à défaut la première
-/// candidate de son `srcset`.
-fn image_target(el: &oxyde_dom::ElementData, base: &Url) -> Option<Url> {
-    let src = el.attr("src").map(str::trim).filter(|s| !s.is_empty());
-    let first_candidate = || {
-        el.attr("srcset")?
-            .split(',')
-            .next()?
-            .split_ascii_whitespace()
-            .next()
-    };
-    base.join(src.or_else(first_candidate)?).ok()
+/// Adresse de l'image d'un `<img>` et sa densité (pixels d'image par pixel
+/// CSS) : la source que désignent son `<picture>`, son `srcset` et son
+/// `src` pour une fenêtre de taille `viewport`.
+fn image_target(
+    doc: &Document,
+    node: NodeId,
+    el: &oxyde_dom::ElementData,
+    base: &Url,
+    viewport: Viewport,
+) -> Option<(Url, f32)> {
+    let choice = srcset::choose(doc, node, el, viewport)?;
+    Some((base.join(&choice.url).ok()?, choice.density))
 }
 
 /// Images du document. Celles de `previous` dont l'adresse n'a pas changé
@@ -1214,6 +1221,7 @@ fn image_target(el: &oxyde_dom::ElementData, base: &Url) -> Option<Url> {
 fn collect_images(
     doc: &Document,
     base: &Url,
+    viewport: Viewport,
     mut previous: HashMap<NodeId, ImageSlot>,
 ) -> HashMap<NodeId, ImageSlot> {
     let mut images = HashMap::new();
@@ -1227,11 +1235,16 @@ fn collect_images(
         if !el.is_html("img") || in_noscript(doc, node) {
             continue;
         }
-        let Some(target) = image_target(el, base) else {
+        let Some((target, density)) = image_target(doc, node, el, base, viewport) else {
             continue;
         };
+        let responsive = srcset::is_responsive(doc, node, el);
         let slot = match previous.remove(&node) {
-            Some(slot) if slot.url == target => slot,
+            Some(slot) if slot.url == target => ImageSlot {
+                density,
+                responsive,
+                ..slot
+            },
             _ => {
                 let known = previous
                     .values()
@@ -1241,6 +1254,8 @@ fn collect_images(
                     resolved: known.is_some(),
                     image: known.and_then(|slot| slot.image.clone()),
                     url: target,
+                    density,
+                    responsive,
                 }
             }
         };
@@ -1328,7 +1343,15 @@ impl Page {
             .and_then(|n| doc.element(n)?.attr("href").and_then(|h| url.join(h).ok()))
             .unwrap_or_else(|| url.clone());
         let sheets = collect_sheets(&doc, &base, Vec::new());
-        let images = collect_images(&doc, &base, HashMap::new());
+        let images = collect_images(
+            &doc,
+            &base,
+            Viewport {
+                width: 0.0,
+                height: 0.0,
+            },
+            HashMap::new(),
+        );
         let mut scripts = Vec::new();
         let mut script_nodes = Vec::new();
         let mut import_map = ImportMap::default();
@@ -1949,7 +1972,7 @@ impl Page {
         self.sheets = collect_sheets(&self.doc, &self.base, previous);
         // Les images qu'un script a ajoutées, ou dont il a changé l'adresse.
         let previous = std::mem::take(&mut self.images);
-        self.images = collect_images(&self.doc, &self.base, previous);
+        self.images = collect_images(&self.doc, &self.base, self.viewport, previous);
         self.dirty = true;
     }
 
@@ -1969,9 +1992,19 @@ impl Page {
         if viewport != self.viewport {
             self.viewport = viewport;
             self.dirty = true;
+            self.reselect_images();
         }
         if let Some(engine) = self.engine.as_mut() {
             engine.set_viewport(viewport.width, viewport.height);
+        }
+    }
+
+    /// La fenêtre a changé : les images qui en dépendent (`srcset`,
+    /// `<picture>`) choisissent de nouveau leur source.
+    fn reselect_images(&mut self) {
+        if self.images.values().any(|slot| slot.responsive) {
+            let previous = std::mem::take(&mut self.images);
+            self.images = collect_images(&self.doc, &self.base, self.viewport, previous);
         }
     }
 
@@ -1984,7 +2017,13 @@ impl Page {
             .iter()
             .filter_map(|(node, slot)| {
                 let image = slot.image.as_ref()?;
-                Some((*node, (image.width() as f32, image.height() as f32)))
+                Some((
+                    *node,
+                    (
+                        image.width() as f32 / slot.density,
+                        image.height() as f32 / slot.density,
+                    ),
+                ))
             })
             .collect();
         #[expect(clippy::cast_precision_loss, reason = "côtés d'image bornés à 16 384")]
@@ -2804,7 +2843,10 @@ impl Page {
         if !self.dirty && viewport == self.viewport {
             return false;
         }
-        self.viewport = viewport;
+        if viewport != self.viewport {
+            self.viewport = viewport;
+            self.reselect_images();
+        }
         self.dirty = false;
         if let Some(engine) = self.engine.as_mut() {
             engine.set_viewport(viewport.width, viewport.height);
@@ -2843,8 +2885,13 @@ impl Page {
         let intrinsic = |node: NodeId| {
             images
                 .get(&node)
-                .and_then(|slot| slot.image.as_ref())
-                .map(|image| (image.width() as f32, image.height() as f32))
+                .and_then(|slot| Some((slot.image.as_ref()?, slot.density)))
+                .map(|(image, density)| {
+                    (
+                        image.width() as f32 / density,
+                        image.height() as f32 / density,
+                    )
+                })
                 .or_else(|| svg_sizes.get(&node).copied())
         };
         let tree = pseudo::layout(&self.doc, &self.styles, text, viewport, &intrinsic);
@@ -3462,6 +3509,53 @@ mod tests {
         assert!(p.update(&mut text, VIEWPORT));
         // Taille intrinsèque 2×1, puis largeur imposée à 100 avec proportions conservées.
         assert_eq!(images(&p), vec![(2.0, 1.0), (100.0, 50.0)]);
+    }
+
+    #[test]
+    fn responsive_images_pick_their_source() {
+        let mut p = page(
+            "<style>body{margin:0} img{display:block}</style>\
+             <img id=dense srcset='double.png 2x'>\
+             <img id=large src='repli.png' srcset='petite.png 200w, grande.png 800w'>\
+             <picture><source srcset='a.avif' type='image/avif'>\
+               <source srcset='etroit.png' media='(max-width: 500px)'>\
+               <img src='repli.png'></picture>",
+        );
+        p.set_viewport(VIEWPORT);
+        let names = |p: &mut Page| -> Vec<String> {
+            p.pending_images()
+                .iter()
+                .map(|u| u.path().rsplit('/').next().unwrap_or_default().to_owned())
+                .collect()
+        };
+        // Fenêtre de 400 px : 800w est la première largeur qui suffit, et la
+        // source réservée aux fenêtres étroites convient.
+        assert_eq!(names(&mut p), ["double.png", "grande.png", "etroit.png"]);
+        for url in p.pending_images() {
+            assert!(p.set_image(&url, decode_image(&tiny_png())));
+        }
+        let mut text = TextContext::new();
+        assert!(p.update(&mut text, VIEWPORT));
+        let sizes: Vec<(f32, f32)> = p
+            .display_list()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Image { rect, .. } => Some((rect.w, rect.h)),
+                _ => None,
+            })
+            .collect();
+        // L'image 2×1 : à 2x elle mesure 1×0,5 ; 800w pour 400 px vaut 2x aussi.
+        assert_eq!(sizes, vec![(1.0, 0.5), (1.0, 0.5), (2.0, 1.0)]);
+
+        // La fenêtre s'élargit : la source étroite ne convient plus, le repli
+        // de l'`<img>` est demandé ; les images déjà reçues restent.
+        let wide = Viewport {
+            width: 900.0,
+            height: 300.0,
+        };
+        p.update(&mut text, wide);
+        assert_eq!(names(&mut p), ["repli.png"]);
     }
 
     #[test]
