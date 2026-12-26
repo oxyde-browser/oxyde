@@ -50,6 +50,9 @@ pub enum Token {
     /// d'une déclaration, les jetons de l'expression (voir
     /// [`crate::values::fold_calc`]).
     Calc(crate::values::Linear),
+    /// Expression `min(…)`, `max(…)` ou `clamp(…)` déjà analysée, qui ne
+    /// se réduit pas à une somme.
+    Math(crate::math::MathId),
 }
 
 fn is_name_start(c: char) -> bool {

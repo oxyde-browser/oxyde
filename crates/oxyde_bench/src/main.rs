@@ -29,6 +29,9 @@ use oxyde_css::Viewport;
 use oxyde_net::{Client, NetError};
 use oxyde_text::TextContext;
 
+mod chaines;
+mod extensions;
+
 type Resultat<T> = Result<T, Box<dyn std::error::Error>>;
 
 /// Une mesure de performance.
@@ -61,6 +64,18 @@ fn main() -> Resultat<()> {
     let tout = a("tout") || !(a("perf") || a("securite") || a("vie-privee"));
     let hors_ligne = a("--hors-ligne");
     let racine = racine_depot();
+
+    // Banc à part, hors du rapport publié : chaînes du DOM (issue #66).
+    if a("chaines") {
+        print!("{}", chaines::rapport());
+        return Ok(());
+    }
+
+    // Autre banc à part : extensions WebAssembly sur wasmi (issue #80).
+    if a("extensions") {
+        print!("{}", extensions::rapport());
+        return Ok(());
+    }
 
     if cfg!(debug_assertions) {
         eprintln!("attention : compilation sans --release, les temps ne sont pas représentatifs");

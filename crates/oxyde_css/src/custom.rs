@@ -285,7 +285,7 @@ pub fn serialize(tokens: &[Token]) -> String {
             Token::CloseBracket => write!(out, "]"),
             Token::Delim(c) => write!(out, "{c}"),
             // Un `calc()` déjà évalué n'a plus son texte : rien à écrire.
-            Token::Calc(_) => Ok(()),
+            Token::Calc(_) | Token::Math(_) => Ok(()),
         };
     }
     out.trim().to_owned()

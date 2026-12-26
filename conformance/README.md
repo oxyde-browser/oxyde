@@ -9,7 +9,8 @@ identique à Chromium ; l'avancement se mesure avec les suites publiques, pas à
 |---|---|---|
 | html5lib-tests (tokenizer, tree-construction) | `oxyde_html` | **pas encore branchée** — `--dump-dom` produit déjà le format attendu |
 | css-parsing-tests | `oxyde_css` | pas encore branchée |
-| Web Platform Tests, dossier `dom/` | `oxyde_dom`, `oxyde_content` | **branchée** : 533 fichiers de test entièrement réussis sur 736 (72,4 %) ; détail dans [wpt.md](wpt.md) |
+| Web Platform Tests, dossier `dom/` | `oxyde_dom`, `oxyde_content` | **branchée** : 540 fichiers de test entièrement réussis sur 774 (69,8 %) ; détail dans [wpt.md](wpt.md) ; suivi de la migration du DOM core dans [wpt-dom-core.md](wpt-dom-core.md) |
+| Web Platform Tests, dossiers `custom-elements/` et `shadow-dom/` | `oxyde_dom`, `oxyde_content` | **branchée** : 65 fichiers entièrement réussis sur 599 (10,9 %), 2 857 sous-tests sur 5 591 ; détail dans [wpt-composants.md](wpt-composants.md) |
 | Web Platform Tests, mise en page (flex, grille, positionnement, tableaux, tailles, CSS 2, CSSOM View) | `oxyde_css`, `oxyde_layout` | **branchée** pour les tests `testharness.js` : 587 fichiers entièrement réussis sur 2 269 (25,9 %) ; détail dans [wpt-css.md](wpt-css.md) |
 | Web Platform Tests, tests de référence de `css/` (comparaison d'images) | `oxyde_css`, `oxyde_layout`, `oxyde_paint`, `oxyde_gpu` | **branchée** : 3 485 tests réussis sur 7 210 (48,3 %), dont 81 sur une page d'une seule couleur ; 7 échouent sans avoir été comparés, leur référence n'étant pas dans la copie locale ; détail dans [wpt-reference.md](wpt-reference.md) |
 | Web Platform Tests, transformations, transitions et animations | `oxyde_css`, `oxyde_layout`, `oxyde_content` | **branchée** pour les tests `testharness.js` : 70 fichiers entièrement réussis sur 363 (19,3 %) ; détail dans [wpt-animations.md](wpt-animations.md) |
@@ -17,7 +18,7 @@ identique à Chromium ; l'avancement se mesure avec les suites publiques, pas à
 | Web Platform Tests, dossier `encoding/` | `oxyde_html`, `oxyde_content` | **branchée** : 44 fichiers entièrement réussis sur 153 (tous les encodages sont lus ; les encodeurs autres qu'UTF-8 manquent) ; détail dans [wpt-encoding.md](wpt-encoding.md) |
 | Web Platform Tests, dossier `html/` | `oxyde_html`, `oxyde_content` | **branchée** : 2 398 fichiers entièrement réussis sur 7 308 (32,8 %) ; détail dans [wpt-html.md](wpt-html.md) |
 | Sites de référence (50 sites courants) | tout le navigateur | **mesurée** à la main sur captures : 19 pages d'accueil lisibles et 12 partielles sur 50 (15 novembre 2026) ; détail dans [sites.md](sites.md) |
-| test262 | `oxyde_js` | **branchée** : 48 493 tests réussis sur 48 795 (99,4 %), détail par dossier dans [test262.md](test262.md) |
+| test262 | `oxyde_js` | **branchée** : 48 501 tests réussis sur 48 795 (99,4 %), détail par dossier dans [test262.md](test262.md) |
 
 Pour les suites qui ne tournent pas encore, aucun taux de réussite ne peut être annoncé : seuls
 les tests unitaires de chaque crate (`cargo test --workspace`) les couvrent.
@@ -67,7 +68,7 @@ suite dans `vendor/test262` (non versionné). Le taux publié ne doit jamais ré
 - Hauteurs en pourcentage traitées comme `auto`.
 
 ### Peinture et rendu
-- Images : `<img src>` seulement (pas de `srcset`, `<picture>`, `object-fit` ni d'images CSS) ; images animées réduites à leur première image.
+- Images : `srcset`, `sizes` et `<picture>` choisissent la source pour un écran de densité 1 ; pas d'`object-fit`, pas d'AVIF ; `currentSrc` rend le `src` ; images animées réduites à leur première image.
 - Pas de dégradés, d'ombres ni de `z-index`.
 - Bordures pointillées et tiretées peintes pleines.
 

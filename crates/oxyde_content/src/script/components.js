@@ -575,7 +575,11 @@
       const definition = { name: text, constructor, observed };
       definitions.set(text, definition);
       byConstructor.set(constructor, definition);
-      defineCustomElement(text, Array.from(observed));
+      // Les rappels sont relevés à la définition, comme le veut le standard.
+      const callbacks = ["connectedCallback", "disconnectedCallback", "connectedMoveCallback",
+        "adoptedCallback", "attributeChangedCallback"]
+        .filter((name) => typeof constructor.prototype[name] === "function");
+      defineCustomElement(text, Array.from(observed), callbacks);
       discover();
       // Les éléments déjà dans le document sont mis à niveau, dans l'ordre.
       // Par nom d'élément, pas par sélecteur : un nom peut porter un point.

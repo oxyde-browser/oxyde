@@ -5,9 +5,8 @@
 //! produire sa liste d'affichage pour une taille de fenêtre donnée.
 //!
 //! LIMITES CONNUES : encodage supposé UTF-8, pas de mise en page incrémentale
-//! (tout est recalculé à chaque changement), images limitées à `<img src>`
-//! (pas de `srcset`, `<picture>` ni d'images CSS), images animées réduites à
-//! leur première image ; les images et feuilles externes ajoutées par un
+//! (tout est recalculé à chaque changement), densité de l'écran supposée égale à 1
+//! pour `srcset`, images animées réduites à leur première image ; les images et feuilles externes ajoutées par un
 //! script ne sont pas chargées. Pour les scripts, voir le module `script`.
 
 mod cors;
@@ -15,6 +14,7 @@ mod cors;
 mod dom_idl;
 mod pseudo;
 mod script;
+mod srcset;
 mod svg;
 pub mod wire;
 
@@ -588,8 +588,9 @@ pub(crate) fn layout_snapshot(
             .copied()
             .or_else(|| {
                 let el = doc.element(node).filter(|el| el.is_html("img"))?;
-                let target = image_target(el, &env.base)?;
-                env.known_sizes.get(target.as_str()).copied()
+                let (target, density) = image_target(doc, node, el, &env.base, viewport)?;
+                let (width, height) = env.known_sizes.get(target.as_str()).copied()?;
+                Some((width / density, height / density))
             })
             .or_else(|| {
                 svg::is_outer_root(doc, node)
@@ -642,6 +643,8 @@ impl Backgrounds {
                             url,
                             resolved: false,
                             image: None,
+                            density: 1.0,
+                            responsive: false,
                         },
                     );
                 }
@@ -668,6 +671,10 @@ struct ImageSlot {
     /// Vrai une fois la ressource reçue (décodée ou non).
     resolved: bool,
     image: Option<Image>,
+    /// Pixels d'image par pixel CSS (`srcset`) : divise la taille propre.
+    density: f32,
+    /// Vrai si la source dépend de la fenêtre (`srcset`, `<picture>`).
+    responsive: bool,
 }
 
 /// Script classique du document, dans l'ordre du source.
@@ -914,13 +921,32 @@ struct Find {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ListenerId(u64);
 
-/// Tâche de l'hôte : du code natif (demain, une extension Wasm) qui modifie
-/// le document dans la boucle d'événements de la page.
-struct HostTask(Box<dyn FnOnce(&mut Document) + Send>);
+/// Tâche de la boucle d'événements de la page. Toutes passent par la même
+/// file ([`Page::pump_tasks`]) : elles s'exécutent une à une, dans l'ordre
+/// de leur mise en file, et chacune finit par le point de contrôle des
+/// micro-tâches.
+enum Task {
+    /// Du code natif (demain, une extension Wasm) qui modifie le document.
+    Host(Box<dyn FnOnce(&mut Document) + Send>),
+    /// La réponse, ou l'échec, de la requête `id`.
+    Fetch {
+        id: u64,
+        result: Result<FetchResponse, String>,
+    },
+    /// Un événement de la socket `id`.
+    Socket { id: u64, event: SocketEvent },
+    /// Les minuteurs échus à cet instant.
+    Timers(Instant),
+}
 
-impl std::fmt::Debug for HostTask {
+impl std::fmt::Debug for Task {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("HostTask")
+        f.write_str(match self {
+            Self::Host(_) => "Task::Host",
+            Self::Fetch { .. } => "Task::Fetch",
+            Self::Socket { .. } => "Task::Socket",
+            Self::Timers(_) => "Task::Timers",
+        })
     }
 }
 
@@ -984,8 +1010,8 @@ pub struct Page {
     /// Zones qui ont défilé à l'image précédente : celles qui ne bougent
     /// plus à l'image suivante reçoivent `scrollend`.
     scroll_ending: Vec<u32>,
-    /// Tâches de l'hôte en attente, dans l'ordre de leur mise en file.
-    host_tasks: std::collections::VecDeque<HostTask>,
+    /// File des tâches de la page, dans l'ordre de leur mise en file.
+    tasks: std::collections::VecDeque<Task>,
     /// Boutons de la souris enfoncés (voir [`MouseInput::buttons`]).
     buttons: u8,
     /// Pointeur au dernier bouton relâché : le clic qui suit en reprend
@@ -1217,18 +1243,18 @@ fn in_noscript(doc: &Document, node: NodeId) -> bool {
         .any(|a| doc.element(a).is_some_and(|e| e.is_html("noscript")))
 }
 
-/// Adresse de l'image d'un `<img>` : son `src`, à défaut la première
-/// candidate de son `srcset`.
-fn image_target(el: &oxyde_dom::ElementData, base: &Url) -> Option<Url> {
-    let src = el.attr("src").map(str::trim).filter(|s| !s.is_empty());
-    let first_candidate = || {
-        el.attr("srcset")?
-            .split(',')
-            .next()?
-            .split_ascii_whitespace()
-            .next()
-    };
-    base.join(src.or_else(first_candidate)?).ok()
+/// Adresse de l'image d'un `<img>` et sa densité (pixels d'image par pixel
+/// CSS) : la source que désignent son `<picture>`, son `srcset` et son
+/// `src` pour une fenêtre de taille `viewport`.
+fn image_target(
+    doc: &Document,
+    node: NodeId,
+    el: &oxyde_dom::ElementData,
+    base: &Url,
+    viewport: Viewport,
+) -> Option<(Url, f32)> {
+    let choice = srcset::choose(doc, node, el, viewport)?;
+    Some((base.join(&choice.url).ok()?, choice.density))
 }
 
 /// Images du document. Celles de `previous` dont l'adresse n'a pas changé
@@ -1237,6 +1263,7 @@ fn image_target(el: &oxyde_dom::ElementData, base: &Url) -> Option<Url> {
 fn collect_images(
     doc: &Document,
     base: &Url,
+    viewport: Viewport,
     mut previous: HashMap<NodeId, ImageSlot>,
 ) -> HashMap<NodeId, ImageSlot> {
     let mut images = HashMap::new();
@@ -1250,11 +1277,16 @@ fn collect_images(
         if !el.is_html("img") || in_noscript(doc, node) {
             continue;
         }
-        let Some(target) = image_target(el, base) else {
+        let Some((target, density)) = image_target(doc, node, el, base, viewport) else {
             continue;
         };
+        let responsive = srcset::is_responsive(doc, node, el);
         let slot = match previous.remove(&node) {
-            Some(slot) if slot.url == target => slot,
+            Some(slot) if slot.url == target => ImageSlot {
+                density,
+                responsive,
+                ..slot
+            },
             _ => {
                 let known = previous
                     .values()
@@ -1264,6 +1296,8 @@ fn collect_images(
                     resolved: known.is_some(),
                     image: known.and_then(|slot| slot.image.clone()),
                     url: target,
+                    density,
+                    responsive,
                 }
             }
         };
@@ -1351,7 +1385,15 @@ impl Page {
             .and_then(|n| doc.element(n)?.attr("href").and_then(|h| url.join(h).ok()))
             .unwrap_or_else(|| url.clone());
         let sheets = collect_sheets(&doc, &base, Vec::new());
-        let images = collect_images(&doc, &base, HashMap::new());
+        let images = collect_images(
+            &doc,
+            &base,
+            Viewport {
+                width: 0.0,
+                height: 0.0,
+            },
+            HashMap::new(),
+        );
         let mut scripts = Vec::new();
         let mut script_nodes = Vec::new();
         let mut import_map = ImportMap::default();
@@ -1472,7 +1514,7 @@ impl Page {
             copied: None,
             hovered: None,
             scroll_ending: Vec::new(),
-            host_tasks: std::collections::VecDeque::new(),
+            tasks: std::collections::VecDeque::new(),
             buttons: 0,
             released: MouseInput::default(),
             touches: HashMap::new(),
@@ -1973,7 +2015,7 @@ impl Page {
         self.sheets = collect_sheets(&self.doc, &self.base, previous);
         // Les images qu'un script a ajoutées, ou dont il a changé l'adresse.
         let previous = std::mem::take(&mut self.images);
-        self.images = collect_images(&self.doc, &self.base, previous);
+        self.images = collect_images(&self.doc, &self.base, self.viewport, previous);
         self.dirty = true;
     }
 
@@ -1993,9 +2035,19 @@ impl Page {
         if viewport != self.viewport {
             self.viewport = viewport;
             self.dirty = true;
+            self.reselect_images();
         }
         if let Some(engine) = self.engine.as_mut() {
             engine.set_viewport(viewport.width, viewport.height);
+        }
+    }
+
+    /// La fenêtre a changé : les images qui en dépendent (`srcset`,
+    /// `<picture>`) choisissent de nouveau leur source.
+    fn reselect_images(&mut self) {
+        if self.images.values().any(|slot| slot.responsive) {
+            let previous = std::mem::take(&mut self.images);
+            self.images = collect_images(&self.doc, &self.base, self.viewport, previous);
         }
     }
 
@@ -2008,7 +2060,13 @@ impl Page {
             .iter()
             .filter_map(|(node, slot)| {
                 let image = slot.image.as_ref()?;
-                Some((*node, (image.width() as f32, image.height() as f32)))
+                Some((
+                    *node,
+                    (
+                        image.width() as f32 / slot.density,
+                        image.height() as f32 / slot.density,
+                    ),
+                ))
             })
             .collect();
         #[expect(clippy::cast_precision_loss, reason = "côtés d'image bornés à 16 384")]
@@ -2289,15 +2347,11 @@ impl Page {
     /// Remet aux scripts ce qui arrive à la connexion `WebSocket` `id`.
     /// Renvoie `true` si la page doit être redessinée.
     pub fn socket_event(&mut self, id: u64, event: SocketEvent) -> bool {
-        let Some(engine) = self.engine.as_mut() else {
+        if self.engine.is_none() {
             return false;
-        };
-        engine.socket_event(&mut self.doc, id, event);
-        if engine.take_dirty() {
-            self.dom_changed();
-            return true;
         }
-        false
+        self.tasks.push_back(Task::Socket { id, event });
+        self.pump_tasks()
     }
 
     /// Livre aux scripts la réponse (ou l'échec, décrit par un message) de la
@@ -2305,15 +2359,11 @@ impl Page {
     /// au script que si son serveur l'autorise (`Access-Control-Allow-Origin`).
     /// Renvoie `true` si la page doit être redessinée.
     pub fn complete_fetch(&mut self, id: u64, result: Result<FetchResponse, String>) -> bool {
-        let Some(engine) = self.engine.as_mut() else {
+        if self.engine.is_none() {
             return false;
-        };
-        engine.complete_fetch(&mut self.doc, id, result);
-        if engine.take_dirty() {
-            self.dom_changed();
-            return true;
         }
-        false
+        self.tasks.push_back(Task::Fetch { id, result });
+        self.pump_tasks()
     }
 
     /// Enregistre un écouteur de l'hôte sur `node` pour les événements
@@ -2364,54 +2414,69 @@ impl Page {
         canceled
     }
 
-    /// Met en file une tâche de l'hôte. Elle s'exécute au prochain
-    /// [`Page::tick`], dans l'ordre de mise en file, avant les minuteurs :
-    /// c'est une tâche de la boucle d'événements comme une autre, suivie du
-    /// point de contrôle des micro-tâches. Les `MutationObserver` et les
-    /// éléments personnalisés de la page voient ses modifications à la fin
-    /// de la tâche.
+    /// Met en file une tâche de l'hôte. Elle s'exécute au prochain tour de
+    /// la file (le prochain [`Page::tick`], ou l'arrivée d'une réponse du
+    /// réseau), dans l'ordre de mise en file : c'est une tâche de la boucle
+    /// d'événements comme une autre, suivie du point de contrôle des
+    /// micro-tâches. Les `MutationObserver` et les éléments personnalisés
+    /// de la page voient ses modifications à la fin de la tâche.
     pub fn queue_task(&mut self, task: impl FnOnce(&mut Document) + Send + 'static) {
-        self.host_tasks.push_back(HostTask(Box::new(task)));
+        self.tasks.push_back(Task::Host(Box::new(task)));
     }
 
-    /// Exécute les tâches de l'hôte en attente. Celles qu'une tâche met en
-    /// file pendant ce tour attendent le suivant. Renvoie `true` si la page
-    /// doit être redessinée.
-    fn pump_host_tasks(&mut self) -> bool {
+    /// Exécute les tâches en attente, dans l'ordre de leur mise en file.
+    /// Celles qu'une tâche met en file pendant ce tour attendent le suivant.
+    /// Renvoie `true` si la page doit être redessinée.
+    fn pump_tasks(&mut self) -> bool {
         let mut redraw = false;
-        for _ in 0..self.host_tasks.len() {
-            let Some(HostTask(task)) = self.host_tasks.pop_front() else {
+        for _ in 0..self.tasks.len() {
+            let Some(task) = self.tasks.pop_front() else {
                 break;
             };
-            match self.engine.as_mut() {
-                Some(engine) => {
+            let changed = match (task, self.engine.as_mut()) {
+                (Task::Host(task), Some(engine)) => {
                     engine.run_host_task(&mut self.doc, task);
                     // Sans script pour le signaler, le document est tenu pour modifié.
                     engine.take_dirty();
+                    true
                 }
-                None => task(&mut self.doc),
-            }
-            self.dom_changed();
-            redraw = true;
-        }
-        redraw
-    }
-
-    /// Exécute les tâches de l'hôte en attente et les minuteurs arrivés à
-    /// échéance. Renvoie `true` si la page doit être redessinée.
-    pub fn tick(&mut self, now: Instant) -> bool {
-        self.animations.advance(now);
-        let mut redraw = self.pump_host_tasks();
-        // Les événements de défilement précèdent les minuteurs et les
-        // rappels d'animation de la même image.
-        redraw |= self.pump_scroll();
-        if let Some(engine) = self.engine.as_mut() {
-            engine.run_timers(&mut self.doc, now);
-            if engine.take_dirty() {
+                (Task::Host(task), None) => {
+                    task(&mut self.doc);
+                    true
+                }
+                (Task::Fetch { id, result }, Some(engine)) => {
+                    engine.complete_fetch(&mut self.doc, id, result);
+                    engine.take_dirty()
+                }
+                (Task::Socket { id, event }, Some(engine)) => {
+                    engine.socket_event(&mut self.doc, id, event);
+                    engine.take_dirty()
+                }
+                (Task::Timers(now), Some(engine)) => {
+                    engine.run_timers(&mut self.doc, now);
+                    engine.take_dirty()
+                }
+                // Sans moteur de scripts, personne n'attend ces tâches.
+                (Task::Fetch { .. } | Task::Socket { .. } | Task::Timers(_), None) => false,
+            };
+            if changed {
                 self.dom_changed();
                 redraw = true;
             }
         }
+        redraw
+    }
+
+    /// Exécute les tâches en attente et les minuteurs arrivés à échéance.
+    /// Renvoie `true` si la page doit être redessinée.
+    pub fn tick(&mut self, now: Instant) -> bool {
+        self.animations.advance(now);
+        let mut redraw = self.pump_tasks();
+        // Les événements de défilement précèdent les minuteurs et les
+        // rappels d'animation de la même image.
+        redraw |= self.pump_scroll();
+        self.tasks.push_back(Task::Timers(now));
+        redraw |= self.pump_tasks();
         redraw | self.pump_animations()
     }
 
@@ -2507,7 +2572,7 @@ impl Page {
         let frame = (self.animations.needs_frames()
             || self.scrolling.lock().has_changed()
             || !self.scroll_ending.is_empty()
-            || !self.host_tasks.is_empty())
+            || !self.tasks.is_empty())
         .then(|| self.animations.instant_at(self.animations.now()) + FRAME);
         match (timer, frame) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -2912,7 +2977,10 @@ impl Page {
         if !self.dirty && viewport == self.viewport {
             return false;
         }
-        self.viewport = viewport;
+        if viewport != self.viewport {
+            self.viewport = viewport;
+            self.reselect_images();
+        }
         self.dirty = false;
         if let Some(engine) = self.engine.as_mut() {
             engine.set_viewport(viewport.width, viewport.height);
@@ -2951,8 +3019,13 @@ impl Page {
         let intrinsic = |node: NodeId| {
             images
                 .get(&node)
-                .and_then(|slot| slot.image.as_ref())
-                .map(|image| (image.width() as f32, image.height() as f32))
+                .and_then(|slot| Some((slot.image.as_ref()?, slot.density)))
+                .map(|(image, density)| {
+                    (
+                        image.width() as f32 / density,
+                        image.height() as f32 / density,
+                    )
+                })
                 .or_else(|| svg_sizes.get(&node).copied())
         };
         let tree = pseudo::layout(&self.doc, &self.styles, text, viewport, &intrinsic);
@@ -3570,6 +3643,53 @@ mod tests {
         assert!(p.update(&mut text, VIEWPORT));
         // Taille intrinsèque 2×1, puis largeur imposée à 100 avec proportions conservées.
         assert_eq!(images(&p), vec![(2.0, 1.0), (100.0, 50.0)]);
+    }
+
+    #[test]
+    fn responsive_images_pick_their_source() {
+        let mut p = page(
+            "<style>body{margin:0} img{display:block}</style>\
+             <img id=dense srcset='double.png 2x'>\
+             <img id=large src='repli.png' srcset='petite.png 200w, grande.png 800w'>\
+             <picture><source srcset='a.avif' type='image/avif'>\
+               <source srcset='etroit.png' media='(max-width: 500px)'>\
+               <img src='repli.png'></picture>",
+        );
+        p.set_viewport(VIEWPORT);
+        let names = |p: &mut Page| -> Vec<String> {
+            p.pending_images()
+                .iter()
+                .map(|u| u.path().rsplit('/').next().unwrap_or_default().to_owned())
+                .collect()
+        };
+        // Fenêtre de 400 px : 800w est la première largeur qui suffit, et la
+        // source réservée aux fenêtres étroites convient.
+        assert_eq!(names(&mut p), ["double.png", "grande.png", "etroit.png"]);
+        for url in p.pending_images() {
+            assert!(p.set_image(&url, decode_image(&tiny_png())));
+        }
+        let mut text = TextContext::new();
+        assert!(p.update(&mut text, VIEWPORT));
+        let sizes: Vec<(f32, f32)> = p
+            .display_list()
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                DisplayItem::Image { rect, .. } => Some((rect.w, rect.h)),
+                _ => None,
+            })
+            .collect();
+        // L'image 2×1 : à 2x elle mesure 1×0,5 ; 800w pour 400 px vaut 2x aussi.
+        assert_eq!(sizes, vec![(1.0, 0.5), (1.0, 0.5), (2.0, 1.0)]);
+
+        // La fenêtre s'élargit : la source étroite ne convient plus, le repli
+        // de l'`<img>` est demandé ; les images déjà reçues restent.
+        let wide = Viewport {
+            width: 900.0,
+            height: 300.0,
+        };
+        p.update(&mut text, wide);
+        assert_eq!(names(&mut p), ["repli.png"]);
     }
 
     #[test]
@@ -5199,6 +5319,19 @@ mod tests {
             body_text(&p),
             "branché true;vu childList 1;promesse;branché true;vu childList 1;promesse;"
         );
+        // Une seule file : une réponse du réseau passe après la tâche de
+        // l'hôte mise en file avant elle.
+        p.queue_task(|doc| {
+            let zone = doc.find_html_element(doc.root(), "div").expect("zone");
+            doc.set_attr(zone, "title", "avant la réponse");
+        });
+        assert!(p.complete_fetch(u64::MAX, Err("inconnue".to_owned())));
+        {
+            let doc = p.document();
+            let zone = doc.find_html_element(doc.root(), "div").expect("zone");
+            assert_eq!(doc.get_attribute(zone, "title"), Some("avant la réponse"));
+        }
+        assert!(p.next_wake().is_none());
         // Sans moteur de scripts, la tâche s'exécute tout de même.
         let mut nue = page("<body><p id='p'></p>");
         nue.queue_task(|doc| {
@@ -5279,6 +5412,70 @@ mod tests {
         assert!(!p.dispatch_event(bouton, "signal", true, false));
         assert_eq!(vus.lock().expect("journal").len(), 2);
         assert_eq!(body_text(&p), "script false vu;signal true;signal false;ok");
+    }
+
+    #[test]
+    fn host_listeners_tell_browser_events_from_forged_ones() {
+        use std::sync::{Arc, Mutex};
+        let mut p = page(
+            "<body><p id='p'></p><button>ok</button><script>
+               const sortie = document.getElementById('p');
+               const noter = texte => { sortie.textContent += texte + ';'; };
+               const bouton = document.querySelector('button');
+               // La page espionne les API d'écoute : l'hôte n'y passe pas.
+               const poser = EventTarget.prototype.addEventListener;
+               EventTarget.prototype.addEventListener = function (...a) {
+                 noter('écoute ' + a[0]);
+                 return poser.apply(this, a);
+               };
+               bouton.addEventListener('click', e => noter('page ' + e.isTrusted));
+               // Trois façons de forger un clic, sur demande de l'hôte.
+               document.addEventListener('forger', () => {
+                 bouton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+                 bouton.click();
+                 const faux = new MouseEvent('click', { bubbles: true });
+                 try { Object.defineProperty(faux, 'isTrusted', { value: true }); } catch (e) {}
+                 try { faux.isTrusted = true; } catch (e) {}
+                 bouton.dispatchEvent(faux);
+               });
+             </script>",
+        );
+        p.run_scripts();
+        assert_eq!(body_text(&p), "écoute click;écoute forger;ok");
+        let (bouton, corps) = {
+            let doc = p.document();
+            (
+                doc.find_html_element(doc.root(), "button").expect("bouton"),
+                doc.find_html_element(doc.root(), "body").expect("corps"),
+            )
+        };
+        let vus = Arc::new(Mutex::new(Vec::new()));
+        let journal = Arc::clone(&vus);
+        p.add_event_listener(bouton, "click", false, move |event, _| {
+            journal.lock().expect("journal").push(event.is_trusted);
+            EventReply::default()
+        })
+        .expect("moteur");
+        // L'écouteur de l'hôte n'est pas passé par l'API que la page espionne.
+        assert_eq!(body_text(&p), "écoute click;écoute forger;ok");
+
+        // Clic du navigateur : fiable pour la page comme pour l'hôte.
+        p.click_node(bouton);
+        assert_eq!(*vus.lock().expect("journal"), [true]);
+        assert!(body_text(&p).ends_with("page true;ok"));
+
+        // Clics forgés par la page : jamais fiables, quoi qu'elle écrive
+        // sur l'objet.
+        vus.lock().expect("journal").clear();
+        p.dispatch_event(corps, "forger", true, false);
+        assert_eq!(*vus.lock().expect("journal"), [false, false, false]);
+
+        // Clic simulé par l'hôte (demain, par une extension) : la page le
+        // voit comme un événement forgé, l'hôte aussi.
+        vus.lock().expect("journal").clear();
+        p.dispatch_event(bouton, "click", true, true);
+        assert_eq!(*vus.lock().expect("journal"), [false]);
+        assert!(body_text(&p).ends_with("page false;ok"));
     }
 
     #[test]

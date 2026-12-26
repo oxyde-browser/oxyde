@@ -49,7 +49,7 @@ pub use node_ops::{
 };
 pub use range_ops::BoundaryEdge;
 pub use ranges::{Boundary, IteratorState, LiveRange};
-pub use reactions::{CustomDefinition, Reaction};
+pub use reactions::{CustomDefinition, LifecycleCallbacks, Reaction};
 pub use tree::{DomError, DomErrorKind};
 
 /// État d'élément : boîte de dialogue ouverte par `showModal()` (`:modal`).

@@ -20,8 +20,10 @@
 
 pub mod animation;
 pub mod background;
+mod color;
 pub mod custom;
 pub mod grid;
+pub mod math;
 pub mod properties;
 pub mod selector;
 pub mod style;

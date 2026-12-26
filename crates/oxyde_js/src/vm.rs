@@ -23,7 +23,7 @@ use crate::heap::{
     Closure, CoKind, CoState, Coroutine, Heap, IterState, Kind, Object, Property, SavedFrame, Slot,
     UpId, Upvalue,
 };
-use crate::value::{JsStr, ObjId, Symbol, Value, to_int32, to_uint32};
+use crate::value::{Concat, JsStr, ObjId, Symbol, Value, number_to_string, to_int32, to_uint32};
 
 /// Résultat d'une opération qui peut lever une exception JavaScript.
 pub type JsResult<T = Value> = Result<T, Value>;
@@ -313,6 +313,8 @@ pub struct Vm {
     pub(crate) lazy_temporal: Vec<ObjId>,
     /// Espaces de noms différés dont le module n'est pas encore évalué.
     pub(crate) deferred_namespaces: std::collections::HashMap<ObjId, JsStr>,
+    /// Rang donné au prochain module à l'évaluation asynchrone.
+    pub(crate) module_async_rank: u64,
     /// Fonction de l'hôte qui fournit le texte des modules importés.
     pub(crate) module_loader: Option<crate::module::ModuleLoader>,
     /// Préparation des `import()` par l'hôte.
@@ -604,6 +606,7 @@ impl Vm {
             template_objects: std::collections::HashMap::new(),
             regex_input: None,
             deferred_namespaces: std::collections::HashMap::new(),
+            module_async_rank: 0,
             lazy_temporal: Vec::new(),
             regexp_legacy: crate::builtins::regexp::LegacyStatics::default(),
             typed_protos: Vec::new(),
@@ -1190,8 +1193,53 @@ impl Vm {
     fn reg(&self, r: Reg) -> Value {
         self.stack
             .get(self.base() + usize::from(r))
+            .map_or(Value::Undefined, Value::settled)
+    }
+
+    /// Le registre tel quel : une chaîne en construction y reste en
+    /// construction. Réservé aux copies de registre à registre ou vers une
+    /// variable capturée, et à la concaténation.
+    fn raw_reg(&self, r: Reg) -> Value {
+        self.stack
+            .get(self.base() + usize::from(r))
             .cloned()
             .unwrap_or(Value::Undefined)
+    }
+
+    /// `left + right` quand le résultat est une longue chaîne : il s'écrit à
+    /// la suite de `left` au lieu de tout recopier. `None` laisse faire
+    /// l'addition ordinaire.
+    fn concat(&self, left: Reg, right: Reg) -> Option<Value> {
+        let base = self.base();
+        let (left, right) = (
+            self.stack.get(base + usize::from(left))?,
+            self.stack.get(base + usize::from(right))?,
+        );
+        let flat;
+        let number;
+        let right: &str = match right {
+            Value::String(s) => s,
+            Value::Concat(c) => {
+                flat = c.flat();
+                &flat
+            }
+            Value::Number(n) => {
+                number = number_to_string(*n);
+                &number
+            }
+            Value::Bool(true) => "true",
+            Value::Bool(false) => "false",
+            Value::Null => "null",
+            Value::Undefined => "undefined",
+            _ => return None,
+        };
+        match left {
+            Value::Concat(c) => Some(Value::Concat(c.append(right))),
+            Value::String(s) if s.len() + right.len() >= Concat::THRESHOLD => {
+                Some(Value::Concat(Concat::start(s, right)))
+            }
+            _ => None,
+        }
     }
 
     fn set_reg(&mut self, r: Reg, value: Value) {
@@ -1429,8 +1477,8 @@ impl Vm {
     /// Valeur de la variable capturée `id`.
     pub(crate) fn cell_value(&self, id: UpId) -> Value {
         match self.heap.upvalue(id) {
-            Some(Upvalue::Open(i)) => self.stack.get(*i).cloned().unwrap_or(Value::Undefined),
-            Some(Upvalue::Closed(v)) => v.clone(),
+            Some(Upvalue::Open(i)) => self.stack.get(*i).map_or(Value::Undefined, Value::settled),
+            Some(Upvalue::Closed(v)) => v.settled(),
             None => Value::Undefined,
         }
     }
@@ -1476,6 +1524,8 @@ impl Vm {
         }
     }
 
+    /// Variable capturée, telle quelle (voir [`Vm::raw_reg`]) : ne sert
+    /// qu'à la copier dans un registre.
     fn get_upvalue(&self, index: u16) -> Value {
         match self.upvalue_id(index).and_then(|id| self.heap.upvalue(id)) {
             Some(Upvalue::Open(i)) => self.stack.get(*i).cloned().unwrap_or(Value::Undefined),
@@ -2773,7 +2823,7 @@ impl Vm {
                 Op::LoadBool { dst, value } => self.set_reg(dst, Value::Bool(value)),
                 Op::LoadHole { dst } => self.set_reg(dst, Value::Hole),
                 Op::Move { dst, src } => {
-                    let value = self.reg(src);
+                    let value = self.raw_reg(src);
                     self.set_reg(dst, value);
                 }
                 Op::LoadThis { dst } => {
@@ -3001,7 +3051,7 @@ impl Vm {
                     self.set_reg(dst, value);
                 }
                 Op::SetUpvalue { index, src } => {
-                    let value = self.reg(src);
+                    let value = self.raw_reg(src);
                     self.set_upvalue(index, value);
                 }
                 Op::CloseUpvalues { from } => {
@@ -3548,9 +3598,15 @@ impl Vm {
                     left,
                     right,
                 } => {
-                    let (l, r) = (self.reg(left), self.reg(right));
-                    let value = self.binary(op, &l, &r)?;
-                    self.set_reg(dst, value);
+                    if op == BinaryOp::Add
+                        && let Some(value) = self.concat(left, right)
+                    {
+                        self.set_reg(dst, value);
+                    } else {
+                        let (l, r) = (self.reg(left), self.reg(right));
+                        let value = self.binary(op, &l, &r)?;
+                        self.set_reg(dst, value);
+                    }
                 }
                 Op::Unary { op, dst, src } => {
                     let value = self.reg(src);

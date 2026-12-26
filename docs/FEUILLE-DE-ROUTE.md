@@ -2,7 +2,7 @@
 
 État au 12 novembre 2026, branche `main`, après la fusion de la PR n° 8.
 
-- `oxyde_js` réussit **48 493 tests de test262 sur 48 795 (99,4 %)** ; il en reste 302.
+- `oxyde_js` réussit **48 501 tests de test262 sur 48 795 (99,4 %)** ; il en reste 294.
 - Les jalons 1 à 3 du plan (socle, premier pixel, interface de la maquette) sont terminés.
 - Les jalons 4 (JavaScript et DOM), 5 (multi-processus), 6 (mise en page) et 7 (fonctions du
   navigateur) sont **entamés et utilisables, aucun n'est terminé** ; ce qu'il leur reste est
@@ -548,10 +548,16 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       revalider ; un `POST` n'invalide pas la réponse gardée pour la même adresse ; le
       le gain de temps
       n'a pas été mesuré sur de vrais sites.
-- [ ] Moteur JavaScript, ce qui reste avant le JIT du jalon 8 : concaténation de chaînes
-      (quadratique), coût des appels (allocation des arguments), formes d'objets et cache
-      d'accès aux propriétés, compilateur moins naïf. Objectif : l'ordre de grandeur de
-      l'interpréteur de V8.
+- [x] Moteur JavaScript : bâtir une chaîne par `s += …` ne recopie plus toute la chaîne à
+      chaque ajout (coût quadratique : 200 000 ajouts de deux caractères prenaient 3,1 s,
+      38 ms à présent ; une liste HTML de 200 000 lignes, 68 s, 0,18 s à présent). Vaut
+      pour une variable locale ou capturée d'une fonction. LIMITE : une chaîne bâtie dans
+      une propriété (`this.html += …`) ou dans une variable globale est encore recopiée
+      à chaque ajout.
+- [ ] Moteur JavaScript, ce qui reste avant le JIT du jalon 8 : concaténation dans une
+      propriété ou une variable globale (encore quadratique), coût des appels (allocation
+      des arguments), formes d'objets et cache d'accès aux propriétés, compilateur moins
+      naïf. Objectif : l'ordre de grandeur de l'interpréteur de V8.
 - [x] **Saisie dans les pages** : focus (`focus()`, `blur()`, `document.activeElement`,
       `:focus`, `:checked`, `:disabled`, tabulation), champs de texte éditables avec curseur
       (flèches, Début, Fin, Retour arrière, Suppr, `maxlength`, `readonly`, mot de passe
@@ -1059,13 +1065,20 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       affecter un `let` capturé avant son initialisation lève `ReferenceError` ; `await`
       est refusé dans les paramètres d'une flèche async ; un drapeau d'expression
       rationnelle inconnu ou répété est une erreur dès l'analyse.
-- [ ] Les 302 tests de test262 restants : tables Unicode des propriétés d'expressions
+- [x] test262, huitième lot (8 tests, 48 493 → 48 501) : l'évaluation des modules suit
+      l'algorithme de la spécification pour `await` de premier niveau — défaut réel : un
+      module qui attendait bloquait ses voisins, car l'importateur l'attendait en vidant
+      la file des tâches. Désormais un module en attente laisse s'exécuter les modules
+      qui ne dépendent pas de lui, ceux qui l'importent reprennent dans l'ordre à sa
+      reprise, un échec remonte à tous ceux qui l'attendaient, et `import()` d'un module
+      en cours d'attente suit la même promesse. Un `await` dans une fonction fléchée ne
+      rend plus le module asynchrone ; un module importé par `import defer` puis
+      normalement s'évalue à la place du second import.
+- [ ] Les 294 tests de test262 restants : tables Unicode des propriétés d'expressions
       rationnelles (94 : les tables de la crate `icu_properties` 2.4 sont plus récentes
       que la révision de test262 du dépôt, en Unicode 17 — à régler en mettant à jour
       test262, ce qui demande un téléchargement), chaînes UTF-16 (substituts isolés), tableaux denses, objet de type
-      `document.all` (27), modules (une vingtaine : ordre d'évaluation avec `await` de
-      premier niveau, qui demande de ne plus attendre un module en vidant la file des
-      tâches ; phases `defer` et `source`, `AbstractModuleSource` ; importation d'octets,
+      `document.all` (27), modules (une douzaine : phase `source`, `AbstractModuleSource` ; importation d'octets,
       que le chargeur, qui rend du texte, ne sait pas fournir), décorateurs
       et accesseurs automatiques (`accessor`, 27), appels terminaux (6), `yield*` qui rend
       l'objet résultat de l'itérateur tel quel, `for (let in …)` hors mode strict, et
@@ -1138,7 +1151,42 @@ publiés dans [conformance/wpt-reference.md](../conformance/wpt-reference.md).
 - [ ] `contain` et `contain-intrinsic-size` (deux sous-tests de `css-sizing` qui
       passaient par accident les attendent).
 - [ ] Polices : repli par écriture, emoji en couleur, `font-display`, `unicode-range`.
-- [ ] Images : GIF animé, AVIF, `srcset` et `<picture>`, chargement paresseux.
+- [x] Images adaptatives : `srcset` (descripteurs `x` et `w`), `sizes` et
+      `<picture>` (`media`, `type`) choisissent la source de l'`<img>` ; la taille
+      propre de l'image est divisée par sa densité ; le choix est refait quand la
+      fenêtre change. Mesure : tests unitaires (`srcset`,
+      `responsive_images_pick_their_source`). Limites : densité de l'écran prise
+      égale à 1 ; `currentSrc` rend le `src` ; une image déjà chargée est
+      remplacée quand la fenêtre rétrécit.
+- [x] Règles imbriquées (CSS Nesting) : `&`, sélecteurs relatifs, `@media`,
+      `@layer` et `@supports` dans une règle ; `@supports` suit sa condition
+      (ses règles étaient toutes écartées). Une propriété personnalisée admet
+      une valeur vide. WPT `testharness.js` de `css/` (dossiers du rapport,
+      plus `css-nesting`, `css-conditional`, `css-values`, `css-color`,
+      `css-cascade`, `selectors`) : 24 368 → 24 413 sous-tests, sous Linux.
+      Limites : `@container` ignoré ; `&` hors de toute règle ne désigne rien ;
+      CSSOM des règles imbriquées (`cssRules`) absent.
+- [x] Fonctions de comparaison `min()`, `max()` et `clamp()`, seules ou dans
+      un `calc()`, pour les longueurs et les nombres. Entre unités différentes
+      (`min(100%, 600px)`, `clamp(1rem, 2.5vw, 2rem)`), la comparaison est
+      gardée jusqu'à la valeur calculée, et jusqu'à la mise en page si elle
+      dépend d'un pourcentage. `font-size` admet un `calc()` avec pourcentage.
+      WPT `testharness.js` (mêmes dossiers) : 24 413 → 24 625 sous-tests, aucun
+      perdu. Limites : angles, durées et couleurs non comparés ; pas de
+      `round()`, `mod()`, `rem()` ni fonctions trigonométriques ; pas
+      d'interpolation animée d'une comparaison ; la table des expressions ne
+      rend pas ses entrées.
+- [x] Couleurs de CSS Color 4 et 5 : `hwb()`, `lab()`, `lch()`, `oklab()`,
+      `oklch()`, `color()` (`srgb`, `srgb-linear`, `display-p3`, `xyz`),
+      `color-mix()` dans tous ses espaces et `light-dark()`. Une couleur hors
+      du gamut sRGB y est ramenée par réduction de chroma. WPT `testharness.js`
+      (mêmes dossiers) : 24 625 → 24 694 sous-tests ; deux réussites dues au
+      hasard perdues dans `css-values/attr-all-types.html` (`attr()` n'existe
+      pas). Limites : tout est converti en sRGB 8 bits dès l'analyse (les
+      valeurs calculées ne gardent pas leur espace) ; pas de syntaxe relative
+      (`rgb(from …)`) ; pas de `currentcolor` dans `color-mix()` ;
+      `light-dark()` rend toujours la couleur claire.
+- [ ] Images : GIF animé, AVIF, chargement paresseux.
 - [ ] `<canvas>` 2D.
 
 Terminé quand les 50 sites de référence sont visuellement proches de leur rendu dans

@@ -4,6 +4,7 @@
 //   parseUrl, changeUrl, locationHref, navigate -> voir le prélude ;
 //   setElementState(élément, nom, actif) -> pose l'état `modal`, `popover-open` ou
 //                                           `select-open` (liste déroulée).
+//   clickAsBrowser(élément) -> clic émis par le navigateur lui-même (`isTrusted`).
 // Elle rend les fonctions d'activation que le moteur appelle autour d'un clic.
 //
 // LIMITES CONNUES : l'état d'un contrôle (valeur, case cochée, option
@@ -12,7 +13,8 @@
 // validation des contraintes ignore la longueur du texte ; une liste déroulante ne se
 // déroule pas (les flèches changent l'option) ; la frappe dans une zone de
 // texte se fait en fin de texte.
-(function (registerInterface, parseUrl, changeUrl, locationHref, navigate, setElementState) {
+(function (registerInterface, parseUrl, changeUrl, locationHref, navigate, setElementState,
+  clickAsBrowser) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -1210,7 +1212,7 @@
           : inputType(candidate);
         return type === "submit" || type === "image";
       });
-      if (submitter !== undefined) submitter.click();
+      if (submitter !== undefined) clickAsBrowser(submitter);
       else form.requestSubmit();
     },
     // Entrée ou Espace sur une liste déroulante : elle se déroule ou se

@@ -277,7 +277,9 @@ pub fn parse_declarations(tokens: &[Token]) -> Vec<Declaration> {
             important = true;
             value = trim(head);
         }
-        if value.is_empty() || value.iter().any(|t| matches!(t, Token::OpenBrace)) {
+        // Une propriété personnalisée admet une valeur vide ou un bloc.
+        let custom = name.starts_with("--");
+        if !custom && (value.is_empty() || value.iter().any(|t| matches!(t, Token::OpenBrace))) {
             continue;
         }
         // Une propriété personnalisée garde ses jetons ; son nom est
@@ -376,7 +378,7 @@ fn non_negative(length: Length) -> Option<Length> {
         | Length::Vw(v)
         | Length::Vh(v) => v,
         // Le signe d'une somme d'unités mêlées dépend du contexte.
-        Length::Calc(_) => return Some(length),
+        Length::Calc(_) | Length::Math(_) => return Some(length),
     };
     (v >= 0.0).then_some(length)
 }

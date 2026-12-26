@@ -5,7 +5,7 @@ Produit par `cargo run --release -p oxyde_wpt -- --publier dom`, sur la suite
 destinés à une fenêtre sont exécutés ; un fichier est « entièrement réussi » quand le
 harnais va au bout et que tous ses sous-tests passent.
 
-**Sous-tests réussis : 46766 / 52248 (89,5 %)** — fichiers entièrement réussis : 533 / 736 (72,4 %).
+**Sous-tests réussis : 46896 / 53271 (88,0 %)** — fichiers entièrement réussis : 540 / 774 (69,8 %).
 
 Le taux en sous-tests surestime la conformité : un fichier qui plante ou que le harnais
 abandonne ne rapporte aucun sous-test, donc n'en fait échouer aucun. Le taux en fichiers
@@ -16,18 +16,18 @@ est le plus honnête des deux.
 | `dom` | 6 / 9 | 121 / 142 (85,2 %) |
 | `dom/abort` | 5 / 6 | 36 / 37 (97,3 %) |
 | `dom/collections` | 11 / 12 | 59 / 60 (98,3 %) |
-| `dom/events` | 73 / 100 | 484 / 636 (76,1 %) |
+| `dom/events` | 75 / 102 | 507 / 659 (76,9 %) |
 | `dom/events/non-cancelable-when-passive` | 42 / 42 | 53 / 53 (100,0 %) |
-| `dom/events/scrolling` | 15 / 39 | 38 / 94 (40,4 %) |
+| `dom/events/scrolling` | 15 / 40 | 38 / 96 (39,6 %) |
 | `dom/lists` | 4 / 5 | 181 / 189 (95,8 %) |
-| `dom/nodes` | 257 / 308 | 13125 / 15154 (86,6 %) |
+| `dom/nodes` | 256 / 318 | 13209 / 16058 (82,3 %) |
 | `dom/nodes/Document-contentType/contentType` | 6 / 16 | 6 / 16 (37,5 %) |
-| `dom/nodes/insertion-removing-steps` | 13 / 22 | 20 / 38 (52,6 %) |
-| `dom/nodes/moveBefore` | 29 / 64 | 104 / 177 (58,8 %) |
-| `dom/observable/tentative` | 19 / 27 | 223 / 242 (92,1 %) |
-| `dom/ranges` | 39 / 49 | 30718 / 33613 (91,4 %) |
+| `dom/nodes/insertion-removing-steps` | 12 / 22 | 20 / 39 (51,3 %) |
+| `dom/nodes/moveBefore` | 39 / 85 | 126 / 248 (50,8 %) |
+| `dom/observable/tentative` | 17 / 31 | 221 / 260 (85,0 %) |
+| `dom/ranges` | 38 / 49 | 30719 / 33615 (91,4 %) |
 | `dom/ranges/tentative` | 0 / 19 | 0 / 189 (0,0 %) |
-| `dom/traversal` | 14 / 18 | 1598 / 1608 (99,4 %) |
+| `dom/traversal` | 14 / 18 | 1600 / 1610 (99,4 %) |
 
 ## Fichiers non entièrement réussis
 
@@ -68,6 +68,7 @@ est le plus honnête des deux.
 | `dom/events/scrolling/scrollend-event-fired-for-programmatic-scroll.html` | 1 / 8 |  |
 | `dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html` | 2 / 8 | harnais : délai du harnais dépassé |
 | `dom/events/scrolling/scrollend-event-fired-for-scrollIntoView.html` | 2 / 5 |  |
+| `dom/events/scrolling/scrollend-event-fired-once-for-interrupted-smooth-scroll.html` | 0 / 2 |  |
 | `dom/events/scrolling/scrollend-event-fired-to-document.html` | 0 / 2 | harnais : Uncaught { message: 'assert_true: expected true got false', stack: 'Error' } |
 | `dom/events/scrolling/scrollend-event-fires-for-repeat-key-ending-after-scroll-container-end-is-reached.html` | 0 / 1 | harnais : délai du harnais dépassé |
 | `dom/events/scrolling/scrollend-event-fires-on-visual-viewport.html` | 0 / 0 | harnais : Unhandled rejection: pinchZoomIn n'est pas défini |
@@ -112,15 +113,19 @@ est le plus honnête des deux.
 | `dom/nodes/Document-createElement-namespace.html` | 45 / 51 |  |
 | `dom/nodes/Document-createElementNS.html` | 375 / 596 |  |
 | `dom/nodes/Document-createEvent.https.html` | 261 / 279 |  |
+| `dom/nodes/Document-createProcessingInstruction-xhtml.xhtml` | 48 / 49 |  |
+| `dom/nodes/Document-createProcessingInstruction.html` | 48 / 49 |  |
+| `dom/nodes/Document-insertion-mutated-in-unload.https.html` | 0 / 8 |  |
 | `dom/nodes/Element-matches.html` | 597 / 669 |  |
 | `dom/nodes/Element-webkitMatchesSelector.html` | 597 / 669 |  |
 | `dom/nodes/MutationObserver-cross-realm-callback-report-exception.html` | 0 / 1 |  |
 | `dom/nodes/MutationObserver-document.html` | 1 / 4 |  |
-| `dom/nodes/MutationObserver-transient-registered-observers.window.js` | 13 / 15 |  |
+| `dom/nodes/MutationObserver-transient-registered-observers.window.js` | 15 / 17 |  |
 | `dom/nodes/MutationObserver-xml-parser.xhtml` | 0 / 1 |  |
 | `dom/nodes/Node-appendChild-cereactions-vs-script.window.js` | 0 / 1 |  |
 | `dom/nodes/Node-cloneNode-document-allow-declarative-shadow-roots.window.js` | 0 / 1 |  |
 | `dom/nodes/Node-cloneNode.html` | 114 / 135 |  |
+| `dom/nodes/Node-normalize.html` | 6 / 8 |  |
 | `dom/nodes/Node-removeChild.html` | 25 / 28 |  |
 | `dom/nodes/NodeList-static-length-getter-tampered-1.html` | 0 / 1 |  |
 | `dom/nodes/NodeList-static-length-getter-tampered-2.html` | 0 / 1 |  |
@@ -134,11 +139,15 @@ est le plus honnête des deux.
 | `dom/nodes/ParentNode-querySelector-hyphen-prefix.html` | 3 / 4 |  |
 | `dom/nodes/ParentNode-querySelector-namespace-tagname-attribute.html` | 6 / 8 |  |
 | `dom/nodes/ParentNode-querySelector-xml-capitalization.window.js` | 2 / 3 |  |
+| `dom/nodes/ParentNode-replaceChildren-mutated-in-unload.https.html` | 0 / 1 |  |
 | `dom/nodes/ParentNode-replaceChildren.html` | 28 / 31 |  |
 | `dom/nodes/ProcessingInstruction-escapes-1.xhtml` | 0 / 1 |  |
-| `dom/nodes/adoption.window.js` | 2 / 6 |  |
+| `dom/nodes/SameObject-collections.window.js` | 5 / 7 |  |
+| `dom/nodes/adoption.window.js` | 4 / 6 |  |
 | `dom/nodes/attach-shadow-realm-after-adoption.html` | 2 / 5 |  |
-| `dom/nodes/create-element-realm-after-adoption.html` | 2 / 5 |  |
+| `dom/nodes/attr-realm-preserved-across-adoption-cases.html` | 1 / 12 |  |
+| `dom/nodes/attr-realm-preserved-across-adoption.html` | 0 / 1 |  |
+| `dom/nodes/create-element-realm-after-adoption.html` | 3 / 5 |  |
 | `dom/nodes/getElementById-namespaced-id.html` | 0 / 4 |  |
 | `dom/nodes/insertion-removing-steps/Node-append-form-and-script-from-fragment.html` | 0 / 1 |  |
 | `dom/nodes/insertion-removing-steps/Node-append-meta-referrer-and-script-from-fragment.html` | 0 / 1 |  |
@@ -147,6 +156,7 @@ est le plus honnête des deux.
 | `dom/nodes/insertion-removing-steps/Node-appendChild-script-and-source-from-fragment.html` | 0 / 1 |  |
 | `dom/nodes/insertion-removing-steps/Node-appendChild-script-and-style.html` | 0 / 5 |  |
 | `dom/nodes/insertion-removing-steps/Node-appendChild-text-and-script-in-style.html` | 0 / 1 |  |
+| `dom/nodes/insertion-removing-steps/change-event.window.js` | 2 / 3 | harnais : délai du harnais dépassé |
 | `dom/nodes/insertion-removing-steps/frame-post-connection-steps.html` | 0 / 4 |  |
 | `dom/nodes/insertion-removing-steps/insertion-removing-steps-iframe.window.js` | 3 / 4 |  |
 | `dom/nodes/moveBefore/continue-css-animation-left.html` | 0 / 1 | harnais : délai du harnais dépassé |
@@ -160,19 +170,30 @@ est le plus honnête des deux.
 | `dom/nodes/moveBefore/css-transition-cross-shadow.html` | 0 / 1 | harnais : délai du harnais dépassé |
 | `dom/nodes/moveBefore/css-transition-to-disconnected-document.html` | 0 / 1 | harnais : délai du harnais dépassé |
 | `dom/nodes/moveBefore/css-transition-trigger.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `dom/nodes/moveBefore/dialog-moveBefore-shadow-root.html` | 0 / 7 |  |
 | `dom/nodes/moveBefore/fire-focusin-focusout.html` | 1 / 5 |  |
 | `dom/nodes/moveBefore/focus-preserve.html` | 1 / 5 |  |
 | `dom/nodes/moveBefore/focus-within.html` | 3 / 5 |  |
 | `dom/nodes/moveBefore/form-associated-custom-element-reset.html` | 0 / 4 |  |
+| `dom/nodes/moveBefore/form-owner-after-move.html` | 4 / 28 |  |
+| `dom/nodes/moveBefore/fullscreen-preserve-ancestor.html` | 0 / 1 |  |
+| `dom/nodes/moveBefore/fullscreen-preserve-cross-origin-iframe-ancestor.html` | 0 / 1 |  |
+| `dom/nodes/moveBefore/fullscreen-preserve-into-display-none.html` | 0 / 1 |  |
+| `dom/nodes/moveBefore/fullscreen-preserve-nested-iframe-ancestor.html` | 0 / 2 | harnais : délai du harnais dépassé |
+| `dom/nodes/moveBefore/fullscreen-preserve-pending-request.html` | 0 / 1 |  |
 | `dom/nodes/moveBefore/fullscreen-preserve.html` | 0 / 1 |  |
 | `dom/nodes/moveBefore/hover-style-update.html` | 0 / 2 |  |
 | `dom/nodes/moveBefore/iframe-document-preserve.window.js` | 2 / 7 |  |
 | `dom/nodes/moveBefore/listed-form-element-reset.html` | 0 / 6 |  |
 | `dom/nodes/moveBefore/moveBefore-custom-element-registry.html` | 0 / 4 |  |
+| `dom/nodes/moveBefore/moveBefore-display-lock-preserve.html` | 0 / 1 |  |
+| `dom/nodes/moveBefore/moveBefore-first-letter-detach.html` | 2 / 3 |  |
 | `dom/nodes/moveBefore/moveBefore-image-map.html` | 0 / 3 |  |
+| `dom/nodes/moveBefore/moveBefore-into-disconnecting-subtree-iframe.tentative.html` | 0 / 5 |  |
 | `dom/nodes/moveBefore/moveBefore-name-map.html` | 1 / 3 |  |
-| `dom/nodes/moveBefore/moveBefore-radio-groups.html` | 2 / 8 |  |
-| `dom/nodes/moveBefore/moveBefore-shadow-root.html` | 1 / 3 |  |
+| `dom/nodes/moveBefore/moveBefore-parent-slot-changed-detach.html` | 1 / 3 |  |
+| `dom/nodes/moveBefore/moveBefore-radio-groups.html` | 2 / 9 |  |
+| `dom/nodes/moveBefore/moveBefore-shadow-root.html` | 1 / 5 |  |
 | `dom/nodes/moveBefore/moveBefore-size-query.html` | 0 / 1 |  |
 | `dom/nodes/moveBefore/nonce.html` | 0 / 1 |  |
 | `dom/nodes/moveBefore/pointer-events.html` | 0 / 1 |  |
@@ -187,16 +208,25 @@ est le plus honnête des deux.
 | `dom/nodes/namespaced-attribute-mutations.html` | 14 / 24 |  |
 | `dom/nodes/node-creation-realm.html` | 11 / 13 |  |
 | `dom/nodes/node-realm-adoption-after-frame-removal.html` | 0 / 3 |  |
-| `dom/nodes/node-realm-mixed-across-adoption.html` | 0 / 4 |  |
+| `dom/nodes/node-realm-mixed-across-adoption.html` | 1 / 4 |  |
 | `dom/nodes/node-realm-preserved-across-adoption.html` | 4 / 5 |  |
 | `dom/nodes/node-realm-preserved-across-frameless-adoption.html` | 0 / 4 |  |
-| `dom/nodes/processing-instruction-attributes.html` | 10 / 140 |  |
+| `dom/nodes/processing-instruction-attributes-clone-and-range.html` | 0 / 136 |  |
+| `dom/nodes/processing-instruction-attributes-greater-than.html` | 0 / 21 |  |
+| `dom/nodes/processing-instruction-attributes.html` | 0 / 754 | harnais : 4 duplicate test names: "Invalid attribute value: "\ufffd" (source: html-dom)", "Invalid attribute value: "\ufffd" (sour |
+| `dom/nodes/processing-instruction-toggleAttribute.html` | 0 / 16 |  |
 | `dom/nodes/query-target-in-load-event.html` | 0 / 1 |  |
 | `dom/nodes/remove-and-adopt-thcrash.html` | 0 / 1 |  |
 | `dom/observable/tentative/idlharness.html` | 0 / 1 |  |
 | `dom/observable/tentative/observable-constructor.any.js` | 36 / 44 |  |
 | `dom/observable/tentative/observable-constructor.window.js` | 0 / 4 |  |
+| `dom/observable/tentative/observable-event-target-incumbent.html` | 0 / 6 | harnais : délai du harnais dépassé |
+| `dom/observable/tentative/observable-event-target-window-realm.window.js` | 0 / 4 |  |
+| `dom/observable/tentative/observable-event-target.window.js` | 2 / 3 | harnais : délai du harnais dépassé |
 | `dom/observable/tentative/observable-forEach.window.js` | 1 / 2 |  |
+| `dom/observable/tentative/observable-from-iterable-abort-incumbent.html` | 0 / 5 | harnais : délai du harnais dépassé |
+| `dom/observable/tentative/observable-from.any.js` | 46 / 48 |  |
+| `dom/observable/tentative/observable-from.window.js` | 0 / 2 |  |
 | `dom/observable/tentative/observable-map.window.js` | 0 / 1 |  |
 | `dom/observable/tentative/observable-takeUntil.any.js` | 11 / 12 |  |
 | `dom/observable/tentative/observable-takeUntil.window.js` | 1 / 2 |  |
@@ -209,6 +239,7 @@ est le plus honnête des deux.
 | `dom/ranges/Range-extractContents.html` | 129 / 187 |  |
 | `dom/ranges/Range-in-shadow-after-the-shadow-removed.html` | 0 / 2 |  |
 | `dom/ranges/Range-insertNode.html` | 544 / 1840 |  |
+| `dom/ranges/Range-mutations-normalize.html` | 5 / 6 |  |
 | `dom/ranges/Range-set.html` | 0 / 0 | le harnais n'a pas terminé |
 | `dom/ranges/Range-surroundContents.html` | 441 / 1840 |  |
 | `dom/ranges/tentative/OpaqueRange-auto-disconnect.html` | 0 / 17 |  |

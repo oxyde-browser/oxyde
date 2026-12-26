@@ -343,6 +343,11 @@ fn compile_script_part(
     }
     compiler.declare_block(body)?;
     compiler.statement_list(body)?;
+    if module && is_async {
+        // Le corps d'un module asynchrone ne rend rien : sa promesse ne doit
+        // pas suivre celle de sa dernière expression.
+        compiler.emit(Op::LoadUndefined { dst: completion });
+    }
     compiler.emit(Op::Return { src: completion });
     Ok(Arc::new(compiler.pop_function()?))
 }

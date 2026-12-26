@@ -615,7 +615,7 @@ pub(super) fn object_proto_to_string(vm: &mut Vm, this: &Value, _args: &[Value])
         Value::Null => "Null",
         Value::Bool(_) => "Boolean",
         Value::Number(_) => "Number",
-        Value::String(_) => "String",
+        Value::String(_) | Value::Concat(_) => "String",
         // Sans étiquette `Symbol.toStringTag`, ce sont des objets ordinaires.
         Value::Symbol(_) | Value::BigInt(_) => "Object",
         Value::Object(id) => match &vm.heap.get(*id).kind {

@@ -107,6 +107,7 @@ impl MapKey {
                 Self::Number(normalized.to_bits())
             }
             Value::String(s) => Self::String(Arc::clone(s)),
+            Value::Concat(c) => Self::String(c.flat()),
             Value::Symbol(s) => Self::Symbol(s.clone()),
             Value::BigInt(b) => Self::BigInt(Arc::clone(b)),
             Value::Object(id) => Self::Object(*id),

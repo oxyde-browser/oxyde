@@ -150,10 +150,7 @@ impl Document {
     /// Longueur des données de `node` en unités UTF-16 (0 s'il n'en porte pas).
     #[must_use]
     pub fn data_len(&self, node: NodeId) -> u32 {
-        to_u32(
-            self.character_data(node)
-                .map_or(0, |t| t.encode_utf16().count()),
-        )
+        to_u32(self.character_data(node).map_or(0, utf16_len))
     }
 
     /// « Longueur » d'un nœud : 0 pour un DOCTYPE, la longueur des données
@@ -180,8 +177,17 @@ impl Document {
     /// `offset` dépasse la longueur.
     #[must_use]
     pub fn substring_data(&self, node: NodeId, offset: u32, count: u32) -> Option<String> {
-        let units: Vec<u16> = self.character_data(node)?.encode_utf16().collect();
+        let text = self.character_data(node)?;
         let start = offset as usize;
+        // Texte ASCII : une unité UTF-16 par octet, sans transcodage.
+        if text.is_ascii() {
+            if start > text.len() {
+                return None;
+            }
+            let end = start.saturating_add(count as usize).min(text.len());
+            return text.get(start..end).map(str::to_owned);
+        }
+        let units: Vec<u16> = text.encode_utf16().collect();
         if start > units.len() {
             return None;
         }
@@ -264,16 +270,28 @@ impl Document {
         let Some(current) = self.character_data(node) else {
             return false;
         };
-        let mut units: Vec<u16> = current.encode_utf16().collect();
         let start = offset as usize;
-        if start > units.len() {
-            return false;
-        }
-        let end = start.saturating_add(count as usize).min(units.len());
-        let count = to_u32(end - start);
-        let added = to_u32(data.encode_utf16().count());
-        units.splice(start..end, data.encode_utf16());
-        let text = String::from_utf16_lossy(&units);
+        let (text, count, added) = if current.is_ascii() {
+            // Texte ASCII : les décalages UTF-16 sont des décalages en octets.
+            if start > current.len() {
+                return false;
+            }
+            let end = start.saturating_add(count as usize).min(current.len());
+            let mut text = String::with_capacity(current.len() - (end - start) + data.len());
+            text.push_str(&current[..start]);
+            text.push_str(data);
+            text.push_str(&current[end..]);
+            (text, to_u32(end - start), to_u32(utf16_len(data)))
+        } else {
+            let mut units: Vec<u16> = current.encode_utf16().collect();
+            if start > units.len() {
+                return false;
+            }
+            let end = start.saturating_add(count as usize).min(units.len());
+            let added = to_u32(data.encode_utf16().count());
+            units.splice(start..end, data.encode_utf16());
+            (String::from_utf16_lossy(&units), to_u32(end - start), added)
+        };
         if let NodeData::Text(t)
         | NodeData::Comment(t)
         | NodeData::CData(t)
@@ -369,5 +387,15 @@ impl Document {
                 }
             }
         }
+    }
+}
+
+/// Longueur de `text` en unités UTF-16 ; pour un texte ASCII, son nombre
+/// d'octets.
+fn utf16_len(text: &str) -> usize {
+    if text.is_ascii() {
+        text.len()
+    } else {
+        text.encode_utf16().count()
     }
 }

@@ -3697,6 +3697,146 @@ fn test262_seventh_batch() {
         "TypeError,TypeError,true,ReferenceError,1,SyntaxError,SyntaxError,SyntaxError,SyntaxError,SyntaxError,3,function"
     );
 }
+
+#[test]
+fn modules_with_top_level_await_evaluate_in_order() {
+    // Un module qui attend ne retient pas son voisin : `b` s'exécute avant
+    // la reprise de `a`, et `main` après les deux.
+    assert_eq!(
+        eval_modules(
+            &[
+                (
+                    "main",
+                    "import './a'; import './b'; journal.push('main'); globalThis.out = journal.join();"
+                ),
+                (
+                    "a",
+                    "globalThis.journal = ['a1']; await 0; await 0; journal.push('a2');"
+                ),
+                ("b", "journal.push('b');"),
+            ],
+            "out"
+        ),
+        "a1,b,a2,main"
+    );
+    // Un `await` dans une fonction fléchée n'est pas celui du module, et la
+    // dernière expression du module n'en retarde pas la fin.
+    assert_eq!(
+        eval_modules(
+            &[(
+                "main",
+                "globalThis.n = (globalThis.n || 0) + 1;
+                 import('./main').then(async (ns) => { await 0; globalThis.out = n + ':' + typeof ns; });"
+            )],
+            "out"
+        ),
+        "1:object"
+    );
+    // L'échec d'un module qui attendait atteint celui qui l'importe, et un
+    // `import()` ultérieur du même module est rejeté par la même valeur.
+    assert_eq!(
+        eval_modules(
+            &[
+                (
+                    "main",
+                    "globalThis.out = [];
+                     try { await import('./parent'); } catch (e) { out.push(e); }
+                     try { await import('./enfant'); } catch (e) { out.push(e); }
+                     out = out.join() + ',' + typeof parentFait;"
+                ),
+                ("parent", "import './enfant'; globalThis.parentFait = true;"),
+                ("enfant", "await 0; throw 'raté';"),
+            ],
+            "out"
+        ),
+        "raté,raté,undefined"
+    );
+    // Importer dynamiquement un module encore en attente : la promesse suit
+    // la fin de son évaluation.
+    assert_eq!(
+        eval_modules(
+            &[
+                (
+                    "main",
+                    "import { pret } from './lent';
+                     globalThis.out = [pret, (await import('./lent')).pret].join();"
+                ),
+                (
+                    "lent",
+                    "export let pret = false; globalThis.tot = import('./lent').then((ns) => ns.pret);
+                     await 0; pret = true;"
+                ),
+            ],
+            "out + ',' + typeof tot"
+        ),
+        "true,true,object"
+    );
+    // Une erreur levée sans attendre est rendue par `eval_module`.
+    assert!(
+        eval_modules(
+            &[
+                ("main", "import './casse';"),
+                ("casse", "throw new RangeError('non');")
+            ],
+            "1"
+        )
+        .starts_with("ERREUR")
+    );
+    assert!(
+        eval_modules(&[("main", "await 0; throw new RangeError('non');")], "1")
+            .starts_with("ERREUR")
+    );
+}
+
+#[test]
+fn long_string_concatenation_appends_in_place() {
+    // Une chaîne bâtie par `+=` reste une chaîne pour tout ce qui la lit.
+    assert_eq!(
+        eval(
+            "let s = ''; for (let i = 0; i < 2000; i++) s += 'ab';
+             [typeof s, s.length, s.slice(-3), s === 'ab'.repeat(2000), s == 'ab'.repeat(2000),
+              s ? 1 : 0, Object.prototype.toString.call(s), JSON.stringify(s).length, [s].join('').length,
+              new Map([[s, 1]]).get('ab'.repeat(2000)), ({ [s]: 2 })['ab'.repeat(2000)]].join()"
+        ),
+        "string,4000,bab,true,true,1,[object String],4002,4000,1,2"
+    );
+    // Deux suites d'une même chaîne ne se marchent pas dessus.
+    assert_eq!(
+        eval(
+            "let base = 'x'.repeat(300); let a = base + 'A'; let b = base + 'B';
+             let c = a + '1'; let d = a + '2'; a += '!';
+             [a.slice(-2), b.slice(-2), c.slice(-3), d.slice(-3), base.length].join()"
+        ),
+        "A!,xB,xA1,xA2,300"
+    );
+    // Variable capturée, nombres et autres primitives ajoutés, objets convertis.
+    assert_eq!(
+        eval(
+            "let s = 'é'.repeat(200); const add = (x) => { s += x; };
+             add(1); add(true); add(null); add(undefined); add({ toString() { return 'o'; } }); add([1, 2]); add(1.5);
+             const lire = () => s; [lire().length, lire().slice(200)].join()"
+        ),
+        "225,1truenullundefinedo1,21.5"
+    );
+    // Passée en argument, rendue, levée, gardée dans un objet ou un générateur.
+    assert_eq!(
+        eval(
+            "function f(x) { return x; }
+             function* g() { let s = 'y'.repeat(300); s += 'a'; yield s; s += 'b'; yield s; }
+             let s = 'z'.repeat(300); s += 'q';
+             const o = { p: s }; let pris; try { throw s; } catch (e) { pris = e; }
+             [typeof f(s), o.p.length, pris === s, [...g()].map((v) => v.slice(-2)).join('|'),
+              s + 1 === 'z'.repeat(300) + 'q1', 1 + s === '1' + 'z'.repeat(300) + 'q'].join()"
+        ),
+        "string,301,true,ya|ab,true,true"
+    );
+    assert!(eval("let s = 'x'.repeat(300); s += 'y'; s += Symbol()").contains("TypeError"));
+    assert_eq!(
+        eval("let s = 'x'.repeat(300); s += 'y'; (s + 10n).slice(-3)"),
+        "y10"
+    );
+}
+
 #[test]
 fn host_weak_references_and_conditional_roots() {
     let mut vm = Vm::new();

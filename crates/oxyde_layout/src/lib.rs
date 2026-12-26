@@ -2605,6 +2605,23 @@ mod tests {
     }
 
     #[test]
+    fn comparison_functions_size_boxes() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} div{height:10px}</style>\
+             <div id=a style='width:min(100%, 600px)'></div>\
+             <div style='width:200px'><div id=b style='width:min(100%, 600px)'></div>\
+             <div id=c style='width:clamp(50px, 50%, 80px)'></div>\
+             <div id=d style='margin-left:max(10%, 5px);width:calc(100% - max(10%, 5px))'></div></div>",
+            1000.0,
+        );
+        assert_eq!(rect(&doc, &tree, "a").w, 600.0);
+        assert_eq!(rect(&doc, &tree, "b").w, 200.0);
+        assert_eq!(rect(&doc, &tree, "c").w, 80.0);
+        let d = rect(&doc, &tree, "d");
+        assert_eq!((d.x, d.w), (20.0, 180.0));
+    }
+
+    #[test]
     fn width_keywords_follow_content() {
         let (doc, tree) = layout(
             "<style>body{margin:0} i{display:inline-block;width:40px;height:10px}</style>\
