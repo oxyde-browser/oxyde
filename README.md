@@ -90,7 +90,7 @@ cargo run -p rutilium -- --screenshot capture.png --size 1440x900 tests/pages/de
 ```
 
 Keyboard shortcuts, the other command-line options and the profile are described in the wiki:
-[Usage](docs/wiki/Utilisation.md). Published versions, once there are any, are under the
+[Usage](docs/wiki/Usage.md). Published versions, once there are any, are under the
 [Releases](../../releases) tab; their notes are in [CHANGELOG.md](CHANGELOG.md).
 
 | | |

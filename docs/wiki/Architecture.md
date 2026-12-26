@@ -1,56 +1,57 @@
 # Architecture
 
-Rutilium reprend le découpage de Chromium, un crate par bloc.
+Rutilium follows Chromium's breakdown, one crate per block.
 
-## La chaîne de rendu
+## The rendering pipeline
 
 ```
-octets ─ sagenite ─▶ rutilium-html ─▶ rutilium-dom ─▶ brookite ─▶ rutilium-layout ─▶ rutilium-paint ─▶ rutilium-gpu
+bytes ─ sagenite ─▶ rutilium-html ─▶ rutilium-dom ─▶ brookite ─▶ rutilium-layout ─▶ rutilium-paint ─▶ rutilium-gpu
 ```
 
-1. `sagenite` va chercher les octets (HTTP/1.1, HTTP/2, TLS, cookies).
-2. `rutilium-html` les analyse selon le standard WHATWG et construit l'arbre.
-3. `rutilium-dom` porte l'arbre, en arène ; les scripts le modifient.
-4. `brookite` analyse les feuilles de style et calcule la cascade.
-5. `rutilium-layout` met en page (blocs, flex, grille, tableaux, flottants, positionnement) ;
-   `rutilium-text` met le texte en forme avec Parley, HarfRust et ICU4X.
-6. `rutilium-paint` produit une liste d'affichage.
-7. `rutilium-gpu` la rastérise avec Vello sur wgpu (Direct3D 12) ; `rutilium-compositor` applique
-   le défilement à la composition, sans attendre la page.
+1. `sagenite` fetches the bytes (HTTP/1.1, HTTP/2, TLS, cookies).
+2. `rutilium-html` parses them according to the WHATWG standard and builds the tree.
+3. `rutilium-dom` holds the tree, in an arena; scripts modify it.
+4. `brookite` parses the style sheets and computes the cascade.
+5. `rutilium-layout` lays the page out (block, flex, grid, tables, floats, positioning);
+   `rutilium-text` shapes the text with Parley, HarfRust and ICU4X.
+6. `rutilium-paint` produces a display list.
+7. `rutilium-gpu` rasterizes it with Vello on wgpu (Direct3D 12); `rutilium-compositor`
+   applies scrolling at compositing time, without waiting for the page.
 
-`rutilium-content` orchestre cette chaîne pour une page et expose le DOM aux scripts.
+`rutilium-content` orchestrates this pipeline for a page and exposes the DOM to scripts.
 
 ## JavaScript
 
-`anatase` est écrit pour Rutilium : analyseur, bytecode à registres, interpréteur,
-ramasse-miettes à marquage et balayage, modules, moteur d'expressions rationnelles. Il n'y a
-pas encore de compilation à la volée ni de WebAssembly.
+`anatase` is written for Rutilium: parser, register-based bytecode, interpreter,
+mark-and-sweep garbage collector, modules, regular expression engine. There is no
+just-in-time compilation and no WebAssembly yet.
 
-`rutilium-bindings` génère les interfaces du DOM à partir de fichiers Web IDL.
+`rutilium-bindings` generates the DOM interfaces from Web IDL files.
 
-## Processus
+## Processes
 
-- Le **processus navigateur** tient la fenêtre, l'interface (`rutilium-ui`), le profil
-  (`rutilium-storage`) et la composition.
-- Un **processus de rendu par onglet**, voué à un site, charge, scripte, met en page et peint
-  la page. Il n'ouvre ni fichier ni connexion : il demande tout au navigateur.
-- Un **processus réseau** porte HTTP, TLS et les cookies.
+- The **browser process** holds the window, the interface (`rutilium-ui`), the profile
+  (`rutilium-storage`) and compositing.
+- One **renderer process per tab**, locked to a site, loads, scripts, lays out and paints the
+  page. It opens neither file nor connection: it asks the browser for everything.
+- A **network process** carries HTTP, TLS and the cookies.
 
-Ils se parlent par `rutilium-ipc` (messages typés, tout message reçu étant tenu pour hostile) et
-les processus enfants sont lancés par `rutilium-sandbox` : jeton restreint, intégrité basse,
-objet de travail. Ce n'est pas encore un `AppContainer`, il n'y a pas de processus GPU, et les
-cadres d'un autre site vivent dans le processus de leur page.
+They talk through `rutilium-ipc` (typed messages, every received message being treated as
+hostile) and child processes are started by `rutilium-sandbox`: restricted token, low
+integrity, job object. It is not yet an `AppContainer`, there is no GPU process, and frames
+from another site live in the process of their page.
 
-## Règles de construction
+## Construction rules
 
-- Aucune dépendance C ou C++ compilée ; seules les API du système passent, par `windows-rs`
-  et `windows-sys`. `cargo deny check` le vérifie.
-- `unsafe` est interdit partout, sauf dans `rutilium-sandbox` et `rutilium-platform`, qui appellent
-  Win32 et où chaque bloc est justifié.
-- Chaque crate liste ses écarts dans son en-tête, sous « LIMITES CONNUES ».
+- No compiled C or C++ dependency; only the system APIs get through, via `windows-rs` and
+  `windows-sys`. `cargo deny check` verifies it.
+- `unsafe` is forbidden everywhere, except in `rutilium-sandbox` and `rutilium-platform`,
+  which call Win32 and where every block is justified.
+- Each crate lists its gaps in its header, under "LIMITES CONNUES" (known limitations).
 
 ## Extensions
 
-Les extensions de Rutilium seront des modules WebAssembly qui accèdent au DOM par des fonctions
-hôtes Rust, sans couche JavaScript. La spécification est le document
-`docs/architecture/wasm-extensions-dom.md` du dépôt. Rien n'en est encore livré.
+Rutilium's extensions will be WebAssembly modules that access the DOM through Rust host
+functions, without a JavaScript layer. The specification is the document
+`docs/architecture/wasm-extensions-dom.md` in the repository; `rutilium-ext` holds the first
+piece of the host binding (node handles and error codes). No extension can be loaded yet.
