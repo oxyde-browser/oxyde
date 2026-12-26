@@ -1,6 +1,6 @@
 # DOM core : le seul chemin de mutation
 
-Conception de l'issue [#65](https://github.com/oxyde-browser/oxyde/issues/65), qui applique la
+Conception de l'issue [#65](https://github.com/rutilium/oxyde/issues/65), qui applique la
 règle d'or de la spécification « Extensions Wasm et API DOM native » (partie 2.3) : JavaScript,
 les extensions WebAssembly, l'analyseur HTML et l'éditeur modifient l'arbre par les mêmes
 fonctions d'`oxyde_dom`, qui implémentent les algorithmes du DOM Standard. Une liaison ne fait
