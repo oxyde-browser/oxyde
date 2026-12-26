@@ -16,8 +16,8 @@ Rust uniquement. Cible actuelle : Windows.
 - **100 % Rust** : aucune dépendance C ou C++ compilée. Seules exceptions, les API du système
   appelées par `windows-rs` / `windows-sys`. `cargo deny check` fait respecter la règle
   ([deny.toml](deny.toml)) pour la cible Windows.
-- **`unsafe` interdit** dans tout le workspace (`unsafe_code = "forbid"`), sauf dans
-  `oxyde_sandbox`, qui appelle Win32 et justifie chaque bloc.
+- **`unsafe` interdit** dans 19 crates sur 21 (`unsafe_code = "forbid"`). Les deux exceptions,
+  `oxyde_sandbox` et `oxyde_platform`, appellent Win32 et justifient chaque bloc.
 - **Un moteur JavaScript maison**, `oxyde_js` : analyseur, bytecode à registres, interpréteur,
   ramasse-miettes, modules, expressions rationnelles, `Temporal`.
 - **Un processus de rendu par onglet**, voué à un site, lancé dans un bac à sable Windows ;

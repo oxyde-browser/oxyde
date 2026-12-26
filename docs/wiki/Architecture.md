@@ -45,8 +45,8 @@ cadres d'un autre site vivent dans le processus de leur page.
 
 - Aucune dépendance C ou C++ compilée ; seules les API du système passent, par `windows-rs`
   et `windows-sys`. `cargo deny check` le vérifie.
-- `unsafe` est interdit dans tout le workspace, sauf dans `oxyde_sandbox`, où chaque bloc est
-  justifié.
+- `unsafe` est interdit partout, sauf dans `oxyde_sandbox` et `oxyde_platform`, qui appellent
+  Win32 et où chaque bloc est justifié.
 - Chaque crate liste ses écarts dans son en-tête, sous « LIMITES CONNUES ».
 
 ## Extensions

@@ -24,7 +24,8 @@ cargo run -p oxyde -- tests/pages/demo.html
 
 - **100 % Rust** : aucune dépendance qui compile du C ou du C++. `cargo deny check` refuse les
   autres ; une nouvelle dépendance se justifie dans la PR.
-- **Pas d'`unsafe`**, sauf dans `oxyde_sandbox`, où chaque bloc porte sa justification.
+- **Pas d'`unsafe`**, sauf dans `oxyde_sandbox` et `oxyde_platform`, qui appellent Win32 et où
+  chaque bloc porte sa justification.
 - **Ce qui vient du réseau ou d'un autre processus est hostile** : longueurs vérifiées avant
   d'allouer, pas de panique sur une entrée mal formée, récursions bornées.
 - **Ce qui n'agit pas n'est pas montré** : pas de réglage ni de bouton sans effet.
