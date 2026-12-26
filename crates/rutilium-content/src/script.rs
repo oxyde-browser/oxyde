@@ -408,8 +408,40 @@ fn wrap_all(vm: &mut Vm, nodes: Vec<NodeId>) -> Value {
 }
 
 /// Collection d'éléments (`HTMLCollection`) : `item` et `namedItem`.
+///
+/// Accès nommé (DOM Standard §4.2.10.2) : la collection porte aussi une
+/// propriété par identifiant et par nom d'élément HTML, pour le premier
+/// élément qui le porte (`document.forms.recherche`).
 fn wrap_collection(vm: &mut Vm, nodes: Vec<NodeId>) -> Value {
-    wrap_list(vm, nodes, "HTMLCollection")
+    let mut names: Vec<(String, NodeId)> = Vec::new();
+    if let Some(h) = host(vm) {
+        for node in &nodes {
+            let Some(element) = h.doc.element(*node) else {
+                continue;
+            };
+            let name = element
+                .attr("name")
+                .filter(|_| element.ns == rutilium_dom::Namespace::Html);
+            for key in [element.id(), name].into_iter().flatten() {
+                // Un rang ou un nom déjà pris ne se remplace pas.
+                let free = !key.is_empty()
+                    && key.parse::<u32>().is_err()
+                    && !matches!(key, "length" | "item" | "namedItem")
+                    && names.iter().all(|(taken, _)| taken != key);
+                if free {
+                    names.push((key.to_owned(), *node));
+                }
+            }
+        }
+    }
+    let list = wrap_list(vm, nodes, "HTMLCollection");
+    if let Some(id) = list.as_object() {
+        for (name, node) in names {
+            let item = wrap(vm, node);
+            vm.define_hidden(id, &name, item);
+        }
+    }
+    list
 }
 
 fn wrap_list(vm: &mut Vm, nodes: Vec<NodeId>, interface: &str) -> Value {
@@ -1252,6 +1284,52 @@ fn host_get(vm: &mut Vm, class: u32, data: u64, key: &str) -> Option<JsResult> {
     }
 }
 
+/// Accès nommé sur un formulaire (HTML Standard §4.10.3) : `form.q` rend le
+/// contrôle du formulaire dont l'identifiant ou le nom vaut `q`, à défaut
+/// l'image qui le porte ; `form[0]` rend son premier contrôle.
+///
+/// LIMITES : le premier élément trouvé, jamais une `RadioNodeList` ; une
+/// propriété du prototype passe avant (la norme donne la priorité au
+/// contrôle) ; l'attribut `form` d'un contrôle placé hors du formulaire et
+/// les anciens noms d'un contrôle renommé ne sont pas suivis.
+fn form_named(doc: &Document, form: NodeId, key: &str) -> Option<NodeId> {
+    const LISTED: [&str; 7] = [
+        "button", "fieldset", "input", "object", "output", "select", "textarea",
+    ];
+    // Éléments de ce formulaire, pas ceux d'un formulaire imbriqué.
+    let owned = |node: &NodeId| {
+        doc.ancestors(*node)
+            .find(|a| doc.element(*a).is_some_and(|e| e.is_html("form")))
+            == Some(form)
+    };
+    let listed = |node: &NodeId| {
+        doc.element(*node)
+            .is_some_and(|e| LISTED.iter().any(|tag| e.is_html(tag)))
+    };
+    if let Ok(rank) = key.parse::<usize>() {
+        return doc
+            .descendants(form)
+            .filter(|n| listed(n) && owned(n))
+            // Un bouton image ne fait pas partie des contrôles énumérés.
+            .filter(|n| {
+                doc.element(*n)
+                    .is_none_or(|e| !(e.is_html("input") && e.attr("type") == Some("image")))
+            })
+            .nth(rank);
+    }
+    let carries = |node: &NodeId| {
+        doc.element(*node)
+            .is_some_and(|e| e.id() == Some(key) || e.attr("name") == Some(key))
+    };
+    doc.descendants(form)
+        .find(|n| listed(n) && carries(n) && owned(n))
+        .or_else(|| {
+            doc.descendants(form).find(|n| {
+                doc.element(*n).is_some_and(|e| e.is_html("img")) && carries(n) && owned(n)
+            })
+        })
+}
+
 /// Accès nommé sur `window` (HTML Standard §7.2.2.3) : une variable globale
 /// inconnue désigne l'élément du document qui porte cet identifiant, ou
 /// l'élément `embed`, `form`, `img` ou `object` qui porte ce nom.
@@ -1381,6 +1459,10 @@ fn host_missing(vm: &mut Vm, class: u32, data: u64, key: &str) -> Option<Value> 
     let h = host(vm)?;
     let doc = &h.doc;
     let node = doc.id_from_index(usize::try_from(data).ok()?)?;
+    if doc.element(node).is_some_and(|e| e.is_html("form")) {
+        let found = form_named(doc, node, key)?;
+        return Some(wrap(vm, found));
+    }
     if !doc.is_document(node) {
         return None;
     }
@@ -1753,10 +1835,18 @@ fn click_as_browser(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 // ---- Minuteurs et fenêtre --------------------------------------------------------------
 
 fn add_timer(vm: &mut Vm, args: &[Value], repeat: bool, default_delay: f64) -> JsResult {
-    let callback = arg(args, 0);
+    let mut callback = arg(args, 0);
+    let mut extra = args.get(2..).unwrap_or(&[]).to_vec();
     if callback.as_object().is_none() {
-        // Une chaîne de code à évaluer n'est pas prise en charge.
-        return Ok(Value::Number(0.0));
+        // Gestionnaire donné en code (HTML Standard §8.6) : le texte est
+        // compilé en fonction globale, sans arguments.
+        // LIMITE : une erreur de syntaxe est levée ici, à l'appel, et non
+        // signalée à l'échéance.
+        let code = vm.to_string(&callback)?;
+        let global = Value::Object(vm.global());
+        let function = vm.get(&global, "Function")?;
+        callback = vm.call(&function, &Value::Undefined, &[Value::string(&code)])?;
+        extra.clear();
     }
     let delay = match args.get(1) {
         Some(value) => vm.to_number(value)?,
@@ -1770,7 +1860,6 @@ fn add_timer(vm: &mut Vm, args: &[Value], repeat: bool, default_delay: f64) -> J
             delay.clamp(0.0, 86_400_000.0)
         } / 1000.0,
     );
-    let extra = args.get(2..).unwrap_or(&[]).to_vec();
     let Some(h) = host(vm) else {
         return Ok(Value::Number(0.0));
     };
