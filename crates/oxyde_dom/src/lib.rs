@@ -30,11 +30,27 @@ impl fmt::Debug for NodeId {
     }
 }
 
+mod attr_ops;
 mod attrs;
+mod node_ops;
+mod range_ops;
 mod ranges;
+mod reactions;
+mod tree;
 
+pub use attr_ops::{
+    NameKind, QualifiedName, is_valid_attribute_local_name, is_valid_element_local_name,
+    is_valid_namespace_prefix,
+};
 pub use attrs::{AttrData, HTML_NS, MATHML_NS, SVG_NS, XML_NS, XMLNS_NS};
+pub use node_ops::{
+    EventPathStep, POSITION_CONTAINED_BY, POSITION_CONTAINS, POSITION_DISCONNECTED,
+    POSITION_FOLLOWING, POSITION_IMPLEMENTATION_SPECIFIC, POSITION_PRECEDING, is_xml_name,
+};
+pub use range_ops::BoundaryEdge;
 pub use ranges::{Boundary, IteratorState, LiveRange};
+pub use reactions::{CustomDefinition, Reaction};
+pub use tree::{DomError, DomErrorKind};
 
 /// État d'élément : boîte de dialogue ouverte par `showModal()` (`:modal`).
 pub const STATE_MODAL: u8 = 1;
@@ -247,6 +263,10 @@ pub struct Document {
     iterators: Vec<IteratorState>,
     /// Adresses des espaces de noms [`Namespace::Other`].
     namespaces: Vec<String>,
+    /// Documents XML de l'arène ; tout autre document est un document HTML.
+    xml_documents: std::collections::HashSet<NodeId>,
+    /// Éléments personnalisés et files de réactions.
+    custom: reactions::CustomElements,
     /// Compteur de modifications (voir [`Document::version`]).
     version: u64,
     /// Élément qui a le focus, s'il y en a un.
@@ -336,6 +356,8 @@ impl Document {
             ranges: Vec::new(),
             iterators: Vec::new(),
             namespaces: Vec::new(),
+            xml_documents: std::collections::HashSet::new(),
+            custom: reactions::CustomElements::default(),
             version: 0,
             focus: None,
             caret: 0,
@@ -457,6 +479,8 @@ impl Document {
             .filter_map(|n| self.element(*n))
             .flat_map(|e| e.attrs.iter().filter_map(|a| a.node))
             .collect();
+        let previous = self.node(id).owner;
+        self.reactions_after_adoption(&moved, previous, owner);
         moved.extend(handles);
         for node in moved {
             self.node_mut(node).owner = owner;
@@ -920,6 +944,7 @@ impl Document {
                     None
                 }
             };
+            self.reactions_after_attribute(id, name, Namespace::None, old.as_deref(), Some(value));
             self.log(|| Mutation::Attribute {
                 target: id,
                 name: name.to_owned(),
@@ -1061,6 +1086,7 @@ impl Document {
             (n.parent, n.prev_sibling, n.next_sibling)
         };
         let Some(parent) = parent else { return };
+        self.reactions_before_removal(child);
         self.ranges_before_removal(child, parent);
         self.iterators_before_removal(child);
         self.log(|| Mutation::Children {
@@ -1138,6 +1164,7 @@ impl Document {
             self.node(parent).owner
         };
         self.set_owner(child, owner);
+        self.reactions_after_insertion(child);
         self.ranges_after_insertion(child, parent);
         let (previous, next) = {
             let inserted = self.node(child);
@@ -1381,5 +1408,20 @@ mod tests {
         assert!(!doc.shadow_is_open(shadow));
         assert_eq!(doc.children(shadow).collect::<Vec<_>>(), vec![inner]);
         assert_eq!(doc.children(host).collect::<Vec<_>>(), vec![second]);
+    }
+
+    /// Règle d'architecture (`docs/architecture/dom-reentrance.md`, 3.1) :
+    /// le core ne dépend d'aucun moteur, donc aucune de ses fonctions ne
+    /// peut appeler du code de la page ou d'une extension.
+    #[test]
+    fn core_has_no_dependency() {
+        let manifest = include_str!("../Cargo.toml");
+        assert!(
+            !manifest
+                .lines()
+                .any(|line| line.trim_start().starts_with("[dependencies")
+                    || line.trim_start().starts_with("[target")),
+            "oxyde_dom ne doit dépendre d'aucun crate : voir docs/architecture/dom-reentrance.md"
+        );
     }
 }
