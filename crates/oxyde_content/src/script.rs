@@ -510,51 +510,40 @@ fn inner_html(doc: &Document, node: NodeId) -> String {
     out
 }
 
-/// Remplace les enfants de `node` par le résultat de l'analyse de `html`.
-fn set_inner_html(doc: &mut Document, node: NodeId, html: &str) {
+/// Analyse le balisage `html` affecté à `innerHTML` ou `outerHTML` ; rend
+/// le document d'analyse et le nœud dont les enfants sont le résultat.
+fn parse_markup(html: &str) -> (Document, Option<NodeId>) {
     // LIMITE : le fragment est analysé comme le contenu d'un `<body>`, quel
     // que soit l'élément de contexte.
     let fragment = oxyde_html::parse_document(&format!("<!DOCTYPE html><body>{html}"));
-    // Un seul enregistrement de mutation : enfants retirés, enfants ajoutés.
-    let opened = doc.begin_group();
-    doc.remove_children(node);
-    if let Some(body) = fragment.find_html_element(fragment.root(), "body") {
-        let children: Vec<NodeId> = fragment.children(body).collect();
-        for child in children {
-            let copy = doc.import(&fragment, child);
-            doc.append_child(node, copy);
-        }
-    }
-    if opened {
-        doc.end_group();
+    let body = fragment.find_html_element(fragment.root(), "body");
+    (fragment, body)
+}
+
+/// Remplace les enfants de `node` par le résultat de l'analyse de `html`.
+fn set_inner_html(doc: &mut Document, node: NodeId, html: &str) {
+    let (fragment, body) = parse_markup(html);
+    match body {
+        Some(body) => doc.replace_children_with_copies(node, &fragment, body),
+        None => doc.replace_all(None, node),
     }
 }
 
 /// `outerHTML` en écriture : remplace `node` par le résultat de l'analyse
-/// de `html`. Sans effet hors d'un parent ; renvoie `false` si le parent
-/// est un document, où le remplacement est interdit.
-fn set_outer_html(doc: &mut Document, node: NodeId, html: &str) -> bool {
-    let Some(parent) = doc.node(node).parent else {
-        return true;
-    };
-    if doc.is_document(parent) {
-        return false;
+/// de `html`. Sans effet hors d'un parent ; refusé si le parent est un
+/// document.
+fn set_outer_html(doc: &mut Document, node: NodeId, html: &str) -> Result<(), oxyde_dom::DomError> {
+    if doc.outer_replacement_parent(node)?.is_none() {
+        return Ok(());
     }
-    // LIMITE : même contexte d'analyse que `innerHTML` (un `<body>`).
-    let fragment = oxyde_html::parse_document(&format!("<!DOCTYPE html><body>{html}"));
-    let opened = doc.begin_group();
-    if let Some(body) = fragment.find_html_element(fragment.root(), "body") {
-        let children: Vec<NodeId> = fragment.children(body).collect();
-        for child in children {
-            let copy = doc.import(&fragment, child);
-            doc.insert_before(parent, copy, Some(node));
+    let (fragment, body) = parse_markup(html);
+    match body {
+        Some(body) => doc.replace_with_copies(node, &fragment, body),
+        None => {
+            doc.remove(node);
+            Ok(())
         }
     }
-    doc.detach(node);
-    if opened {
-        doc.end_group();
-    }
-    true
 }
 
 fn selectors(vm: &mut Vm, source: &Value) -> JsResult<Vec<Selector>> {
@@ -1158,35 +1147,12 @@ fn set_node_property(vm: &mut Vm, data: u64, key: &str, value: &Value) -> Option
     let doc = &mut h.doc;
     let is_document = doc.is_document(node);
     match key {
-        "textContent" | "innerText" => match &doc.node(node).data {
-            NodeData::Text(_)
-            | NodeData::Comment(_)
-            | NodeData::CData(_)
-            | NodeData::ProcessingInstruction { .. } => {
-                doc.replace_data(node, 0, u32::MAX, &text);
-            }
-            NodeData::Element(_) | NodeData::Fragment => {
-                let owner = doc.owner(node);
-                let content = (!text.is_empty()).then(|| {
-                    let created = doc.create_text(&text);
-                    doc.set_owner(created, owner);
-                    created
-                });
-                doc.replace_all(content, node);
-            }
-            _ => {}
-        },
-        "nodeValue" | "data" => {
-            doc.replace_data(node, 0, u32::MAX, &text);
-        }
+        "textContent" | "innerText" => doc.set_text_content(node, &text),
+        "nodeValue" | "data" => doc.set_node_value(node, &text),
         "innerHTML" if !is_document => set_inner_html(doc, node, &text),
         "outerHTML" if !is_document => {
-            if !set_outer_html(doc, node, &text) {
-                return Some(Err(dom_exception(
-                    vm,
-                    "NoModificationAllowedError",
-                    "l'élément racine d'un document ne se remplace pas ainsi",
-                )));
+            if let Err(error) = set_outer_html(doc, node, &text) {
+                return Some(dom_result(vm, Err(error)));
             }
         }
         "className" => doc.set_attr(node, "class", &text),
@@ -1543,15 +1509,9 @@ fn create_element(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let raw = vm.to_string(&arg(args, 0))?.to_string();
     let html = node_of(vm, this).is_none_or(|d| documents::is_html_document(vm, d));
     let name = if html { raw.to_ascii_lowercase() } else { raw };
-    if !oxyde_dom::is_valid_element_local_name(&name) {
-        return Err(dom_exception(
-            vm,
-            "InvalidCharacterError",
-            "nom d'élément invalide",
-        ));
-    }
     let ns = node_of(vm, this).map_or(Namespace::Html, |d| documents::element_namespace(vm, d));
-    let node = host(vm).map(|h| h.doc.create_element(&name, ns, Vec::new()));
+    let created = host(vm).map(|h| h.doc.create_element_checked(&name, ns));
+    let node = created.map(|outcome| dom_result(vm, outcome)).transpose()?;
     Ok(documents::created_by(vm, this, node))
 }
 
