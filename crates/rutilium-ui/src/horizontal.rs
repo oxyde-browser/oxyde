@@ -10,9 +10,9 @@
 //! n'existent pas, les fonctions correspondantes non plus.
 
 use crate::{
-    ChromeState, Hit, ICON_BACK, ICON_CLOSE, ICON_FORWARD, ICON_GLOBE, ICON_LOCK, ICON_LOGO,
-    ICON_PLUS, ICON_RELOAD, ICON_SETTINGS, ICON_SPLIT, ICON_WIN_CLOSE, ICON_WIN_MAX, ICON_WIN_MIN,
-    Label, Painter, Role, panes, rect, tab_title, theme,
+    ChromeState, Hit, ICON_BACK, ICON_CLOSE, ICON_FORWARD, ICON_GLOBE, ICON_LOCK, ICON_PLUS,
+    ICON_RELOAD, ICON_SETTINGS, ICON_SPLIT, ICON_WIN_CLOSE, ICON_WIN_MAX, ICON_WIN_MIN, Label,
+    Painter, Role, panes, rect, tab_title, theme,
 };
 
 /// Hauteur de la barre de titre, qui porte les onglets.
@@ -23,8 +23,7 @@ pub(crate) const TOOLBAR: f32 = 48.0;
 /// Barre de titre : logo, onglets, « nouvel onglet », boutons de la fenêtre.
 pub(crate) fn header(p: &mut Painter<'_>, state: &ChromeState<'_>) {
     let w = state.width;
-    p.stroke_path(ICON_LOGO, 16.0, 13.0, p.accent, 2.5);
-    p.dot(16.0 + 13.6, 13.0 + 4.4, 1.6, theme::AMBER);
+    p.logo(16.0, 13.0, 18.0);
 
     // Onglets épinglés et onglets de l'espace courant, dans l'ordre.
     let shown: Vec<usize> = (0..state.tabs.len())

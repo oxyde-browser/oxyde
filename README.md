@@ -1,4 +1,9 @@
-# Rutilium
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="assets/logos/rutilium/rutilium-logo-fond-sombre.svg">
+    <img src="assets/logos/rutilium/rutilium-logo.svg" alt="Rutilium" width="300">
+  </picture>
+</h1>
 
 Un navigateur web écrit en Rust, de l'analyseur HTML au moteur JavaScript : chaque bloc de
 l'architecture de Chromium (Blink, V8, cc, //net…) est réécrit en Rust, avec des bibliothèques
