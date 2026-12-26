@@ -188,6 +188,9 @@ struct Frame {
     /// Index absolu du registre 0 dans la pile.
     base: usize,
     this: Value,
+    /// Cellule où ce cadre partage son `this` avec des fonctions fléchées
+    /// (constructeur de classe dérivée, ou flèche créée avant `super()`).
+    this_cell: Option<UpId>,
     new_target: Value,
     /// Arguments reçus (pour `arguments` et les paramètres de reste).
     args: Vec<Value>,
@@ -934,7 +937,12 @@ impl Vm {
                     .map(|(_, id)| Value::Object(*id)),
             )
             .collect();
-        let open: Vec<UpId> = self.open_upvalues.iter().map(|(_, id)| *id).collect();
+        let open: Vec<UpId> = self
+            .open_upvalues
+            .iter()
+            .map(|(_, id)| *id)
+            .chain(self.frames.iter().filter_map(|f| f.this_cell))
+            .collect();
         self.heap.collect(roots.into_iter(), &open);
     }
 
@@ -1435,6 +1443,17 @@ impl Vm {
         let scope = c.scope;
         let lexical_this = c.bound_this.is_some();
         let this = c.bound_this.clone().unwrap_or(this);
+        let this_cell = c.this_cell;
+        let new_target = if proto.kind == FunctionKind::Arrow {
+            c.new_target.clone()
+        } else {
+            new_target
+        };
+        // Une flèche créée avant `super()` lit le `this` actuel du constructeur.
+        let this = match this_cell {
+            Some(cell) => self.cell_value(cell),
+            None => this,
+        };
         // Hors mode strict, `this` est toujours un objet.
         let this = if proto.strict || lexical_this || construct {
             this
@@ -1461,6 +1480,7 @@ impl Vm {
             pc: 0,
             base,
             this,
+            this_cell,
             new_target,
             args,
             handlers: Vec::new(),
@@ -1618,10 +1638,33 @@ impl Vm {
             (true, false) => self.intrinsics.async_function_proto,
             (true, true) => self.intrinsics.async_generator_function_proto,
         };
+        let (mut new_target, mut this_cell, mut ctor) = (Value::Undefined, None, None);
+        if is_arrow && let Some(frame) = self.frames.last() {
+            new_target = frame.new_target.clone();
+            this_cell = frame.this_cell;
+            ctor = if frame.proto.kind == (FunctionKind::ClassConstructor { derived: true }) {
+                Some(parent)
+            } else {
+                match &self.heap.get(parent).kind {
+                    Kind::Closure(c) => c.ctor,
+                    _ => None,
+                }
+            };
+            if this_cell.is_none() && this == Value::Hole {
+                let cell = self.heap.alloc_upvalue(Upvalue::Closed(Value::Hole));
+                this_cell = Some(cell);
+                if let Some(frame) = self.frames.last_mut() {
+                    frame.this_cell = this_cell;
+                }
+            }
+        }
         let closure = Closure {
             proto,
             upvalues,
             bound_this: is_arrow.then_some(this),
+            new_target,
+            this_cell,
+            ctor,
             home,
             parent: None,
             fields: None,
@@ -3592,6 +3635,15 @@ impl Vm {
                         return Ok(None);
                     };
                     let (closure, new_target) = (frame.closure, frame.new_target.clone());
+                    let this_cell = frame.this_cell;
+                    // Dans une fonction fléchée, `super()` est celui du
+                    // constructeur qui l'entoure.
+                    let closure = match &self.heap.get(closure).kind {
+                        Kind::Closure(c) if c.proto.kind == FunctionKind::Arrow => {
+                            c.ctor.unwrap_or(closure)
+                        }
+                        _ => closure,
+                    };
                     let (parent, fields) = match &self.heap.get(closure).kind {
                         Kind::Closure(c) => (c.parent, c.fields),
                         _ => (None, None),
@@ -3611,11 +3663,24 @@ impl Vm {
                     }
                     let instance = self.construct(&parent, &args, &new_target)?;
                     // `this` n'est lié qu'une fois, après le retour du constructeur parent.
-                    if self.frames.last().is_some_and(|f| f.this != Value::Hole) {
+                    let this_cell = this_cell.or(self.frames.last().and_then(|f| f.this_cell));
+                    let bound = self.frames.last().is_some_and(|f| f.this != Value::Hole)
+                        || this_cell.is_some_and(|cell| self.cell_value(cell) != Value::Hole);
+                    if bound {
                         return Err(self.error("ReferenceError", "« super() » a déjà été appelé"));
                     }
                     if let Some(frame) = self.frames.last_mut() {
                         frame.this = instance.clone();
+                    }
+                    // Le constructeur et les flèches en cours d'exécution
+                    // partagent ce `this`.
+                    if let Some(cell) = this_cell {
+                        self.set_cell_value(cell, instance.clone());
+                        for frame in &mut self.frames {
+                            if frame.this_cell == Some(cell) {
+                                frame.this = instance.clone();
+                            }
+                        }
                     }
                     if let Some(fields) = fields {
                         self.call(&Value::Object(fields), &instance, &[])?;
@@ -3638,8 +3703,13 @@ impl Vm {
                     }
                 }
                 Op::ForInStart { dst, obj } => {
-                    let keys = self.for_in_keys(&self.reg(obj))?;
-                    let iter = self.new_iterator(IterState::Keys { keys, index: 0 });
+                    let object = self.reg(obj);
+                    let keys = self.for_in_keys(&object)?;
+                    let iter = self.new_iterator(IterState::Keys {
+                        keys,
+                        index: 0,
+                        target: object.as_object(),
+                    });
                     self.set_reg(dst, iter);
                 }
                 Op::IterStart { dst, src } => {
@@ -3926,6 +3996,9 @@ impl Vm {
             proto,
             upvalues: Vec::new(),
             bound_this: None,
+            new_target: Value::Undefined,
+            this_cell: None,
+            ctor: None,
             home: None,
             parent: None,
             fields: None,
@@ -4180,13 +4253,23 @@ impl Vm {
                 }
                 let prev_realm = self.realm;
                 self.switch_realm(self.heap.get(saved.closure).realm);
+                // Une flèche async créée avant `super()` relit `this` à la reprise.
+                let this_cell = match &self.heap.get(saved.closure).kind {
+                    Kind::Closure(c) => c.this_cell,
+                    _ => None,
+                };
+                let resumed_this = match this_cell {
+                    Some(cell) => self.cell_value(cell),
+                    None => saved.this,
+                };
                 self.frames.push(Frame {
                     prev_realm,
                     closure: saved.closure,
                     proto: saved.proto,
                     pc: saved.pc,
                     base,
-                    this: saved.this,
+                    this: resumed_this,
+                    this_cell,
                     new_target: saved.new_target,
                     args: saved.args,
                     handlers: saved.handlers,

@@ -2,7 +2,7 @@
 
 État au 12 novembre 2026, branche `main`, après la fusion de la PR n° 8.
 
-- `oxyde_js` réussit **48 357 tests de test262 sur 48 795 (99,1 %)** ; il en reste 438.
+- `oxyde_js` réussit **48 431 tests de test262 sur 48 795 (99,3 %)** ; il en reste 364.
 - Les jalons 1 à 3 du plan (socle, premier pixel, interface de la maquette) sont terminés.
 - Les jalons 4 (JavaScript et DOM), 5 (multi-processus), 6 (mise en page) et 7 (fonctions du
   navigateur) sont **entamés et utilisables, aucun n'est terminé** ; ce qu'il leur reste est
@@ -1029,12 +1029,28 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       faisaient refuser ses `fetch`) ; pile d'appels des erreurs écrites à la console.
       test262 48 348 → 48 357, `html/` 2391 → 2398 fichiers. Sites : toujours 19
       lisibles ; Mastodon passe d'« erreur » à « partiel ».
-- [ ] Les 438 tests de test262 restants : tables Unicode des propriétés d'expressions
+- [x] test262, cinquième lot (73 tests, 48 358 → 48 431, `main` remesuré à 48 358) : une
+      fonction fléchée partage `this`, `new.target` et `super()` avec le constructeur de
+      classe dérivée qui l'entoure, même créée avant `super()` — défaut réel, `() => super()`
+      échouait ; `for…in` saute une clé supprimée avant d'être visitée ; `x > y` et `x <= y`
+      convertissent l'opérande gauche en premier ; `null[clé]` échoue avant de convertir la
+      clé ; `decodeURI` garde les caractères réservés et les séquences `%XX` mal formées
+      lèvent `URIError` ; un `return()` de générateur pendant une déstructuration de tableau
+      ferme l'itérateur (25 tests) ; `new` sur une classe dérivée d'`Object` ne rend plus
+      l'objet reçu en argument, dont le prototype était modifié — défaut réel ;
+      `message` des prototypes d'erreurs natives, `Number.parseFloat === parseFloat`. Le
+      lanceur reconnaît une `Test262Error` attendue à son constructeur (14 tests qui
+      réussissaient déjà dans le moteur).
+- [ ] Les 364 tests de test262 restants : tables Unicode des propriétés d'expressions
       rationnelles (94 : les tables de la crate `icu_properties` 2.4 sont plus récentes
       que la révision de test262 du dépôt, en Unicode 17 — à régler en mettant à jour
       test262, ce qui demande un téléchargement), chaînes UTF-16 (substituts isolés), tableaux denses, objet de type
-      `document.all`, `import()` et modules (phases `defer` et `source`, octets), accesseurs
-      automatiques (`accessor`), et une longue traîne de cas isolés.
+      `document.all` (27), `import()` et modules (phases `defer` et `source`, octets,
+      exportations ambiguës, zone morte de l'espace de noms : une soixantaine), décorateurs
+      et accesseurs automatiques (`accessor`, 27), appels terminaux (6), `yield*` qui rend
+      l'objet résultat de l'itérateur tel quel, mandataire révoqué vu par `Array.isArray`,
+      affectation à un `let` capturé avant son initialisation, et une longue traîne de cas
+      isolés.
 
 Terminé quand 40 des 50 sites s'affichent correctement et que 25 permettent leur action
 principale.

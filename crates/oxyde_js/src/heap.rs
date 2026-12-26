@@ -121,6 +121,15 @@ pub(crate) struct Closure {
     pub(crate) upvalues: Vec<UpId>,
     /// `this` lexical d'une fonction fléchée.
     pub(crate) bound_this: Option<Value>,
+    /// `new.target` lexical d'une fonction fléchée.
+    pub(crate) new_target: Value,
+    /// Cellule du `this` d'un constructeur de classe dérivée, partagée par
+    /// les fonctions fléchées créées avant `super()` : elles voient `this`
+    /// dès qu'il est lié, et peuvent le lier elles-mêmes.
+    pub(crate) this_cell: Option<UpId>,
+    /// Constructeur de classe dérivée qui entoure une fonction fléchée :
+    /// c'est lui que `super()` consulte.
+    pub(crate) ctor: Option<ObjId>,
     /// Objet d'attache d'une méthode, pour résoudre `super`.
     pub(crate) home: Option<ObjId>,
     /// Constructeur de la classe mère (`super(...)`).
@@ -136,7 +145,12 @@ pub(crate) struct Closure {
 #[derive(Clone, Debug)]
 pub(crate) enum IterState {
     /// Clés énumérables d'un objet, figées au début de la boucle.
-    Keys { keys: Vec<JsStr>, index: usize },
+    Keys {
+        keys: Vec<JsStr>,
+        index: usize,
+        /// Objet parcouru, pour sauter les clés supprimées en cours de route.
+        target: Option<ObjId>,
+    },
     /// Éléments d'un tableau, relus à chaque tour.
     Array { target: ObjId, index: usize },
     /// Entrées d'une `Map` ou d'un `Set`, relues à chaque tour : celles
@@ -1170,6 +1184,9 @@ impl Heap {
                     if let Some(this) = &closure.bound_this {
                         push(this, &mut pending);
                     }
+                    push(&closure.new_target, &mut pending);
+                    pending_upvalues.extend(closure.this_cell);
+                    pending.extend(closure.ctor);
                     pending.extend(closure.home);
                     pending.extend(closure.parent);
                     pending.extend(closure.fields);
@@ -1276,7 +1293,7 @@ impl Heap {
                     }
                 }
                 Kind::Iterator(state) => match state {
-                    IterState::Keys { .. } => {}
+                    IterState::Keys { target, .. } => pending.extend(*target),
                     IterState::Array { target, .. } | IterState::Collection { target, .. } => {
                         pending.push(*target);
                     }

@@ -279,8 +279,17 @@ impl Vm {
     }
 
     /// Comparaison `a < b` ; `None` si l'un des opérandes est `NaN`.
-    fn less_than(&mut self, a: &Value, b: &Value) -> JsResult<Option<bool>> {
-        let (a, b) = (self.to_primitive(a, false)?, self.to_primitive(b, false)?);
+    /// `a < b` (ECMA-262 §7.2.13). `left_first` : `a` est l'opérande gauche
+    /// du source, converti le premier ; sinon c'est `b` (`x > y` vaut `y < x`,
+    /// mais `x` reste converti avant `y`).
+    fn less_than(&mut self, a: &Value, b: &Value, left_first: bool) -> JsResult<Option<bool>> {
+        let (a, b) = if left_first {
+            let a = self.to_primitive(a, false)?;
+            (a, self.to_primitive(b, false)?)
+        } else {
+            let b = self.to_primitive(b, false)?;
+            (self.to_primitive(a, false)?, b)
+        };
         if let (Value::String(x), Value::String(y)) = (&a, &b) {
             // Ordre des unités UTF-16, comme l'exige le langage.
             return Ok(Some(x.encode_utf16().lt(y.encode_utf16())));
@@ -551,11 +560,11 @@ impl Vm {
             BinaryOp::Ne => Ok(Value::Bool(!self.loose_equals(a, b)?)),
             BinaryOp::StrictEq => Ok(Value::Bool(Self::strict_equals(a, b))),
             BinaryOp::StrictNe => Ok(Value::Bool(!Self::strict_equals(a, b))),
-            BinaryOp::Lt => Ok(Value::Bool(self.less_than(a, b)? == Some(true))),
-            BinaryOp::Gt => Ok(Value::Bool(self.less_than(b, a)? == Some(true))),
+            BinaryOp::Lt => Ok(Value::Bool(self.less_than(a, b, true)? == Some(true))),
+            BinaryOp::Gt => Ok(Value::Bool(self.less_than(b, a, false)? == Some(true))),
             // `a <= b` vaut `!(b < a)`, sauf en présence de NaN.
-            BinaryOp::Le => Ok(Value::Bool(self.less_than(b, a)? == Some(false))),
-            BinaryOp::Ge => Ok(Value::Bool(self.less_than(a, b)? == Some(false))),
+            BinaryOp::Le => Ok(Value::Bool(self.less_than(b, a, false)? == Some(false))),
+            BinaryOp::Ge => Ok(Value::Bool(self.less_than(a, b, true)? == Some(false))),
             BinaryOp::In => {
                 let Some(id) = b.as_object() else {
                     return Err(self.type_error("l'opérande droit de « in » n'est pas un objet"));

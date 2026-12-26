@@ -4,12 +4,12 @@ Suite [tc39/test262](https://github.com/tc39/test262), révision `102924a26277`,
 
 Un test n'est réussi que s'il passe dans tous ses modes (strict et non strict). Aucun test n'est écarté : ceux qui demandent une fonctionnalité absente échouent.
 
-**Total : 48357 réussis sur 48795 (99.1 %).**
+**Total : 48431 réussis sur 48795 (99.3 %).**
 
 | Dossier | Tests | Réussis | Taux |
 |---|---:|---:|---:|
 | `annexB/built-ins` | 241 | 232 | 96.3 % |
-| `annexB/language` | 845 | 822 | 97.3 % |
+| `annexB/language` | 845 | 827 | 97.9 % |
 | `built-ins/AbstractModuleSource` | 8 | 0 | 0.0 % |
 | `built-ins/AggregateError` | 25 | 25 | 100.0 % |
 | `built-ins/Array` | 3083 | 3056 | 99.1 % |
@@ -29,7 +29,7 @@ Un test n'est réussi que s'il passe dans tous ses modes (strict et non strict).
 | `built-ins/DisposableStack` | 93 | 93 | 100.0 % |
 | `built-ins/Error` | 93 | 93 | 100.0 % |
 | `built-ins/FinalizationRegistry` | 47 | 47 | 100.0 % |
-| `built-ins/Function` | 509 | 504 | 99.0 % |
+| `built-ins/Function` | 509 | 505 | 99.2 % |
 | `built-ins/GeneratorFunction` | 23 | 22 | 95.7 % |
 | `built-ins/GeneratorPrototype` | 61 | 61 | 100.0 % |
 | `built-ins/Infinity` | 6 | 6 | 100.0 % |
@@ -39,9 +39,9 @@ Un test n'est réussi que s'il passe dans tous ses modes (strict et non strict).
 | `built-ins/MapIteratorPrototype` | 11 | 11 | 100.0 % |
 | `built-ins/Math` | 327 | 327 | 100.0 % |
 | `built-ins/NaN` | 6 | 6 | 100.0 % |
-| `built-ins/NativeErrors` | 94 | 88 | 93.6 % |
-| `built-ins/Number` | 340 | 338 | 99.4 % |
-| `built-ins/Object` | 3411 | 3396 | 99.6 % |
+| `built-ins/NativeErrors` | 94 | 94 | 100.0 % |
+| `built-ins/Number` | 340 | 340 | 100.0 % |
+| `built-ins/Object` | 3411 | 3401 | 99.7 % |
 | `built-ins/Promise` | 732 | 732 | 100.0 % |
 | `built-ins/Proxy` | 311 | 310 | 99.7 % |
 | `built-ins/Reflect` | 153 | 153 | 100.0 % |
@@ -63,8 +63,8 @@ Un test n'est réussi que s'il passe dans tous ses modes (strict et non strict).
 | `built-ins/WeakMap` | 141 | 141 | 100.0 % |
 | `built-ins/WeakRef` | 29 | 29 | 100.0 % |
 | `built-ins/WeakSet` | 85 | 85 | 100.0 % |
-| `built-ins/decodeURI` | 55 | 48 | 87.3 % |
-| `built-ins/decodeURIComponent` | 56 | 54 | 96.4 % |
+| `built-ins/decodeURI` | 55 | 54 | 98.2 % |
+| `built-ins/decodeURIComponent` | 56 | 55 | 98.2 % |
 | `built-ins/encodeURI` | 31 | 26 | 83.9 % |
 | `built-ins/encodeURIComponent` | 31 | 26 | 83.9 % |
 | `built-ins/eval` | 10 | 10 | 100.0 % |
@@ -81,9 +81,9 @@ Un test n'est réussi que s'il passe dans tous ses modes (strict et non strict).
 | `language/computed-property-names` | 48 | 48 | 100.0 % |
 | `language/destructuring` | 19 | 18 | 94.7 % |
 | `language/directive-prologue` | 62 | 62 | 100.0 % |
-| `language/eval-code` | 347 | 343 | 98.8 % |
+| `language/eval-code` | 347 | 344 | 99.1 % |
 | `language/export` | 3 | 3 | 100.0 % |
-| `language/expressions` | 11156 | 11072 | 99.2 % |
+| `language/expressions` | 11156 | 11093 | 99.4 % |
 | `language/function-code` | 217 | 217 | 100.0 % |
 | `language/future-reserved-words` | 55 | 55 | 100.0 % |
 | `language/global-code` | 42 | 42 | 100.0 % |
@@ -91,14 +91,14 @@ Un test n'est réussi que s'il passe dans tous ses modes (strict et non strict).
 | `language/identifiers` | 268 | 268 | 100.0 % |
 | `language/import` | 129 | 120 | 93.0 % |
 | `language/keywords` | 25 | 25 | 100.0 % |
-| `language/line-terminators` | 41 | 34 | 82.9 % |
+| `language/line-terminators` | 41 | 41 | 100.0 % |
 | `language/literals` | 536 | 535 | 99.8 % |
-| `language/module-code` | 599 | 568 | 94.8 % |
+| `language/module-code` | 599 | 570 | 95.2 % |
 | `language/punctuators` | 11 | 11 | 100.0 % |
 | `language/reserved-words` | 27 | 27 | 100.0 % |
 | `language/rest-parameters` | 11 | 11 | 100.0 % |
 | `language/source-text` | 1 | 1 | 100.0 % |
 | `language/statementList` | 80 | 80 | 100.0 % |
-| `language/statements` | 9399 | 9343 | 99.4 % |
+| `language/statements` | 9399 | 9360 | 99.6 % |
 | `language/types` | 113 | 113 | 100.0 % |
 | `language/white-space` | 67 | 67 | 100.0 % |
