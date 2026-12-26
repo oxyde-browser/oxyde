@@ -118,18 +118,22 @@ fn check_length(vm: &mut Vm, len: usize) -> JsResult<()> {
     Ok(())
 }
 
-pub(super) fn is_array(vm: &Vm, value: &Value) -> bool {
+pub(super) fn is_array(vm: &mut Vm, value: &Value) -> JsResult<bool> {
     let mut current = value.as_object();
-    // Un proxy est un tableau si sa cible en est un.
+    // Un proxy est un tableau si sa cible en est un ; révoqué, la question
+    // elle-même est une erreur (ECMA-262 §7.2.2).
     for _ in 0..10_000 {
-        let Some(id) = current else { return false };
+        let Some(id) = current else { return Ok(false) };
         match &vm.heap.get(id).kind {
-            Kind::Array(_) => return true,
-            Kind::Proxy(proxy) => current = proxy.target,
-            _ => return false,
+            Kind::Array(_) => return Ok(true),
+            Kind::Proxy(proxy) => match proxy.target {
+                Some(target) => current = Some(target),
+                None => return Err(vm.type_error("le mandataire a été révoqué")),
+            },
+            _ => return Ok(false),
         }
     }
-    false
+    Ok(false)
 }
 
 /// Éléments d'un vrai tableau sans trou, pour les chemins rapides : dans ce
@@ -174,7 +178,7 @@ impl Sink {
 
     /// `ArraySpeciesCreate(original, len)` (ECMA-262 §23.1.3.1.1).
     fn species(vm: &mut Vm, original: &Value, len: usize) -> JsResult<Self> {
-        if !is_array(vm, original) {
+        if !is_array(vm, original)? {
             return Self::plain(vm, len);
         }
         let mut ctor = vm.get(original, "constructor")?;
@@ -276,7 +280,7 @@ fn array_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 }
 
 fn array_is_array(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
-    Ok(Value::Bool(is_array(vm, &arg(args, 0))))
+    Ok(Value::Bool(is_array(vm, &arg(args, 0))?))
 }
 
 fn array_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
@@ -653,7 +657,7 @@ fn concat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         // `IsConcatSpreadable` : la propriété l'emporte sur la nature de l'objet.
         let spreadable = if value.as_object().is_some() {
             match vm.get_key(value, &spreadable_key)? {
-                Value::Undefined => is_array(vm, value),
+                Value::Undefined => is_array(vm, value)?,
                 flag => flag.truthy(),
             }
         } else {
@@ -1234,7 +1238,7 @@ fn flatten(
             continue;
         }
         let value = get(vm, t, k)?;
-        if depth > 0 && is_array(vm, &value) {
+        if depth > 0 && is_array(vm, &value)? {
             let inner = target(vm, &value)?;
             flatten(vm, &inner, depth - 1, sink, next)?;
         } else {
@@ -1275,7 +1279,7 @@ fn flat_map(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         }
         let value = get(vm, &t, k)?;
         let mapped = vm.call(&callback, &this_arg, &[value, number(k), t.object.clone()])?;
-        if is_array(vm, &mapped) {
+        if is_array(vm, &mapped)? {
             let inner = target(vm, &mapped)?;
             flatten(vm, &inner, 0, &mut sink, &mut next)?;
         } else {

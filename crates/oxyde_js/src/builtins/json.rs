@@ -355,7 +355,7 @@ fn internalize(
         )?;
     }
     if let Some(id) = value.as_object() {
-        if is_array(vm, &value) {
+        if is_array(vm, &value)? {
             let len = length_of(vm, &value)?;
             for index in 0..len {
                 vm.tick(1)?;
@@ -554,7 +554,7 @@ impl Writer {
 
     /// Écrit l'ouverture et les membres ; rend la fermeture et « aucun membre ».
     fn members(&mut self, vm: &mut Vm, value: &Value, id: ObjId) -> JsResult<(char, bool)> {
-        if is_array(vm, value) {
+        if is_array(vm, value)? {
             self.out.push('[');
             let len = length_of(vm, value)?;
             for index in 0..len {
@@ -615,7 +615,7 @@ fn json_stringify(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     if replacer_arg.as_object().is_some() {
         if is_callable(vm, &replacer_arg) {
             replacer = Some(replacer_arg);
-        } else if is_array(vm, &replacer_arg) {
+        } else if is_array(vm, &replacer_arg)? {
             let mut list: Vec<JsStr> = Vec::new();
             for index in 0..length_of(vm, &replacer_arg)? {
                 vm.tick(1)?;

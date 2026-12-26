@@ -2,7 +2,7 @@
 
 État au 12 novembre 2026, branche `main`, après la fusion de la PR n° 8.
 
-- `oxyde_js` réussit **48 476 tests de test262 sur 48 795 (99,3 %)** ; il en reste 319.
+- `oxyde_js` réussit **48 493 tests de test262 sur 48 795 (99,4 %)** ; il en reste 302.
 - Les jalons 1 à 3 du plan (socle, premier pixel, interface de la maquette) sont terminés.
 - Les jalons 4 (JavaScript et DOM), 5 (multi-processus), 6 (mise en page) et 7 (fonctions du
   navigateur) sont **entamés et utilisables, aucun n'est terminé** ; ce qu'il leur reste est
@@ -1051,7 +1051,15 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       cycle d'importations, la dépendance ne pouvait pas appeler une fonction du module
       qui l'importe ; un `const` de premier niveau ne se réaffecte plus ; `import { eval }`
       est refusé.
-- [ ] Les 319 tests de test262 restants : tables Unicode des propriétés d'expressions
+- [x] test262, septième lot (17 tests, 48 476 → 48 493) : `for await…of` ferme son
+      itérateur quand on le quitte par `break`, `return` ou une exception (il attend
+      `return()`) — défaut réel : il ne le fermait jamais, si bien que le `finally` d'un
+      générateur asynchrone abandonné ne s'exécutait pas ; `Array.isArray` et ce qui en
+      dépend (`concat`, `JSON.stringify`) lèvent `TypeError` sur un mandataire révoqué ;
+      affecter un `let` capturé avant son initialisation lève `ReferenceError` ; `await`
+      est refusé dans les paramètres d'une flèche async ; un drapeau d'expression
+      rationnelle inconnu ou répété est une erreur dès l'analyse.
+- [ ] Les 302 tests de test262 restants : tables Unicode des propriétés d'expressions
       rationnelles (94 : les tables de la crate `icu_properties` 2.4 sont plus récentes
       que la révision de test262 du dépôt, en Unicode 17 — à régler en mettant à jour
       test262, ce qui demande un téléchargement), chaînes UTF-16 (substituts isolés), tableaux denses, objet de type
@@ -1060,9 +1068,8 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       tâches ; phases `defer` et `source`, `AbstractModuleSource` ; importation d'octets,
       que le chargeur, qui rend du texte, ne sait pas fournir), décorateurs
       et accesseurs automatiques (`accessor`, 27), appels terminaux (6), `yield*` qui rend
-      l'objet résultat de l'itérateur tel quel, mandataire révoqué vu par `Array.isArray`,
-      affectation à un `let` capturé avant son initialisation, et une longue traîne de cas
-      isolés.
+      l'objet résultat de l'itérateur tel quel, `for (let in …)` hors mode strict, et
+      une longue traîne de cas isolés.
 
 Terminé quand 40 des 50 sites s'affichent correctement et que 25 permettent leur action
 principale.

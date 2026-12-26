@@ -3040,6 +3040,11 @@ impl Vm {
                     let object = self.template_object(index)?;
                     self.set_reg(dst, object);
                 }
+                Op::RequireObject { src } => {
+                    if self.reg(src).as_object().is_none() {
+                        return Err(self.type_error("le résultat de « return » doit être un objet"));
+                    }
+                }
                 Op::ToObject { dst, src } => {
                     let object = self.to_object(&self.reg(src))?;
                     self.set_reg(dst, object);

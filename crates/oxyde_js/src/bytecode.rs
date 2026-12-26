@@ -231,6 +231,11 @@ pub(crate) enum Op {
         obj: Reg,
         src: Reg,
     },
+    /// `TypeError` si `src` n'est pas un objet (résultat de `return()` d'un
+    /// itérateur asynchrone).
+    RequireObject {
+        src: Reg,
+    },
     /// `ToObject` : `TypeError` pour `null` et `undefined`.
     ToObject {
         dst: Reg,
