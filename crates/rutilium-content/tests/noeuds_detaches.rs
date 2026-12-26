@@ -37,9 +37,12 @@ fn later(page: &mut Page, millis: u64) {
 fn a_removed_tree_without_reference_is_freed() {
     let mut p = page(
         "<div id='zone'><ul><li>un</li><li>deux</li></ul></div><script>
-           document.getElementById('zone').firstChild.remove();
+           setTimeout(() => document.getElementById('zone').firstChild.remove(), 10);
          </script>",
     );
+    // The nodes the page created while it set itself up go first.
+    p.free_detached_nodes();
+    later(&mut p, 50);
     let before = p.document().freed_count();
     // ul, deux li et leurs deux textes.
     assert_eq!(p.free_detached_nodes(), 5);
@@ -67,6 +70,8 @@ fn a_tree_a_script_still_holds_stays_whole() {
     );
     // La liste est tenue par `item` et par `style` ; les deux éléments
     // créés à part, par leur collection et leur liste de classes.
+    // The first pass only frees what the page created while setting up.
+    p.free_detached_nodes();
     assert_eq!(p.free_detached_nodes(), 0);
     later(&mut p, 50);
     assert_eq!(journal(&p), "liste un a b;color: red;0 0;");
@@ -83,9 +88,11 @@ fn listeners_of_a_freed_node_are_released() {
              bouton.addEventListener('click', () => noter(charge.length));
              zone.append(bouton);
            }
-           zone.replaceChildren();
+           setTimeout(() => zone.replaceChildren(), 10);
          </script>",
     );
+    p.free_detached_nodes();
+    later(&mut p, 50);
     let (_, objects_before) = p.collect_script_garbage();
     // Les 200 boutons, et le fragment de passage de `replaceChildren()`.
     assert_eq!(p.free_detached_nodes(), 201);
@@ -103,10 +110,14 @@ fn an_element_that_references_itself_from_its_listener_is_kept() {
     let mut p = page(
         "<script>
            const bouton = document.createElement('button');
-           bouton.addEventListener('click', () => bouton.remove());
+           bouton.addEventListener('click', () => noter(bouton.localName));
+           setTimeout(() => bouton.dispatchEvent(new Event('click')), 10);
          </script>",
     );
+    p.free_detached_nodes();
     assert_eq!(p.free_detached_nodes(), 0);
+    later(&mut p, 50);
+    assert_eq!(journal(&p), "button;");
 }
 
 #[test]
