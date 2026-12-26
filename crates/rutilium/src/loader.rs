@@ -599,8 +599,10 @@ pub(crate) fn load_late_resources(page: &mut Page) -> bool {
         .iter()
         .zip(fetch_many(&sheets, &document, Resource::Style))
     {
-        let css = fetched.map(|(_, bytes)| decode(&bytes)).unwrap_or_default();
-        page.set_stylesheet(sheet_url, &css);
+        match fetched {
+            Ok((_, bytes)) => page.set_stylesheet(sheet_url, &decode(&bytes)),
+            Err(_) => page.fail_stylesheet(sheet_url),
+        };
     }
     for (image_url, fetched) in images
         .iter()
@@ -1097,8 +1099,10 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
         .zip(fetch_many(&sheets, &document, Resource::Style))
     {
         // Une feuille indisponible est ignorée : la page s'affiche sans elle.
-        let css = fetched.map(|(_, bytes)| decode(&bytes)).unwrap_or_default();
-        page.set_stylesheet(sheet_url, &css);
+        match fetched {
+            Ok((_, bytes)) => page.set_stylesheet(sheet_url, &decode(&bytes)),
+            Err(_) => page.fail_stylesheet(sheet_url),
+        };
     }
     let fonts = page.pending_fonts();
     for (font_url, fetched) in fonts
