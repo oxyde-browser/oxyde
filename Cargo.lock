@@ -2639,6 +2639,7 @@ dependencies = [
  "oxyde_compositor",
  "oxyde_css",
  "oxyde_dom",
+ "oxyde_ext",
  "oxyde_html",
  "oxyde_ipc",
  "oxyde_js",
@@ -2649,6 +2650,7 @@ dependencies = [
  "skrifa",
  "tiny-skia",
  "url",
+ "wat",
 ]
 
 [[package]]

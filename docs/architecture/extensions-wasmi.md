@@ -104,7 +104,10 @@ tout travail sur le DOM.
   vers l'extension.
 - Le moteur wasmi est créé par instance ; le partager entre extensions
   est à mesurer quand il y en aura plusieurs.
-- Les réactions des éléments personnalisés déclenchées par une extension
-  ne sont pas encore exécutées à la fin de son appel : cela vient avec le
-  branchement dans la page.
+- Les réactions des éléments personnalisés et les observateurs s'exécutent
+  quand l'appel de l'extension passe par une tâche de la page
+  (`Page::queue_task`), à son point de contrôle ; les tests croisés de
+  `crates/oxyde_content/tests/extensions.rs` le vérifient (issue #84).
+  Les rappels ne s'exécutent donc pas entre deux fonctions hôtes d'un même
+  appel, comme ils le feraient entre deux opérations d'un script.
 - Aucune mesure sous Windows, la cible du navigateur.
