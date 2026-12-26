@@ -1,39 +1,39 @@
-# Contribuer à Rutilium
+# Contributing to Rutilium
 
-Merci de vouloir aider. Rutilium est un projet jeune, tenu en français : code commenté, messages
-de commit, documentation et discussions.
+Thank you for wanting to help. Rutilium is a young project. Its documentation, pull requests
+and discussions are in English.
 
-## Avant de commencer
+## Before you start
 
-- La liste de tâches est [docs/FEUILLE-DE-ROUTE.md](docs/FEUILLE-DE-ROUTE.md), partie 3. Les
-  cases y sont rangées dans l'ordre où les faire.
-- Pour un travail de plus d'une journée, ouvrez d'abord une issue pour en parler : cela évite
-  deux personnes sur la même case.
-- Pour une faille de sécurité, n'ouvrez pas d'issue publique : voir [SECURITY.md](SECURITY.md).
+- The task list is [docs/FEUILLE-DE-ROUTE.md](docs/FEUILLE-DE-ROUTE.md), part 3. Its items are
+  listed in the order in which to do them.
+- For work that takes more than a day, open an issue first to talk about it: this avoids two
+  people working on the same item.
+- For a security vulnerability, do not open a public issue: see [SECURITY.md](SECURITY.md).
 
-## Mettre en place
+## Setting up
 
-Windows, Rust 1.90 ou plus récent, et `cargo-deny` (`cargo install cargo-deny`). Aucun
-compilateur C n'est nécessaire.
+Windows, Rust 1.90 or later, and `cargo-deny` (`cargo install cargo-deny`). No C compiler is
+needed.
 
 ```bash
 cargo run -p rutilium -- tests/pages/demo.html
 ```
 
-## Règles du code
+## Code rules
 
-- **100 % Rust** : aucune dépendance qui compile du C ou du C++. `cargo deny check` refuse les
-  autres ; une nouvelle dépendance se justifie dans la PR.
-- **Pas d'`unsafe`**, sauf dans `rutilium-sandbox` et `rutilium-platform`, qui appellent Win32 et où
-  chaque bloc porte sa justification.
-- **Ce qui vient du réseau ou d'un autre processus est hostile** : longueurs vérifiées avant
-  d'allouer, pas de panique sur une entrée mal formée, récursions bornées.
-- **Ce qui n'agit pas n'est pas montré** : pas de réglage ni de bouton sans effet.
-- Les écarts connus d'un crate se notent dans son en-tête, sous « LIMITES CONNUES ».
+- **100% Rust**: no dependency that compiles C or C++. `cargo deny check` rejects the others;
+  a new dependency is justified in the PR.
+- **No `unsafe`**, except in `rutilium-sandbox` and `rutilium-platform`, which call Win32 and
+  where every block carries its justification.
+- **Whatever comes from the network or from another process is hostile**: lengths are checked
+  before allocating, malformed input never panics, recursion is bounded.
+- **What has no effect is not shown**: no setting or button without an effect.
+- The known gaps of a crate are recorded in its header, under "LIMITES CONNUES".
 
-## Vérifications
+## Checks
 
-Avant chaque PR :
+Before each PR:
 
 ```bash
 cargo fmt --all -- --check
@@ -42,40 +42,35 @@ cargo test --workspace
 cargo deny check
 ```
 
-## Mesures
+## Measurements
 
-Une modification qui touche un domaine mesuré relance sa suite et joint le rapport régénéré
-de `conformance/` :
+A change that touches a measured area re-runs its suite and includes the regenerated report
+from `conformance/`:
 
-| Domaine | Commande |
+| Area | Command |
 |---|---|
 | `anatase` | `cargo run -p anatase-test262 --release -- --publier` |
-| DOM, HTML | `cargo run -p rutilium-wpt --release -- --publier dom` (ou `html`, `url`, `encoding`) |
-| CSS, mise en page, peinture | `cargo run -p rutilium-wpt --release -- --ref --publier css` |
-| performances | `cargo run -p rutilium-bench --release -- tout --publier` |
+| DOM, HTML | `cargo run -p rutilium-wpt --release -- --publier dom` (or `html`, `url`, `encoding`) |
+| CSS, layout, painting | `cargo run -p rutilium-wpt --release -- --ref --publier css` |
+| performance | `cargo run -p rutilium-bench --release -- tout --publier` |
 
-Les suites se clonent dans `vendor/` (non versionné), comme l'explique
-[conformance/README.md](conformance/README.md). Deux règles :
+The suites are cloned into `vendor/` (not versioned), as explained in
+[conformance/README.md](conformance/README.md). Two rules:
 
-- **aucune suite ne régresse** : un test réussi qui échoue après la modification est corrigé
-  avant la fusion (`--journal` sert à comparer deux exécutions) ;
-- **aucun chiffre n'est estimé** : ce qui n'a pas été mesuré n'est pas écrit.
+- **no suite regresses**: a passing test that fails after the change is fixed before merging
+  (`--journal` is there to compare two runs);
+- **no figure is estimated**: what has not been measured is not written down.
 
-## Branches, commits et PR
+## Branches, commits and PRs
 
-- Une branche par sujet, nommée d'après l'étape de la feuille de route :
-  `etape-i-svg`, `etape-h-websocket`.
-- Des commits qui disent ce qui change, préfixés par l'étape ou le domaine :
-  `Étape I : SVG — découpes (clipPath) et masques`,
-  `Conformité : tests de référence 3 393 -> 3 406`.
-- Une PR par branche, vers `main`. Des PR empilées se fusionnent dans l'ordre, de la base vers
-  le sommet.
-- La PR dit ce qui change, ce qui a été mesuré avant et après, et ce qui reste. Si une case de
-  la feuille de route est faite, la PR la coche, avec sa mesure.
-- Une modification visible de l'utilisateur ajoute une ligne à [CHANGELOG.md](CHANGELOG.md),
-  sous « À venir ».
+- One branch per topic, named after the roadmap step: `etape-i-svg`, `etape-h-websocket`.
+- Commits that say what changes, prefixed with the step or the area.
+- One PR per branch, into `main`. Stacked PRs are merged in order, from the base to the top.
+- The PR says what changes, what was measured before and after, and what remains. If a
+  roadmap item is done, the PR ticks it, with its measurement.
+- A user-visible change adds a line to [CHANGELOG.md](CHANGELOG.md), under "Unreleased".
 
-## Licence
+## License
 
-En contribuant, vous acceptez que votre contribution soit distribuée sous la licence du
-projet, BSD à trois clauses ([LICENSE](LICENSE)).
+By contributing, you agree that your contribution is distributed under the project's license,
+3-clause BSD ([LICENSE](LICENSE)).
