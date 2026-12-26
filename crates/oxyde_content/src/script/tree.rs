@@ -10,14 +10,6 @@ use oxyde_js::{JsResult, Value, Vm};
 
 use super::{arg, dom_exception, host, node_arg, node_of, this_node};
 
-/// Refus d'une mutation : nom de la `DOMException` et message.
-pub(super) type Refusal = (&'static str, &'static str);
-
-/// Le refus du document, sous la forme que les liaisons lèvent.
-pub(super) fn refusal(error: DomError) -> Refusal {
-    (error.kind.name(), error.message)
-}
-
 /// Applique `operation` au document et lève la `DOMException` d'un refus.
 fn apply(
     vm: &mut Vm,

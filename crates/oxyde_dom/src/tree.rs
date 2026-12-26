@@ -24,6 +24,16 @@ pub enum DomErrorKind {
     HierarchyRequest,
     /// Le nœud désigné n'est pas là où l'opération l'attend.
     NotFound,
+    /// Ce type de nœud ne convient pas à l'opération.
+    InvalidNodeType,
+    /// Une position dépasse la longueur du nœud.
+    IndexSize,
+    /// Les nœuds en jeu ne sont pas dans le même arbre.
+    WrongDocument,
+    /// L'objet n'est pas dans un état qui permet l'opération.
+    InvalidState,
+    /// L'opération demandée n'existe pas.
+    NotSupported,
 }
 
 impl DomErrorKind {
@@ -33,6 +43,11 @@ impl DomErrorKind {
         match self {
             Self::HierarchyRequest => "HierarchyRequestError",
             Self::NotFound => "NotFoundError",
+            Self::InvalidNodeType => "InvalidNodeTypeError",
+            Self::IndexSize => "IndexSizeError",
+            Self::WrongDocument => "WrongDocumentError",
+            Self::InvalidState => "InvalidStateError",
+            Self::NotSupported => "NotSupportedError",
         }
     }
 }
@@ -47,7 +62,11 @@ pub struct DomError {
 }
 
 impl DomError {
-    fn hierarchy(message: &'static str) -> Self {
+    pub(crate) fn new(kind: DomErrorKind, message: &'static str) -> Self {
+        Self { kind, message }
+    }
+
+    pub(crate) fn hierarchy(message: &'static str) -> Self {
         Self {
             kind: DomErrorKind::HierarchyRequest,
             message,
@@ -77,11 +96,11 @@ impl Document {
         matches!(self.node(node).data, NodeData::Element(_))
     }
 
-    fn is_doctype_node(&self, node: NodeId) -> bool {
+    pub(crate) fn is_doctype_node(&self, node: NodeId) -> bool {
         matches!(self.node(node).data, NodeData::Doctype { .. })
     }
 
-    fn is_text_node(&self, node: NodeId) -> bool {
+    pub(crate) fn is_text_node(&self, node: NodeId) -> bool {
         matches!(self.node(node).data, NodeData::Text(_) | NodeData::CData(_))
     }
 

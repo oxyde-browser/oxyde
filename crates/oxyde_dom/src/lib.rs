@@ -31,10 +31,12 @@ impl fmt::Debug for NodeId {
 }
 
 mod attrs;
+mod range_ops;
 mod ranges;
 mod tree;
 
 pub use attrs::{AttrData, HTML_NS, MATHML_NS, SVG_NS, XML_NS, XMLNS_NS};
+pub use range_ops::BoundaryEdge;
 pub use ranges::{Boundary, IteratorState, LiveRange};
 pub use tree::{DomError, DomErrorKind};
 
