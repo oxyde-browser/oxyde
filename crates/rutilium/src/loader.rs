@@ -473,6 +473,46 @@ pub(crate) fn fetch_for_script(
     send(&request.method, headers, request.body.clone())
 }
 
+/// Loads the frames a script created, or pointed elsewhere, after the page
+/// was loaded: their documents, then the scripts of those documents, which
+/// run before the frame gets its `load` event. Returns `true` if a frame
+/// was asked for.
+///
+/// LIMIT: a frame without a declared encoding does not inherit the page's
+/// here, unlike a frame present in the page's own markup.
+fn load_late_frames(page: &mut Page, document: &Url) -> bool {
+    let frames = page.pending_frames();
+    if frames.is_empty() {
+        return false;
+    }
+    for (frame_url, fetched) in frames
+        .iter()
+        .zip(fetch_many(&frames, document, Resource::Frame))
+    {
+        // A frame that cannot be fetched stays empty.
+        let xml = xml_type_of(frame_url);
+        let html = fetched.ok().map(|(_, bytes)| {
+            if xml.is_some() {
+                rutilium_content::encoding::sniff_xml(&bytes).decode(&bytes)
+            } else {
+                rutilium_content::encoding::sniff_document_in(&bytes, None).decode(&bytes)
+            }
+        });
+        page.set_frame_typed(frame_url, html.as_deref(), xml);
+    }
+    let scripts = page.pending_scripts();
+    for (script_url, fetched) in
+        scripts
+            .iter()
+            .zip(fetch_many(&scripts, document, Resource::Script))
+    {
+        let source = fetched.ok().map(|(_, bytes)| decode(&bytes));
+        page.set_script(script_url, source);
+    }
+    page.load_ready_frames();
+    true
+}
+
 /// Charge les feuilles de style et les images apparues dans `page` après
 /// son chargement (ajoutées par ses scripts). Renvoie `true` s'il y en avait.
 ///
@@ -481,8 +521,9 @@ pub(crate) fn load_late_resources(page: &mut Page) -> bool {
     let document = page.url().clone();
     let sheets = page.pending_stylesheets();
     let images = page.pending_images();
+    let framed = load_late_frames(page, &document);
     if sheets.is_empty() && images.is_empty() {
-        return false;
+        return framed;
     }
     for (sheet_url, fetched) in sheets
         .iter()
