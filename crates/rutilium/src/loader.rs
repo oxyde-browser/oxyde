@@ -1139,16 +1139,34 @@ mod tests {
 
     #[test]
     fn a_frame_created_by_a_script_is_loaded() {
-        // The frame's document is a `data:` address: no network is needed.
-        let page = "data:text/html,<title>waiting</title><body><script>\
-            var f = document.createElement('iframe');\
-            f.src = 'data:text/html,<p>inside</p>';\
-            f.onload = function () { document.title = 'frame loaded'; };\
-            document.body.appendChild(f);\
-            </script>";
-        let mut loaded = load_input(page);
+        // Two local files: only a same-origin frame is loaded, and a `data:`
+        // frame would be treated as an empty one.
+        let dir = std::env::temp_dir().join(format!("rutilium-late-frame-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temporary folder");
+        std::fs::write(
+            dir.join("frame.html"),
+            "<!DOCTYPE html><p>inside</p><script>parent.document.title += ' script';</script>",
+        )
+        .expect("frame file");
+        std::fs::write(
+            dir.join("page.html"),
+            "<!DOCTYPE html><title>start</title><body><script>\
+             var f = document.createElement('iframe');\
+             f.src = 'frame.html';\
+             f.onload = function () {\
+               document.title += ' load ' + f.contentDocument.querySelector('p').textContent;\
+             };\
+             document.body.appendChild(f);\
+             </script>",
+        )
+        .expect("page file");
+        let address = Url::from_file_path(dir.join("page.html")).expect("file address");
+        let mut loaded = load(address);
         settle_fetches(&mut loaded.page);
-        assert_eq!(loaded.page.title(), "frame loaded");
+        let title = loaded.page.title();
+        let _ = std::fs::remove_dir_all(&dir);
+        // The frame's own script ran, then the frame's `load` event fired.
+        assert_eq!(title, "start script load inside");
     }
 
     #[test]
