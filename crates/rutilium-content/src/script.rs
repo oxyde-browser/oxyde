@@ -1342,6 +1342,76 @@ fn set_node_property(vm: &mut Vm, data: u64, key: &str, value: &Value) -> Option
     Some(Ok(()))
 }
 
+/// Slot of the global object that keeps the `components.js` function which
+/// installs the accessors, until it has run.
+const ACCESSORS: &str = "fenêtre.accesseurs";
+
+/// Installs the attribute accessors on the prototypes of the current
+/// window, once: at its first task, when `document` exists.
+fn install_accessors(vm: &mut Vm) {
+    let global = vm.global();
+    let Some(install) = vm
+        .slot(global, ACCESSORS)
+        .filter(|f| f.as_object().is_some())
+    else {
+        return;
+    };
+    vm.set_slot(global, ACCESSORS, Value::Undefined);
+    if let Err(thrown) = vm.call(&install, &Value::Undefined, &[]) {
+        report(vm, &thrown);
+    }
+    // The probes read `baseURI` before a frame's window was attached to its
+    // parent: the cached answer no longer holds.
+    if let Some(h) = host(vm) {
+        h.base_cache = None;
+    }
+}
+
+// ---- IDL attributes seen as prototype accessors -------------------------------------
+//
+// A node's attributes (`firstChild`, `textContent`…) are served by the hooks
+// below, on the object itself. A page may also ask for them through their
+// descriptor (`Object.getOwnPropertyDescriptor(Node.prototype,
+// "firstChild").get`): `components.js` therefore installs accessors on the
+// prototypes, which go through these three functions.
+
+/// Class and data of the node `receiver`, or the error of an accessor called
+/// on something that is not a node.
+fn attribute_receiver(vm: &mut Vm, receiver: &Value) -> JsResult<(u32, u64)> {
+    match vm.host_data(receiver) {
+        Some((CLASS_NODE, data)) => Ok((CLASS_NODE, data)),
+        _ => Err(vm.error("TypeError", "appel illégal : le receveur n'est pas un nœud")),
+    }
+}
+
+/// `hostServes(node, name)`: true if the read hook serves `name` for this
+/// node.
+fn attribute_served(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let name = vm.to_string(&arg(args, 1))?;
+    let Some((class, data)) = vm.host_data(&arg(args, 0)) else {
+        return Ok(Value::Bool(false));
+    };
+    Ok(Value::Bool(host_get(vm, class, data, &name).is_some()))
+}
+
+/// `hostGet(node, name)`: the value the read hook serves.
+fn attribute_get(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let name = vm.to_string(&arg(args, 1))?;
+    let (class, data) = attribute_receiver(vm, &arg(args, 0))?;
+    host_get(vm, class, data, &name).unwrap_or(Ok(Value::Undefined))
+}
+
+/// `hostSet(node, name, value)`: writes through the write hook; returns
+/// false if it does not serve this name.
+fn attribute_set(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let name = vm.to_string(&arg(args, 1))?;
+    let (class, data) = attribute_receiver(vm, &arg(args, 0))?;
+    match host_set(vm, class, data, &name, &arg(args, 2)) {
+        Some(outcome) => outcome.map(|()| Value::Bool(true)),
+        None => Ok(Value::Bool(false)),
+    }
+}
+
 fn host_get(vm: &mut Vm, class: u32, data: u64, key: &str) -> Option<JsResult> {
     match class {
         CLASS_NODE => get_node_property(vm, data, key),
@@ -2818,8 +2888,13 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("markCustomElement", 1, reactions::mark)),
         Value::Object(vm.new_function("setReactionHandler", 1, reactions::set_handler)),
         Value::Object(vm.new_function("setSheetText", 2, dom_ops::set_sheet_text)),
+        Value::Object(vm.new_function("hostServes", 2, attribute_served)),
+        Value::Object(vm.new_function("hostGet", 2, attribute_get)),
+        Value::Object(vm.new_function("hostSet", 3, attribute_set)),
     ];
-    vm.call(&components, &Value::Undefined, &helpers)?;
+    let accessors = vm.call(&components, &Value::Undefined, &helpers)?;
+    let global = vm.global();
+    vm.set_slot(global, ACCESSORS, accessors);
     // Parcours de l'arbre et sélection.
     let traversal = vm.eval_script(include_str!("script/traversal.js"))?;
     let helpers = [
@@ -3027,6 +3102,7 @@ impl ScriptEngine {
             let wrapper = wrap(vm, root);
             let global = vm.global();
             vm.define_hidden(global, "document", wrapper);
+            install_accessors(vm);
         }
         vm.set_budget(Some(budget));
         let result = anatase::with_large_stack(|| {

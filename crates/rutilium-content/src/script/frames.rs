@@ -116,6 +116,7 @@ pub(super) fn ensure(vm: &mut Vm, element: NodeId) -> Option<FrameContext> {
         let global = vm.global();
         let wrapper = wrap(vm, document);
         vm.define_hidden(global, "document", wrapper);
+        super::install_accessors(vm);
         vm.define_hidden(global, "parent", parent_global.clone());
         let top = vm.get(&parent_global, "top")?;
         vm.define_hidden(global, "top", top);
