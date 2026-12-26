@@ -394,9 +394,10 @@ pub(crate) fn import_bookmarks(file: &Path) -> Vec<(String, String)> {
 ///
 /// Le profil de l'utilisateur reprend, à sa première ouverture, celui que
 /// le navigateur tenait sous son ancien nom (voir [`Profile::adopt`]). Si la
-/// reprise échoue, la fenêtre s'ouvre sur l'ancien profil : elle sera
-/// retentée au lancement suivant, et rien ne s'écrit entre-temps dans un
-/// profil neuf qui l'empêcherait.
+/// reprise échoue, la fenêtre s'ouvre sans profil, comme avec
+/// `--no-profile` : rien ne s'écrit ni dans l'ancien dossier, qui doit
+/// rester tel quel, ni dans le nouveau, ce qui empêcherait de la retenter
+/// au lancement suivant.
 fn open_profile(args: &Args) -> Option<Profile> {
     if args.no_profile {
         return None;
@@ -414,10 +415,10 @@ fn open_profile(args: &Args) -> Option<Profile> {
         && let Err(error) = profile.adopt(&old)
     {
         eprintln!(
-            "reprise de l'ancien profil impossible ({}) : {error}",
+            "reprise de l'ancien profil impossible ({}) : {error} ; fenêtre ouverte sans profil",
             old.display()
         );
-        return Profile::open(&old).ok().or(Some(profile));
+        return None;
     }
     Some(profile)
 }

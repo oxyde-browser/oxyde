@@ -30,7 +30,9 @@ la version.
   prennent le préfixe `rutilium-`.
 - Le profil se range dans `%LOCALAPPDATA%\Rutilium\Profil`. Au premier lancement, le profil
   tenu sous l'ancien nom (`%LOCALAPPDATA%\Oxyde\Profil`) y est copié : session, historique,
-  favoris et réglages sont repris, et l'ancien dossier reste en place, intact.
+  favoris et réglages sont repris, et l'ancien dossier reste en place, intact. Si la copie
+  échoue ou si l'ancien profil est encore en cours d'écriture, la fenêtre s'ouvre sans profil
+  et la reprise est retentée au lancement suivant.
 
 ## 0.1.0-alpha.1 — non publiée
 
