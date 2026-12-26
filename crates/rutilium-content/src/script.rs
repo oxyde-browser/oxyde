@@ -1028,7 +1028,17 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
             ))));
         }
         "classList" if is_element(doc, node) => {
-            return Some(Ok(tokens::class_list(vm, node)));
+            return Some(Ok(tokens::token_list(vm, node, tokens::CLASS)));
+        }
+        "relList"
+            if doc.element(node).is_some_and(|e| {
+                e.is_html("link") || e.is_html("a") || e.is_html("area") || e.is_html("form")
+            }) =>
+        {
+            return Some(Ok(tokens::token_list(vm, node, tokens::REL)));
+        }
+        "sandbox" if doc.element(node).is_some_and(|e| e.is_html("iframe")) => {
+            return Some(Ok(tokens::token_list(vm, node, tokens::SANDBOX)));
         }
         "body" | "head" if is_document => {
             let found = doc.find_html_element(node, key);
@@ -1320,11 +1330,25 @@ fn host_get(vm: &mut Vm, class: u32, data: u64, key: &str) -> Option<JsResult> {
                 "setProperty"
                     | "getPropertyValue"
                     | "removeProperty"
+                    | "item"
                     | "constructor"
                     | "toString"
                     | "valueOf"
             ) {
                 return None;
+            }
+            // Énumération : les propriétés déclarées, dans l'ordre, sans doublon.
+            if key == "length" || key.parse::<usize>().is_ok() {
+                let mut names: Vec<String> = Vec::new();
+                for (name, _) in style_declarations(&h.doc, node) {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+                return match key.parse::<usize>() {
+                    Ok(rank) => names.get(rank).map(|name| string(name)),
+                    Err(_) => Some(Ok(number(names.len()))),
+                };
             }
             let name = css_name(key);
             let value = style_declarations(&h.doc, node)
@@ -1658,6 +1682,12 @@ fn contains(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 /// chargement d'un cadre peut en insérer un autre.
 const MAX_FRAME_ROUNDS: usize = 16;
 
+/// Écrit `text` dans la console de la page, au niveau « error », sans passer
+/// par l'objet `console` que la page peut avoir remplacé.
+fn console_line(vm: &mut Vm, text: &str) {
+    vm.push_console("error", text.to_owned());
+}
+
 /// Signale une exception non rattrapée : événement `error` sur la fenêtre
 /// (`window.onerror`), puis console de la page si rien ne l'a annulé.
 fn report(vm: &mut Vm, thrown: &Value) {
@@ -1679,6 +1709,11 @@ fn report(vm: &mut Vm, thrown: &Value) {
             .call(&report, &hooks, &[thrown.clone(), Value::string(&message)])
             .is_ok()
     {
+        // La page a reçu l'exception (`window.onerror`) et peut l'avoir
+        // tue : le diagnostic la montre quand même.
+        if crate::diagnostics() {
+            console_line(vm, &format!("Exception signalée à la page : {message}"));
+        }
         return;
     }
     let console = Value::Object(vm.global());
@@ -2693,6 +2728,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("defineCustomElement", 2, reactions::define)),
         Value::Object(vm.new_function("markCustomElement", 1, reactions::mark)),
         Value::Object(vm.new_function("setReactionHandler", 1, reactions::set_handler)),
+        Value::Object(vm.new_function("setSheetText", 2, dom_ops::set_sheet_text)),
     ];
     vm.call(&components, &Value::Undefined, &helpers)?;
     // Parcours de l'arbre et sélection.

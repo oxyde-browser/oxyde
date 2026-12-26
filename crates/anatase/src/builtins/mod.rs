@@ -1643,6 +1643,13 @@ pub(crate) fn console_message(vm: &mut Vm, level: &'static str, text: String) {
     }
 }
 
+impl Vm {
+    /// Ajoute une ligne à la console, au nom de l'hôte.
+    pub fn push_console(&mut self, level: &'static str, text: String) {
+        console_message(self, level, text);
+    }
+}
+
 fn console_write(vm: &mut Vm, level: &'static str, args: &[Value]) -> JsResult {
     let parts: Vec<String> = args
         .iter()
