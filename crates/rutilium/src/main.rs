@@ -12,6 +12,9 @@
 //!         charge la page et range dans DOSSIER de quoi comprendre un
 //!         défaut : requêtes et réponses reçues, console, erreurs de script
 //!         même rattrapées, arbre DOM final
+//! rutilium --replay DOSSIER …
+//!         replays offline a page recorded by --diagnostic: every request
+//!         is answered from DOSSIER instead of the network
 //! rutilium --profile DOSSIER …
 //!         range la session, l'historique et les favoris dans DOSSIER plutôt
 //!         que dans le profil de l'utilisateur
@@ -44,6 +47,7 @@ mod frame;
 mod loader;
 mod network;
 mod renderer;
+mod replay;
 
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -149,6 +153,11 @@ fn parse_args() -> Result<Args> {
             },
             "--page-only" => args.page_only = true,
             "--dump-dom" => args.dump_dom = true,
+            "--replay" => {
+                let dir = it.next().context("--replay attend un dossier")?;
+                crate::replay::enable(Path::new(&dir))
+                    .with_context(|| format!("enregistrement {dir} illisible"))?;
+            }
             "--diagnostic" => {
                 let dir = it.next().context("--diagnostic attend un dossier")?;
                 args.diagnostic = Some(PathBuf::from(dir));
@@ -245,8 +254,9 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
                 error.title, error.detail, error.code
             ));
         }
+        let mut loaded = loaded;
+        loader::settle(&mut loaded);
         let mut page = loaded.page;
-        loader::settle_fetches(&mut page);
         diagnostic::write_dom(&page.document().dump());
         let before = std::time::Instant::now();
         page.update(
@@ -472,14 +482,14 @@ fn run() -> Result<()> {
                     error.title, error.detail, error.code
                 ));
             }
-            loader::settle_fetches(&mut loaded.page);
+            loader::settle(&mut loaded);
             diagnostic::write_dom(&loaded.page.document().dump());
             return Ok(());
         }
     }
     if args.dump_dom {
         let mut loaded = loader::load_input(args.target.as_deref().unwrap_or("about:newtab"));
-        loader::settle_fetches(&mut loaded.page);
+        loader::settle(&mut loaded);
         diagnostic::write_dom(&loaded.page.document().dump());
         #[expect(clippy::print_stdout, reason = "sortie demandée par --dump-dom")]
         {
