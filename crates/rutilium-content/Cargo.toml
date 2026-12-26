@@ -1,0 +1,39 @@
+[package]
+name = "rutilium-content"
+description = "Page web de Rutilium : du HTML à la liste d'affichage (pendant de //content/renderer)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+# Primitives de `crypto.subtle` (RustCrypto, tout en Rust).
+aes-gcm = "0.11"
+getrandom = "0.3"
+hmac = "0.13"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }
+rutilium-bindings.workspace = true
+brookite.workspace = true
+rutilium-dom.workspace = true
+rutilium-html.workspace = true
+rutilium-ipc.workspace = true
+anatase.workspace = true
+rutilium-layout.workspace = true
+rutilium-compositor.workspace = true
+rutilium-paint.workspace = true
+rutilium-text.workspace = true
+sha2 = "0.11"
+# Contours des glyphes, pour le texte du canevas.
+skrifa = "0.44"
+# Dessin du canevas 2D sur le processeur (tout en Rust).
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+url = "2"
+
+[dev-dependencies]
+# Tests croisés page / extension (issue #84).
+rutilium-ext.workspace = true
+wat = "1"
+
+[lints]
+workspace = true

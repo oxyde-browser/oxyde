@@ -20,16 +20,16 @@ jobs:
           rustup toolchain install stable --profile minimal
           rustup default stable
       - name: Construire
-        run: cargo build --release --locked -p oxyde
+        run: cargo build --release --locked -p rutilium
       - name: Composer l'archive et les notes
         shell: bash
         env:
           ETIQUETTE: ${{ github.ref_name }}
         run: |
           version="${ETIQUETTE#v}"
-          dossier="oxyde-${version}-windows-x86_64"
+          dossier="rutilium-${version}-windows-x86_64"
           mkdir -p "${dossier}/licences-polices"
-          cp target/release/oxyde.exe LICENSE README.md CHANGELOG.md "${dossier}/"
+          cp target/release/rutilium.exe LICENSE README.md CHANGELOG.md "${dossier}/"
           for f in assets/fonts/*/OFL.txt; do
             cp "$f" "${dossier}/licences-polices/$(basename "$(dirname "$f")")-OFL.txt"
           done
@@ -43,7 +43,7 @@ jobs:
             echo "Aucune section ${version} dans CHANGELOG.md" >&2
             exit 1
           fi
-          printf '\n---\nExécutable Windows non signé, sans mises à jour automatiques. Oxyde est en cours de développement : ne pas l'"'"'utiliser pour des données sensibles.\n' >> notes.md
+          printf '\n---\nExécutable Windows non signé, sans mises à jour automatiques. Rutilium est en cours de développement : ne pas l'"'"'utiliser pour des données sensibles.\n' >> notes.md
           echo "ARCHIVE=${dossier}.zip" >> "$GITHUB_ENV"
       - name: Créer la release en brouillon
         shell: bash
@@ -51,6 +51,6 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           ETIQUETTE: ${{ github.ref_name }}
         run: |
-          options=(--draft --title "Oxyde ${ETIQUETTE#v}" --notes-file notes.md)
+          options=(--draft --title "Rutilium ${ETIQUETTE#v}" --notes-file notes.md)
           case "${ETIQUETTE}" in *-*) options+=(--prerelease) ;; esac
           gh release create "${ETIQUETTE}" "${ARCHIVE}" "${options[@]}"

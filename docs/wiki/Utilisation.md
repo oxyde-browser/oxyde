@@ -5,7 +5,7 @@
 Depuis une copie du dépôt, sous Windows :
 
 ```bash
-cargo run --release -p oxyde -- https://example.com
+cargo run --release -p rutilium -- https://example.com
 ```
 
 Une saisie qui n'est pas une adresse lance une recherche ; le moteur se choisit dans les
@@ -27,7 +27,7 @@ paramètres (Ctrl ,).
 | `--single-process` | garde tout dans le processus du navigateur |
 | `--no-sandbox` | lance les processus enfants sans bac à sable, pour le diagnostic seulement |
 
-`OXYDE_JOURNAL=1` écrit le journal des étapes et des scripts longs d'une page : utile pour
+`RUTILIUM_JOURNAL=1` écrit le journal des étapes et des scripts longs d'une page : utile pour
 voir où passe le temps d'une page lente.
 
 `about:crash` fait planter le processus de rendu de l'onglet, pour vérifier l'écran

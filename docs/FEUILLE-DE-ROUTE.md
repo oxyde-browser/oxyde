@@ -1,15 +1,15 @@
-# Feuille de route d'Oxyde
+# Feuille de route de Rutilium
 
 État au 12 novembre 2026, branche `main`, après la fusion de la PR n° 8.
 
-- `oxyde_js` réussit **48 501 tests de test262 sur 48 795 (99,4 %)** ; il en reste 294.
+- `anatase` réussit **48 501 tests de test262 sur 48 795 (99,4 %)** ; il en reste 294.
 - Les jalons 1 à 3 du plan (socle, premier pixel, interface de la maquette) sont terminés.
 - Les jalons 4 (JavaScript et DOM), 5 (multi-processus), 6 (mise en page) et 7 (fonctions du
   navigateur) sont **entamés et utilisables, aucun n'est terminé** ; ce qu'il leur reste est
   repris dans la partie 3.
 - Les jalons 8 à 10 ne sont pas commencés.
 
-**Oxyde n'est pas encore un navigateur de tous les jours.** La partie 3 est la liste de ce
+**Rutilium n'est pas encore un navigateur de tous les jours.** La partie 3 est la liste de ce
 qu'il faut pour qu'il le devienne, dans l'ordre où le faire ; c'est elle qui tient lieu de
 liste de tâches.
 
@@ -169,7 +169,7 @@ aux tables d'émojis, et une dizaine aux chaînes en UTF-8 (demi-substituts isol
   d'espace de noms, qui n'est pas encore un objet exotique.
 - **Aides d'`Iterator` restantes** (216) : faites, `zip`, `zipKeyed`, `chunks`, `windows`,
   `includes` et `join` (210 tests). Restent 3 tests qui écrivent `length = 2^32 - 1` sur
-  un tableau : les tableaux d'Oxyde sont denses.
+  un tableau : les tableaux de Rutilium sont denses.
 - **ShadowRealm** (64) : fait, les 64 tests passent. `evaluate` exécute le code dans un
   royaume à part ; seules les primitives et les fonctions, enveloppées, passent la
   frontière. Un royaume ainsi créé vit autant que la machine.
@@ -179,7 +179,7 @@ aux tables d'émojis, et une dizaine aux chaînes en UTF-8 (demi-substituts isol
 Sept types (`Instant`, `PlainDate`, `PlainTime`, `PlainDateTime`, `PlainYearMonth`,
 `PlainMonthDay`, `ZonedDateTime`), `Duration`, `Temporal.Now` et
 `Date.prototype.toTemporalInstant`. **Fait** : les 4 614 tests passent. L'objet est écrit en
-JavaScript embarqué (`crates/oxyde_js/src/builtins/temporal/`) et n'est construit qu'à son
+JavaScript embarqué (`crates/anatase/src/builtins/temporal/`) et n'est construit qu'à son
 premier usage dans un royaume.
 
 Limites, hors du périmètre de ces tests (elles relèvent d'`intl402`) :
@@ -206,7 +206,7 @@ Branche `jalon-4-web`, empilée sur `test262-conformite`.
 
 Fait :
 
-- **DOM** : 241 membres disponibles sur 291 décrits par l'IDL d'Oxyde (82,8 %) ; événements
+- **DOM** : 241 membres disponibles sur 291 décrits par l'IDL de Rutilium (82,8 %) ; événements
   conformes (`Event`, `CustomEvent`, capture et bouillonnement, `dispatchEvent`),
   `MutationObserver`, fragments de document, collections, `dataset`, une interface par balise
   (`HTMLInputElement`, `HTMLAnchorElement`…).
@@ -219,7 +219,7 @@ Fait :
 
 Reste :
 
-- **Web Platform Tests** : le lanceur (`oxyde_wpt`) mesure `dom/` — 309 fichiers de test entièrement réussis sur 693 (44,6 %).
+- **Web Platform Tests** : le lanceur (`rutilium-wpt`) mesure `dom/` — 309 fichiers de test entièrement réussis sur 693 (44,6 %).
   La mesure a guidé les algorithmes de mutation du standard, les vraies `DOMException`, les
   documents multiples (`document.implementation`), `Range`, `NodeIterator`, `TreeWalker`,
   `Selection`, les espaces de noms et les nœuds `Attr`, les collections vivantes, `classList`,
@@ -239,17 +239,17 @@ Reste :
   `getComputedStyle`, dimensions (`clientWidth`, `scrollTop`…), `IntersectionObserver`,
   `ResizeObserver`.
 - **Stockage et réseau** : faits — `Blob`, `File`, `FileReader`, `Request` et `Response`
-  constructibles ; cookies (pot RFC 6265 dans `oxyde_net`, `Secure`, `HttpOnly`,
+  constructibles ; cookies (pot RFC 6265 dans `sagenite`, `Secure`, `HttpOnly`,
   `SameSite`, préfixes `__Host-` et `__Secure-`, pas de cookies tiers implicites,
   `document.cookie`). Restent : l'écriture du pot et de `localStorage` sur disque (jalon 7,
   avec l'historique et les favoris) et la liste des suffixes publics.
-- **Royaumes** : faits dans `oxyde_js` (108 tests de test262 gagnés) et utilisés par les
+- **Royaumes** : faits dans `anatase` (108 tests de test262 gagnés) et utilisés par les
   cadres ; restent `ShadowRealm` et les quelques tests qui lisent le royaume d'une fonction
   liée ou d'un `Proxy`.
 
 ### Jalon 5 — Multi-processus
 
-Processus navigateur, réseau, rendu par site et GPU ; `oxyde_ipc` ; bac à sable Windows
+Processus navigateur, réseau, rendu par site et GPU ; `rutilium-ipc` ; bac à sable Windows
 (AppContainer, jetons restreints) ; isolation des sites ; écran « Onglet planté ». C'est aussi
 le moment de `SharedArrayBuffer` et des workers, qui supposent plusieurs fils.
 
@@ -257,16 +257,16 @@ Branche `jalon-5-multi-processus`, empilée sur `jalon-6-mise-en-page`.
 
 Fait :
 
-- **Messages entre processus** (`oxyde_ipc`) : codec binaire écrit sur la bibliothèque
+- **Messages entre processus** (`rutilium-ipc`) : codec binaire écrit sur la bibliothèque
   standard (`Encode`, `Decode`, macros `ipc_struct!` et `ipc_enum!`), trames bornées, canal
   avec fil de lecture, lancement d'un processus enfant relié par son entrée et sa sortie
   standard — il ne lui faut donc aucun droit sur le système pour parler à son parent. Un
   message reçu est tenu pour hostile : le décodage vérifie chaque longueur avant d'allouer
   et ne panique pas.
 
-- **Liste d'affichage sur le fil** (`oxyde_paint::wire`) : polices et images ne voyagent
+- **Liste d'affichage sur le fil** (`rutilium_paint::wire`) : polices et images ne voyagent
   qu'une fois ; le destinataire rejette toute liste incohérente.
-- **Processus de rendu par onglet** (`oxyde --type=renderer`) : chaque page du web ou
+- **Processus de rendu par onglet** (`rutilium --type=renderer`) : chaque page du web ou
   fichier local est chargée, scriptée, mise en page et peinte dans son propre processus,
   qui n'ouvre ni fichier ni connexion — il demande ses ressources au navigateur, lequel ne
   lit un fichier que pour un document local. Le navigateur garde la fenêtre, le réseau, les
@@ -279,7 +279,7 @@ Fait :
 
 - **Écran « Cet onglet a planté »** : « Recharger la page » relance un processus de rendu,
   « Fermer l'onglet » ferme l'onglet.
-- **Bac à sable Windows** (`oxyde_sandbox`) : le processus de rendu est lancé avec un jeton
+- **Bac à sable Windows** (`rutilium-sandbox`) : le processus de rendu est lancé avec un jeton
   restreint (privilèges retirés ; accès limité à ce qui est ouvert à tous, aux utilisateurs
   ou à la session, donc ni les fichiers du profil ni le registre de l'utilisateur), un
   niveau d'intégrité bas (aucune écriture), un objet de travail (il meurt avec le
@@ -290,7 +290,7 @@ Fait :
   `--no-sandbox` y renonce, pour le diagnostic. C'est le seul crate du projet qui contient
   du code `unsafe` (appels Win32), chaque bloc étant justifié.
 
-- **Processus réseau** (`oxyde --type=network`) : HTTP, TLS et cookies quittent le
+- **Processus réseau** (`rutilium --type=network`) : HTTP, TLS et cookies quittent le
   navigateur pour un processus à part, auquel il adresse ses requêtes par un canal ; les
   requêtes sont servies en parallèle. Si ce processus disparaît, les requêtes en cours
   échouent et un autre est lancé à la suivante. Son bac à sable est moins serré que celui
@@ -337,14 +337,14 @@ Fait :
   mise en page si le document a changé.
 - **Positionnement** : `position: relative`, `absolute`, `fixed`, décalages `inset`, blocs
   conteneurs, hauteurs en pourcentage, `calc()`, police de test Ahem (`@font-face`).
-- **Flex et grille** (`oxyde_layout::flex`, `oxyde_layout::grid`) : algorithme flexible
+- **Flex et grille** (`rutilium_layout::flex`, `rutilium_layout::grid`) : algorithme flexible
   complet (lignes, retours à la ligne, `flex-grow`/`shrink`/`basis`, alignements, `order`,
   `gap`) ; grille avec pistes explicites et implicites, `fr`, `minmax()`, `repeat()`,
   placement automatique, zones nommées, alignement des éléments.
 - **Peinture** : ordre d'empilement (`z-index`), découpe (`overflow`), `opacity`,
   `visibility`.
 
-- **Tableaux** (`oxyde_layout::table`) : grille des cellules avec `colspan`/`rowspan`,
+- **Tableaux** (`rutilium_layout::table`) : grille des cellules avec `colspan`/`rowspan`,
   en-tête et pied réordonnés, rangées et tableaux anonymes ; disposition automatique
   (largeurs minimale et maximale du contenu, largeurs en pixels et en pourcentage) et
   `table-layout: fixed` ; `border-spacing`, `border-collapse` (approché : une seule bordure
@@ -352,7 +352,7 @@ Fait :
   `cellpadding`, `border`, `valign`, `nowrap`. Restent : `<col>`, l'alignement sur la ligne
   de base, l'arbitrage complet des bordures fusionnées.
 
-- **Flottants** (`oxyde_layout::floats`) : `float`, `clear`, lignes de texte raccourcies le
+- **Flottants** (`rutilium_layout::floats`) : `float`, `clear`, lignes de texte raccourcies le
   long des flottants, boîtes à contexte propre rangées à côté, contextes de formatage qui
   contiennent leurs flottants. Restent : les flottants imbriqués dans un élément en ligne,
   `shape-outside`.
@@ -365,7 +365,7 @@ Fait :
   d'atteinte par transformation inverse, `getBoundingClientRect` transformé ; une boîte
   transformée est un bloc conteneur et s'empile comme une boîte positionnée. Mesure à part
   ([wpt-animations.md](../conformance/wpt-animations.md)) : 27 fichiers sur 363 au départ.
-- **Animations et transitions** (`oxyde_css::animation`) : `@keyframes`, propriétés
+- **Animations et transitions** (`brookite::animation`) : `@keyframes`, propriétés
   `animation-*` et `transition-*` et leurs raccourcis, fonctions de temporisation
   (`cubic-bezier()`, `steps()`), interpolation des longueurs, couleurs, nombres et
   transformations ; les valeurs animées s'héritent, `!important` l'emporte sur une
@@ -377,7 +377,7 @@ Fait :
   l'API Web Animations, dont dépendent la plupart des tests, et l'interpolation des
   transformations par décomposition de matrice.
 
-- **Défilement composité** (`oxyde_compositor`) : la peinture désigne chaque zone défilante
+- **Défilement composité** (`rutilium-compositor`) : la peinture désigne chaque zone défilante
   (`overflow` autre que `visible`) par un identifiant et n'en fige pas la position ; le
   décalage est appliqué à la composition, si bien que faire défiler la fenêtre ou un élément
   ne redemande ni style, ni mise en page, ni peinture. L'arbre de défilement borne les
@@ -403,7 +403,7 @@ Branche `jalon-7-fonctions`, empilée sur `jalon-5-multi-processus`.
 
 Fait :
 
-- **Profil** (`oxyde_storage`) : un dossier (`%LOCALAPPDATA%\Oxyde\Profil`, ou `--profile`),
+- **Profil** (`rutilium-storage`) : un dossier (`%LOCALAPPDATA%\Oxyde\Profil`, ou `--profile`),
   un fichier texte par sorte de donnée, remplacé d'un coup ; l'historique est un journal
   allongé sur place. La lecture tolère un fichier tronqué ou abîmé et borne ce qu'elle accepte.
 - **Session** : onglets, onglets épinglés, espaces, vue scindée et onglets fermés reviennent au
@@ -414,7 +414,7 @@ Fait :
 - **Écrans Historique et Favoris** (bibliothèque, Ctrl H et Ctrl Maj O) : visites groupées par
   jour à l'heure locale, recherche au fil de la frappe, retrait d'une ligne, effacement de
   l'historique après confirmation ; une page s'ouvre dans un nouvel onglet. L'heure locale vient
-  d'`oxyde_platform` (API Win32 ; UTC ailleurs).
+  d'`rutilium-platform` (API Win32 ; UTC ailleurs).
 
 - **Écran Paramètres** (Ctrl , ou le bouton de la barre latérale) : couleur d'accent, reprise
   de la session au démarrage, moteur de recherche, conservation de l'historique, effacement de
@@ -472,7 +472,7 @@ installateur et mises à jour.
 
 ### Jalon 10 — Autres systèmes
 
-Linux, macOS, Android, iOS et iPadOS, par `oxyde_platform`. iOS restreint les moteurs tiers et
+Linux, macOS, Android, iOS et iPadOS, par `rutilium-platform`. iOS restreint les moteurs tiers et
 le JIT : à trancher le moment venu.
 
 ### Ordre suivi jusqu'ici
@@ -491,7 +491,7 @@ jalon 5, puis étapes D à G de test262 et début du jalon 7. La suite est l'obj
 
 ## Partie 3 — Vers une version pleinement utilisable
 
-But : qu'une personne puisse faire d'Oxyde son navigateur de tous les jours sous Windows.
+But : qu'une personne puisse faire de Rutilium son navigateur de tous les jours sous Windows.
 « Pleinement utilisable » a une définition vérifiable, donnée étape par étape ; tant qu'une
 case n'est pas cochée **et mesurée**, elle n'est pas faite.
 
@@ -526,7 +526,7 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       indépendant du nombre de variables capturées, chemin rapide pour les instructions
       simples. Mesures face à V8 : [bench/moteur-js.md](../bench/moteur-js.md).
 - [x] Pourquoi une page est lente : journal des étapes d'un chargement et des scripts longs
-      (variable `OXYDE_JOURNAL`). Il a montré que le temps partait surtout hors du moteur
+      (variable `RUTILIUM_JOURNAL`). Il a montré que le temps partait surtout hors du moteur
       JavaScript : calcul des styles (chaque règle essayée sur chaque élément ; les règles sont
       maintenant indexées par identifiant, classe et nom), requêtes sans réponse attendues
       jusqu'au délai en capture, une connexion neuve par ressource (les connexions HTTP/2 sont
@@ -848,7 +848,7 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       réussis sur 7 308, soit 31,1 %), le canevas 2D en apportant près de 1 400.
       Restent, par nombre de fichiers : le reste du canevas (texte, ombres, filtres,
       calques), les contenus embarqués, les scripts, les formulaires, la navigation.
-- [x] Analyseur XML 1.0 avec espaces de noms (`oxyde_html::parse_xml`) : documents
+- [x] Analyseur XML 1.0 avec espaces de noms (`rutilium_html::parse_xml`) : documents
       bien formés seulement (première faute signalée avec sa ligne et sa colonne),
       DOCTYPE et entités internes de son sous-ensemble, entités du HTML pour les
       DOCTYPE XHTML, développement des entités borné. Il sert `DOMParser` (à la place
@@ -968,7 +968,7 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       ne libère pas le royaume (32 workers au plus par page) ; un `Blob` cloné est le
       même objet ; une adresse `blob:` ne se lit pas par `<img src>` ; les tests WPT
       `.worker.js` ne sont pas exécutés par le lanceur.
-- [x] `WebSocket` : client RFC 6455 dans `oxyde_net` (poignée de main HTTP/1.1 sur TCP ou
+- [x] `WebSocket` : client RFC 6455 dans `sagenite` (poignée de main HTTP/1.1 sur TCP ou
       TLS, trames, masquage, fragments, ping et pong, fermeture dans les règles, cookies
       du site, sous-protocoles) ; classe `WebSocket` des pages (`send` de texte, de
       tampons et de `Blob`, `binaryType`, `close`, événements `open`, `message`, `error`,
@@ -982,7 +982,7 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       (`--screenshot`) et le lanceur WPT n'ouvrent pas de connexion ; la chaîne
       complète entre processus n'a pas de test de bout en bout (chaque maillon a les
       siens, contre un serveur local) et n'a pas été essayée sur un vrai site.
-- [x] `EventSource` : `oxyde_net` sait lire une réponse au fil de l'eau
+- [x] `EventSource` : `sagenite` sait lire une réponse au fil de l'eau
       (`Client::stream` : en-tête, morceaux du corps décompressés à mesure, fin ou
       échec, abandon possible d'un flux muet). La classe `EventSource` des pages
       découpe le flux (champs `data`, `event`, `id`, `retry`, commentaires, fins de
@@ -997,7 +997,7 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       pour `WebSocket`, pas de test de bout en bout entre processus ni d'essai sur un
       vrai site.
 - [x] Liste des suffixes publics (publicsuffix.org, version du 14 novembre 2026, sections
-      ICANN et privée, embarquée dans `oxyde_net`) : elle fixe le domaine enregistrable
+      ICANN et privée, embarquée dans `sagenite`) : elle fixe le domaine enregistrable
       d'un hôte, donc la frontière des sites (cookies `SameSite`, cloisonnement du cache
       HTTP, verrou de site des processus de rendu) et les domaines pour lesquels un
       cookie se refuse (`co.uk`, `github.io`…). Règles à joker et exceptions comprises.
@@ -1109,7 +1109,7 @@ Commencée le 16 novembre 2026 alors que l'étape H reste ouverte : 19 pages lis
 Fin du jalon 6. Mesure : les tests de référence WPT (comparaison d'images) de `css/`,
 publiés dans [conformance/wpt-reference.md](../conformance/wpt-reference.md).
 
-- [x] Lanceur des tests de référence WPT (`oxyde_wpt --ref`) ; point de départ :
+- [x] Lanceur des tests de référence WPT (`rutilium-wpt --ref`) ; point de départ :
       **3 356 tests réussis sur 7 210 (46,5 %)**, le même à deux exécutions de suite
       (2 448 avant que les références partagées `css/reference/` et
       `css/CSS2/reference/` ne soient déposées dans la copie locale).
@@ -1213,7 +1213,7 @@ Chromium, écarts notés un par un.
       type non affichable), annuler la navigation sans perdre la page affichée, écrire dans
       le dossier Téléchargements sous un nom assaini et jamais écrasé, panneau et rubrique
       de la bibliothèque (maquette `Panels`), progression et annulation — ce qui demande à
-      `oxyde_net` de rendre le corps au fil de l'eau.
+      `sagenite` de rendre le corps au fil de l'eau.
 - [ ] Cache HTTP sur disque (validation, expiration, quota).
 - [ ] Verrou sur le profil : une seule fenêtre normale y écrit.
 - [ ] Reprise après un arrêt brutal : la session écrite est toujours relisible.
@@ -1244,7 +1244,7 @@ H à K puis M à P passent d'abord : qu'il ne manque plus rien au navigateur, en
 Un défaut qui empêche une page de se charger (coût quadratique, boucle sans fin) se corrige
 dans l'étape en cours ; le réglage de vitesse attend.
 
-Jalon 8. Mesure : `oxyde_bench`, puis les bancs publics de l'étape R dès que le moteur les
+Jalon 8. Mesure : `rutilium-bench`, puis les bancs publics de l'étape R dès que le moteur les
 fait tourner ; chiffres publiés, jamais en régression.
 
 - [ ] Caches en ligne pour les accès aux propriétés ; formes cachées des objets.
@@ -1293,7 +1293,7 @@ Fin du jalon 7 : les écrans de la maquette qui manquent.
     `webauthn/` ;
   - d'abord par l'authentificateur de Windows (Windows Hello, clés de sécurité USB et
     NFC), dont les clés restent dans le module de sécurité de la machine ;
-  - puis un coffre propre à Oxyde (clés ES256, chiffrées comme les mots de passe), qui
+  - puis un coffre propre à Rutilium (clés ES256, chiffrées comme les mots de passe), qui
     permettra la synchronisation entre appareils ;
   - une clé n'est proposée que pour le site qui l'a créée : c'est ce qui la rend
     insensible à l'hameçonnage, et la vérification se fait dans le processus du navigateur ;
@@ -1341,7 +1341,7 @@ Fin du jalon 7 : les écrans de la maquette qui manquent.
 - [ ] Canaux (nocturne, bêta, stable) et numéro de version réel.
 - [ ] Politique de confidentialité et page « À propos » avec les licences des dépendances.
 
-**Bêta** quand H à N sont cochés et qu'une personne a tenu une semaine avec Oxyde seul.
+**Bêta** quand H à N sont cochés et qu'une personne a tenu une semaine avec Rutilium seul.
 
 ### O — Médias (1.0)
 
@@ -1357,11 +1357,11 @@ Fin du jalon 7 : les écrans de la maquette qui manquent.
 - [ ] IndexedDB, Cache API, quotas ; service workers et notifications.
 - [ ] Protocole DevTools et écran DevTools de la maquette.
 - [ ] **Extensions en WebAssembly** et leur écran. Décidé le 16 décembre 2026 : les
-      extensions d'Oxyde sont des modules WebAssembly qui accèdent au DOM des pages par
+      extensions de Rutilium sont des modules WebAssembly qui accèdent au DOM des pages par
       des fonctions hôtes Rust, sans couche JavaScript, avec une sécurité par capacités ;
       ce choix remplace les WebExtensions (Manifest V3) prévues jusque-là. Spécification :
       [architecture/wasm-extensions-dom.md](architecture/wasm-extensions-dom.md) ; suivi : issue n° 64 et ses
-      tâches n° 65 à 84. Le socle (DOM core dans `oxyde_dom`, seul chemin de mutation
+      tâches n° 65 à 84. Le socle (DOM core dans `rutilium-dom`, seul chemin de mutation
       partagé par JavaScript, WebAssembly et l'analyseur HTML) se fait dès maintenant,
       sans attendre cette étape.
 - [ ] Lecteur PDF.
@@ -1370,7 +1370,7 @@ Fin du jalon 7 : les écrans de la maquette qui manquent.
 
 ### Q — Autres systèmes (1.0 et après)
 
-Jalon 10, par `oxyde_platform` : Linux, macOS, puis Android ; iOS et iPadOS restreignent les
+Jalon 10, par `rutilium-platform` : Linux, macOS, puis Android ; iOS et iPadOS restreignent les
 moteurs tiers et le JIT, à trancher le moment venu.
 
 ### R — Les bancs d'essai publics (1.0)
@@ -1381,7 +1381,7 @@ d'essai que tout le monde peut lancer. La comparaison est publiée dans
 
 - les **navigateurs établis** — Chrome, Edge, Opera, Brave, Vivaldi (tous sur le moteur de
   Chromium) et Firefox —, qui disent où est la barre ;
-- les **moteurs indépendants**, vrais concurrents d'Oxyde — Servo, Verso, Gosub et Blitz,
+- les **moteurs indépendants**, vrais concurrents de Rutilium — Servo, Verso, Gosub et Blitz,
   écrits en Rust, et Ladybird, en C++.
 
 Bancs retenus : [Speedometer 3](https://browserbench.org/Speedometer3.0/) (réactivité
@@ -1390,7 +1390,7 @@ WebAssembly), MotionMark (rendu graphique), [ApexMark](https://apexmark.tech/fr/
 (processeur, carte graphique, WebGPU et mémoire vus du navigateur), WebXPRT 4 (tâches de
 tous les jours) et Basemark Web 3.0 (panorama).
 
-- [ ] Lancer chaque banc dans Oxyde et noter où il s'arrête : c'est l'état de départ, et
+- [ ] Lancer chaque banc dans Rutilium et noter où il s'arrête : c'est l'état de départ, et
       la liste de ce qui manque en découle (elle recoupe H, I, L, O et P).
 - [ ] Mesurer les navigateurs établis sur la machine de référence, selon la méthode du
       document (même jour, cinq passes, médiane, versions exactes).
@@ -1418,9 +1418,9 @@ par un score partiel.
 
 Ajoutée le 26 décembre 2026. Ce chantier ne dépend d'aucune autre étape et avance à
 côté d'elles : quelqu'un qui découvre le dépôt doit comprendre en une page ce qu'est
-Oxyde, où il en est, et comment l'essayer.
+Rutilium, où il en est, et comment l'essayer.
 
-- [x] **README** refait : ce qu'est Oxyde, son état réel et ses chiffres, repris de
+- [x] **README** refait : ce qu'est Rutilium, son état réel et ses chiffres, repris de
       `conformance/` et de `docs/BANCS.md` et jamais estimés ; le détail part dans le wiki.
 - [x] **Fichiers du dépôt** : `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, modèles de
       PR et d'issue.

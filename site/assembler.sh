@@ -120,7 +120,7 @@ sites_date=$(awk -F'|' '/^\| \| Départ/ { d = $(NF - 1); sub(/^ +/, "", d); sub
 mesure SITES "$sites 50"
 regle SITES_DATE "$sites_date"
 
-bancs_date=$(sed -n 's/.*`oxyde-bench` le \([0-9-]*\).*/\1/p' "$racine/docs/BANCS.md" | head -n 1)
+bancs_date=$(sed -n 's/.*`rutilium-bench` le \([0-9-]*\).*/\1/p' "$racine/docs/BANCS.md" | head -n 1)
 [ -n "$bancs_date" ] || echec "date introuvable dans docs/BANCS.md"
 regle BANCS_DATE "$(jour_fr "$bancs_date")"
 

@@ -3,7 +3,7 @@
 La liste de tâches de référence est `docs/FEUILLE-DE-ROUTE.md` dans le dépôt ; cette page n'en
 donne que la forme.
 
-Le but est qu'une personne puisse faire d'Oxyde son navigateur de tous les jours sous Windows.
+Le but est qu'une personne puisse faire de Rutilium son navigateur de tous les jours sous Windows.
 Trois paliers, à franchir dans l'ordre :
 
 | Palier | Ce qu'il permet | Étapes |

@@ -1,0 +1,23 @@
+[package]
+name = "rutilium-paint"
+description = "Peinture de Rutilium : des fragments de mise en page à la liste d'affichage."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+kurbo = "0.13"
+brookite.workspace = true
+rutilium-dom.workspace = true
+rutilium-ipc.workspace = true
+rutilium-layout.workspace = true
+rutilium-text.workspace = true
+peniko = "0.6"
+
+[dev-dependencies]
+rutilium-html.workspace = true
+
+[lints]
+workspace = true

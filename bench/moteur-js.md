@@ -5,16 +5,16 @@ Quatorze boucles élémentaires, les mêmes pour chaque moteur
 où le moteur perd son temps.
 
 ```
-oxyde --dump-dom bench/moteur-js/oxyde.html      # Oxyde (lire la sortie d'erreur)
+rutilium --dump-dom bench/moteur-js/rutilium.html      # Rutilium (lire la sortie d'erreur)
 node bench/moteur-js/node.js                     # V8 complet
 node --jitless bench/moteur-js/node.js           # interpréteur de V8 seul
 ```
 
 Mesures du 14 novembre 2026, en millisecondes, sur la même machine (Windows 11, compilation
-`--release`). Pour Oxyde, le plus petit de trois passages ; pour Node, un passage. Chaque
-essai d'Oxyde tourne dans sa propre tâche de script.
+`--release`). Pour Rutilium, le plus petit de trois passages ; pour Node, un passage. Chaque
+essai de Rutilium tourne dans sa propre tâche de script.
 
-| Essai | Oxyde, avant | Oxyde | V8 sans JIT | V8 |
+| Essai | Rutilium, avant | Rutilium | V8 sans JIT | V8 |
 |---|---|---|---|---|
 | boucle arithmétique (5 M) | 1000 | 291 | 57 | 16 |
 | appels de fonction (2 M) | 692 | 384 | 40 | 2 |
@@ -32,18 +32,18 @@ essai d'Oxyde tourne dans sa propre tâche de script.
 | JSON aller-retour (20 k) | 96 | 83 | 8 | 7 |
 | **Total** | **9308** | **6350** | **562** | **213** |
 
-« Oxyde, avant » : état de la branche principale avant le travail du 14 novembre (un seul
+« Rutilium, avant » : état de la branche principale avant le travail du 14 novembre (un seul
 passage).
 
 ## Lecture
 
-- Hors concaténation de chaînes, Oxyde est passé de 6,3 s à 3,6 s ; il reste **6 à 7 fois
+- Hors concaténation de chaînes, Rutilium est passé de 6,3 s à 3,6 s ; il reste **6 à 7 fois
   plus lent que l'interpréteur de V8** et 17 fois plus lent que V8 complet.
 - **Concaténation de chaînes** : `s += "ab"` recopiait toute la chaîne à chaque tour (coût
   quadratique). Corrigé le 26 décembre 2026 pour les variables locales et capturées : les
   ajouts s'écrivent à la suite dans un tampon partagé, et la chaîne n'est produite qu'à sa
   première lecture. Sur une autre machine que celle du tableau (Linux), l'essai passe de
-  3 087 ms à 38 ms ; la colonne « Oxyde » ci-dessus date d'avant et reste à remesurer sur
+  3 087 ms à 38 ms ; la colonne « Rutilium » ci-dessus date d'avant et reste à remesurer sur
   la machine de référence. Une chaîne bâtie dans une propriété ou une variable globale est
   encore recopiée à chaque ajout.
 - **Appels** : chaque appel allouait la liste de ses arguments et un cadre complet. Depuis

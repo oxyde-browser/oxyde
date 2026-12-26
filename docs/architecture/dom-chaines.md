@@ -56,7 +56,7 @@ Pour Wasm, la règle est la suivante :
 
 ## 3. Coût mesuré
 
-Banc : `cargo run -p oxyde_bench --release -- chaines` (`crates/oxyde_bench/src/chaines.rs`).
+Banc : `cargo run -p rutilium-bench --release -- chaines` (`crates/rutilium-bench/src/chaines.rs`).
 Il lit cinq unités, puis insère un caractère, dix unités avant la fin d'un nœud de texte.
 Temps médian par appel, mesuré le 26 décembre 2026 dans un conteneur à 4 cœurs (Xeon à
 2,3 GHz) : des ordres de grandeur, pas des chiffres de référence.

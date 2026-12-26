@@ -1,6 +1,6 @@
 # Extensions Wasm et API DOM native
 
-Spécification d'architecture : comment les extensions d'Oxyde, écrites en WebAssembly, lisent et
+Spécification d'architecture : comment les extensions de Rutilium, écrites en WebAssembly, lisent et
 modifient le DOM des pages sans passer par JavaScript, et ce que cela impose au DOM, à la boucle
 d'événements et aux liaisons.
 
@@ -12,7 +12,7 @@ L'état du dépôt au moment de la rédaction, et ce qui le sépare de cette cib
 
 - Extensions écrites en **WebAssembly** (modèle Zed), pas en JS comme Chrome/Edge.
 - Runtime Wasm embarqué, avec une préférence pour **wasmi** côté extensions.
-- **Moteur JS maison** (`oxyde_js`, réécriture de V8 en Rust), nécessaire pour la compatibilité
+- **Moteur JS maison** (`anatase`, réécriture de V8 en Rust), nécessaire pour la compatibilité
   avec le web existant.
 - DOM = **arbre en Rust**, propriété du navigateur, avec **deux points d'entrée** : JS (pages) et
   Wasm (extensions), plus le parseur HTML et l'éditeur.
@@ -143,13 +143,13 @@ Relevé du 16 décembre 2026, pour situer chaque tâche par rapport au code exis
 
 | Sujet | Aujourd'hui | Écart avec la cible |
 |---|---|---|
-| Arbre | `oxyde_dom` : arène `Vec<Node>`, liens par `NodeId`, pas de `Rc<RefCell<_>>` | Le risque de panic `RefCell` ne se pose pas sous cette forme ; la réentrance reste à traiter (appel utilisateur pendant qu'un `&mut Document` est tenu) |
+| Arbre | `rutilium-dom` : arène `Vec<Node>`, liens par `NodeId`, pas de `Rc<RefCell<_>>` | Le risque de panic `RefCell` ne se pose pas sous cette forme ; la réentrance reste à traiter (appel utilisateur pendant qu'un `&mut Document` est tenu) |
 | `NodeId` | `u32` seul ; les nœuds ne quittent jamais l'arène, donc un identifiant ne périme pas | La génération se joue dans le slab de handles des bindings Wasm, pas forcément dans `NodeId` |
 | Chaînes | `String` UTF-8 dans le core ; les décalages UTF-16 (`substringData`, `Range`) sont convertis à la volée | Conforme à la cible ; reste à trancher le coût des conversions côté JS |
-| Chemin de mutation | `oxyde_dom` consigne déjà les `Mutation` et tient à jour `LiveRange` et itérateurs | Les contrôles de la spec (`HierarchyRequestError`…) sont dans `oxyde_content/src/script/` : de la logique DOM vit dans le binding JS |
+| Chemin de mutation | `rutilium-dom` consigne déjà les `Mutation` et tient à jour `LiveRange` et itérateurs | Les contrôles de la spec (`HierarchyRequestError`…) sont dans `rutilium-content/src/script/` : de la logique DOM vit dans le binding JS |
 | Custom elements | Réactions écrites en JS (`script/components.js`), déclenchées par un observateur en fin de tâche | À descendre dans le core, avec une vraie pile de réactions |
 | Wrappers JS | Cache `HashMap<u32, ObjId>` par nœud | Les enveloppes ne sont jamais libérées tant que la page vit : intégration au GC à faire |
-| Event loop | Tâches et micro-tâches pilotées depuis `oxyde_content` (`run_microtasks` après chaque tâche) | À isoler pour qu'une tâche Wasm y entre au même titre qu'une tâche JS |
-| WPT | `oxyde_wpt` tourne déjà sur `dom/` à travers `oxyde_js` ([conformance/wpt.md](../../conformance/wpt.md)) | Sert de filet pendant le déplacement de la logique vers le core |
+| Event loop | Tâches et micro-tâches pilotées depuis `rutilium-content` (`run_microtasks` après chaque tâche) | À isoler pour qu'une tâche Wasm y entre au même titre qu'une tâche JS |
+| WPT | `rutilium-wpt` tourne déjà sur `dom/` à travers `anatase` ([conformance/wpt.md](../../conformance/wpt.md)) | Sert de filet pendant le déplacement de la logique vers le core |
 | WebAssembly | Aucun runtime dans le workspace | Tout est à faire ; toute dépendance doit passer `cargo deny check` (règle « 100 % Rust ») |
 | Feuille de route | L'étape P prévoit « Extensions (WebExtensions, Manifest V3) », l'étape L « WebAssembly » | La décision 1 remplace le modèle WebExtensions : [FEUILLE-DE-ROUTE.md](../FEUILLE-DE-ROUTE.md) est à aligner |

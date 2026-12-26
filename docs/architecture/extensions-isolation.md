@@ -51,7 +51,7 @@ Conséquences à documenter pour les auteurs d'extensions :
 
 ## Ce que la page voit de l'extension
 
-- **Handles.** Ils vivent dans la table de l'instance (`oxyde_ext`), hors
+- **Handles.** Ils vivent dans la table de l'instance (`rutilium-ext`), hors
   du tas JavaScript. Un handle d'une instance ne donne rien dans une
   autre ; tous sont refusés après une navigation.
 - **Écouteurs.** Ils sont posés dans la table native des écouteurs, sans
@@ -68,12 +68,12 @@ Conséquences à documenter pour les auteurs d'extensions :
 
 ## Tests
 
-- `host_listeners_tell_browser_events_from_forged_ones` (`oxyde_content`) :
+- `host_listeners_tell_browser_events_from_forged_ones` (`rutilium-content`) :
   clic du navigateur, trois clics forgés par la page (dont un avec
   `isTrusted` redéfini), clic simulé par l'hôte, page qui espionne
   `addEventListener`.
 - `a_handle_from_another_instance_gives_nothing_more` et
-  `handles_do_not_survive_a_navigation` (`oxyde_ext`).
+  `handles_do_not_survive_a_navigation` (`rutilium-ext`).
 
 ## Limites connues
 

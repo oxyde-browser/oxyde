@@ -11,24 +11,24 @@ repository = "https://github.com/rutilium/oxyde"
 publish = false
 
 [workspace.dependencies]
-oxyde_dom = { path = "crates/oxyde_dom" }
-oxyde_ext = { path = "crates/oxyde_ext" }
-oxyde_html = { path = "crates/oxyde_html" }
-oxyde_css = { path = "crates/oxyde_css" }
-oxyde_layout = { path = "crates/oxyde_layout" }
-oxyde_compositor = { path = "crates/oxyde_compositor" }
-oxyde_ipc = { path = "crates/oxyde_ipc" }
-oxyde_sandbox = { path = "crates/oxyde_sandbox" }
-oxyde_paint = { path = "crates/oxyde_paint" }
-oxyde_text = { path = "crates/oxyde_text" }
-oxyde_net = { path = "crates/oxyde_net" }
-oxyde_gpu = { path = "crates/oxyde_gpu" }
-oxyde_ui = { path = "crates/oxyde_ui" }
-oxyde_storage = { path = "crates/oxyde_storage" }
-oxyde_platform = { path = "crates/oxyde_platform" }
-oxyde_content = { path = "crates/oxyde_content" }
-oxyde_js = { path = "crates/oxyde_js" }
-oxyde_bindings = { path = "crates/oxyde_bindings" }
+rutilium-dom = { path = "crates/rutilium-dom" }
+rutilium-ext = { path = "crates/rutilium-ext" }
+rutilium-html = { path = "crates/rutilium-html" }
+brookite = { path = "crates/brookite" }
+rutilium-layout = { path = "crates/rutilium-layout" }
+rutilium-compositor = { path = "crates/rutilium-compositor" }
+rutilium-ipc = { path = "crates/rutilium-ipc" }
+rutilium-sandbox = { path = "crates/rutilium-sandbox" }
+rutilium-paint = { path = "crates/rutilium-paint" }
+rutilium-text = { path = "crates/rutilium-text" }
+sagenite = { path = "crates/sagenite" }
+rutilium-gpu = { path = "crates/rutilium-gpu" }
+rutilium-ui = { path = "crates/rutilium-ui" }
+rutilium-storage = { path = "crates/rutilium-storage" }
+rutilium-platform = { path = "crates/rutilium-platform" }
+rutilium-content = { path = "crates/rutilium-content" }
+anatase = { path = "crates/anatase" }
+rutilium-bindings = { path = "crates/rutilium-bindings" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

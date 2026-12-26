@@ -1,6 +1,7 @@
 # Journal des modifications
 
-Ce qui change pour qui utilise Oxyde, version par version. Le format suit
+Ce qui change pour qui utilise Rutilium (Oxyde jusqu'à la version 0.1.0-alpha.1), version par
+version. Le format suit
 [Keep a Changelog](https://keepachangelog.com/fr/1.1.0/) ; les numéros suivent le versionnage
 sémantique, avec des préversions `alpha.N` tant que le palier alpha de la
 [feuille de route](docs/FEUILLE-DE-ROUTE.md) n'est pas atteint.
@@ -19,6 +20,15 @@ la version.
   `navigator.globalPrivacyControl` vaut `true`.
 - Documentation du dépôt : README refait, guide de contribution, politique de sécurité, pages
   du wiki dans `docs/wiki/`, méthode de publication dans `docs/RELEASES.md`.
+
+### Modifié
+
+- Le projet s'appelle désormais Rutilium. L'exécutable devient `rutilium`, l'en-tête
+  `User-Agent` annonce `Rutilium/0.1`, la variable de journal devient `RUTILIUM_JOURNAL` et
+  l'archive de publication `rutilium-<version>-windows-x86_64`. Le moteur JavaScript s'appelle
+  `anatase`, le moteur de style `brookite`, la pile réseau `sagenite` ; les autres crates
+  prennent le préfixe `rutilium-`. Le profil existant est conservé : son dossier
+  (`%LOCALAPPDATA%\Oxyde\Profil`) et le format de ses fichiers ne changent pas.
 
 ## 0.1.0-alpha.1 — non publiée
 

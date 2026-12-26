@@ -1,6 +1,6 @@
 # Conformité et mesures
 
-L'objectif d'Oxyde est un comportement identique à celui de Chromium. L'avancement se mesure
+L'objectif de Rutilium est un comportement identique à celui de Chromium. L'avancement se mesure
 avec les suites publiques, pas à l'œil, et chaque rapport est versionné dans le dépôt.
 
 ## Où lire les chiffres

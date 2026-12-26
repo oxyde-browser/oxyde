@@ -13,7 +13,7 @@
 
 - Ses notes, tirées de la section correspondante de [CHANGELOG.md](../CHANGELOG.md), avec les
   chiffres de conformité du jour et les limites connues.
-- Une archive `oxyde-<version>-windows-x86_64.zip` : l'exécutable, `LICENSE`, `README.md` et
+- Une archive `rutilium-<version>-windows-x86_64.zip` : l'exécutable, `LICENSE`, `README.md` et
   les licences des polices. L'exécutable n'est pas signé : les notes le disent.
 - Le code source, que GitHub joint de lui-même.
 
@@ -29,7 +29,7 @@ de la feuille de route.
 3. Poser l'étiquette sur le commit de fusion et la pousser :
 
    ```bash
-   git tag -a v0.1.0-alpha.1 -m "Oxyde 0.1.0-alpha.1"
+   git tag -a v0.1.0-alpha.1 -m "Rutilium 0.1.0-alpha.1"
    git push origin v0.1.0-alpha.1
    ```
 

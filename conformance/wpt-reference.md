@@ -1,6 +1,6 @@
 # Web Platform Tests : tests de référence
 
-Produit par `cargo run --release -p oxyde_wpt -- --ref --publier css`, sur la suite
+Produit par `cargo run --release -p rutilium-wpt -- --ref --publier css`, sur la suite
 `web-platform-tests/wpt` déposée dans `vendor/wpt`. Chaque test est dessiné dans une
 fenêtre de 800 × 600 points, puis comparé point par point à la page qu'il désigne
 par `<link rel="match">` (ou `mismatch` : elles doivent alors différer).

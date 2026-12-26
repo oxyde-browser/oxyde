@@ -20,13 +20,13 @@ de cette page, à l'intérieur d'une tâche de sa boucle d'événements.** Une i
 | Latence d'un appel DOM | Un appel de fonction hôte. | Un aller-retour entre threads par appel : réveil, attente, réveil. | Pas d'appel synchrone : toute lecture devient une question et une réponse différée. |
 | Atomicité d'une tâche | Acquise : la tâche tient le document du début à la fin (`ScriptEngine::run`). | À construire : le thread de la page doit rester bloqué pendant toute la tâche de l'extension, sinon JS s'intercale. | Perdue : entre deux messages, la page a pu changer. L'extension travaille sur une vue périmée. |
 | Extension lente | Bloque la page. Paré par le budget (partie 3). | Bloque la page aussi, puisqu'elle doit rester bloquée pour l'atomicité. | Ne bloque pas la page. |
-| Multi-processus | L'instance vit dans le processus de rendu et hérite de son bac à sable. Rien ne traverse `oxyde_ipc`. | Idem, avec un thread de plus par instance. | L'instance peut vivre ailleurs ; chaque opération traverse `oxyde_ipc`, qui copie tout (pas de mémoire partagée). |
+| Multi-processus | L'instance vit dans le processus de rendu et hérite de son bac à sable. Rien ne traverse `rutilium-ipc`. | Idem, avec un thread de plus par instance. | L'instance peut vivre ailleurs ; chaque opération traverse `rutilium-ipc`, qui copie tout (pas de mémoire partagée). |
 | API DOM | Celle de la spécification : handles, lectures et écritures synchrones. | La même. | Une autre API, asynchrone, à concevoir. |
 | Réentrance | Celle du document `dom-reentrance.md` : le core n'appelle jamais de code utilisateur, la tâche emprunte le document. | La même règle, plus la synchronisation entre threads. | Sans objet. |
 
 **B n'apporte rien** : pour garder l'atomicité il doit bloquer la page comme A, et il paie en
 plus un changement de thread par appel. **C change la nature du produit** : l'API DOM native et
-synchrone est la raison d'être des extensions Wasm d'Oxyde ; une API par messages redonnerait
+synchrone est la raison d'être des extensions Wasm de Rutilium ; une API par messages redonnerait
 le modèle des scripts de contenu qu'on a voulu quitter.
 
 A a un seul défaut, l'extension lente, et il se traite par un budget. C'est déjà ce que fait
@@ -40,7 +40,7 @@ le moteur JavaScript pour les scripts de la page.
   réglages et le coût du comptage.
 - **Valeur de départ** : à étalonner par #80 pour viser le même ordre de temps que le budget
   d'une tâche de script, qui est de 200 millions d'instructions du moteur JavaScript
-  (`TASK_BUDGET`, `oxyde_content/src/script.rs`). Aucune valeur n'est fixée ici : il n'y a pas
+  (`TASK_BUDGET`, `rutilium-content/src/script.rs`). Aucune valeur n'est fixée ici : il n'y a pas
   encore de runtime pour la mesurer.
 - **Au dépassement** :
   1. L'appel en cours est interrompu ; la tâche de l'extension s'arrête là.
@@ -68,11 +68,11 @@ le moteur JavaScript pour les scripts de la page.
   de fonction hôte d'un interpréteur, pas un changement de thread ; le lot sert à réduire le
   nombre de ces appels, pas à cacher une latence. Son format peut donc rester simple.
 - **Handles** (#73) : un slab par instance, détruit avec elle. Comme l'instance vit dans le
-  processus de la page, un handle ne traverse jamais `oxyde_ipc`.
+  processus de la page, un handle ne traverse jamais `rutilium-ipc`.
 - **Capacités** (#76) : vérifiées dans la liaison Wasm, dans le processus de rendu. Ce
   processus est celui qu'on suppose pouvoir être pris : une capacité qui protège autre chose
   que la page elle-même (réseau, stockage, autres onglets) doit être vérifiée de l'autre côté
-  d'`oxyde_ipc`, par le processus du navigateur.
+  d'`rutilium-ipc`, par le processus du navigateur.
 
 ## 5. Ce que cette décision ne couvre pas
 

@@ -1,6 +1,6 @@
 # Sites de référence
 
-Cinquante sites courants, chargés par Oxyde à chaque palier de l'étape H de la
+Cinquante sites courants, chargés par Rutilium à chaque palier de l'étape H de la
 [feuille de route](../docs/FEUILLE-DE-ROUTE.md). C'est la mesure de ce qui compte pour
 l'utilisateur : la page s'affiche-t-elle ?
 
@@ -9,7 +9,7 @@ l'utilisateur : la page s'affiche-t-elle ?
 Chaque adresse est chargée hors écran, sans profil, dans une fenêtre de 1280 × 800 :
 
 ```
-oxyde --screenshot capture.png --page-only --size 1280x800 --no-profile ADRESSE
+rutilium --screenshot capture.png --page-only --size 1280x800 --no-profile ADRESSE
 ```
 
 La page a 60 secondes pour se charger ; ses scripts, ses requêtes et ses minuteurs tournent
@@ -116,7 +116,7 @@ ils sont comptés « mur » (Amazon, Cdiscount, Stack Overflow) ou « vide » (M
    d'un worker), YouTube (une exception de son injection de dépendances).
 2. **Murs anti-robot** (NYTimes, Leboncoin, Fnac, PayPal : réponse 403 ; Amazon, Cdiscount,
    Stack Overflow : épreuve en JavaScript ; Vimeo : l'épreuve dépasse le temps accordé).
-   Oxyde s'annonce sous son nom et ne cherche pas à se faire passer pour un autre navigateur ;
+   Rutilium s'annonce sous son nom et ne cherche pas à se faire passer pour un autre navigateur ;
    ces sites s'ouvriront quand leurs épreuves s'exécuteront correctement.
 3. **Pages d'erreur des applications** : Twitch et Vimeo (lecture de `length` sur
    `undefined`).
