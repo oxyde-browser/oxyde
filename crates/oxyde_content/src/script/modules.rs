@@ -138,7 +138,7 @@ fn finish(vm: &mut Vm, load: usize, failure: Option<String>) {
     if let Err(thrown) = vm.call(&state.ready, &Value::Undefined, &args) {
         report(vm, &thrown);
     }
-    vm.run_microtasks();
+    super::tasks::checkpoint(vm);
 }
 
 /// La réponse pour le module `url` du chargement `load` est arrivée.

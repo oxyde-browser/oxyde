@@ -848,6 +848,16 @@ struct Find {
     current: usize,
 }
 
+/// Tâche de l'hôte : du code natif (demain, une extension Wasm) qui modifie
+/// le document dans la boucle d'événements de la page.
+struct HostTask(Box<dyn FnOnce(&mut Document) + Send>);
+
+impl std::fmt::Debug for HostTask {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HostTask")
+    }
+}
+
 /// Une page chargée.
 #[derive(Debug)]
 pub struct Page {
@@ -904,6 +914,8 @@ pub struct Page {
     /// Zones qui ont défilé à l'image précédente : celles qui ne bougent
     /// plus à l'image suivante reçoivent `scrollend`.
     scroll_ending: Vec<u32>,
+    /// Tâches de l'hôte en attente, dans l'ordre de leur mise en file.
+    host_tasks: std::collections::VecDeque<HostTask>,
     /// Boutons de la souris enfoncés (voir [`MouseInput::buttons`]).
     buttons: u8,
     /// Pointeur au dernier bouton relâché : le clic qui suit en reprend
@@ -1388,6 +1400,7 @@ impl Page {
             copied: None,
             hovered: None,
             scroll_ending: Vec::new(),
+            host_tasks: std::collections::VecDeque::new(),
             buttons: 0,
             released: MouseInput::default(),
             touches: HashMap::new(),
@@ -2200,13 +2213,47 @@ impl Page {
         false
     }
 
-    /// Exécute les minuteurs arrivés à échéance. Renvoie `true` si la page
+    /// Met en file une tâche de l'hôte. Elle s'exécute au prochain
+    /// [`Page::tick`], dans l'ordre de mise en file, avant les minuteurs :
+    /// c'est une tâche de la boucle d'événements comme une autre, suivie du
+    /// point de contrôle des micro-tâches. Les `MutationObserver` et les
+    /// éléments personnalisés de la page voient ses modifications à la fin
+    /// de la tâche.
+    pub fn queue_task(&mut self, task: impl FnOnce(&mut Document) + Send + 'static) {
+        self.host_tasks.push_back(HostTask(Box::new(task)));
+    }
+
+    /// Exécute les tâches de l'hôte en attente. Celles qu'une tâche met en
+    /// file pendant ce tour attendent le suivant. Renvoie `true` si la page
     /// doit être redessinée.
+    fn pump_host_tasks(&mut self) -> bool {
+        let mut redraw = false;
+        for _ in 0..self.host_tasks.len() {
+            let Some(HostTask(task)) = self.host_tasks.pop_front() else {
+                break;
+            };
+            match self.engine.as_mut() {
+                Some(engine) => {
+                    engine.run_host_task(&mut self.doc, task);
+                    // Sans script pour le signaler, le document est tenu pour modifié.
+                    engine.take_dirty();
+                }
+                None => task(&mut self.doc),
+            }
+            self.dom_changed();
+            redraw = true;
+        }
+        redraw
+    }
+
+    /// Exécute les tâches de l'hôte en attente et les minuteurs arrivés à
+    /// échéance. Renvoie `true` si la page doit être redessinée.
     pub fn tick(&mut self, now: Instant) -> bool {
         self.animations.advance(now);
+        let mut redraw = self.pump_host_tasks();
         // Les événements de défilement précèdent les minuteurs et les
         // rappels d'animation de la même image.
-        let mut redraw = self.pump_scroll();
+        redraw |= self.pump_scroll();
         if let Some(engine) = self.engine.as_mut() {
             engine.run_timers(&mut self.doc, now);
             if engine.take_dirty() {
@@ -2304,10 +2351,12 @@ impl Page {
     #[must_use]
     pub fn next_wake(&mut self) -> Option<Instant> {
         let timer = self.engine.as_mut().and_then(|engine| engine.next_due());
-        // Une animation en cours, ou un événement `scroll` à distribuer.
+        // Une animation en cours, un événement `scroll` à distribuer ou une
+        // tâche de l'hôte en attente.
         let frame = (self.animations.needs_frames()
             || self.scrolling.lock().has_changed()
-            || !self.scroll_ending.is_empty())
+            || !self.scroll_ending.is_empty()
+            || !self.host_tasks.is_empty())
         .then(|| self.animations.instant_at(self.animations.now()) + FRAME);
         match (timer, frame) {
             (Some(a), Some(b)) => Some(a.min(b)),
@@ -4953,6 +5002,54 @@ mod tests {
              svg http://www.w3.org/2000/svg;défini true;",
             "{console:?}"
         );
+    }
+
+    #[test]
+    fn host_tasks_run_in_the_event_loop() {
+        let mut p = page(
+            "<body><p id='p'></p><div id='zone'></div><script>
+               const sortie = document.getElementById('p');
+               const noter = texte => { sortie.textContent += texte + ';'; };
+               class Témoin extends HTMLElement {
+                 connectedCallback() { noter('branché ' + this.isConnected); }
+               }
+               customElements.define('x-temoin', Témoin);
+               new MutationObserver(liste => {
+                 noter('vu ' + liste.map(m => m.type + ' ' + m.addedNodes.length).join(','));
+                 Promise.resolve().then(() => noter('promesse'));
+               }).observe(document.getElementById('zone'), { childList: true });
+             </script>",
+        );
+        p.run_scripts();
+        assert_eq!(body_text(&p), "");
+        // Deux tâches de l'hôte : chacune modifie le document sans script.
+        for _ in 0..2 {
+            p.queue_task(|doc| {
+                let zone = doc.find_html_element(doc.root(), "div").expect("zone");
+                let témoin = doc.create_element("x-temoin", oxyde_dom::Namespace::Html, Vec::new());
+                doc.append_child(zone, témoin);
+            });
+        }
+        assert!(p.next_wake().is_some());
+        // Rien ne s'exécute avant le tour de boucle.
+        assert_eq!(body_text(&p), "");
+        assert!(p.tick(Instant::now()));
+        // Chaque tâche finit par son point de contrôle : rappel de l'élément
+        // personnalisé, observateur, puis promesse, avant la tâche suivante.
+        assert_eq!(
+            body_text(&p),
+            "branché true;vu childList 1;promesse;branché true;vu childList 1;promesse;"
+        );
+        // Sans moteur de scripts, la tâche s'exécute tout de même.
+        let mut nue = page("<body><p id='p'></p>");
+        nue.queue_task(|doc| {
+            let cible = doc.find_html_element(doc.root(), "p").expect("p");
+            doc.set_attr(cible, "title", "fait");
+        });
+        assert!(nue.tick(Instant::now()));
+        let doc = nue.document();
+        let cible = doc.find_html_element(doc.root(), "p").expect("p");
+        assert_eq!(doc.get_attribute(cible, "title"), Some("fait"));
     }
 
     #[test]
