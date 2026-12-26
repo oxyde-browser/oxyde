@@ -186,6 +186,24 @@ impl Document {
         self.custom_definition_named(self.owner(element), &data.name)
     }
 
+    /// Vrai si `element` descend d'un `<template>` HTML. Le contenu d'un
+    /// gabarit reste sous son élément tant qu'un script n'a pas lu
+    /// `content` : il n'est pas mis à niveau, comme le veut le standard pour
+    /// un contenu qui appartient à un document sans fenêtre.
+    pub fn inside_template(&self, element: NodeId) -> bool {
+        let mut current = self.node(element).parent;
+        while let Some(node) = current {
+            if self
+                .element(node)
+                .is_some_and(|data| data.ns == Namespace::Html && &*data.name == "template")
+            {
+                return true;
+            }
+            current = self.node(node).parent;
+        }
+        false
+    }
+
     // ---- Files ---------------------------------------------------------------------------
 
     /// Ouvre une file de réactions pour l'opération qui commence.
@@ -262,7 +280,9 @@ impl Document {
                     Reaction::Connected
                 };
                 self.enqueue_reaction(element, reaction);
-            } else if let Some(definition) = self.custom_definition_for(element) {
+            } else if let Some(definition) = self.custom_definition_for(element)
+                && !self.inside_template(element)
+            {
                 self.enqueue_reaction(element, Reaction::Upgrade(definition));
             }
         }
@@ -362,6 +382,25 @@ mod tests {
         doc.set_attr(p, "titre", "a");
         doc.detach(p);
         assert!(!doc.has_backup_reactions());
+    }
+
+    #[test]
+    fn contents_waiting_under_a_template_are_not_upgraded() {
+        let (mut doc, definition, _) = setup();
+        let root = doc.root();
+        let template = element(&mut doc, "template");
+        let inside = element(&mut doc, "x-a");
+        let outside = element(&mut doc, "x-a");
+        doc.append_child(template, inside);
+        doc.push_reaction_queue();
+        doc.append_child(root, template);
+        doc.append_child(root, outside);
+        assert!(doc.inside_template(inside));
+        assert!(!doc.inside_template(outside));
+        assert_eq!(
+            doc.pop_reaction_queue(),
+            vec![(outside, Reaction::Upgrade(definition))]
+        );
     }
 
     #[test]
