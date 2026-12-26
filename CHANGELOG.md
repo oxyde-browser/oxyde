@@ -34,6 +34,11 @@ la version.
   échoue ou si l'ancien profil est encore en cours d'écriture, la fenêtre s'ouvre sans profil
   et la reprise est retentée au lancement suivant.
 
+### Corrigé
+
+- Les onglets fermés récemment ne sont plus oubliés au démarrage quand la session précédente
+  n'avait plus d'onglet ouvert : Ctrl Maj T les rouvre toujours.
+
 ## 0.1.0-alpha.1 — non publiée
 
 État de la branche principale au 16 novembre 2026. Première préversion prévue ; Windows

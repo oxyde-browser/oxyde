@@ -1222,10 +1222,115 @@ fn computed_value(vm: &mut Vm, data: u64, name: &str) -> Option<String> {
     resolved(&style, rect, base, name)
 }
 
+/// Propriétés qu'un style calculé énumère (`length`, rangs, `item`) :
+/// celles que [`resolved`] sait rendre, par ordre alphabétique.
+///
+/// LIMITE : les navigateurs énumèrent toutes les propriétés longues qu'ils
+/// connaissent ; ici seulement celles dont la valeur est servie.
+const COMPUTED_NAMES: &[&str] = &[
+    "animation-delay",
+    "animation-direction",
+    "animation-duration",
+    "animation-fill-mode",
+    "animation-iteration-count",
+    "animation-name",
+    "animation-play-state",
+    "animation-timing-function",
+    "aspect-ratio",
+    "background-color",
+    "border-bottom-color",
+    "border-bottom-style",
+    "border-bottom-width",
+    "border-left-color",
+    "border-left-style",
+    "border-left-width",
+    "border-right-color",
+    "border-right-style",
+    "border-right-width",
+    "border-top-color",
+    "border-top-style",
+    "border-top-width",
+    "bottom",
+    "box-sizing",
+    "clear",
+    "color",
+    "column-gap",
+    "display",
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "flex-basis",
+    "flex-direction",
+    "flex-grow",
+    "flex-shrink",
+    "flex-wrap",
+    "float",
+    "font-family",
+    "font-size",
+    "font-style",
+    "font-weight",
+    "height",
+    "left",
+    "line-height",
+    "margin-bottom",
+    "margin-left",
+    "margin-right",
+    "margin-top",
+    "max-height",
+    "max-width",
+    "min-height",
+    "min-width",
+    "opacity",
+    "order",
+    "overflow-x",
+    "overflow-y",
+    "overscroll-behavior-x",
+    "overscroll-behavior-y",
+    "padding-bottom",
+    "padding-left",
+    "padding-right",
+    "padding-top",
+    "position",
+    "right",
+    "rotate",
+    "row-gap",
+    "scale",
+    "stroke",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-opacity",
+    "stroke-width",
+    "text-align",
+    "top",
+    "transform",
+    "transform-origin",
+    "transition-delay",
+    "transition-duration",
+    "transition-property",
+    "transition-timing-function",
+    "translate",
+    "visibility",
+    "white-space",
+    "width",
+    "z-index",
+];
+
 /// Propriété `key` d'un objet rendu par `getComputedStyle`.
 pub(super) fn computed_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
-    if matches!(key, "getPropertyValue" | "constructor" | "toString") {
+    if matches!(
+        key,
+        "getPropertyValue" | "constructor" | "toString" | "item"
+    ) {
         return None;
+    }
+    if key == "length" {
+        return Some(Ok(super::number(COMPUTED_NAMES.len())));
+    }
+    if let Ok(rank) = key.parse::<usize>() {
+        return COMPUTED_NAMES.get(rank).map(|name| string(name));
     }
     let name = css_name(key);
     computed_value(vm, data, &name).map(|value| string(&value))
