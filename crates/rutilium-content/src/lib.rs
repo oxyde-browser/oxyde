@@ -38,6 +38,23 @@ pub use url::Url;
 
 use crate::script::ScriptEngine;
 
+/// Vrai quand le diagnostic est demandé (voir [`set_diagnostics`]).
+static DIAGNOSTICS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Demande aux pages de tout dire dans leur console : les exceptions que la
+/// page a reçues par `window.onerror` (elle peut les taire) et chaque erreur
+/// levée par le moteur de scripts, même rattrapée (niveau « levée »). Sert à
+/// comprendre pourquoi une application ne démarre pas ; vaut pour toutes les
+/// pages du processus.
+pub fn set_diagnostics(enabled: bool) {
+    DIAGNOSTICS.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    anatase::set_error_tracing(enabled);
+}
+
+pub(crate) fn diagnostics() -> bool {
+    DIAGNOSTICS.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 /// Rapport de couverture du DOM : pour chaque interface décrite par les
 /// fichiers Web IDL de Rutilium, les membres réellement disponibles aux scripts.
 /// Le rapport est établi en interrogeant une page d'essai, pas d'après une
@@ -279,6 +296,21 @@ pub struct FetchResponse {
     pub headers: Vec<(String, String)>,
     /// Corps.
     pub body: Vec<u8>,
+}
+
+/// Synchronous read of a resource by the embedder, for what a script waits
+/// for on the spot (a worker's `importScripts`). It blocks the page until the
+/// answer arrives: the embedder applies its own timeouts.
+pub type BlockingFetcher =
+    std::sync::Arc<dyn Fn(&FetchRequest) -> Result<FetchResponse, String> + Send + Sync>;
+
+/// The lent fetcher, as the page keeps it.
+struct LentFetcher(BlockingFetcher);
+
+impl std::fmt::Debug for LentFetcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LentFetcher")
+    }
 }
 
 /// Côté maximal d'une image décodée, en pixels.
@@ -927,6 +959,10 @@ struct Find {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ListenerId(u64);
 
+/// Nombre de nœuds vivants en deçà duquel la page ne cherche pas de nœuds
+/// détachés à libérer.
+const NODE_SWEEP_MIN: usize = 4096;
+
 /// Tâche de la boucle d'événements de la page. Toutes passent par la même
 /// file ([`Page::pump_tasks`]) : elles s'exécutent une à une, dans l'ordre
 /// de leur mise en file, et chacune finit par le point de contrôle des
@@ -995,6 +1031,8 @@ pub struct Page {
     /// Instructions accordées à chaque tâche de script ; `None` : la valeur
     /// par défaut du moteur.
     task_budget: Option<u64>,
+    /// Synchronous fetcher lent by the embedder, if any.
+    blocking_fetcher: Option<LentFetcher>,
     /// Texte de `document.cookie`, tel que l'embarqueur l'a fourni.
     cookies: String,
     styles: StyleMap,
@@ -1016,6 +1054,9 @@ pub struct Page {
     copied: Option<String>,
     /// Élément sous le pointeur au dernier déplacement connu.
     hovered: Option<NodeId>,
+    /// Nombre de nœuds vivants à partir duquel la page cherche des nœuds
+    /// détachés à libérer (voir [`Page::free_detached_nodes`]).
+    next_node_sweep: usize,
     /// Zones qui ont défilé à l'image précédente : celles qui ne bougent
     /// plus à l'image suivante reçoivent `scrollend`.
     scroll_ending: Vec<u32>,
@@ -1365,7 +1406,7 @@ fn collect_sheets(doc: &Document, base: &Url, previous: Vec<SheetSlot>) -> Vec<S
         if brookite::is_style_element(el) {
             sheets.push(SheetSlot::Inline(Stylesheet {
                 scope,
-                ..parse_stylesheet(&doc.text_content(node))
+                ..parse_stylesheet(&doc.sheet_text(node))
             }));
         } else if scope.is_none()
             && el.is_html("link")
@@ -1524,6 +1565,7 @@ impl Page {
             frames,
             engine: None,
             task_budget: None,
+            blocking_fetcher: None,
             cookies: String::new(),
             styles: StyleMap::default(),
             tree: None,
@@ -1539,6 +1581,7 @@ impl Page {
             selection: None,
             copied: None,
             hovered: None,
+            next_node_sweep: NODE_SWEEP_MIN,
             scroll_ending: Vec::new(),
             tasks: std::collections::VecDeque::new(),
             buttons: 0,
@@ -1970,6 +2013,7 @@ impl Page {
         if let Some(budget) = self.task_budget {
             engine.set_task_budget(budget);
         }
+        engine.set_blocking_fetcher(self.blocking_fetcher.as_ref().map(|lent| lent.0.clone()));
         engine.set_cookies(&self.cookies);
         engine.set_viewport(self.viewport.width, self.viewport.height);
         engine.set_layout_env(self.layout_env());
@@ -2095,6 +2139,18 @@ impl Page {
         if let Some(engine) = self.engine.as_mut() {
             engine.set_task_budget(budget);
         }
+    }
+
+    /// Lends the page a synchronous network read. Without it,
+    /// `importScripts` only serves scripts whose address is written as a
+    /// literal in the worker source, read ahead of time; with it, a computed
+    /// address is read on the spot. The embedder enforces its policy
+    /// (allowed schemes, timeouts) in the function it lends.
+    pub fn set_blocking_fetcher(&mut self, fetcher: BlockingFetcher) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_blocking_fetcher(Some(fetcher.clone()));
+        }
+        self.blocking_fetcher = Some(LentFetcher(fetcher));
     }
 
     /// Fixe la taille de la fenêtre que voient les scripts avant la première
@@ -2459,6 +2515,44 @@ impl Page {
             .map(ListenerId)
     }
 
+    /// Libère les nœuds détachés que plus rien ne désigne : ni un script, ni
+    /// la page, ni un détenteur déclaré par `Document::hold_nodes`. Rend le
+    /// nombre de nœuds libérés ; 0 sans moteur de scripts, puisque seul un
+    /// script détache des nœuds. La page l'appelle d'elle-même à la fin de
+    /// [`Page::tick`] quand le nombre de nœuds a doublé.
+    ///
+    /// Un identifiant de nœud détaché que l'embarqueur garderait sans le
+    /// déclarer désigne ensuite un nœud vide.
+    pub fn free_detached_nodes(&mut self) -> usize {
+        let Some(engine) = self.engine.as_mut() else {
+            return 0;
+        };
+        let held: Vec<NodeId> = self
+            .images
+            .keys()
+            .chain(self.canvas_images.keys())
+            .chain(self.svg_images.keys())
+            .chain(self.script_nodes.iter())
+            .chain(self.hovered.iter())
+            .copied()
+            .chain(self.frames.iter().map(|frame| frame.element))
+            .collect();
+        let freed = engine.free_detached_nodes(&mut self.doc, &held);
+        let live = self.doc.len() - self.doc.freed_count();
+        self.next_node_sweep = (live * 2).max(NODE_SWEEP_MIN);
+        freed
+    }
+
+    /// Force un passage du ramasse-miettes du moteur de scripts. Rend le
+    /// nombre d'enveloppes de nœuds encore vivantes et le nombre d'objets
+    /// JavaScript vivants ; `(0, 0)` sans moteur. Sert aux tests et aux
+    /// mesures de mémoire.
+    pub fn collect_script_garbage(&mut self) -> (usize, usize) {
+        self.engine
+            .as_mut()
+            .map_or((0, 0), |engine| engine.collect_garbage())
+    }
+
     /// Retire un écouteur posé par [`Page::add_event_listener`]. Renvoie
     /// `false` s'il n'existe plus.
     pub fn remove_event_listener(&mut self, id: ListenerId) -> bool {
@@ -2559,7 +2653,15 @@ impl Page {
         redraw |= self.pump_scroll();
         self.tasks.push_back(Task::Timers(now));
         redraw |= self.pump_tasks();
-        redraw | self.pump_animations()
+        redraw |= self.pump_animations();
+        // Entre deux images, si l'arène a beaucoup grossi et qu'aucune
+        // tâche n'attend : les nœuds détachés que plus rien ne désigne
+        // rendent leur mémoire.
+        if self.tasks.is_empty() && self.doc.len() - self.doc.freed_count() >= self.next_node_sweep
+        {
+            self.free_detached_nodes();
+        }
+        redraw
     }
 
     /// Distribue les événements `scroll` des zones qui ont défilé, et

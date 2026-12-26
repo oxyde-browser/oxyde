@@ -86,7 +86,19 @@ struct Timer {
 struct DomHost {
     doc: Document,
     url: Url,
-    wrappers: HashMap<u32, ObjId>,
+    /// Enveloppes des nœuds, par index : des références faibles, pour que
+    /// le ramasse-miettes reprenne celles que plus rien ne retient
+    /// (voir [`wrap`]).
+    wrappers: HashMap<u32, anatase::WeakObject>,
+    /// Objet JavaScript qui tient en vie les enveloppes remises pendant la
+    /// tâche en cours : du code Rust peut les garder le temps de la tâche.
+    pins: Option<ObjId>,
+    /// Index des nœuds dont l'enveloppe est déjà épinglée pour cette tâche.
+    pinned: std::collections::HashSet<u32>,
+    /// Profondeur des tâches en cours ([`ScriptEngine::run`]).
+    task_depth: u32,
+    /// Taille de la table des enveloppes qui déclenche son ménage.
+    prune_at: usize,
     /// Nature des documents autres que celui de la page, par index de nœud.
     kinds: HashMap<u32, documents::DocumentKind>,
     /// Collections vivantes créées par les scripts.
@@ -201,6 +213,8 @@ struct DomHost {
     clock: Instant,
     /// Requêtes `fetch` que l'embarqueur n'a pas encore prises en charge.
     fetch_queue: Vec<crate::FetchRequest>,
+    /// Synchronous fetcher lent by the embedder (`importScripts`).
+    blocking_fetcher: Option<crate::BlockingFetcher>,
     /// Requêtes `fetch` en attente de réponse, par identifiant.
     fetches: HashMap<u64, PendingFetch>,
     /// Texte des modules importables, par adresse.
@@ -342,15 +356,99 @@ fn this_node(vm: &mut Vm, this: &Value) -> JsResult<NodeId> {
     }
 }
 
+/// Tient l'enveloppe `id` du nœud d'index `index` en vie jusqu'à la fin de
+/// la tâche en cours.
+fn pin(vm: &mut Vm, index: u32, id: ObjId) {
+    let Some(h) = host(vm) else { return };
+    if !h.pinned.insert(index) {
+        return;
+    }
+    let pins = match h.pins {
+        Some(pins) => pins,
+        None => {
+            let pins = vm.new_object();
+            vm.add_root(Value::Object(pins));
+            if let Some(h) = host(vm) {
+                h.pins = Some(pins);
+            }
+            pins
+        }
+    };
+    vm.define_hidden(pins, &index.to_string(), Value::Object(id));
+}
+
+/// Fin d'une tâche : les enveloppes qu'elle a reçues ne sont plus tenues
+/// que par ce qui les référence vraiment.
+fn unpin_all(vm: &mut Vm) {
+    let Some(h) = host(vm) else { return };
+    h.pinned.clear();
+    let crowded = h.wrappers.len() > h.prune_at;
+    if let Some(pins) = h.pins.take() {
+        vm.remove_root(&Value::Object(pins));
+    }
+    if crowded {
+        prune_wrappers(vm);
+    }
+}
+
+/// Retire de la table les enveloppes que le ramasse-miettes a reprises ;
+/// rend le nombre de celles qui vivent encore.
+fn prune_wrappers(vm: &mut Vm) -> usize {
+    let entries: Vec<(u32, anatase::WeakObject)> = host(vm).map_or_else(Vec::new, |h| {
+        h.wrappers
+            .iter()
+            .map(|(index, weak)| (*index, *weak))
+            .collect()
+    });
+    let dead: Vec<u32> = entries
+        .iter()
+        .filter(|(_, weak)| vm.upgrade(*weak).is_none())
+        .map(|(index, _)| *index)
+        .collect();
+    let alive = entries.len() - dead.len();
+    if let Some(h) = host(vm) {
+        for index in dead {
+            h.wrappers.remove(&index);
+        }
+        // Prochain ménage quand la table aura doublé.
+        h.prune_at = alive * 2 + 1024;
+    }
+    alive
+}
+
+/// Vrai si l'enveloppe de `node` ne doit jamais être reprise : un document,
+/// ou un élément personnalisé, dont l'enveloppe porte la classe et l'état
+/// privé que l'hôte ne saurait pas recréer.
+fn keeps_wrapper(doc: &Document, node: NodeId) -> bool {
+    match &doc.node(node).data {
+        NodeData::Document => true,
+        NodeData::Element(element) => {
+            element.name.contains('-') || element.attrs.iter().any(|a| a.name == "is")
+        }
+        _ => false,
+    }
+}
+
 /// Enveloppe JavaScript du nœud `node` (toujours la même pour un nœud donné).
+///
+/// L'enveloppe n'est gardée en vie que par ce qui la référence : un script,
+/// une table de la liaison, ou une modification qu'un script y a faite
+/// (`Vm::root_while_modified`). Sinon le ramasse-miettes la reprend, et la
+/// prochaine demande en crée une autre, que rien ne distingue de la première.
 fn wrap(vm: &mut Vm, node: NodeId) -> Value {
     let index = u32::try_from(node.index()).unwrap_or(u32::MAX);
     let Some(h) = host(vm) else {
         return Value::Null;
     };
-    if let Some(id) = h.wrappers.get(&index) {
-        return Value::Object(*id);
+    if let Some(weak) = h.wrappers.get(&index).copied()
+        && let Some(id) = vm.upgrade(weak)
+    {
+        pin(vm, index, id);
+        return Value::Object(id);
     }
+    let Some(h) = host(vm) else {
+        return Value::Null;
+    };
     // L'enveloppe prend le prototype de l'interface du nœud.
     let interface = match &h.doc.node(node).data {
         NodeData::Document if h.kinds.get(&index).is_some_and(|k| k.xml_interface) => "XMLDocument",
@@ -391,10 +489,17 @@ fn wrap(vm: &mut Vm, node: NodeId) -> Value {
         .or_else(|| protos.get(interface).copied())
         .unwrap_or(node_proto);
     let id = vm.new_host_object(proto, CLASS_NODE, u64::from(index));
-    vm.add_root(Value::Object(id));
-    if let Some(h) = host(vm) {
-        h.wrappers.insert(index, id);
+    let keep = host(vm).is_some_and(|h| keeps_wrapper(&h.doc, node));
+    if keep {
+        vm.add_root(Value::Object(id));
+    } else {
+        vm.root_while_modified(id);
     }
+    let weak = vm.downgrade(id);
+    if let Some(h) = host(vm) {
+        h.wrappers.insert(index, weak);
+    }
+    pin(vm, index, id);
     Value::Object(id)
 }
 
@@ -408,8 +513,40 @@ fn wrap_all(vm: &mut Vm, nodes: Vec<NodeId>) -> Value {
 }
 
 /// Collection d'éléments (`HTMLCollection`) : `item` et `namedItem`.
+///
+/// Accès nommé (DOM Standard §4.2.10.2) : la collection porte aussi une
+/// propriété par identifiant et par nom d'élément HTML, pour le premier
+/// élément qui le porte (`document.forms.recherche`).
 fn wrap_collection(vm: &mut Vm, nodes: Vec<NodeId>) -> Value {
-    wrap_list(vm, nodes, "HTMLCollection")
+    let mut names: Vec<(String, NodeId)> = Vec::new();
+    if let Some(h) = host(vm) {
+        for node in &nodes {
+            let Some(element) = h.doc.element(*node) else {
+                continue;
+            };
+            let name = element
+                .attr("name")
+                .filter(|_| element.ns == rutilium_dom::Namespace::Html);
+            for key in [element.id(), name].into_iter().flatten() {
+                // Un rang ou un nom déjà pris ne se remplace pas.
+                let free = !key.is_empty()
+                    && key.parse::<u32>().is_err()
+                    && !matches!(key, "length" | "item" | "namedItem")
+                    && names.iter().all(|(taken, _)| taken != key);
+                if free {
+                    names.push((key.to_owned(), *node));
+                }
+            }
+        }
+    }
+    let list = wrap_list(vm, nodes, "HTMLCollection");
+    if let Some(id) = list.as_object() {
+        for (name, node) in names {
+            let item = wrap(vm, node);
+            vm.define_hidden(id, &name, item);
+        }
+    }
+    list
 }
 
 fn wrap_list(vm: &mut Vm, nodes: Vec<NodeId>, interface: &str) -> Value {
@@ -941,7 +1078,17 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
             ))));
         }
         "classList" if is_element(doc, node) => {
-            return Some(Ok(tokens::class_list(vm, node)));
+            return Some(Ok(tokens::token_list(vm, node, tokens::CLASS)));
+        }
+        "relList"
+            if doc.element(node).is_some_and(|e| {
+                e.is_html("link") || e.is_html("a") || e.is_html("area") || e.is_html("form")
+            }) =>
+        {
+            return Some(Ok(tokens::token_list(vm, node, tokens::REL)));
+        }
+        "sandbox" if doc.element(node).is_some_and(|e| e.is_html("iframe")) => {
+            return Some(Ok(tokens::token_list(vm, node, tokens::SANDBOX)));
         }
         "body" | "head" if is_document => {
             let found = doc.find_html_element(node, key);
@@ -1189,7 +1336,15 @@ fn set_node_property(vm: &mut Vm, data: u64, key: &str, value: &Value) -> Option
         // `element.style = "…"` écrit l'attribut `style` (PutForwards=cssText).
         "style" if doc.element(node).is_some() => doc.set_attr(node, "style", &text),
         "title" if is_document => {
-            if let Some(title) = doc.find_html_element(node, "title") {
+            // HTML Standard §3.1.6: without a title element one is created
+            // in the head; without a head the write does nothing.
+            let title = doc.find_html_element(node, "title").or_else(|| {
+                let head = doc.find_html_element(node, "head")?;
+                let title = doc.create_element("title", Namespace::Html, Vec::new());
+                doc.insert_before(head, title, None);
+                Some(title)
+            });
+            if let Some(title) = title {
                 doc.remove_children(title);
                 doc.insert_text(title, None, &text);
             }
@@ -1213,6 +1368,76 @@ fn set_node_property(vm: &mut Vm, data: u64, key: &str, value: &Value) -> Option
     Some(Ok(()))
 }
 
+/// Slot of the global object that keeps the `components.js` function which
+/// installs the accessors, until it has run.
+const ACCESSORS: &str = "fenêtre.accesseurs";
+
+/// Installs the attribute accessors on the prototypes of the current
+/// window, once: at its first task, when `document` exists.
+fn install_accessors(vm: &mut Vm) {
+    let global = vm.global();
+    let Some(install) = vm
+        .slot(global, ACCESSORS)
+        .filter(|f| f.as_object().is_some())
+    else {
+        return;
+    };
+    vm.set_slot(global, ACCESSORS, Value::Undefined);
+    if let Err(thrown) = vm.call(&install, &Value::Undefined, &[]) {
+        report(vm, &thrown);
+    }
+    // The probes read `baseURI` before a frame's window was attached to its
+    // parent: the cached answer no longer holds.
+    if let Some(h) = host(vm) {
+        h.base_cache = None;
+    }
+}
+
+// ---- IDL attributes seen as prototype accessors -------------------------------------
+//
+// A node's attributes (`firstChild`, `textContent`…) are served by the hooks
+// below, on the object itself. A page may also ask for them through their
+// descriptor (`Object.getOwnPropertyDescriptor(Node.prototype,
+// "firstChild").get`): `components.js` therefore installs accessors on the
+// prototypes, which go through these three functions.
+
+/// Class and data of the node `receiver`, or the error of an accessor called
+/// on something that is not a node.
+fn attribute_receiver(vm: &mut Vm, receiver: &Value) -> JsResult<(u32, u64)> {
+    match vm.host_data(receiver) {
+        Some((CLASS_NODE, data)) => Ok((CLASS_NODE, data)),
+        _ => Err(vm.error("TypeError", "appel illégal : le receveur n'est pas un nœud")),
+    }
+}
+
+/// `hostServes(node, name)`: true if the read hook serves `name` for this
+/// node.
+fn attribute_served(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let name = vm.to_string(&arg(args, 1))?;
+    let Some((class, data)) = vm.host_data(&arg(args, 0)) else {
+        return Ok(Value::Bool(false));
+    };
+    Ok(Value::Bool(host_get(vm, class, data, &name).is_some()))
+}
+
+/// `hostGet(node, name)`: the value the read hook serves.
+fn attribute_get(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let name = vm.to_string(&arg(args, 1))?;
+    let (class, data) = attribute_receiver(vm, &arg(args, 0))?;
+    host_get(vm, class, data, &name).unwrap_or(Ok(Value::Undefined))
+}
+
+/// `hostSet(node, name, value)`: writes through the write hook; returns
+/// false if it does not serve this name.
+fn attribute_set(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let name = vm.to_string(&arg(args, 1))?;
+    let (class, data) = attribute_receiver(vm, &arg(args, 0))?;
+    match host_set(vm, class, data, &name, &arg(args, 2)) {
+        Some(outcome) => outcome.map(|()| Value::Bool(true)),
+        None => Ok(Value::Bool(false)),
+    }
+}
+
 fn host_get(vm: &mut Vm, class: u32, data: u64, key: &str) -> Option<JsResult> {
     match class {
         CLASS_NODE => get_node_property(vm, data, key),
@@ -1233,11 +1458,25 @@ fn host_get(vm: &mut Vm, class: u32, data: u64, key: &str) -> Option<JsResult> {
                 "setProperty"
                     | "getPropertyValue"
                     | "removeProperty"
+                    | "item"
                     | "constructor"
                     | "toString"
                     | "valueOf"
             ) {
                 return None;
+            }
+            // Énumération : les propriétés déclarées, dans l'ordre, sans doublon.
+            if key == "length" || key.parse::<usize>().is_ok() {
+                let mut names: Vec<String> = Vec::new();
+                for (name, _) in style_declarations(&h.doc, node) {
+                    if !names.contains(&name) {
+                        names.push(name);
+                    }
+                }
+                return match key.parse::<usize>() {
+                    Ok(rank) => names.get(rank).map(|name| string(name)),
+                    Err(_) => Some(Ok(number(names.len()))),
+                };
             }
             let name = css_name(key);
             let value = style_declarations(&h.doc, node)
@@ -1266,6 +1505,52 @@ fn host_get(vm: &mut Vm, class: u32, data: u64, key: &str) -> Option<JsResult> {
         }
         _ => None,
     }
+}
+
+/// Accès nommé sur un formulaire (HTML Standard §4.10.3) : `form.q` rend le
+/// contrôle du formulaire dont l'identifiant ou le nom vaut `q`, à défaut
+/// l'image qui le porte ; `form[0]` rend son premier contrôle.
+///
+/// LIMITES : le premier élément trouvé, jamais une `RadioNodeList` ; une
+/// propriété du prototype passe avant (la norme donne la priorité au
+/// contrôle) ; l'attribut `form` d'un contrôle placé hors du formulaire et
+/// les anciens noms d'un contrôle renommé ne sont pas suivis.
+fn form_named(doc: &Document, form: NodeId, key: &str) -> Option<NodeId> {
+    const LISTED: [&str; 7] = [
+        "button", "fieldset", "input", "object", "output", "select", "textarea",
+    ];
+    // Éléments de ce formulaire, pas ceux d'un formulaire imbriqué.
+    let owned = |node: &NodeId| {
+        doc.ancestors(*node)
+            .find(|a| doc.element(*a).is_some_and(|e| e.is_html("form")))
+            == Some(form)
+    };
+    let listed = |node: &NodeId| {
+        doc.element(*node)
+            .is_some_and(|e| LISTED.iter().any(|tag| e.is_html(tag)))
+    };
+    if let Ok(rank) = key.parse::<usize>() {
+        return doc
+            .descendants(form)
+            .filter(|n| listed(n) && owned(n))
+            // Un bouton image ne fait pas partie des contrôles énumérés.
+            .filter(|n| {
+                doc.element(*n)
+                    .is_none_or(|e| !(e.is_html("input") && e.attr("type") == Some("image")))
+            })
+            .nth(rank);
+    }
+    let carries = |node: &NodeId| {
+        doc.element(*node)
+            .is_some_and(|e| e.id() == Some(key) || e.attr("name") == Some(key))
+    };
+    doc.descendants(form)
+        .find(|n| listed(n) && carries(n) && owned(n))
+        .or_else(|| {
+            doc.descendants(form).find(|n| {
+                doc.element(*n).is_some_and(|e| e.is_html("img")) && carries(n) && owned(n)
+            })
+        })
 }
 
 /// Accès nommé sur `window` (HTML Standard §7.2.2.3) : une variable globale
@@ -1397,6 +1682,10 @@ fn host_missing(vm: &mut Vm, class: u32, data: u64, key: &str) -> Option<Value> 
     let h = host(vm)?;
     let doc = &h.doc;
     let node = doc.id_from_index(usize::try_from(data).ok()?)?;
+    if doc.element(node).is_some_and(|e| e.is_html("form")) {
+        let found = form_named(doc, node, key)?;
+        return Some(wrap(vm, found));
+    }
     if !doc.is_document(node) {
         return None;
     }
@@ -1571,6 +1860,12 @@ fn contains(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 /// chargement d'un cadre peut en insérer un autre.
 const MAX_FRAME_ROUNDS: usize = 16;
 
+/// Écrit `text` dans la console de la page, au niveau « error », sans passer
+/// par l'objet `console` que la page peut avoir remplacé.
+fn console_line(vm: &mut Vm, text: &str) {
+    vm.push_console("error", text.to_owned());
+}
+
 /// Signale une exception non rattrapée : événement `error` sur la fenêtre
 /// (`window.onerror`), puis console de la page si rien ne l'a annulé.
 fn report(vm: &mut Vm, thrown: &Value) {
@@ -1592,6 +1887,11 @@ fn report(vm: &mut Vm, thrown: &Value) {
             .call(&report, &hooks, &[thrown.clone(), Value::string(&message)])
             .is_ok()
     {
+        // La page a reçu l'exception (`window.onerror`) et peut l'avoir
+        // tue : le diagnostic la montre quand même.
+        if crate::diagnostics() {
+            console_line(vm, &format!("Exception signalée à la page : {message}"));
+        }
         return;
     }
     let console = Value::Object(vm.global());
@@ -1758,10 +2058,18 @@ fn click_as_browser(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 // ---- Minuteurs et fenêtre --------------------------------------------------------------
 
 fn add_timer(vm: &mut Vm, args: &[Value], repeat: bool, default_delay: f64) -> JsResult {
-    let callback = arg(args, 0);
+    let mut callback = arg(args, 0);
+    let mut extra = args.get(2..).unwrap_or(&[]).to_vec();
     if callback.as_object().is_none() {
-        // Une chaîne de code à évaluer n'est pas prise en charge.
-        return Ok(Value::Number(0.0));
+        // Gestionnaire donné en code (HTML Standard §8.6) : le texte est
+        // compilé en fonction globale, sans arguments.
+        // LIMITE : une erreur de syntaxe est levée ici, à l'appel, et non
+        // signalée à l'échéance.
+        let code = vm.to_string(&callback)?;
+        let global = Value::Object(vm.global());
+        let function = vm.get(&global, "Function")?;
+        callback = vm.call(&function, &Value::Undefined, &[Value::string(&code)])?;
+        extra.clear();
     }
     let delay = match args.get(1) {
         Some(value) => vm.to_number(value)?,
@@ -1775,7 +2083,6 @@ fn add_timer(vm: &mut Vm, args: &[Value], repeat: bool, default_delay: f64) -> J
             delay.clamp(0.0, 86_400_000.0)
         } / 1000.0,
     );
-    let extra = args.get(2..).unwrap_or(&[]).to_vec();
     let Some(h) = host(vm) else {
         return Ok(Value::Number(0.0));
     };
@@ -2366,6 +2673,10 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             doc: blank,
             url: fresh.url,
             wrappers: HashMap::new(),
+            pins: None,
+            pinned: std::collections::HashSet::new(),
+            task_depth: 0,
+            prune_at: 1024,
             kinds: HashMap::new(),
             lists: Vec::new(),
             node_proto: fresh.node_proto,
@@ -2409,6 +2720,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             next_listener: 0,
             timers: Vec::new(),
             fetch_queue: Vec::new(),
+            blocking_fetcher: None,
             fetches: HashMap::new(),
             modules: HashMap::new(),
             import_map: std::sync::Arc::default(),
@@ -2602,8 +2914,14 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("defineCustomElement", 2, reactions::define)),
         Value::Object(vm.new_function("markCustomElement", 1, reactions::mark)),
         Value::Object(vm.new_function("setReactionHandler", 1, reactions::set_handler)),
+        Value::Object(vm.new_function("setSheetText", 2, dom_ops::set_sheet_text)),
+        Value::Object(vm.new_function("hostServes", 2, attribute_served)),
+        Value::Object(vm.new_function("hostGet", 2, attribute_get)),
+        Value::Object(vm.new_function("hostSet", 3, attribute_set)),
     ];
-    vm.call(&components, &Value::Undefined, &helpers)?;
+    let accessors = vm.call(&components, &Value::Undefined, &helpers)?;
+    let global = vm.global();
+    vm.set_slot(global, ACCESSORS, accessors);
     // Parcours de l'arbre et sélection.
     let traversal = vm.eval_script(include_str!("script/traversal.js"))?;
     let helpers = [
@@ -2781,6 +3099,13 @@ impl ScriptEngine {
             .unwrap_or_default()
     }
 
+    /// Lends, or withdraws, the embedder's synchronous fetcher.
+    pub(crate) fn set_blocking_fetcher(&mut self, fetcher: Option<crate::BlockingFetcher>) {
+        if let Some(h) = host(&mut self.vm) {
+            h.blocking_fetcher = fetcher;
+        }
+    }
+
     /// Change le nombre d'instructions accordées à chaque tâche.
     pub(crate) fn set_task_budget(&mut self, budget: u64) {
         self.task_budget = budget;
@@ -2793,6 +3118,7 @@ impl ScriptEngine {
         vm.set_realm(0);
         if let Some(h) = host(vm) {
             std::mem::swap(&mut h.doc, doc);
+            h.task_depth += 1;
         }
         scripts::note_existing(vm);
         // Le temps des animations n'avance pas pendant la tâche.
@@ -2810,6 +3136,7 @@ impl ScriptEngine {
             let wrapper = wrap(vm, root);
             let global = vm.global();
             vm.define_hidden(global, "document", wrapper);
+            install_accessors(vm);
         }
         vm.set_budget(Some(budget));
         let result = anatase::with_large_stack(|| {
@@ -2831,10 +3158,94 @@ impl ScriptEngine {
         if let Some(clock) = &clock {
             clock.freeze(false);
         }
-        if let Some(h) = host(vm) {
+        let outermost = host(vm).is_some_and(|h| {
             std::mem::swap(&mut h.doc, doc);
+            h.task_depth = h.task_depth.saturating_sub(1);
+            h.task_depth == 0
+        });
+        if outermost {
+            unpin_all(vm);
         }
         result
+    }
+
+    /// Force un passage du ramasse-miettes et rend ce qu'il reste : le
+    /// nombre d'enveloppes de nœuds vivantes et le nombre d'objets
+    /// JavaScript. Pour les tests et les mesures.
+    pub(crate) fn collect_garbage(&mut self) -> (usize, usize) {
+        let vm = &mut self.vm;
+        vm.collect_garbage();
+        let alive = prune_wrappers(vm);
+        (alive, vm.live_objects())
+    }
+
+    /// Libère les nœuds détachés de `doc` que plus rien ne désigne : ni un
+    /// objet JavaScript encore dans le tas, ni une table de la liaison, ni
+    /// `extra` (ce que l'appelant tient de son côté). Les écouteurs posés
+    /// sur un nœud libéré partent avec lui. Rend le nombre de nœuds libérés.
+    ///
+    /// À appeler entre deux tâches seulement. Le ramasse-miettes passe
+    /// d'abord : un objet mort mais pas encore repris retiendrait son nœud.
+    pub(crate) fn free_detached_nodes(&mut self, doc: &mut Document, extra: &[NodeId]) -> usize {
+        let vm = &mut self.vm;
+        vm.collect_garbage();
+        prune_wrappers(vm);
+        let mut indexes: Vec<u64> = Vec::new();
+        let objects = vm.host_objects();
+        let Some(h) = host(vm) else { return 0 };
+        if h.task_depth > 0 {
+            return 0;
+        }
+        for (class, data) in objects {
+            match class {
+                CLASS_NODE | CLASS_STYLE | CLASS_DATASET | CLASS_ATTRS | CLASS_COMPUTED => {
+                    indexes.push(data);
+                }
+                // Le rang de l'attribut occupe les bits hauts.
+                CLASS_LIST => indexes.push(data & 0xFFFF_FFFF),
+                CLASS_LIVE => {
+                    let list = usize::try_from(data).ok().and_then(|at| h.lists.get(at));
+                    indexes.extend(list.map(|list| list.root().index() as u64));
+                }
+                // Les plages sont gardées par le document ; le stockage ne
+                // désigne aucun nœud.
+                _ => {}
+            }
+        }
+        let tables = h
+            .pinned
+            .iter()
+            .chain(h.kinds.keys())
+            .chain(h.doc_realms.keys())
+            .chain(h.frames.keys())
+            .chain(h.frame_sources.keys())
+            .chain(h.canvases.keys())
+            .copied()
+            .chain(events::host_listener_nodes(&h.listeners))
+            .chain(mutation::observed_nodes(&h.observers));
+        indexes.extend(tables.map(u64::from));
+        let mut held: std::collections::HashSet<NodeId> = extra.iter().copied().collect();
+        held.extend(h.current_script);
+        held.extend(h.frame_requests.iter().map(|(node, _)| *node));
+        held.extend(h.frames.values().map(|frame| frame.document));
+        held.extend(
+            indexes
+                .into_iter()
+                .filter_map(|index| doc.id_from_index(usize::try_from(index).ok()?)),
+        );
+        let freed = doc.free_detached(&held);
+        if freed.is_empty() {
+            return 0;
+        }
+        let gone: std::collections::HashSet<u32> = freed
+            .iter()
+            .map(|node| u32::try_from(node.index()).unwrap_or(u32::MAX))
+            .collect();
+        if let Some(h) = host(vm) {
+            h.wrappers.retain(|index, _| !gone.contains(index));
+        }
+        events::forget_nodes(vm, &gone);
+        freed.len()
     }
 
     /// Exécute une tâche de l'hôte : `task` modifie le document sans passer

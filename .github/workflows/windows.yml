@@ -1,0 +1,52 @@
+# Compile l'exécutable Windows sur chaque PR qui touche le code.
+#
+# Windows est la seule cible livrée, et une partie du code ne se compile que
+# là (`cfg(windows)`, édition de liens avec l'icône et la taille de pile de
+# `crates/rutilium/build.rs`). Ce flux va jusqu'à l'édition de liens.
+name: Windows
+
+on:
+  pull_request:
+    paths:
+      - "crates/**"
+      - "assets/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/windows.yml"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Les artefacts incrémentaux grossissent le cache sans servir d'une PR à l'autre.
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  compiler:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+          echo "RUSTC_VERSION=$(rustc --version | cut -d' ' -f2)" >> "$GITHUB_ENV"
+      - name: Cache de Cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: windows-${{ env.RUSTC_VERSION }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: |
+            windows-${{ env.RUSTC_VERSION }}-
+      - name: Compiler
+        run: cargo build --locked -p rutilium

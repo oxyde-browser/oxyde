@@ -688,6 +688,26 @@ impl App {
     }
 }
 
+/// Donne à la fenêtre l'icône liée dans l'exécutable par `build.rs`
+/// (`assets/icones/rutilium.ico`) : la petite pour Alt+Tab et la barre de
+/// titre du système, la grande pour la barre des tâches. Sans cette
+/// ressource (cible autre que MSVC), la fenêtre garde l'icône par défaut.
+#[cfg(windows)]
+fn with_program_icon(
+    attributes: winit::window::WindowAttributes,
+) -> winit::window::WindowAttributes {
+    use winit::platform::windows::{IconExtWindows, WindowAttributesExtWindows};
+    use winit::window::Icon;
+
+    /// Numéro du groupe d'icônes. Le même que dans `build.rs`.
+    const ICON_GROUP: u16 = 1;
+    // Sans taille demandée, Windows choisit dans le groupe l'image qui
+    // convient à l'échelle de l'écran.
+    attributes
+        .with_window_icon(Icon::from_resource(ICON_GROUP, None).ok())
+        .with_taskbar_icon(Icon::from_resource(ICON_GROUP, None).ok())
+}
+
 impl ApplicationHandler<UserEvent> for App {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
@@ -702,6 +722,8 @@ impl ApplicationHandler<UserEvent> for App {
             .with_visible(false)
             .with_min_inner_size(LogicalSize::new(640.0, 400.0))
             .with_inner_size(LogicalSize::new(1440.0, 900.0));
+        #[cfg(windows)]
+        let attributes = with_program_icon(attributes);
         let window = match event_loop.create_window(attributes) {
             Ok(window) => Arc::new(window),
             Err(e) => return self.fail(event_loop, e.into()),

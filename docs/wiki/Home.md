@@ -1,23 +1,22 @@
 # Rutilium
 
-Rutilium est un navigateur web écrit en Rust, moteur JavaScript compris. Ce wiki explique comment
-l'essayer, comment il est construit et comment y contribuer. Il ne répète pas les chiffres :
-ils sont publiés dans le dépôt, à côté du code qui les produit.
+Rutilium is a web browser written in Rust, JavaScript engine included. This wiki explains how
+to try it, how it is built and how to contribute. It does not repeat the figures: they are
+published in the repository, next to the code that produces them.
 
-| Je veux… | Page |
+| I want to… | Page |
 |---|---|
-| lancer Rutilium, connaître ses raccourcis et ses options | [Utilisation](Utilisation) |
-| le compiler et lancer les vérifications | [Compiler](Compiler) |
-| comprendre comment il est découpé | [Architecture](Architecture) |
-| savoir où il en est, et comment c'est mesuré | [Conformité et mesures](Conformite-et-mesures) |
-| savoir ce qui vient ensuite | [Feuille de route](Feuille-de-route) |
-| proposer une modification | [Contribuer](Contribuer) |
-| comprendre comment sortent les versions | [Versions](Versions) |
-| une réponse rapide | [Questions fréquentes](Questions-frequentes) |
+| run Rutilium, learn its shortcuts and options | [Usage](Usage) |
+| build it and run the checks | [Building](Building) |
+| understand how it is split up | [Architecture](Architecture) |
+| know where it stands, and how that is measured | [Conformance and measurements](Conformance-and-measurements) |
+| know what comes next | [Roadmap](Roadmap) |
+| propose a change | [Contributing](Contributing) |
+| understand how versions are released | [Releases](Releases) |
+| get a quick answer | [FAQ](FAQ) |
 
-**Rutilium n'est pas encore un navigateur de tous les jours.** Beaucoup de sites ne s'affichent
-pas encore correctement et le bac à sable n'est pas terminé : ne l'utilisez pas pour des
-données sensibles.
+**Rutilium is not yet a daily-driver browser.** Many sites do not render correctly yet and
+the sandbox is not finished: do not use it for sensitive data.
 
-Ces pages sont écrites dans le dossier `docs/wiki/` du dépôt et recopiées ici à chaque fusion
-dans la branche principale : pour les corriger, ouvrez une PR sur ce dossier.
+These pages are written in the `docs/wiki/` folder of the repository and copied here on every
+merge into the main branch: to fix them, open a PR on that folder.

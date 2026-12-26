@@ -1,0 +1,26 @@
+# Essaie le profil sur disque sous Windows, là où il sert : la reprise d'un
+# ancien profil dépend de comportements du système de fichiers (vidage des
+# tampons, renommage par-dessus un fichier) que Linux ne montre pas.
+name: Profil sous Windows
+
+on:
+  pull_request:
+    paths:
+      - 'crates/rutilium-storage/**'
+      - '.github/workflows/profil-windows.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Tests du profil
+        run: cargo test --locked -p rutilium-storage

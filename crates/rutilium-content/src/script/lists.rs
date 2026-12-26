@@ -50,6 +50,13 @@ pub(super) struct LiveList {
     cache: Option<(u64, Vec<NodeId>)>,
 }
 
+impl LiveList {
+    /// Nœud dont la collection liste les descendants.
+    pub(super) fn root(&self) -> NodeId {
+        self.root
+    }
+}
+
 fn evaluate(doc: &Document, root: NodeId, query: &Query) -> Vec<NodeId> {
     match query {
         Query::ChildNodes => doc.children(root).collect(),
