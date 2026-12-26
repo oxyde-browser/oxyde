@@ -166,6 +166,8 @@ enum ModuleState {
 pub(crate) struct ModuleRecord {
     scope: ObjId,
     info: Arc<ModuleInfo>,
+    /// Création des fonctions de premier niveau ; consommée par la liaison.
+    functions: Option<Arc<FunctionProto>>,
     /// Code du module ; consommé par son évaluation.
     proto: Option<Arc<FunctionProto>>,
     /// Identifiants des modules demandés, dans l'ordre de `info.requests`.
@@ -453,6 +455,7 @@ impl Vm {
             ModuleRecord {
                 scope,
                 info: Arc::new(info),
+                functions: None,
                 proto: None,
                 deps: Vec::new(),
                 state: ModuleState::Loaded,
@@ -592,10 +595,10 @@ impl Vm {
             compiler::lexical_names(&body, &mut lexical);
             let mut vars = Vec::new();
             compiler::var_names(&body, &mut vars);
-            compiler::compile_script(&body, true, info.has_top_level_await, true, false)
-                .map(|proto| (proto, info, lexical, vars))
+            compiler::compile_module(&body, info.has_top_level_await)
+                .map(|(functions, proto)| (functions, proto, info, lexical, vars))
         });
-        let (proto, info, lexical, vars) = match parsed {
+        let (functions, proto, info, lexical, vars) = match parsed {
             Ok(parsed) => parsed,
             Err(error) => {
                 return Err(self.error("SyntaxError", &format!("module {id} : {}", error.message)));
@@ -621,6 +624,7 @@ impl Vm {
             ModuleRecord {
                 scope,
                 info: Arc::clone(&info),
+                functions: Some(functions),
                 proto: Some(proto),
                 deps: Vec::new(),
                 state: ModuleState::Loaded,
@@ -671,25 +675,21 @@ impl Vm {
                         enumerable: true,
                         configurable: false,
                     },
-                    Some(name) => {
-                        match self.resolve_export(dep, name, &mut Vec::new())? {
-                            Resolved::Binding(source, local) => self.live_binding(source, &local),
-                            Resolved::Missing => {
-                                return Err(self.error(
-                                    "SyntaxError",
-                                    &format!("le module « {dep} » n'exporte pas « {name} »"),
-                                ));
-                            }
-                            Resolved::Ambiguous => {
-                                return Err(self.error(
-                                    "SyntaxError",
-                                    &format!(
-                                        "le module « {dep} » exporte « {name} » de deux façons"
-                                    ),
-                                ));
-                            }
+                    Some(name) => match self.resolve_export(dep, name, &mut Vec::new())? {
+                        Resolved::Binding(source, local) => self.live_binding(source, &local),
+                        Resolved::Missing => {
+                            return Err(self.error(
+                                "SyntaxError",
+                                &format!("le module « {dep} » n'exporte pas « {name} »"),
+                            ));
                         }
-                    }
+                        Resolved::Ambiguous => {
+                            return Err(self.error(
+                                "SyntaxError",
+                                &format!("le module « {dep} » exporte « {name} » de deux façons"),
+                            ));
+                        }
+                    },
                 };
                 self.heap
                     .get_mut(scope)
@@ -704,11 +704,20 @@ impl Vm {
                 ) {
                     return Err(self.error(
                         "SyntaxError",
-                        &format!(
-                            "le module « {id} » réexporte « {exported} », absent ou ambigu"
-                        ),
+                        &format!("le module « {id} » réexporte « {exported} », absent ou ambigu"),
                     ));
                 }
+            }
+        }
+        // Les fonctions de premier niveau existent dès la liaison
+        // (ECMA-262 §16.2.1.7.3.4, InitializeEnvironment).
+        for id in &pending {
+            let Some(record) = self.modules.get_mut(id) else {
+                continue;
+            };
+            let scope = record.scope;
+            if let Some(functions) = record.functions.take() {
+                self.run_top_level(functions, Some(scope), Value::Undefined)?;
             }
         }
         for id in &pending {

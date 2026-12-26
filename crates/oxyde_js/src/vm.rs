@@ -2842,7 +2842,13 @@ impl Vm {
                     constant,
                 } => {
                     let (name, value) = (self.name(name), self.reg(src));
-                    let lexicals = self.global_lexicals;
+                    // Dans un module, les liaisons vivent dans sa portée.
+                    let scope = self.scope();
+                    let lexicals = if scope == self.global {
+                        self.global_lexicals
+                    } else {
+                        scope
+                    };
                     self.heap.get_mut(lexicals).props.insert(
                         name,
                         Property {

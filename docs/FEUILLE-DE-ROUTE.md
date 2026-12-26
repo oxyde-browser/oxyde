@@ -2,7 +2,7 @@
 
 État au 12 novembre 2026, branche `main`, après la fusion de la PR n° 8.
 
-- `oxyde_js` réussit **48 431 tests de test262 sur 48 795 (99,3 %)** ; il en reste 364.
+- `oxyde_js` réussit **48 476 tests de test262 sur 48 795 (99,3 %)** ; il en reste 319.
 - Les jalons 1 à 3 du plan (socle, premier pixel, interface de la maquette) sont terminés.
 - Les jalons 4 (JavaScript et DOM), 5 (multi-processus), 6 (mise en page) et 7 (fonctions du
   navigateur) sont **entamés et utilisables, aucun n'est terminé** ; ce qu'il leur reste est
@@ -1039,12 +1039,24 @@ page s'affiche-t-elle, peut-on s'y connecter, peut-on y faire l'action principal
       `message` des prototypes d'erreurs natives, `Number.parseFloat === parseFloat`. Le
       lanceur reconnaît une `Test262Error` attendue à son constructeur (14 tests qui
       réussissaient déjà dans le moteur).
-- [ ] Les 364 tests de test262 restants : tables Unicode des propriétés d'expressions
+- [x] test262, sixième lot, modules (45 tests, 48 431 → 48 476) : un nom fourni par deux
+      `export *` avec des liaisons différentes est ambigu — l'importer est une
+      `SyntaxError`, et il n'apparaît pas dans l'espace de noms ; `import { a }` suivi
+      d'`export { a }` désigne la liaison d'origine ; l'espace de noms présente ses exports
+      comme des données (`getOwnPropertyDescriptor`, `defineProperty`, `Object.keys`) et
+      refuse de lire un export non initialisé ; les fonctions de premier niveau d'un module,
+      export par défaut anonyme compris, existent dès la liaison — défaut réel : dans un
+      cycle d'importations, la dépendance ne pouvait pas appeler une fonction du module
+      qui l'importe ; un `const` de premier niveau ne se réaffecte plus ; `import { eval }`
+      est refusé.
+- [ ] Les 319 tests de test262 restants : tables Unicode des propriétés d'expressions
       rationnelles (94 : les tables de la crate `icu_properties` 2.4 sont plus récentes
       que la révision de test262 du dépôt, en Unicode 17 — à régler en mettant à jour
       test262, ce qui demande un téléchargement), chaînes UTF-16 (substituts isolés), tableaux denses, objet de type
-      `document.all` (27), `import()` et modules (phases `defer` et `source`, octets,
-      exportations ambiguës, zone morte de l'espace de noms : une soixantaine), décorateurs
+      `document.all` (27), modules (une vingtaine : ordre d'évaluation avec `await` de
+      premier niveau, qui demande de ne plus attendre un module en vidant la file des
+      tâches ; phases `defer` et `source`, `AbstractModuleSource` ; importation d'octets,
+      que le chargeur, qui rend du texte, ne sait pas fournir), décorateurs
       et accesseurs automatiques (`accessor`, 27), appels terminaux (6), `yield*` qui rend
       l'objet résultat de l'itérateur tel quel, mandataire révoqué vu par `Array.isArray`,
       affectation à un `let` capturé avant son initialisation, et une longue traîne de cas

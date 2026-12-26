@@ -530,6 +530,8 @@ impl Parser {
                     let local = if self.eat_kw("as")? {
                         self.binding_ident()?
                     } else if is_binding {
+                        // `import { eval }` lie un nom interdit en mode strict.
+                        self.check_identifier(&imported, true)?;
                         Arc::clone(&imported)
                     } else {
                         return self.error("« as » attendu");
@@ -660,6 +662,15 @@ impl Parser {
                     let name = class.name.clone().unwrap_or_else(|| Arc::from(""));
                     body.push(Stmt::Class(class));
                     name
+                }
+                // Fonction anonyme : une déclaration elle aussi, hissée comme
+                // les autres, liée à `*default*` et nommée « default ».
+                Expr::Function(func) if declaration && !func.is_arrow => {
+                    let local: Arc<str> = Arc::from(DEFAULT_EXPORT);
+                    let mut named = (*func).clone();
+                    named.name = Some(Arc::clone(&local));
+                    body.push(Stmt::Function(Arc::new(named)));
+                    local
                 }
                 value => {
                     let local: Arc<str> = Arc::from(DEFAULT_EXPORT);
