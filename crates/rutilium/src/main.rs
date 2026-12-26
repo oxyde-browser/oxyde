@@ -481,10 +481,11 @@ fn run() -> Result<()> {
         .as_ref()
         .map(Profile::load_settings)
         .unwrap_or_default();
-    let restored = profile
+    let session = profile
         .as_ref()
         .filter(|_| !args.private && settings.flag(browser::KEY_RESTORE, true))
-        .and_then(|p| Browser::from_session(&p.load_session()));
+        .map(Profile::load_session);
+    let restored = session.as_ref().and_then(Browser::from_session);
     let mut browser = match restored {
         // Une session attend : elle revient, et les adresses de la ligne de
         // commande s'y ajoutent.
@@ -507,7 +508,15 @@ fn run() -> Result<()> {
             }
             browser
         }
-        None => open_browser(&args, multi_process),
+        None => {
+            let mut browser = open_browser(&args, multi_process);
+            // Une session sans onglet ouvert garde ses onglets fermés :
+            // sans cela ils seraient effacés au premier enregistrement.
+            if let Some(session) = &session {
+                browser.restore_closed(session);
+            }
+            browser
+        }
     };
     if let Some(profile) = &profile {
         // Une fenêtre privée ne lit pas l'historique : elle n'y écrira pas.
