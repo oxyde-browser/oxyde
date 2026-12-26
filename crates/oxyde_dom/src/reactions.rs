@@ -14,7 +14,7 @@
 //! Tant qu'aucune définition n'est enregistrée, rien n'est mis en file et
 //! les mutations ne coûtent rien de plus.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 use crate::{Document, Namespace, NodeId};
 
@@ -74,6 +74,37 @@ struct Definition {
     document: NodeId,
     name: String,
     observed: Vec<String>,
+    callbacks: LifecycleCallbacks,
+}
+
+/// Rappels de cycle de vie qu'une définition possède, relevés à
+/// l'enregistrement. Une réaction dont le rappel manque n'est pas mise en
+/// file, et son élément n'entre pas dans la file de l'opération (HTML
+/// Standard, « enqueue a custom element callback reaction »).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LifecycleCallbacks {
+    /// `connectedCallback`.
+    pub connected: bool,
+    /// `disconnectedCallback`.
+    pub disconnected: bool,
+    /// `connectedMoveCallback` ; à défaut, un déplacement vaut une sortie
+    /// suivie d'une entrée.
+    pub connected_move: bool,
+    /// `adoptedCallback`.
+    pub adopted: bool,
+    /// `attributeChangedCallback`.
+    pub attribute_changed: bool,
+}
+
+impl LifecycleCallbacks {
+    /// Tous les rappels.
+    pub const ALL: Self = Self {
+        connected: true,
+        disconnected: true,
+        connected_move: true,
+        adopted: true,
+        attribute_changed: true,
+    };
 }
 
 /// État des éléments personnalisés d'un document.
@@ -82,10 +113,13 @@ pub(crate) struct CustomElements {
     definitions: Vec<Definition>,
     /// Éléments personnalisés et leur définition.
     elements: HashMap<NodeId, CustomDefinition>,
-    /// Pile des files ouvertes par les opérations en cours.
-    stack: Vec<Vec<(NodeId, Reaction)>>,
-    /// File de secours : réactions nées hors de toute opération.
-    backup: Vec<(NodeId, Reaction)>,
+    /// File de réactions de chaque élément qui en attend.
+    pending: HashMap<NodeId, VecDeque<Reaction>>,
+    /// Pile des files d'éléments ouvertes par les opérations en cours.
+    stack: Vec<Vec<NodeId>>,
+    /// File de secours : éléments dont les réactions sont nées hors de
+    /// toute opération.
+    backup: Vec<NodeId>,
     /// Vrai pendant un déplacement (`moveBefore`) : ni `Connected` ni
     /// `Disconnected` ne sont mis en file.
     moving: bool,
@@ -104,12 +138,14 @@ impl Document {
         document: NodeId,
         name: &str,
         observed: &[&str],
+        callbacks: LifecycleCallbacks,
     ) -> CustomDefinition {
         let id = CustomDefinition(u32::try_from(self.custom.definitions.len()).unwrap_or(u32::MAX));
         self.custom.definitions.push(Definition {
             document,
             name: name.to_owned(),
             observed: observed.iter().map(|s| (*s).to_owned()).collect(),
+            callbacks,
         });
         id
     }
@@ -206,14 +242,16 @@ impl Document {
 
     // ---- Files ---------------------------------------------------------------------------
 
-    /// Ouvre une file de réactions pour l'opération qui commence.
+    /// Ouvre une file d'éléments pour l'opération qui commence.
     pub fn push_reaction_queue(&mut self) {
         self.custom.stack.push(Vec::new());
     }
 
-    /// Ferme la file de l'opération qui s'achève et rend ses réactions,
-    /// dans l'ordre où elles ont été mises en file. L'appelant les exécute.
-    pub fn pop_reaction_queue(&mut self) -> Vec<(NodeId, Reaction)> {
+    /// Ferme la file de l'opération qui s'achève et rend ses éléments, dans
+    /// l'ordre où ils y sont entrés. L'appelant vide la file de réactions
+    /// de chacun, en entier, avant de passer au suivant
+    /// ([`Document::next_reaction`]).
+    pub fn pop_reaction_queue(&mut self) -> Vec<NodeId> {
         self.custom.stack.pop().unwrap_or_default()
     }
 
@@ -223,18 +261,64 @@ impl Document {
         !self.custom.backup.is_empty()
     }
 
-    /// Relève la file de secours (point de contrôle des micro-tâches).
-    pub fn take_backup_reactions(&mut self) -> Vec<(NodeId, Reaction)> {
+    /// Relève la file de secours (point de contrôle des micro-tâches) :
+    /// ses éléments, à traiter comme ceux de
+    /// [`Document::pop_reaction_queue`].
+    pub fn take_backup_reactions(&mut self) -> Vec<NodeId> {
         std::mem::take(&mut self.custom.backup)
     }
 
+    /// Retire et rend la plus ancienne réaction en attente de `element`
+    /// (HTML Standard, « invoke custom element reactions »). Une réaction
+    /// qu'un rappel ajoute à cet élément est rendue à l'appel suivant.
+    pub fn next_reaction(&mut self, element: NodeId) -> Option<Reaction> {
+        let queue = self.custom.pending.get_mut(&element)?;
+        let reaction = queue.pop_front();
+        if queue.is_empty() {
+            self.custom.pending.remove(&element);
+        }
+        reaction
+    }
+
+    /// Ajoute `reaction` à la file de `element`, et l'élément à la file de
+    /// l'opération en cours, ou à la file de secours (HTML Standard,
+    /// « enqueue an element on the appropriate element queue »).
     fn enqueue_reaction(&mut self, element: NodeId, reaction: Reaction) {
+        if !matches!(reaction, Reaction::Upgrade(_)) {
+            let callbacks = self
+                .custom_definition_of(element)
+                .and_then(|definition| self.custom.definitions.get(definition.0 as usize))
+                .map(|definition| definition.callbacks)
+                .unwrap_or_default();
+            let wanted = match reaction {
+                Reaction::Upgrade(_) => true,
+                Reaction::Connected => callbacks.connected,
+                Reaction::Disconnected => callbacks.disconnected,
+                Reaction::Moved if callbacks.connected_move => true,
+                Reaction::Moved => {
+                    self.enqueue_reaction(element, Reaction::Disconnected);
+                    self.enqueue_reaction(element, Reaction::Connected);
+                    false
+                }
+                Reaction::Adopted { .. } => callbacks.adopted,
+                Reaction::AttributeChanged { .. } => callbacks.attribute_changed,
+            };
+            if !wanted {
+                return;
+            }
+        }
+        let pending = self.custom.pending.entry(element).or_default();
+        if pending.len() >= MAX_PENDING {
+            return;
+        }
+        pending.push_back(reaction);
         let queue = match self.custom.stack.last_mut() {
             Some(queue) => queue,
             None => &mut self.custom.backup,
         };
-        if queue.len() < MAX_PENDING {
-            queue.push((element, reaction));
+        // Un élément déjà dernier de la file y est déjà à son rang.
+        if queue.last() != Some(&element) && queue.len() < MAX_PENDING {
+            queue.push(element);
         }
     }
 
@@ -362,12 +446,34 @@ mod tests {
         doc.create_element(name, Namespace::Html, Vec::new())
     }
 
+    /// Réactions des éléments `elements`, dans l'ordre d'exécution.
+    fn drained(doc: &mut Document, elements: Vec<NodeId>) -> Vec<(NodeId, Reaction)> {
+        let mut all = Vec::new();
+        for element in elements {
+            while let Some(reaction) = doc.next_reaction(element) {
+                all.push((element, reaction));
+            }
+        }
+        all
+    }
+
+    fn popped(doc: &mut Document) -> Vec<(NodeId, Reaction)> {
+        let elements = doc.pop_reaction_queue();
+        drained(doc, elements)
+    }
+
+    fn backup(doc: &mut Document) -> Vec<(NodeId, Reaction)> {
+        let elements = doc.take_backup_reactions();
+        drained(doc, elements)
+    }
+
     /// Document avec `<x-a>` défini (attribut observé : `titre`) et un
     /// élément `<x-a>` personnalisé, détaché.
     fn setup() -> (Document, CustomDefinition, NodeId) {
         let mut doc = Document::new();
         let root = doc.root();
-        let definition = doc.define_custom_element(root, "x-a", &["titre"]);
+        let definition =
+            doc.define_custom_element(root, "x-a", &["titre"], LifecycleCallbacks::ALL);
         let custom = element(&mut doc, "x-a");
         doc.set_custom_element(custom, definition);
         (doc, definition, custom)
@@ -385,6 +491,37 @@ mod tests {
     }
 
     #[test]
+    fn an_element_runs_all_its_reactions_before_the_next_one() {
+        let (mut doc, definition, a) = setup();
+        let root = doc.root();
+        let b = element(&mut doc, "x-a");
+        doc.set_custom_element(b, definition);
+        doc.push_reaction_queue();
+        doc.append_child(root, a);
+        doc.append_child(root, b);
+        doc.set_attr(a, "titre", "un");
+        let elements = doc.pop_reaction_queue();
+        assert_eq!(elements, [a, b, a]);
+        // Les réactions de `a` passent toutes avant celles de `b`.
+        let order: Vec<NodeId> = drained(&mut doc, elements)
+            .into_iter()
+            .map(|(element, _)| element)
+            .collect();
+        assert_eq!(order, [a, a, b]);
+        // Une réaction née pendant le traitement de `a` passe à son tour.
+        doc.push_reaction_queue();
+        doc.set_attr(a, "titre", "deux");
+        let elements = doc.pop_reaction_queue();
+        assert!(doc.next_reaction(a).is_some());
+        doc.set_attr(a, "titre", "trois");
+        assert!(doc.next_reaction(a).is_some());
+        assert!(doc.next_reaction(a).is_none());
+        assert_eq!(elements, [a]);
+        // La dernière mise en file a aussi inscrit `a` en file de secours.
+        assert_eq!(doc.take_backup_reactions(), [a]);
+    }
+
+    #[test]
     fn contents_waiting_under_a_template_are_not_upgraded() {
         let (mut doc, definition, _) = setup();
         let root = doc.root();
@@ -398,7 +535,7 @@ mod tests {
         assert!(doc.inside_template(inside));
         assert!(!doc.inside_template(outside));
         assert_eq!(
-            doc.pop_reaction_queue(),
+            popped(&mut doc),
             vec![(outside, Reaction::Upgrade(definition))]
         );
     }
@@ -415,7 +552,7 @@ mod tests {
         doc.append_child(root, wrapper);
         doc.detach(wrapper);
         assert_eq!(
-            doc.pop_reaction_queue(),
+            popped(&mut doc),
             vec![
                 (custom, Reaction::Connected),
                 (custom, Reaction::Disconnected)
@@ -429,10 +566,7 @@ mod tests {
         let (mut doc, _, custom) = setup();
         let root = doc.root();
         doc.append_child(root, custom);
-        assert_eq!(
-            doc.take_backup_reactions(),
-            vec![(custom, Reaction::Connected)]
-        );
+        assert_eq!(backup(&mut doc), vec![(custom, Reaction::Connected)]);
         assert!(!doc.has_backup_reactions());
     }
 
@@ -444,21 +578,58 @@ mod tests {
         doc.append_child(root, custom);
         doc.push_reaction_queue();
         doc.set_attr(custom, "titre", "a");
+        // L'opération intérieure vide toute la file de l'élément : la
+        // réaction en attente de l'opération extérieure passe d'abord.
         assert_eq!(
-            doc.pop_reaction_queue(),
-            vec![(
-                custom,
-                Reaction::AttributeChanged {
-                    local: "titre".to_owned(),
-                    old: None,
-                    new: Some("a".to_owned()),
-                    ns: Namespace::None,
-                }
-            )]
+            popped(&mut doc),
+            vec![
+                (custom, Reaction::Connected),
+                (
+                    custom,
+                    Reaction::AttributeChanged {
+                        local: "titre".to_owned(),
+                        old: None,
+                        new: Some("a".to_owned()),
+                        ns: Namespace::None,
+                    }
+                )
+            ]
         );
+        assert_eq!(popped(&mut doc), vec![]);
+    }
+
+    #[test]
+    fn a_missing_callback_queues_nothing() {
+        let mut doc = Document::new();
+        let root = doc.root();
+        let callbacks = LifecycleCallbacks {
+            connected: true,
+            ..LifecycleCallbacks::default()
+        };
+        let definition = doc.define_custom_element(root, "x-b", &["titre"], callbacks);
+        let custom = element(&mut doc, "x-b");
+        doc.set_custom_element(custom, definition);
+        doc.push_reaction_queue();
+        doc.append_child(root, custom);
+        // Ni rappel d'attribut ni rappel de sortie : l'élément n'entre pas
+        // dans la file de l'opération intérieure.
+        doc.push_reaction_queue();
+        doc.set_attr(custom, "titre", "a");
+        doc.detach(custom);
+        assert!(doc.pop_reaction_queue().is_empty());
+        // Sans `connectedMoveCallback`, un déplacement vaut sortie puis
+        // entrée ; seule l'entrée a un rappel ici.
+        doc.append_child(root, custom);
+        let other = element(&mut doc, "div");
+        doc.append_child(root, other);
+        assert_eq!(doc.move_before(custom, other, None), Ok(()));
         assert_eq!(
-            doc.pop_reaction_queue(),
-            vec![(custom, Reaction::Connected)]
+            popped(&mut doc),
+            vec![
+                (custom, Reaction::Connected),
+                (custom, Reaction::Connected),
+                (custom, Reaction::Connected)
+            ]
         );
     }
 
@@ -482,7 +653,7 @@ mod tests {
             )
         };
         assert_eq!(
-            doc.pop_reaction_queue(),
+            popped(&mut doc),
             vec![
                 changed(None, Some("a")),
                 changed(Some("a"), Some("b")),
@@ -503,7 +674,7 @@ mod tests {
         doc.push_reaction_queue();
         doc.append_child(root, outer);
         assert_eq!(
-            doc.pop_reaction_queue(),
+            popped(&mut doc),
             vec![
                 (outer, Reaction::Upgrade(definition)),
                 (inner, Reaction::Upgrade(definition))
@@ -526,10 +697,7 @@ mod tests {
         doc.append_child(shadow, custom);
         doc.push_reaction_queue();
         doc.append_child(root, host);
-        assert_eq!(
-            doc.pop_reaction_queue(),
-            vec![(custom, Reaction::Connected)]
-        );
+        assert_eq!(popped(&mut doc), vec![(custom, Reaction::Connected)]);
     }
 
     #[test]
@@ -554,10 +722,10 @@ mod tests {
         doc.append_child(root, a);
         doc.append_child(a, b);
         doc.append_child(a, custom);
-        doc.take_backup_reactions();
+        backup(&mut doc);
         doc.push_reaction_queue();
         assert_eq!(doc.move_before(custom, a, Some(b)), Ok(()));
-        assert_eq!(doc.pop_reaction_queue(), vec![(custom, Reaction::Moved)]);
+        assert_eq!(popped(&mut doc), vec![(custom, Reaction::Moved)]);
     }
 
     #[test]
@@ -568,7 +736,7 @@ mod tests {
         doc.push_reaction_queue();
         assert_eq!(doc.adopt_node(other, custom), Ok(()));
         assert_eq!(
-            doc.pop_reaction_queue(),
+            popped(&mut doc),
             vec![(
                 custom,
                 Reaction::Adopted {
