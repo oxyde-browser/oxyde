@@ -80,6 +80,9 @@ struct Timer {
     callback: Value,
     args: Vec<Value>,
     repeat: Option<Duration>,
+    /// An animation frame callback: it receives the current time, as
+    /// `performance.now()` gives it, instead of stored arguments.
+    frame: bool,
 }
 
 /// État de l'hôte vu par les fonctions natives.
@@ -2041,7 +2044,13 @@ fn click_as_browser(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 
 // ---- Minuteurs et fenêtre --------------------------------------------------------------
 
-fn add_timer(vm: &mut Vm, args: &[Value], repeat: bool, default_delay: f64) -> JsResult {
+fn add_timer(
+    vm: &mut Vm,
+    args: &[Value],
+    repeat: bool,
+    default_delay: f64,
+    frame: bool,
+) -> JsResult {
     let mut callback = arg(args, 0);
     let mut extra = args.get(2..).unwrap_or(&[]).to_vec();
     if callback.as_object().is_none() {
@@ -2081,6 +2090,7 @@ fn add_timer(vm: &mut Vm, args: &[Value], repeat: bool, default_delay: f64) -> J
         callback: callback.clone(),
         args: extra.clone(),
         repeat: repeat.then(|| delay.max(MIN_INTERVAL)),
+        frame,
     });
     vm.add_root(callback);
     for value in extra {
@@ -2090,15 +2100,15 @@ fn add_timer(vm: &mut Vm, args: &[Value], repeat: bool, default_delay: f64) -> J
 }
 
 fn set_timeout(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
-    add_timer(vm, args, false, 0.0)
+    add_timer(vm, args, false, 0.0, false)
 }
 
 fn set_interval(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
-    add_timer(vm, args, true, 0.0)
+    add_timer(vm, args, true, 0.0, false)
 }
 
 fn request_animation_frame(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
-    add_timer(vm, args.get(..1).unwrap_or(&[]), false, 16.0)
+    add_timer(vm, args.get(..1).unwrap_or(&[]), false, 16.0, true)
 }
 
 fn unroot_timer(vm: &mut Vm, timer: &Timer) {
@@ -3356,10 +3366,14 @@ impl ScriptEngine {
                 else {
                     return;
                 };
-                let (callback, args) = (
-                    h.timers[index].callback.clone(),
-                    h.timers[index].args.clone(),
-                );
+                let callback = h.timers[index].callback.clone();
+                let args = if h.timers[index].frame {
+                    // HTML Standard §8.10: the callback receives the
+                    // current high resolution time.
+                    vec![Value::Number(coarsen(h.elapsed_ms()))]
+                } else {
+                    h.timers[index].args.clone()
+                };
                 match h.timers[index].repeat {
                     Some(period) => h.timers[index].due = now + period,
                     None => {
