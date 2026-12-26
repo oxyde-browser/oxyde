@@ -486,6 +486,46 @@ pub(crate) fn fetch_for_script(
     send(&request.method, headers, request.body.clone())
 }
 
+/// Loads the frames a script created, or pointed elsewhere, after the page
+/// was loaded: their documents, then the scripts of those documents, which
+/// run before the frame gets its `load` event. Returns `true` if a frame
+/// was asked for.
+///
+/// LIMIT: a frame without a declared encoding does not inherit the page's
+/// here, unlike a frame present in the page's own markup.
+fn load_late_frames(page: &mut Page, document: &Url) -> bool {
+    let frames = page.pending_frames();
+    if frames.is_empty() {
+        return false;
+    }
+    for (frame_url, fetched) in frames
+        .iter()
+        .zip(fetch_many(&frames, document, Resource::Frame))
+    {
+        // A frame that cannot be fetched stays empty.
+        let xml = xml_type_of(frame_url);
+        let html = fetched.ok().map(|(_, bytes)| {
+            if xml.is_some() {
+                rutilium_content::encoding::sniff_xml(&bytes).decode(&bytes)
+            } else {
+                rutilium_content::encoding::sniff_document_in(&bytes, None).decode(&bytes)
+            }
+        });
+        page.set_frame_typed(frame_url, html.as_deref(), xml);
+    }
+    let scripts = page.pending_scripts();
+    for (script_url, fetched) in
+        scripts
+            .iter()
+            .zip(fetch_many(&scripts, document, Resource::Script))
+    {
+        let source = fetched.ok().map(|(_, bytes)| decode(&bytes));
+        page.set_script(script_url, source);
+    }
+    page.load_ready_frames();
+    true
+}
+
 /// Charge les feuilles de style et les images apparues dans `page` après
 /// son chargement (ajoutées par ses scripts). Renvoie `true` s'il y en avait.
 ///
@@ -494,8 +534,9 @@ pub(crate) fn load_late_resources(page: &mut Page) -> bool {
     let document = page.url().clone();
     let sheets = page.pending_stylesheets();
     let images = page.pending_images();
+    let framed = load_late_frames(page, &document);
     if sheets.is_empty() && images.is_empty() {
-        return false;
+        return framed;
     }
     for (sheet_url, fetched) in sheets
         .iter()
@@ -1110,6 +1151,38 @@ pub(crate) fn blank_page() -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_frame_created_by_a_script_is_loaded() {
+        // Two local files: only a same-origin frame is loaded, and a `data:`
+        // frame would be treated as an empty one.
+        let dir = std::env::temp_dir().join(format!("rutilium-late-frame-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temporary folder");
+        std::fs::write(
+            dir.join("frame.html"),
+            "<!DOCTYPE html><p>inside</p><script>parent.document.title += ' script';</script>",
+        )
+        .expect("frame file");
+        std::fs::write(
+            dir.join("page.html"),
+            "<!DOCTYPE html><title>start</title><body><script>\
+             var f = document.createElement('iframe');\
+             f.src = 'frame.html';\
+             f.onload = function () {\
+               document.title += ' load ' + f.contentDocument.querySelector('p').textContent;\
+             };\
+             document.body.appendChild(f);\
+             </script>",
+        )
+        .expect("page file");
+        let address = Url::from_file_path(dir.join("page.html")).expect("file address");
+        let mut loaded = load(address);
+        settle_fetches(&mut loaded.page);
+        let title = loaded.page.title();
+        let _ = std::fs::remove_dir_all(&dir);
+        // The frame's own script ran, then the frame's `load` event fired.
+        assert_eq!(title, "start script load inside");
+    }
 
     #[test]
     fn input_resolution() {
