@@ -12,6 +12,9 @@
 //!         charge la page et range dans DOSSIER de quoi comprendre un
 //!         défaut : requêtes et réponses reçues, console, erreurs de script
 //!         même rattrapées, arbre DOM final
+//! rutilium --replay DOSSIER …
+//!         replays offline a page recorded by --diagnostic: every request
+//!         is answered from DOSSIER instead of the network
 //! rutilium --profile DOSSIER …
 //!         range la session, l'historique et les favoris dans DOSSIER plutôt
 //!         que dans le profil de l'utilisateur
@@ -44,6 +47,7 @@ mod frame;
 mod loader;
 mod network;
 mod renderer;
+mod replay;
 
 use std::io::BufWriter;
 use std::path::{Path, PathBuf};
@@ -149,6 +153,11 @@ fn parse_args() -> Result<Args> {
             },
             "--page-only" => args.page_only = true,
             "--dump-dom" => args.dump_dom = true,
+            "--replay" => {
+                let dir = it.next().context("--replay attend un dossier")?;
+                crate::replay::enable(Path::new(&dir))
+                    .with_context(|| format!("enregistrement {dir} illisible"))?;
+            }
             "--diagnostic" => {
                 let dir = it.next().context("--diagnostic attend un dossier")?;
                 args.diagnostic = Some(PathBuf::from(dir));

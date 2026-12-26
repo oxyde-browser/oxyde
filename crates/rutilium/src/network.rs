@@ -62,7 +62,7 @@ ipc_struct!(NetFailure {
 });
 
 impl NetFailure {
-    fn other(text: &str) -> Self {
+    pub(crate) fn other(text: &str) -> Self {
         Self {
             code: "ERR_FAILED".to_owned(),
             certificate: false,
@@ -866,7 +866,10 @@ pub(crate) fn open_socket(
 
 /// Envoie une requête HTTP et suit ses redirections.
 pub(crate) fn send(request: &HttpRequest) -> Result<NetResponse, NetFailure> {
-    let result = send_unrecorded(request);
+    let result = match crate::replay::answer(request) {
+        Some(recorded) => recorded,
+        None => send_unrecorded(request),
+    };
     if crate::diagnostic::enabled() {
         crate::diagnostic::record(request, &result);
     }
