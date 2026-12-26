@@ -1,8 +1,12 @@
 //! Feuilles de style : règles, `@media`, analyse d'une feuille complète.
 //!
-//! LIMITES CONNUES : `@import`, `@font-face`, `@supports`, `@keyframes`,
-//! `@container` et l'imbrication de règles sont ignorés ; `@layer { … }` est
-//! aplati (l'ordre des couches n'est pas appliqué).
+//! Les règles imbriquées (CSS Nesting) sont aplaties à l'analyse : chaque
+//! règle garde un sélecteur complet, où `&` vaut `:is(sélecteur parent)`.
+//!
+//! LIMITES CONNUES : `@import` et `@container` sont ignorés (les règles d'un
+//! `@container` ne s'appliquent jamais) ; `@layer { … }` est aplati (l'ordre
+//! des couches n'est pas appliqué) ; une déclaration placée après une règle
+//! imbriquée est rangée avant elle ; `&` hors de toute règle ne désigne rien.
 
 use crate::properties::{Declaration, parse_declarations};
 use crate::selector::{Selector, parse_selector_list};
@@ -363,6 +367,73 @@ fn prelude_end(tokens: &[Token], start: usize) -> usize {
     tokens.len()
 }
 
+/// Nombre maximal de jetons d'un sélecteur issu de règles imbriquées :
+/// chaque niveau recopie celui de son parent.
+const MAX_SELECTOR_TOKENS: usize = 4096;
+
+/// Vrai si la condition d'une règle `@supports` est remplie : une
+/// déclaration entre parenthèses que le moteur de style comprend,
+/// `selector(…)`, combinées par `not`, `and` et `or`.
+fn supports_condition(tokens: &[Token], depth: usize) -> bool {
+    let tokens = trim(tokens);
+    if depth > MAX_NESTING || tokens.is_empty() {
+        return false;
+    }
+    if let [Token::Ident(word), rest @ ..] = tokens
+        && word.eq_ignore_ascii_case("not")
+    {
+        return !supports_condition(rest, depth + 1);
+    }
+    // Termes de niveau zéro, séparés par `and` ou `or`.
+    let mut terms: Vec<&[Token]> = Vec::new();
+    let mut any = false;
+    let mut all = false;
+    let mut i = 0;
+    while i < tokens.len() {
+        match &tokens[i] {
+            Token::Whitespace => i += 1,
+            Token::Ident(word) if word.eq_ignore_ascii_case("and") => {
+                all = true;
+                i += 1;
+            }
+            Token::Ident(word) if word.eq_ignore_ascii_case("or") => {
+                any = true;
+                i += 1;
+            }
+            Token::OpenParen | Token::Function(_) => {
+                let close = matching_close(tokens, i);
+                terms.push(tokens.get(i..=close).unwrap_or(&[]));
+                i = close + 1;
+            }
+            _ => return false,
+        }
+    }
+    let term = |term: &&[Token]| match term {
+        [Token::OpenParen, inner @ .., Token::CloseParen] => {
+            let inner = trim(inner);
+            match inner.first() {
+                Some(Token::OpenParen | Token::Function(_)) => supports_condition(inner, depth + 1),
+                Some(Token::Ident(word))
+                    if word.eq_ignore_ascii_case("not")
+                        && !matches!(trim(&inner[1..]).first(), Some(Token::Colon)) =>
+                {
+                    supports_condition(inner, depth + 1)
+                }
+                _ => !parse_declarations(inner).is_empty(),
+            }
+        }
+        [Token::Function(name), inner @ .., Token::CloseParen] => {
+            name == "selector" && parse_selector_list(trim(inner)).is_some()
+        }
+        _ => false,
+    };
+    match (terms.len(), all, any) {
+        (0, ..) | (_, true, true) => false,
+        (_, _, true) => terms.iter().any(term),
+        _ => terms.iter().all(term),
+    }
+}
+
 fn parse_rules(tokens: &[Token], media: &[MediaList], out: &mut Vec<Rule>, depth: usize) {
     let mut i = 0;
     while i < tokens.len() {
@@ -384,6 +455,9 @@ fn parse_rules(tokens: &[Token], media: &[MediaList], out: &mut Vec<Rule>, depth
                             parse_rules(body, &nested, out, depth + 1);
                         }
                         "layer" => parse_rules(body, media, out, depth + 1),
+                        "supports" if supports_condition(&tokens[i + 1..end], 0) => {
+                            parse_rules(body, media, out, depth + 1);
+                        }
                         _ => {}
                     }
                 }
@@ -396,21 +470,131 @@ fn parse_rules(tokens: &[Token], media: &[MediaList], out: &mut Vec<Rule>, depth
                     continue;
                 }
                 let close = matching_close(tokens, end);
-                if let Some(selectors) = parse_selector_list(trim(&tokens[i..end])) {
-                    let declarations =
-                        parse_declarations(tokens.get(end + 1..close).unwrap_or(&[]));
-                    if !declarations.is_empty() {
-                        out.push(Rule {
-                            selectors,
-                            declarations,
-                            media: media.to_vec(),
-                        });
-                    }
-                }
+                let body = tokens.get(end + 1..close).unwrap_or(&[]);
+                parse_style_rule(trim(&tokens[i..end]), body, media, out, depth);
                 i = close + 1;
             }
         }
     }
+}
+
+/// Analyse une règle de style : ses déclarations, puis les règles
+/// imbriquées dans son corps (CSS Nesting), rapportées à `selector`.
+fn parse_style_rule(
+    selector: &[Token],
+    body: &[Token],
+    media: &[MediaList],
+    out: &mut Vec<Rule>,
+    depth: usize,
+) {
+    let Some(selectors) = parse_selector_list(selector) else {
+        return;
+    };
+    // Le corps mêle déclarations (jusqu'au `;`) et règles (jusqu'à leur
+    // bloc) : les premières sont rassemblées, les secondes relevées.
+    let mut own: Vec<Token> = Vec::new();
+    let mut nested: Vec<(&[Token], &[Token])> = Vec::new();
+    let mut i = 0;
+    while i < body.len() {
+        if matches!(body[i], Token::Whitespace | Token::Semicolon) {
+            i += 1;
+            continue;
+        }
+        let end = prelude_end(body, i);
+        // Une propriété personnalisée peut contenir un bloc : c'est une
+        // déclaration, pas une règle.
+        let custom = matches!(&body[i], Token::Ident(name) if name.starts_with("--"));
+        if body.get(end) != Some(&Token::OpenBrace) || custom {
+            let mut stop = end;
+            while custom && body.get(stop) == Some(&Token::OpenBrace) {
+                stop = prelude_end(body, matching_close(body, stop) + 1);
+            }
+            own.extend_from_slice(body.get(i..stop).unwrap_or(&[]));
+            own.push(Token::Semicolon);
+            i = stop + 1;
+            continue;
+        }
+        let close = matching_close(body, end);
+        nested.push((trim(&body[i..end]), body.get(end + 1..close).unwrap_or(&[])));
+        i = close + 1;
+    }
+    let declarations = parse_declarations(&own);
+    if !declarations.is_empty() {
+        out.push(Rule {
+            selectors,
+            declarations,
+            media: media.to_vec(),
+        });
+    }
+    if depth >= MAX_NESTING {
+        return;
+    }
+    for (prelude, inner) in nested {
+        match prelude.first() {
+            // `@media` dans une règle : ses déclarations valent pour le
+            // même sélecteur, sous sa condition.
+            Some(Token::AtKeyword(name)) => {
+                let condition = &prelude[1..];
+                match name.as_str() {
+                    "media" => {
+                        let mut narrowed = media.to_vec();
+                        narrowed.push(parse_media_list(condition));
+                        parse_style_rule(selector, inner, &narrowed, out, depth + 1);
+                    }
+                    "layer" => parse_style_rule(selector, inner, media, out, depth + 1),
+                    "supports" if supports_condition(condition, 0) => {
+                        parse_style_rule(selector, inner, media, out, depth + 1);
+                    }
+                    _ => {}
+                }
+            }
+            Some(_) => {
+                if let Some(resolved) = nest_selector(selector, prelude) {
+                    parse_style_rule(&resolved, inner, media, out, depth + 1);
+                }
+            }
+            None => {}
+        }
+    }
+}
+
+/// Sélecteur d'une règle imbriquée, rapporté à celui de sa règle parente :
+/// chaque `&` devient `:is(parent)` ; un sélecteur sans `&` est un
+/// descendant du parent (ou lui est relié par le combinateur qui l'ouvre).
+fn nest_selector(parent: &[Token], nested: &[Token]) -> Option<Vec<Token>> {
+    let mut wrapped = Vec::with_capacity(parent.len() + 3);
+    wrapped.push(Token::Colon);
+    wrapped.push(Token::Function("is".to_owned()));
+    wrapped.extend_from_slice(parent);
+    wrapped.push(Token::CloseParen);
+    let mut out = Vec::new();
+    for (index, part) in split_top_level(nested, &Token::Comma)
+        .into_iter()
+        .enumerate()
+    {
+        let part = trim(part);
+        if part.is_empty() {
+            return None;
+        }
+        if index > 0 {
+            out.push(Token::Comma);
+        }
+        if !part.contains(&Token::Delim('&')) {
+            out.extend_from_slice(&wrapped);
+            out.push(Token::Whitespace);
+        }
+        for token in part {
+            if *token == Token::Delim('&') {
+                out.extend_from_slice(&wrapped);
+            } else {
+                out.push(token.clone());
+            }
+        }
+        if out.len() > MAX_SELECTOR_TOKENS {
+            return None;
+        }
+    }
+    Some(out)
 }
 
 #[cfg(test)]
@@ -440,6 +624,87 @@ mod tests {
         assert_eq!(sheet.rules.len(), 2);
         assert_eq!(sheet.rules[0].selectors.len(), 2);
         assert_eq!(sheet.rules[1].declarations.len(), 4);
+    }
+
+    /// Feuille d'un `<style>`, appliquée à `html` : couleur de `id` (un
+    /// composant rouge par règle, pour reconnaître laquelle l'emporte).
+    fn reds(css: &str, html: &str, ids: &[&str]) -> Vec<u8> {
+        let doc = oxyde_html::parse_document(&format!("<style>{css}</style>{html}"));
+        let styles = crate::compute_styles(&doc, &crate::collect_style_elements(&doc), WIDE);
+        ids.iter()
+            .map(|id| {
+                let node = doc
+                    .descendants(doc.root())
+                    .find(|n| doc.element(*n).is_some_and(|e| e.attr("id") == Some(id)))
+                    .expect("élément");
+                styles.get(node).expect("style").color.r
+            })
+            .collect()
+    }
+
+    #[test]
+    fn nested_rules_are_flattened() {
+        let css = "
+            .carte { color: #010000;
+              .titre { color: #020000 }
+              & > p { color: #030000 }
+              &.vive, &:hover { color: #040000 }
+              + .carte { color: #050000 }
+              .page & em { color: #060000 }
+              --bloc: { a: b };
+              @media (min-width: 100px) { color: #070000; b { color: #080000 } }
+              @media (max-width: 100px) { i { color: #090000 } }
+              u { s { color: #0a0000 } }
+              ::bogus(( { color: #0b0000 }
+              background: none;
+            }";
+        let html = "<div class=page>
+            <div class=carte id=a><h2 class=titre id=t>x</h2><p id=p>y<em id=e>z</em></p>
+              <b id=b>b</b><i id=i>i</i><u><s id=s>s</s></u></div>
+            <div class='carte vive' id=v></div></div>";
+        assert_eq!(
+            reds(css, html, &["a", "t", "p", "e", "b", "i", "s", "v"]),
+            // `a` : la déclaration du `@media` vaut pour la carte ; `i` : son
+            // `@media` ne correspond pas, la couleur est héritée ; `v` : la
+            // seconde carte suit la première (`+ .carte`).
+            [7, 2, 3, 6, 8, 7, 10, 5]
+        );
+        // Un `&` répété, et un sélecteur imbriqué invalide qui n'emporte
+        // que sa règle.
+        let sheet =
+            parse_stylesheet("a { b & & { color: red } c::nope { color: red } d { color: red } }");
+        assert_eq!(sheet.rules.len(), 2);
+    }
+
+    #[test]
+    fn supports_rules_follow_their_condition() {
+        let count = |css: &str| parse_stylesheet(css).rules.len();
+        assert_eq!(count("@supports (display: grid) { a { color: red } }"), 1);
+        assert_eq!(count("@supports (display: bogus) { a { color: red } }"), 0);
+        assert_eq!(
+            count("@supports not (display: bogus) { a { color: red } }"),
+            1
+        );
+        assert_eq!(
+            count("@supports (display: grid) and (not (display: bogus)) { a { color: red } }"),
+            1
+        );
+        assert_eq!(
+            count("@supports (display: bogus) or (--x: 1) or selector(a > b) { a { color: red } }"),
+            1
+        );
+        assert_eq!(count("@supports ((display: grid)) { a { color: red } }"), 1);
+        assert_eq!(count("@supports selector(a::nope) { a { color: red } }"), 0);
+        assert_eq!(
+            count(
+                "@supports (display: grid) and (color: red) or (color: blue) { a { color: red } }"
+            ),
+            0,
+            "`and` et `or` ne se mêlent pas sans parenthèses"
+        );
+        assert_eq!(count("@supports bogus { a { color: red } }"), 0);
+        // Dans une règle, la condition vaut pour ses déclarations.
+        assert_eq!(count("a { @supports (display: grid) { color: red } }"), 1);
     }
 
     #[test]

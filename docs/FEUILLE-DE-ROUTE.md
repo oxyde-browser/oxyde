@@ -1145,6 +1145,14 @@ publiés dans [conformance/wpt-reference.md](../conformance/wpt-reference.md).
       `responsive_images_pick_their_source`). Limites : densité de l'écran prise
       égale à 1 ; `currentSrc` rend le `src` ; une image déjà chargée est
       remplacée quand la fenêtre rétrécit.
+- [x] Règles imbriquées (CSS Nesting) : `&`, sélecteurs relatifs, `@media`,
+      `@layer` et `@supports` dans une règle ; `@supports` suit sa condition
+      (ses règles étaient toutes écartées). Une propriété personnalisée admet
+      une valeur vide. WPT `testharness.js` de `css/` (dossiers du rapport,
+      plus `css-nesting`, `css-conditional`, `css-values`, `css-color`,
+      `css-cascade`, `selectors`) : 24 368 → 24 413 sous-tests, sous Linux.
+      Limites : `@container` ignoré ; `&` hors de toute règle ne désigne rien ;
+      CSSOM des règles imbriquées (`cssRules`) absent.
 - [ ] Images : GIF animé, AVIF, chargement paresseux.
 - [ ] `<canvas>` 2D.
 

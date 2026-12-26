@@ -277,7 +277,9 @@ pub fn parse_declarations(tokens: &[Token]) -> Vec<Declaration> {
             important = true;
             value = trim(head);
         }
-        if value.is_empty() || value.iter().any(|t| matches!(t, Token::OpenBrace)) {
+        // Une propriété personnalisée admet une valeur vide ou un bloc.
+        let custom = name.starts_with("--");
+        if !custom && (value.is_empty() || value.iter().any(|t| matches!(t, Token::OpenBrace))) {
             continue;
         }
         // Une propriété personnalisée garde ses jetons ; son nom est
