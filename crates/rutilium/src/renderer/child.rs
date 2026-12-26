@@ -19,6 +19,7 @@ use super::protocol::{
     EditAction, Frame, FromRenderer, MouseKind, NetworkReply, NetworkRequest, SelectGesture,
     SocketOrder, ToRenderer, mouse_input,
 };
+use crate::lang::tr;
 use crate::loader::{self, LoadError};
 
 /// Lien du processus de rendu avec le navigateur.
@@ -120,7 +121,10 @@ impl Link {
     ) -> Vec<Result<(Url, Vec<u8>), LoadError>> {
         let broken = |url: &Url, detail: &dyn std::fmt::Display| {
             LoadError::other(
-                "La page n'a pas pu être chargée",
+                tr(
+                    "This page could not be loaded",
+                    "La page n'a pas pu être chargée",
+                ),
                 format!("{url} — {detail}"),
                 "ERR_FAILED",
             )
@@ -165,16 +169,14 @@ impl Link {
                 match replies.remove(&id) {
                     Some(NetworkReply::Resource(Ok((final_url, Bytes(bytes))))) => {
                         let final_url = Url::parse(&final_url)
-                            .map_err(|e| broken(url, &format!("adresse finale invalide : {e}")))?;
+                            .map_err(|e| broken(url, &format!("invalid final address: {e}")))?;
                         Ok((final_url, bytes))
                     }
                     Some(NetworkReply::Resource(Err(error))) => Err(error),
-                    Some(_) => Err(broken(url, &"réponse inattendue du navigateur")),
+                    Some(_) => Err(broken(url, &"unexpected answer from the browser")),
                     None => Err(broken(
                         url,
-                        &failure
-                            .as_deref()
-                            .unwrap_or("le navigateur n'a pas répondu"),
+                        &failure.as_deref().unwrap_or("the browser did not answer"),
                     )),
                 }
             })
@@ -198,16 +200,25 @@ impl Link {
 
     fn resource(&self, url: &Url, request: NetworkRequest) -> Result<(Url, Vec<u8>), LoadError> {
         let broken = |detail: String| {
-            LoadError::other("La page n'a pas pu être chargée", detail, "ERR_FAILED")
+            LoadError::other(
+                tr(
+                    "This page could not be loaded",
+                    "La page n'a pas pu être chargée",
+                ),
+                detail,
+                "ERR_FAILED",
+            )
         };
         match self.call(request) {
             Ok(NetworkReply::Resource(Ok((final_url, Bytes(bytes))))) => {
                 let final_url = Url::parse(&final_url)
-                    .map_err(|e| broken(format!("{url} — adresse finale invalide : {e}")))?;
+                    .map_err(|e| broken(format!("{url} — invalid final address: {e}")))?;
                 Ok((final_url, bytes))
             }
             Ok(NetworkReply::Resource(Err(error))) => Err(error),
-            Ok(_) => Err(broken(format!("{url} — réponse inattendue du navigateur"))),
+            Ok(_) => Err(broken(format!(
+                "{url} — unexpected answer from the browser"
+            ))),
             Err(error) => Err(broken(format!("{url} — {error}"))),
         }
     }
@@ -458,7 +469,7 @@ impl Renderer {
                 if let (Some(fetch), Some(page)) = (self.fetches.remove(&id), self.page.as_mut()) {
                     let result = match reply {
                         NetworkReply::Script(result) => result,
-                        _ => Err("réponse inattendue du navigateur".to_owned()),
+                        _ => Err("unexpected answer from the browser".to_owned()),
                     };
                     page.complete_fetch(fetch, result);
                     loader::report_console(page);

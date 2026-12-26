@@ -41,6 +41,7 @@ mod app;
 mod browser;
 mod diagnostic;
 mod frame;
+mod lang;
 mod loader;
 mod network;
 mod renderer;
@@ -270,6 +271,13 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
         );
         page.background()
     } else {
+        // The language of the profile, before the page loads: a failed load
+        // writes its error page in it.
+        if let Some(dir) = &args.profile
+            && let Ok(profile) = Profile::open(dir)
+        {
+            lang::set(Browser::language_of(&profile.load_settings()));
+        }
         let mut browser = open_browser(args, false);
         // Avec `--profile`, la capture montre l'historique et les favoris du
         // profil ; elle n'y écrit rien.
@@ -444,7 +452,17 @@ fn main() -> Result<ExitCode> {
     // Processus de rendu ou processus réseau : lancé par le navigateur, il
     // ne lit rien d'autre de sa ligne de commande.
     match std::env::args().nth(1).as_deref() {
-        Some("--type=renderer") => return Ok(renderer::child::run()),
+        Some("--type=renderer") => {
+            // The browser hands over the language of the error pages.
+            if let Some(code) = std::env::args()
+                .nth(2)
+                .as_deref()
+                .and_then(|argument| argument.strip_prefix(lang::ARGUMENT))
+            {
+                lang::set(lang::Lang::from_code(code));
+            }
+            return Ok(renderer::child::run());
+        }
         Some("--type=network") => return Ok(network::run()),
         _ => {}
     }
@@ -499,6 +517,9 @@ fn run() -> Result<()> {
         .as_ref()
         .map(Profile::load_settings)
         .unwrap_or_default();
+    // Before the first page loads: a failed load writes its error page in
+    // this language.
+    lang::set(Browser::language_of(&settings));
     let session = profile
         .as_ref()
         .filter(|_| !args.private && settings.flag(browser::KEY_RESTORE, true))

@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use rutilium_content::{Page, Url, decode_image};
 
+use crate::lang::{Lang, tr};
 use crate::network::{self, FailureClass, NetFailure};
 
 /// Taille maximale d'une ressource locale chargée en mémoire (64 Mio).
@@ -77,9 +78,12 @@ impl LoadError {
     pub(crate) fn crashed(url: &Url) -> Self {
         Self {
             kind: ErrorKind::Crashed,
-            title: "Cet onglet a planté".to_owned(),
-            message: "Le processus qui affichait cette page s'est arrêté. Les autres onglets ne sont pas touchés : rechargez la page pour la retrouver."
-                .to_owned(),
+            title: tr("This tab crashed", "Cet onglet a planté").to_owned(),
+            message: tr(
+                "The process showing this page stopped. Your other tabs are not affected: reload the page to get it back.",
+                "Le processus qui affichait cette page s'est arrêté. Les autres onglets ne sont pas touchés : rechargez la page pour la retrouver.",
+            )
+            .to_owned(),
             code: "ERR_RENDERER_CRASHED".to_owned(),
             detail: url.to_string(),
         }
@@ -123,7 +127,7 @@ pub(crate) fn resolve_input_with(input: &str, engine: usize) -> Result<Url, Load
     let input = input.trim();
     let invalid = |e: &dyn std::fmt::Display| {
         LoadError::other(
-            "Adresse invalide",
+            tr("Invalid address", "Adresse invalide"),
             format!("{input} : {e}"),
             "ERR_INVALID_URL",
         )
@@ -132,12 +136,13 @@ pub(crate) fn resolve_input_with(input: &str, engine: usize) -> Result<Url, Load
     if path.exists() {
         let absolute = path.canonicalize().map_err(|e| {
             LoadError::other(
-                "Fichier introuvable",
+                tr("File not found", "Fichier introuvable"),
                 format!("{input} : {e}"),
                 "ERR_FILE_NOT_FOUND",
             )
         })?;
-        return Url::from_file_path(&absolute).map_err(|()| invalid(&"chemin non convertible"));
+        return Url::from_file_path(&absolute)
+            .map_err(|()| invalid(&"the path cannot be turned into an address"));
     }
     if !input.contains(char::is_whitespace) && looks_like_host(input) {
         return Url::parse(&format!("https://{input}")).map_err(|e| invalid(&e));
@@ -151,12 +156,16 @@ pub(crate) fn resolve_input_with(input: &str, engine: usize) -> Result<Url, Load
 }
 
 fn read_file(url: &Url) -> Result<Vec<u8>, LoadError> {
-    let path = url
-        .to_file_path()
-        .map_err(|()| LoadError::other("Chemin invalide", url.to_string(), "ERR_INVALID_URL"))?;
+    let path = url.to_file_path().map_err(|()| {
+        LoadError::other(
+            tr("Invalid path", "Chemin invalide"),
+            url.to_string(),
+            "ERR_INVALID_URL",
+        )
+    })?;
     let not_found = |e: std::io::Error| {
         LoadError::other(
-            "Fichier introuvable",
+            tr("File not found", "Fichier introuvable"),
             format!("{} : {e}", path.display()),
             "ERR_FILE_NOT_FOUND",
         )
@@ -164,8 +173,8 @@ fn read_file(url: &Url) -> Result<Vec<u8>, LoadError> {
     let size = std::fs::metadata(&path).map_err(not_found)?.len();
     if size > MAX_RESOURCE_BYTES {
         return Err(LoadError::other(
-            "Fichier trop volumineux",
-            format!("{} ({size} octets)", path.display()),
+            tr("File too large", "Fichier trop volumineux"),
+            format!("{} ({size} bytes)", path.display()),
             "ERR_FILE_TOO_BIG",
         ));
     }
@@ -176,8 +185,8 @@ fn read_file(url: &Url) -> Result<Vec<u8>, LoadError> {
 fn read_data_url(url: &Url) -> Result<Vec<u8>, LoadError> {
     let invalid = || {
         LoadError::other(
-            "Adresse invalide",
-            "URL data: mal formée".to_owned(),
+            tr("Invalid address", "Adresse invalide"),
+            "malformed data: URL".to_owned(),
             "ERR_INVALID_URL",
         )
     };
@@ -204,24 +213,44 @@ fn read_data_url(url: &Url) -> Result<Vec<u8>, LoadError> {
 
 /// Traduit une erreur réseau en page d'erreur de la maquette.
 fn network_error(url: &Url, error: &NetFailure) -> LoadError {
-    let host = url.host_str().unwrap_or("ce site");
+    let lang = crate::lang::current();
+    let host = url.host_str().unwrap_or_else(|| tr("this site", "ce site"));
     let code = error.code.as_str();
     let detail = format!("{url} — {}", error.text);
     if error.certificate {
         let reason = match code {
-            "NET::ERR_CERT_DATE_INVALID" => "a expiré ou n'est pas encore valable",
-            "NET::ERR_CERT_COMMON_NAME_INVALID" => "n'est pas délivré pour ce nom de site",
-            "NET::ERR_CERT_AUTHORITY_INVALID" => "n'émane pas d'une autorité reconnue",
-            "NET::ERR_CERT_REVOKED" => "a été révoqué",
-            _ => "n'est pas valide",
+            "NET::ERR_CERT_DATE_INVALID" => tr(
+                "has expired or is not valid yet",
+                "a expiré ou n'est pas encore valable",
+            ),
+            "NET::ERR_CERT_COMMON_NAME_INVALID" => tr(
+                "was not issued for this site name",
+                "n'est pas délivré pour ce nom de site",
+            ),
+            "NET::ERR_CERT_AUTHORITY_INVALID" => tr(
+                "does not come from a trusted authority",
+                "n'émane pas d'une autorité reconnue",
+            ),
+            "NET::ERR_CERT_REVOKED" => tr("has been revoked", "a été révoqué"),
+            _ => tr("is not valid", "n'est pas valide"),
         };
         return LoadError {
             kind: ErrorKind::Certificate,
-            title: "Cette connexion n'est pas sécurisée".to_owned(),
-            message: format!(
-                "Le certificat de {host} {reason}. Quelqu'un pourrait intercepter ce que vous \
-                 envoyez à ce site : mots de passe, messages, coordonnées bancaires."
-            ),
+            title: tr(
+                "This connection is not secure",
+                "Cette connexion n'est pas sécurisée",
+            )
+            .to_owned(),
+            message: match lang {
+                Lang::En => format!(
+                    "The certificate of {host} {reason}. Someone could intercept what you send \
+                     to this site: passwords, messages, bank details."
+                ),
+                Lang::Fr => format!(
+                    "Le certificat de {host} {reason}. Quelqu'un pourrait intercepter ce que vous \
+                     envoyez à ce site : mots de passe, messages, coordonnées bancaires."
+                ),
+            },
             code: code.to_owned(),
             detail,
         };
@@ -230,29 +259,54 @@ fn network_error(url: &Url, error: &NetFailure) -> LoadError {
         FailureClass::Unreachable => (
             ErrorKind::Network,
             if code == "ERR_INTERNET_DISCONNECTED" {
-                "Pas de connexion à Internet"
+                tr("No internet connection", "Pas de connexion à Internet")
             } else {
-                "Ce site est inaccessible"
+                tr("This site can't be reached", "Ce site est inaccessible")
             },
-            format!(
-                "Rutilium ne parvient pas à joindre {host}. Vérifiez le câble réseau ou le Wi-Fi, \
-                 puis le proxy et le pare-feu."
-            ),
+            match lang {
+                Lang::En => format!(
+                    "Rutilium cannot reach {host}. Check the network cable or the Wi-Fi, then \
+                     the proxy and the firewall."
+                ),
+                Lang::Fr => format!(
+                    "Rutilium ne parvient pas à joindre {host}. Vérifiez le câble réseau ou le \
+                     Wi-Fi, puis le proxy et le pare-feu."
+                ),
+            },
         ),
         FailureClass::Tls => (
             ErrorKind::Network,
-            "La connexion sécurisée a échoué",
-            format!("{host} n'a pas pu établir une connexion chiffrée avec Rutilium."),
+            tr(
+                "The secure connection failed",
+                "La connexion sécurisée a échoué",
+            ),
+            match lang {
+                Lang::En => {
+                    format!("{host} could not set up an encrypted connection with Rutilium.")
+                }
+                Lang::Fr => {
+                    format!("{host} n'a pas pu établir une connexion chiffrée avec Rutilium.")
+                }
+            },
         ),
         FailureClass::Redirects => (
             ErrorKind::Other,
-            "Trop de redirections",
-            format!("{host} vous redirige en boucle."),
+            tr("Too many redirects", "Trop de redirections"),
+            match lang {
+                Lang::En => format!("{host} keeps redirecting you in a loop."),
+                Lang::Fr => format!("{host} vous redirige en boucle."),
+            },
         ),
         FailureClass::Other => (
             ErrorKind::Other,
-            "La page n'a pas pu être chargée",
-            format!("Le chargement de {host} a échoué."),
+            tr(
+                "This page could not be loaded",
+                "La page n'a pas pu être chargée",
+            ),
+            match lang {
+                Lang::En => format!("Loading {host} failed."),
+                Lang::Fr => format!("Le chargement de {host} a échoué."),
+            },
         ),
     };
     LoadError {
@@ -373,9 +427,12 @@ fn fetch_http(
     // en revanche ni un script ni une feuille de style.
     if response.status >= 400 && (kind.strict() || response.body.is_empty()) {
         return Err(LoadError::other(
-            "La page n'a pas pu être chargée",
+            tr(
+                "This page could not be loaded",
+                "La page n'a pas pu être chargée",
+            ),
             format!(
-                "{url} — le serveur a répondu avec le code {}.",
+                "{url} — the server answered with status {}.",
                 response.status
             ),
             "ERR_HTTP_RESPONSE_CODE_FAILURE",
@@ -706,8 +763,11 @@ pub(crate) fn fetch_many(
                 .map(|(worker, url)| {
                     worker.join().unwrap_or_else(|_| {
                         Err(LoadError::other(
-                            "La page n'a pas pu être chargée",
-                            format!("{url} — le chargement a été interrompu."),
+                            tr(
+                                "This page could not be loaded",
+                                "La page n'a pas pu être chargée",
+                            ),
+                            format!("{url} — the load was interrupted."),
                             "ERR_FAILED",
                         ))
                     })
@@ -754,8 +814,11 @@ pub(crate) fn fetch_resource(
         "data" => read_data_url(url).map(|bytes| (url.clone(), bytes)),
         "http" | "https" => fetch_http(url, initiator, kind),
         other => Err(LoadError::other(
-            "Protocole non pris en charge",
-            format!("Le chargement en « {other}: » n'est pas disponible ({url})."),
+            tr("Unsupported protocol", "Protocole non pris en charge"),
+            match crate::lang::current() {
+                Lang::En => format!("Loading “{other}:” addresses is not available ({url})."),
+                Lang::Fr => format!("Le chargement en « {other}: » n'est pas disponible ({url})."),
+            },
             "ERR_UNKNOWN_URL_SCHEME",
         )),
     }

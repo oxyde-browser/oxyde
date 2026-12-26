@@ -11,9 +11,10 @@ use rutilium_content::{Navigation, Url};
 use rutilium_platform::CivilTime;
 use rutilium_storage::{Bookmarks, History, Session, SessionTab, Settings};
 use rutilium_ui::{
-    ChromeState, ClosedView, ErrorStyle, ErrorView, FindView, Hit, LibraryRow, LibrarySection,
-    LibraryView, OnboardingView, PaletteGlyph, PaletteRow, PaletteView, PaneContent,
-    SettingControl, SettingRow, SettingsGroup, SettingsView, SpaceView, TabView, theme,
+    ChromeState, ClosedView, ErrorStyle, ErrorView, FindView, Hit, Lang, LibraryRow,
+    LibrarySection, LibraryView, OnboardingView, PaletteGlyph, PaletteRow, PaletteView,
+    PaneContent, SettingControl, SettingRow, SettingsGroup, SettingsView, SpaceView, TabView,
+    theme,
 };
 
 use crate::loader::{self, ErrorKind, LoadError, Loaded};
@@ -27,10 +28,10 @@ fn next_document() -> u64 {
 }
 
 /// Espaces proposés par la maquette.
-const SPACES: [(&str, Color); 3] = [
-    ("Travail", theme::ACCENT),
-    ("Perso", theme::AMBER),
-    ("Veille", theme::BLUE),
+const SPACES: [(&str, &str, Color); 3] = [
+    ("Work", "Travail", theme::ACCENT),
+    ("Personal", "Perso", theme::AMBER),
+    ("Watch", "Veille", theme::BLUE),
 ];
 
 /// Nombre d'onglets fermés gardés en mémoire.
@@ -47,24 +48,34 @@ const KEY_HISTORY: &str = "historique.conserver";
 
 /// Couleurs d'accent de la maquette : valeur du réglage, nom, couleur.
 const ACCENT_KEYS: [&str; 3] = ["vert", "ambre", "bleu"];
-const ACCENT_NAMES: [&str; 3] = ["Vert-de-gris", "Ambre", "Bleu"];
+const ACCENT_NAMES: [&str; 3] = ["Verdigris", "Amber", "Blue"];
+const ACCENT_NAMES_FR: [&str; 3] = ["Vert-de-gris", "Ambre", "Bleu"];
+
+/// Setting: interface language, a [`Lang::code`]. Absent from the files
+/// written before the interface was translated, which read as English.
+const KEY_LANGUAGE: &str = "interface.language";
+/// Names offered by the language setting, in the order of [`Lang::ALL`].
+const LANGUAGE_NAMES: [&str; 2] = [Lang::En.name(), Lang::Fr.name()];
 const ACCENT_COLORS: [Color; 3] = [theme::ACCENT, theme::AMBER, theme::BLUE];
 
 /// Index des réglages dans l'écran Paramètres (voir [`Browser::settings_groups`]).
 const ROW_ACCENT: usize = 0;
 const ROW_LAYOUT: usize = 1;
-const ROW_RESTORE: usize = 2;
-const ROW_ENGINE: usize = 3;
-const ROW_HISTORY: usize = 4;
-const ROW_CLEAR: usize = 5;
+const ROW_LANGUAGE: usize = 2;
+const ROW_RESTORE: usize = 3;
+const ROW_ENGINE: usize = 4;
+const ROW_HISTORY: usize = 5;
+const ROW_CLEAR: usize = 6;
 
 /// Réglage : disposition des onglets (`lateraux` ou `horizontaux`).
 const KEY_LAYOUT: &str = "apparence.onglets";
 const LAYOUT_KEYS: [&str; 2] = ["lateraux", "horizontaux"];
-const LAYOUT_NAMES: [&str; 2] = ["Barre latérale", "Onglets horizontaux"];
+const LAYOUT_NAMES: [&str; 2] = ["Sidebar", "Horizontal tabs"];
+const LAYOUT_NAMES_FR: [&str; 2] = ["Barre latérale", "Onglets horizontaux"];
 
 /// Filtres de la palette de commandes.
-const PALETTE_FILTERS: [&str; 5] = ["Tout", "Onglets", "Historique", "Favoris", "Commandes"];
+const PALETTE_FILTERS: [&str; 5] = ["All", "Tabs", "History", "Bookmarks", "Commands"];
+const PALETTE_FILTERS_FR: [&str; 5] = ["Tout", "Onglets", "Historique", "Favoris", "Commandes"];
 const FILTER_ALL: usize = 0;
 const FILTER_TABS: usize = 1;
 const FILTER_HISTORY: usize = 2;
@@ -88,45 +99,85 @@ enum PaletteCommand {
     PrivateWindow,
 }
 
-/// Commandes de la palette : commande, nom, raccourci.
-const PALETTE_COMMANDS: [(PaletteCommand, &str, &str); 12] = [
-    (PaletteCommand::NewTab, "Nouvel onglet", "Ctrl T"),
-    (PaletteCommand::Split, "Scinder la vue", "Ctrl Maj S"),
-    (PaletteCommand::History, "Ouvrir l'historique", "Ctrl H"),
+/// Commandes de la palette : commande, nom (English, French), raccourci.
+const PALETTE_COMMANDS: [(PaletteCommand, &str, &str, &str); 12] = [
+    (PaletteCommand::NewTab, "New tab", "Nouvel onglet", "Ctrl T"),
+    (
+        PaletteCommand::Split,
+        "Split the view",
+        "Scinder la vue",
+        "Ctrl Shift S",
+    ),
+    (
+        PaletteCommand::History,
+        "Open history",
+        "Ouvrir l'historique",
+        "Ctrl H",
+    ),
     (
         PaletteCommand::Bookmarks,
+        "Open bookmarks",
         "Ouvrir les favoris",
-        "Ctrl Maj O",
+        "Ctrl Shift O",
     ),
-    (PaletteCommand::Settings, "Ouvrir les paramètres", "Ctrl ,"),
+    (
+        PaletteCommand::Settings,
+        "Open settings",
+        "Ouvrir les paramètres",
+        "Ctrl ,",
+    ),
     (
         PaletteCommand::Bookmark,
+        "Bookmark this page, or remove the bookmark",
         "Ajouter la page aux favoris, ou l'en retirer",
         "Ctrl D",
     ),
     (
         PaletteCommand::Pin,
+        "Pin or unpin the tab",
         "Épingler ou désépingler l'onglet",
-        "Ctrl Maj P",
+        "Ctrl Shift P",
     ),
-    (PaletteCommand::Reload, "Actualiser la page", "Ctrl R"),
-    (PaletteCommand::CloseTab, "Fermer l'onglet", "Ctrl W"),
+    (
+        PaletteCommand::Reload,
+        "Reload the page",
+        "Actualiser la page",
+        "Ctrl R",
+    ),
+    (
+        PaletteCommand::CloseTab,
+        "Close the tab",
+        "Fermer l'onglet",
+        "Ctrl W",
+    ),
     (
         PaletteCommand::Reopen,
+        "Reopen the last closed tab",
         "Rouvrir le dernier onglet fermé",
-        "Ctrl Maj T",
+        "Ctrl Shift T",
     ),
     (
         PaletteCommand::PrivateWindow,
+        "New private window",
         "Nouvelle fenêtre privée",
-        "Ctrl Maj N",
+        "Ctrl Shift N",
     ),
     (
         PaletteCommand::ClearData,
+        "Clear browsing data",
         "Effacer les données de navigation",
         "",
     ),
 ];
+
+/// A keyboard shortcut as the keys are labelled in `lang`: French keyboards
+/// print « Maj » on the Shift key.
+fn shortcut_label(lang: Lang, keys: &str) -> String {
+    match lang {
+        Lang::En => keys.to_owned(),
+        Lang::Fr => keys.replace("Shift", "Maj"),
+    }
+}
 
 /// Ce que fait une ligne de la palette.
 #[derive(Clone, Debug)]
@@ -165,7 +216,8 @@ struct Palette {
 pub(crate) const KEY_WELCOME: &str = "accueil.fait";
 
 /// Dernier choix de l'import, au premier lancement.
-const NO_IMPORT: &str = "Ne rien importer";
+const NO_IMPORT: &str = "Don't import anything";
+const NO_IMPORT_FR: &str = "Ne rien importer";
 
 /// Premier lancement, affiché à la place des onglets.
 struct Onboarding {
@@ -205,6 +257,20 @@ struct SettingsScreen {
 const MAX_LIBRARY_ROWS: usize = 500;
 
 const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const MONTHS_FR: [&str; 12] = [
     "janvier",
     "février",
     "mars",
@@ -225,20 +291,31 @@ fn day_of(time: CivilTime) -> (i32, u8, u8) {
 }
 
 /// Nom du jour `day` pour un titre de groupe de l'historique.
-fn day_label(day: (i32, u8, u8), today: (i32, u8, u8), yesterday: (i32, u8, u8)) -> String {
+fn day_label(
+    lang: Lang,
+    day: (i32, u8, u8),
+    today: (i32, u8, u8),
+    yesterday: (i32, u8, u8),
+) -> String {
     if day == today {
-        return "Aujourd'hui".to_owned();
+        return lang.pick("Today", "Aujourd'hui").to_owned();
     }
     if day == yesterday {
-        return "Hier".to_owned();
+        return lang.pick("Yesterday", "Hier").to_owned();
     }
     let (year, month, number) = day;
-    let name = MONTHS
+    let name = lang
+        .pick(&MONTHS, &MONTHS_FR)
         .get(usize::from(month).wrapping_sub(1))
         .copied()
         .unwrap_or("");
-    let ordinal = if number == 1 { "er" } else { "" };
-    format!("{number}{ordinal} {name} {year}")
+    match lang {
+        Lang::En => format!("{name} {number}, {year}"),
+        Lang::Fr => {
+            let ordinal = if number == 1 { "er" } else { "" };
+            format!("{number}{ordinal} {name} {year}")
+        }
+    }
 }
 
 /// Ligne de la bibliothèque.
@@ -768,7 +845,10 @@ impl Browser {
     /// Titre de la fenêtre pour le système.
     pub(crate) fn window_title(&self) -> String {
         let name = if self.private {
-            "Rutilium (navigation privée)"
+            self.lang().pick(
+                "Rutilium (private browsing)",
+                "Rutilium (navigation privée)",
+            )
         } else {
             "Rutilium"
         };
@@ -812,7 +892,10 @@ impl Browser {
                     host: &c.host,
                 })
                 .collect(),
-            spaces: SPACES.map(|(name, color)| SpaceView { name, color }),
+            spaces: SPACES.map(|(en, fr, color)| SpaceView {
+                name: self.lang().pick(en, fr),
+                color,
+            }),
             library: self
                 .library
                 .iter()
@@ -829,7 +912,11 @@ impl Browser {
                 .iter()
                 .flat_map(|onboarding| &onboarding.sources)
                 .map(|(name, _)| name.as_str())
-                .chain(self.onboarding.iter().map(|_| NO_IMPORT))
+                .chain(
+                    self.onboarding
+                        .iter()
+                        .map(|_| self.lang().pick(NO_IMPORT, NO_IMPORT_FR)),
+                )
                 .collect(),
             settings: if self.settings_screen.is_some() {
                 self.settings_groups()
@@ -1068,17 +1155,20 @@ impl Browser {
                 .take(limit(5));
             for tab in visible {
                 let title = if tab.is_new_tab() {
-                    "Nouvel onglet".to_owned()
+                    self.lang().pick("New tab", "Nouvel onglet").to_owned()
                 } else {
                     tab.title.clone()
                 };
                 push(
                     &mut items,
-                    "Onglets ouverts",
+                    self.lang().pick("Open tabs", "Onglets ouverts"),
                     PaletteItem {
                         title,
                         host: tab.host.clone(),
-                        hint: "Aller à l'onglet".to_owned(),
+                        hint: self
+                            .lang()
+                            .pick("Switch to tab", "Aller à l'onglet")
+                            .to_owned(),
                         shortcut: false,
                         glyph: PaletteGlyph::Badge,
                         heading: None,
@@ -1099,7 +1189,11 @@ impl Browser {
                 }
                 if !seen.contains(&visit.url.as_str()) {
                     seen.push(&visit.url);
-                    pages.push(("Historique", &visit.url, &visit.title));
+                    pages.push((
+                        self.lang().pick("History", "Historique"),
+                        &visit.url,
+                        &visit.title,
+                    ));
                 }
             }
         }
@@ -1112,7 +1206,11 @@ impl Browser {
                 .filter(|item| matches(&[&item.title, &item.url]))
                 .take(limit(4));
             for item in found {
-                pages.push(("Favoris", &item.url, &item.title));
+                pages.push((
+                    self.lang().pick("Bookmarks", "Favoris"),
+                    &item.url,
+                    &item.title,
+                ));
             }
         }
         for (index, (heading, address, title)) in pages.into_iter().enumerate() {
@@ -1142,6 +1240,7 @@ impl Browser {
             let few = if searching { 6 } else { 5 };
             let found = PALETTE_COMMANDS
                 .iter()
+                .map(|(command, en, fr, keys)| (command, self.lang().pick(en, fr), keys))
                 .filter(|(_, name, _)| matches(&[name]))
                 .take(if filter == FILTER_ALL {
                     few
@@ -1151,11 +1250,11 @@ impl Browser {
             for (command, name, keys) in found {
                 push(
                     &mut items,
-                    "Commandes",
+                    self.lang().pick("Commands", "Commandes"),
                     PaletteItem {
                         title: (*name).to_owned(),
                         host: String::new(),
-                        hint: (*keys).to_owned(),
+                        hint: shortcut_label(self.lang(), keys),
                         shortcut: true,
                         glyph: PaletteGlyph::Command,
                         heading: None,
@@ -1178,12 +1277,19 @@ impl Browser {
                 });
             let (title, glyph, hint) = if search {
                 (
-                    format!("Rechercher « {query} »"),
+                    match self.lang() {
+                        Lang::En => format!("Search for “{query}”"),
+                        Lang::Fr => format!("Rechercher « {query} »"),
+                    },
                     PaletteGlyph::Search,
                     engine.to_owned(),
                 )
             } else {
-                (format!("Ouvrir {query}"), PaletteGlyph::Page, String::new())
+                (
+                    format!("{} {query}", self.lang().pick("Open", "Ouvrir")),
+                    PaletteGlyph::Page,
+                    String::new(),
+                )
             };
             push(
                 &mut items,
@@ -1347,6 +1453,16 @@ impl Browser {
         self.settings.get(KEY_LAYOUT) == Some("horizontaux")
     }
 
+    /// Interface language chosen in the settings; English unless set.
+    pub(crate) fn lang(&self) -> Lang {
+        Self::language_of(&self.settings)
+    }
+
+    /// Interface language recorded in `settings`; English unless set.
+    pub(crate) fn language_of(settings: &Settings) -> Lang {
+        settings.get(KEY_LANGUAGE).map_or(Lang::En, Lang::from_code)
+    }
+
     /// Index de la couleur d'accent choisie dans [`ACCENT_COLORS`].
     fn accent_index(&self) -> usize {
         let chosen = self.settings.get(KEY_ACCENT);
@@ -1377,44 +1493,66 @@ impl Browser {
             description,
             control,
         };
+        let lang = self.lang();
+        let t = |en: &'static str, fr: &'static str| lang.pick(en, fr);
         vec![
             SettingsGroup {
-                title: "Apparence",
+                title: t("Appearance", "Apparence"),
                 rows: vec![
                     row(
-                        "Couleur d'accent",
+                        t("Accent color", "Couleur d'accent"),
                         "",
                         SettingControl::Swatches {
                             colors: &ACCENT_COLORS,
-                            names: &ACCENT_NAMES,
+                            names: lang.pick(&ACCENT_NAMES, &ACCENT_NAMES_FR),
                             selected: self.accent_index(),
                         },
                     ),
                     row(
-                        "Disposition des onglets",
+                        t("Tab layout", "Disposition des onglets"),
                         "",
                         SettingControl::Choice {
-                            options: &LAYOUT_NAMES,
+                            options: lang.pick(&LAYOUT_NAMES, &LAYOUT_NAMES_FR),
                             selected: usize::from(self.horizontal()),
+                        },
+                    ),
+                    row(
+                        t("Language", "Langue"),
+                        "",
+                        SettingControl::Choice {
+                            options: &LANGUAGE_NAMES,
+                            selected: Lang::ALL
+                                .iter()
+                                .position(|candidate| *candidate == lang)
+                                .unwrap_or(0),
                         },
                     ),
                 ],
             },
             SettingsGroup {
-                title: "Démarrage",
+                title: t("Startup", "Démarrage"),
                 rows: vec![row(
-                    "Rouvrir les onglets de la dernière session",
-                    "Sinon, Rutilium s'ouvre sur un nouvel onglet.",
+                    t(
+                        "Reopen the tabs from the last session",
+                        "Rouvrir les onglets de la dernière session",
+                    ),
+                    t(
+                        "Otherwise, Rutilium opens on a new tab.",
+                        "Sinon, Rutilium s'ouvre sur un nouvel onglet.",
+                    ),
                     SettingControl::Switch {
                         on: self.settings.flag(KEY_RESTORE, true),
                     },
                 )],
             },
             SettingsGroup {
-                title: "Recherche",
+                title: t("Search", "Recherche"),
                 rows: vec![row(
-                    "Moteur de recherche",
-                    "Pour ce qui n'est pas une adresse.",
+                    t("Search engine", "Moteur de recherche"),
+                    t(
+                        "For anything that is not an address.",
+                        "Pour ce qui n'est pas une adresse.",
+                    ),
                     SettingControl::Choice {
                         options: &loader::SEARCH_ENGINE_NAMES,
                         selected: self.engine_index(),
@@ -1422,23 +1560,29 @@ impl Browser {
                 )],
             },
             SettingsGroup {
-                title: "Confidentialité et sécurité",
+                title: t("Privacy and security", "Confidentialité et sécurité"),
                 rows: vec![
                     row(
-                        "Conserver l'historique",
-                        "Note les pages visitées pour les retrouver avec Ctrl H.",
+                        t("Keep history", "Conserver l'historique"),
+                        t(
+                            "Records the pages you visit so that Ctrl H can find them.",
+                            "Note les pages visitées pour les retrouver avec Ctrl H.",
+                        ),
                         SettingControl::Switch {
                             on: self.settings.flag(KEY_HISTORY, true),
                         },
                     ),
                     row(
-                        "Données de navigation",
-                        "Efface toutes les pages notées dans l'historique.",
+                        t("Browsing data", "Données de navigation"),
+                        t(
+                            "Erases every page recorded in the history.",
+                            "Efface toutes les pages notées dans l'historique.",
+                        ),
                         SettingControl::Button {
                             label: if confirming {
-                                "Confirmer l'effacement"
+                                t("Confirm clearing", "Confirmer l'effacement")
                             } else {
-                                "Effacer l'historique…"
+                                t("Clear history…", "Effacer l'historique…")
                             },
                             danger: confirming,
                         },
@@ -1446,10 +1590,13 @@ impl Browser {
                 ],
             },
             SettingsGroup {
-                title: "À propos de Rutilium",
+                title: t("About Rutilium", "À propos de Rutilium"),
                 rows: vec![row(
                     "Version",
-                    "Navigateur écrit en Rust, moteur de rendu et JavaScript compris.",
+                    t(
+                        "A browser written in Rust, rendering and JavaScript engines included.",
+                        "Navigateur écrit en Rust, moteur de rendu et JavaScript compris.",
+                    ),
                     SettingControl::Value {
                         text: env!("CARGO_PKG_VERSION"),
                     },
@@ -1512,6 +1659,14 @@ impl Browser {
             } => {
                 if let Some(key) = LAYOUT_KEYS.get(option) {
                     self.settings.set(KEY_LAYOUT, key);
+                }
+            }
+            Hit::Setting {
+                row: ROW_LANGUAGE,
+                option,
+            } => {
+                if let Some(lang) = Lang::ALL.get(option) {
+                    self.settings.set(KEY_LANGUAGE, lang.code());
                 }
             }
             Hit::Setting {
@@ -1622,13 +1777,13 @@ impl Browser {
                 selected: onboarding.selected,
                 imported: onboarding.imported,
                 accents: &ACCENT_COLORS,
-                accent_names: &ACCENT_NAMES,
+                accent_names: self.lang().pick(&ACCENT_NAMES, &ACCENT_NAMES_FR),
                 accent: self.accent_index(),
             }),
             palette: self.palette.as_ref().map(|palette| PaletteView {
                 rows: &views.palette,
                 selected: palette.selected,
-                filters: &PALETTE_FILTERS,
+                filters: self.lang().pick(&PALETTE_FILTERS, &PALETTE_FILTERS_FR),
                 filter: palette.filter,
             }),
             settings: self.settings_screen.as_ref().map(|screen| SettingsView {
@@ -1641,6 +1796,7 @@ impl Browser {
                 .get(self.accent_index())
                 .copied()
                 .unwrap_or(theme::ACCENT),
+            lang: self.lang(),
             private: self.private,
             horizontal: self.horizontal(),
         }
@@ -1792,6 +1948,7 @@ impl Browser {
     /// Recalcule les lignes de la bibliothèque d'après l'historique, les
     /// favoris et le texte de recherche.
     fn refresh_library(&mut self) {
+        let lang = self.lang();
         let Some(library) = &mut self.library else {
             return;
         };
@@ -1819,7 +1976,8 @@ impl Browser {
                     }
                     let local = rutilium_platform::local_time(visit.time);
                     let day = day_of(local);
-                    let heading = (last_day != Some(day)).then(|| day_label(day, today, yesterday));
+                    let heading =
+                        (last_day != Some(day)).then(|| day_label(lang, day, today, yesterday));
                     last_day = Some(day);
                     library.entries.push(LibraryEntry {
                         title: if visit.title.is_empty() {
@@ -1845,7 +2003,8 @@ impl Browser {
                         },
                         host: host_of(&item.url),
                         detail: shown(&item.url),
-                        heading: (index == 0).then(|| "Tous les favoris".to_owned()),
+                        heading: (index == 0)
+                            .then(|| lang.pick("All bookmarks", "Tous les favoris").to_owned()),
                         url: item.url.clone(),
                         time: 0,
                     });
@@ -2959,13 +3118,17 @@ impl Browser {
             groups.push(vec![
                 entry(
                     MenuAction::OpenLink(link.clone()),
-                    "Ouvrir le lien dans un nouvel onglet",
+                    self.lang().pick(
+                        "Open link in new tab",
+                        "Ouvrir le lien dans un nouvel onglet",
+                    ),
                     "",
                     true,
                 ),
                 entry(
                     MenuAction::CopyLink(link),
-                    "Copier l'adresse du lien",
+                    self.lang()
+                        .pick("Copy link address", "Copier l'adresse du lien"),
                     "",
                     true,
                 ),
@@ -2973,27 +3136,47 @@ impl Browser {
         }
         let mut edit = Vec::new();
         if info.selection {
-            edit.push(entry(MenuAction::Copy, "Copier", "Ctrl C", true));
+            edit.push(entry(
+                MenuAction::Copy,
+                self.lang().pick("Copy", "Copier"),
+                "Ctrl C",
+                true,
+            ));
         }
         if info.editable {
-            edit.push(entry(MenuAction::Paste, "Coller", "Ctrl V", true));
+            edit.push(entry(
+                MenuAction::Paste,
+                self.lang().pick("Paste", "Coller"),
+                "Ctrl V",
+                true,
+            ));
         }
         edit.push(entry(
             MenuAction::SelectAll,
-            "Tout sélectionner",
+            self.lang().pick("Select all", "Tout sélectionner"),
             "Ctrl A",
             true,
         ));
         groups.push(edit);
         groups.push(vec![
-            entry(MenuAction::Back, "Précédent", "Alt ←", tab.position > 0),
+            entry(
+                MenuAction::Back,
+                self.lang().pick("Back", "Précédent"),
+                "Alt ←",
+                tab.position > 0,
+            ),
             entry(
                 MenuAction::Forward,
-                "Suivant",
+                self.lang().pick("Forward", "Suivant"),
                 "Alt →",
                 tab.position + 1 < tab.history.len(),
             ),
-            entry(MenuAction::Reload, "Actualiser", "Ctrl R", true),
+            entry(
+                MenuAction::Reload,
+                self.lang().pick("Reload", "Actualiser"),
+                "Ctrl R",
+                true,
+            ),
         ]);
         let mut entries = Vec::new();
         for group in groups {
@@ -3620,15 +3803,17 @@ mod tests {
     fn history_days_are_named() {
         let today = (2026, 11, 12);
         let yesterday = (2026, 11, 11);
-        assert_eq!(day_label(today, today, yesterday), "Aujourd'hui");
-        assert_eq!(day_label(yesterday, today, yesterday), "Hier");
-        assert_eq!(
-            day_label((2026, 11, 3), today, yesterday),
-            "3 novembre 2026"
-        );
-        assert_eq!(day_label((2025, 8, 1), today, yesterday), "1er août 2025");
+        let label = |lang, day| day_label(lang, day, today, yesterday);
+        assert_eq!(label(Lang::En, today), "Today");
+        assert_eq!(label(Lang::En, yesterday), "Yesterday");
+        assert_eq!(label(Lang::En, (2026, 11, 3)), "November 3, 2026");
+        assert_eq!(label(Lang::Fr, today), "Aujourd'hui");
+        assert_eq!(label(Lang::Fr, yesterday), "Hier");
+        assert_eq!(label(Lang::Fr, (2026, 11, 3)), "3 novembre 2026");
+        assert_eq!(label(Lang::Fr, (2025, 8, 1)), "1er août 2025");
         // Un mois hors bornes ne fait rien paniquer.
-        assert_eq!(day_label((2025, 0, 5), today, yesterday), "5  2025");
+        assert_eq!(label(Lang::Fr, (2025, 0, 5)), "5  2025");
+        assert_eq!(label(Lang::En, (2025, 0, 5)), " 5, 2025");
     }
 
     #[test]
@@ -3740,22 +3925,19 @@ mod tests {
             palette_titles(&b),
             [
                 "A",
-                "Nouvel onglet",
-                "Scinder la vue",
-                "Ouvrir l'historique",
-                "Ouvrir les favoris",
-                "Ouvrir les paramètres"
+                "New tab",
+                "Split the view",
+                "Open history",
+                "Open bookmarks",
+                "Open settings"
             ]
         );
 
         // Taper cherche partout ; la dernière ligne reprend le texte saisi.
         b.key(KeyPress::Text("rust".into()));
-        assert_eq!(
-            palette_titles(&b),
-            ["Le langage Rust", "Rechercher « rust »"]
-        );
+        assert_eq!(palette_titles(&b), ["Le langage Rust", "Search for “rust”"]);
         b.key(KeyPress::Text(" triangle".into()));
-        assert_eq!(palette_titles(&b), ["Rechercher « rust triangle »"]);
+        assert_eq!(palette_titles(&b), ["Search for “rust triangle”"]);
         for _ in 0.." triangle".len() {
             b.key(KeyPress::Backspace);
         }
@@ -3772,7 +3954,7 @@ mod tests {
 
         // Une commande.
         b.key(KeyPress::Ctrl('k'));
-        b.key(KeyPress::Text("scind".into()));
+        b.key(KeyPress::Text("split".into()));
         b.key(KeyPress::Enter);
         assert!(b.split.is_some());
 
@@ -3792,7 +3974,7 @@ mod tests {
         // Une adresse s'ouvre telle quelle.
         b.key(KeyPress::Ctrl('k'));
         b.key(KeyPress::Text("c.test/x".into()));
-        assert_eq!(palette_titles(&b), ["Ouvrir c.test/x"]);
+        assert_eq!(palette_titles(&b), ["Open c.test/x"]);
         assert_eq!(
             load_target(&b.key(KeyPress::Enter)).map(|(_, url, _)| url),
             Some("https://c.test/x".into())
@@ -3811,7 +3993,7 @@ mod tests {
     fn private_window_records_nothing() {
         let mut b = browser();
         b.set_private();
-        assert_eq!(b.window_title(), "A — Rutilium (navigation privée)");
+        assert_eq!(b.window_title(), "A — Rutilium (private browsing)");
         b.key(KeyPress::Ctrl('l'));
         b.key(KeyPress::Text("b.test".into()));
         b.key(KeyPress::Enter);
@@ -3832,7 +4014,7 @@ mod tests {
             [Command::PrivateWindow]
         ));
         b.key(KeyPress::Ctrl('k'));
-        b.key(KeyPress::Text("privée".into()));
+        b.key(KeyPress::Text("private".into()));
         assert!(matches!(
             b.key(KeyPress::Enter).as_slice(),
             [Command::PrivateWindow]
@@ -3985,10 +4167,10 @@ mod tests {
         assert_eq!(
             labels(&b),
             [
-                ("Tout sélectionner", true, false),
-                ("Précédent", false, true),
-                ("Suivant", false, false),
-                ("Actualiser", true, false),
+                ("Select all", true, false),
+                ("Back", false, true),
+                ("Forward", false, false),
+                ("Reload", true, false),
             ]
         );
         {
@@ -4030,14 +4212,14 @@ mod tests {
         assert_eq!(
             labels(&b),
             [
-                ("Ouvrir le lien dans un nouvel onglet", true, false),
-                ("Copier l'adresse du lien", true, false),
-                ("Copier", true, true),
-                ("Coller", true, false),
-                ("Tout sélectionner", true, false),
-                ("Précédent", false, true),
-                ("Suivant", false, false),
-                ("Actualiser", true, false),
+                ("Open link in new tab", true, false),
+                ("Copy link address", true, false),
+                ("Copy", true, true),
+                ("Paste", true, false),
+                ("Select all", true, false),
+                ("Back", false, true),
+                ("Forward", false, false),
+                ("Reload", true, false),
             ]
         );
         assert!(matches!(
@@ -4066,5 +4248,54 @@ mod tests {
         b.finish_load(second, failed("https://a.test/b", ErrorKind::Network), true);
         assert!(!b.open_context_menu(1, (10.0, 10.0), (1.0, 1.0)));
         assert!(b.menu.is_none());
+    }
+
+    #[test]
+    fn the_interface_is_english_unless_the_setting_says_french() {
+        // A settings file written before the interface was translated: its
+        // keys are kept as they were, and it names no language.
+        let old = "rutilium reglages 1\napparence.accent\tbleu\nsession.restaurer\t0\n";
+        let mut b = browser();
+        b.settings = Settings::decode(old);
+        assert_eq!(b.settings.get(KEY_ACCENT), Some("bleu"));
+        assert!(!b.settings.flag(KEY_RESTORE, true));
+        assert_eq!(b.lang(), Lang::En);
+        fn titles(b: &Browser) -> Vec<String> {
+            let groups = b.settings_groups();
+            groups.iter().map(|g| g.title.to_owned()).collect()
+        }
+        b.click(Hit::Settings, None);
+        assert_eq!(titles(&b)[0], "Appearance");
+        {
+            let views = b.views();
+            let state = b.chrome_state(&views, 1440.0, 900.0);
+            assert_eq!(state.lang, Lang::En);
+            assert_eq!(state.spaces[0].name, "Work");
+        }
+
+        // French is one click away, and the choice is written to the profile.
+        b.click(
+            Hit::Setting {
+                row: ROW_LANGUAGE,
+                option: 1,
+            },
+            None,
+        );
+        assert_eq!(b.lang(), Lang::Fr);
+        assert_eq!(titles(&b)[0], "Apparence");
+        {
+            let views = b.views();
+            let state = b.chrome_state(&views, 1440.0, 900.0);
+            assert_eq!(state.lang, Lang::Fr);
+            assert_eq!(state.spaces[0].name, "Travail");
+        }
+        assert_eq!(b.window_title(), "A — Rutilium");
+        let reread = Settings::decode(&b.settings.encode());
+        assert_eq!(reread.get(KEY_LANGUAGE), Some("fr"));
+        assert_eq!(reread.get(KEY_ACCENT), Some("bleu"));
+
+        // An unknown value falls back to English.
+        b.settings.set(KEY_LANGUAGE, "tlh");
+        assert_eq!(b.lang(), Lang::En);
     }
 }

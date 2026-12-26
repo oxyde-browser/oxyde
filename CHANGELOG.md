@@ -35,6 +35,10 @@ of the version.
   untouched. If the copy fails or if the old profile is still being written, the window opens
   without a profile and the migration is retried at the next launch.
 - The public documentation of the repository is now in English.
+- The interface is now in English by default: window, settings, command palette, menus,
+  welcome screen and error pages. French stays available under Settings › Appearance ›
+  Language; the choice is kept in the profile. An existing profile is read as before and
+  opens in English until French is chosen.
 
 ### Fixed
 
