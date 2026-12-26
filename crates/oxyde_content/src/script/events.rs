@@ -10,7 +10,7 @@
 //! options d'écoute ; un gestionnaire `on<type>` est appelé après les
 //! écouteurs de sa cible, quel que soit le moment où il a été posé.
 
-use oxyde_dom::NodeId;
+use oxyde_dom::{Document, NodeId};
 use oxyde_js::{JsResult, NativeFn, ObjId, Value, Vm};
 
 use super::{arg, host, node_of, report, wrap};
@@ -38,6 +38,114 @@ pub(super) struct Listener {
     once: bool,
     /// Écouteur passif : son `preventDefault()` est sans effet.
     passive: bool,
+    /// Écouteur de l'hôte : `callback` vaut alors `undefined`.
+    native: bool,
+    /// Le rappel d'un écouteur de l'hôte ; `None` pendant qu'il s'exécute.
+    host: Option<HostListener>,
+}
+
+/// Ce qu'un écouteur de l'hôte apprend de l'événement qu'il reçoit.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HostEvent<'a> {
+    /// Type de l'événement (`"click"`…).
+    pub kind: &'a str,
+    /// Cible de l'événement, si c'est un nœud.
+    pub target: Option<NodeId>,
+    /// Nœud dont l'écouteur est en train d'être appelé.
+    pub current_target: NodeId,
+    /// Phase : 1 capture, 2 cible, 3 bouillonnement.
+    pub phase: u8,
+    /// Vrai si `prevent_default` peut avoir un effet.
+    pub cancelable: bool,
+}
+
+/// Réponse d'un écouteur de l'hôte.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct EventReply {
+    /// Annule l'action par défaut, comme `preventDefault()`.
+    pub prevent_default: bool,
+    /// Arrête la propagation après la cible courante, comme `stopPropagation()`.
+    pub stop_propagation: bool,
+}
+
+/// Écouteur de l'hôte : du code natif (demain, l'export d'une extension
+/// Wasm) appelé pendant la distribution, au même rang que les écouteurs des
+/// scripts. Il reçoit le document prêté à la tâche.
+pub(super) type HostListener = Box<dyn FnMut(&HostEvent<'_>, &mut Document) -> EventReply + Send>;
+
+/// Enregistre un écouteur de l'hôte sur `node` et rend son identité.
+pub(super) fn add_host_listener(
+    vm: &mut Vm,
+    node: NodeId,
+    kind: &str,
+    capture: bool,
+    listener: HostListener,
+) -> Option<u64> {
+    let h = host(vm)?;
+    let id = h.next_listener;
+    h.next_listener = h.next_listener.saturating_add(1);
+    h.listeners.push(Listener {
+        id,
+        target: Target::Node(u32::try_from(node.index()).unwrap_or(u32::MAX)),
+        kind: kind.to_owned(),
+        callback: Value::Undefined,
+        capture,
+        once: false,
+        passive: false,
+        native: true,
+        host: Some(listener),
+    });
+    Some(id)
+}
+
+/// Retire l'écouteur de l'hôte `id`. Renvoie `false` s'il n'existe pas.
+pub(super) fn remove_host_listener(vm: &mut Vm, id: u64) -> bool {
+    let Some(h) = host(vm) else { return false };
+    let before = h.listeners.len();
+    h.listeners.retain(|l| !(l.native && l.id == id));
+    h.listeners.len() != before
+}
+
+/// Appelle l'écouteur de l'hôte `id` pour `event`. Il n'est pas rappelé
+/// pendant sa propre exécution (distribution imbriquée) ; ses modifications
+/// passent par une file de réactions, comme une opération du DOM.
+fn call_host(vm: &mut Vm, event: ObjId, id: u64, kind: &str, item: Target, phase: f64) {
+    let Target::Node(index) = item else { return };
+    let target = vm.slot(event, TARGET).and_then(|value| node_of(vm, &value));
+    let cancelable = flag(vm, event, CANCELABLE);
+    let Some(h) = host(vm) else { return };
+    let Some(current_target) = h.doc.id_from_index(index as usize) else {
+        return;
+    };
+    let Some(mut listener) = h
+        .listeners
+        .iter_mut()
+        .find(|l| l.id == id)
+        .and_then(|l| l.host.take())
+    else {
+        return;
+    };
+    let info = HostEvent {
+        kind,
+        target,
+        current_target,
+        // Les phases valent 1, 2 ou 3.
+        phase: phase as u8,
+        cancelable,
+    };
+    let reply = super::reactions::with_queue(vm, |vm| {
+        host(vm).map_or_else(EventReply::default, |h| listener(&info, &mut h.doc))
+    });
+    // L'écouteur reprend sa place, sauf s'il a été retiré entre-temps.
+    if let Some(slot) = host(vm).and_then(|h| h.listeners.iter_mut().find(|l| l.id == id)) {
+        slot.host = Some(listener);
+    }
+    if reply.prevent_default {
+        cancel(vm, event);
+    }
+    if reply.stop_propagation {
+        set_flag(vm, event, STOP, true);
+    }
 }
 
 const NONE: f64 = 0.0;
@@ -147,7 +255,11 @@ pub(super) fn add_event_listener(vm: &mut Vm, this: &Value, args: &[Value]) -> J
         h.wheel_listeners = h.wheel_listeners.max(if passive { 1 } else { 2 });
     }
     let exists = h.listeners.iter().any(|l| {
-        l.target == target && l.kind == kind && l.capture == capture && l.callback == callback
+        !l.native
+            && l.target == target
+            && l.kind == kind
+            && l.capture == capture
+            && l.callback == callback
     });
     if !exists {
         let id = h.next_listener;
@@ -160,6 +272,8 @@ pub(super) fn add_event_listener(vm: &mut Vm, this: &Value, args: &[Value]) -> J
             capture,
             once,
             passive,
+            native: false,
+            host: None,
         });
         vm.add_root(callback);
     }
@@ -176,7 +290,11 @@ pub(super) fn remove_event_listener(vm: &mut Vm, this: &Value, args: &[Value]) -
     };
     let before = h.listeners.len();
     h.listeners.retain(|l| {
-        !(l.target == target && l.kind == kind && l.capture == capture && l.callback == callback)
+        l.native
+            || !(l.target == target
+                && l.kind == kind
+                && l.capture == capture
+                && l.callback == callback)
     });
     if h.listeners.len() != before {
         vm.remove_root(&callback);
@@ -659,6 +777,15 @@ fn invoke(vm: &mut Vm, event: ObjId, item: Target, kind: &str, phase: f64, captu
                 vm.remove_root(&callback);
             }
         }
+        if let Some(id) = id
+            && host(vm).is_some_and(|h| h.listeners.iter().any(|l| l.id == id && l.native))
+        {
+            call_host(vm, event, id, kind, item, phase);
+            if vm.was_interrupted() || flag(vm, event, STOP_NOW) {
+                return false;
+            }
+            continue;
+        }
         set_flag(vm, event, IN_PASSIVE, passive);
         // `window.event` désigne l'événement le temps de l'écouteur, tant
         // que la page ne l'a pas remplacé par sa propre valeur.
@@ -895,6 +1022,21 @@ pub(super) fn fire_built(vm: &mut Vm, target: Option<NodeId>, event: &Value) -> 
         Some(node) => Target::Node(u32::try_from(node.index()).unwrap_or(u32::MAX)),
         None => target_of(vm, &Value::Undefined),
     };
+    fire(vm, target, event)
+}
+
+/// Distribue sur `node` un événement émis par l'hôte : il n'est pas « de
+/// confiance », comme celui qu'un script passe à `dispatchEvent`. Renvoie
+/// `true` si l'événement a été annulé.
+pub(super) fn dispatch_from_host(
+    vm: &mut Vm,
+    node: NodeId,
+    kind: &str,
+    bubbles: bool,
+    cancelable: bool,
+) -> bool {
+    let event = new_event(vm, "Event", kind, bubbles, cancelable, false);
+    let target = Target::Node(u32::try_from(node.index()).unwrap_or(u32::MAX));
     fire(vm, target, event)
 }
 

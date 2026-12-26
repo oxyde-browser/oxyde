@@ -32,6 +32,7 @@ use oxyde_layout::{Fragment, LayoutTree};
 use oxyde_paint::DisplayList;
 pub use oxyde_paint::Image;
 use oxyde_text::TextContext;
+pub use script::{EventReply, HostEvent};
 pub use url::Url;
 
 use crate::script::ScriptEngine;
@@ -847,6 +848,10 @@ struct Find {
     /// `matches.len()`.
     current: usize,
 }
+
+/// Identité d'un écouteur posé par [`Page::add_event_listener`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct ListenerId(u64);
 
 /// Tâche de l'hôte : du code natif (demain, une extension Wasm) qui modifie
 /// le document dans la boucle d'événements de la page.
@@ -2211,6 +2216,54 @@ impl Page {
             return true;
         }
         false
+    }
+
+    /// Enregistre un écouteur de l'hôte sur `node` pour les événements
+    /// `kind` (`capture` : pendant la phase de capture). Il est appelé
+    /// pendant la distribution, au même rang que les écouteurs posés par
+    /// les scripts, dans l'ordre d'enregistrement. Rend son identité, ou
+    /// `None` si la page n'a pas de moteur de scripts : aucun événement n'y
+    /// est distribué.
+    pub fn add_event_listener(
+        &mut self,
+        node: NodeId,
+        kind: &str,
+        capture: bool,
+        listener: impl FnMut(&HostEvent<'_>, &mut Document) -> EventReply + Send + 'static,
+    ) -> Option<ListenerId> {
+        self.engine
+            .as_mut()?
+            .add_host_listener(node, kind, capture, Box::new(listener))
+            .map(ListenerId)
+    }
+
+    /// Retire un écouteur posé par [`Page::add_event_listener`]. Renvoie
+    /// `false` s'il n'existe plus.
+    pub fn remove_event_listener(&mut self, id: ListenerId) -> bool {
+        self.engine
+            .as_mut()
+            .is_some_and(|engine| engine.remove_host_listener(id.0))
+    }
+
+    /// Distribue sur `node` un événement émis par l'hôte, de type `kind` :
+    /// une tâche de la boucle d'événements, que les écouteurs de la page
+    /// reçoivent comme un événement passé à `dispatchEvent` (`isTrusted`
+    /// faux). Renvoie `true` si un écouteur l'a annulé.
+    pub fn dispatch_event(
+        &mut self,
+        node: NodeId,
+        kind: &str,
+        bubbles: bool,
+        cancelable: bool,
+    ) -> bool {
+        let Some(engine) = self.engine.as_mut() else {
+            return false;
+        };
+        let canceled = engine.dispatch_from_host(&mut self.doc, node, kind, bubbles, cancelable);
+        if engine.take_dirty() {
+            self.dom_changed();
+        }
+        canceled
     }
 
     /// Met en file une tâche de l'hôte. Elle s'exécute au prochain
@@ -5050,6 +5103,76 @@ mod tests {
         let doc = nue.document();
         let cible = doc.find_html_element(doc.root(), "p").expect("p");
         assert_eq!(doc.get_attribute(cible, "title"), Some("fait"));
+    }
+
+    #[test]
+    fn host_listeners_take_part_in_dispatch() {
+        use std::sync::{Arc, Mutex};
+        let mut p = page(
+            "<body><p id='p'></p><div><button>ok</button></div><script>
+               const sortie = document.getElementById('p');
+               const noter = texte => { sortie.textContent += texte + ';'; };
+               const bouton = document.querySelector('button');
+               bouton.addEventListener('click', e => noter('script ' + e.isTrusted + ' ' + bouton.title));
+               document.body.addEventListener('click', () => noter('corps'));
+               document.querySelector('div').addEventListener('signal', e => noter('signal ' + e.defaultPrevented));
+             </script>",
+        );
+        p.run_scripts();
+        let (bouton, bloc) = {
+            let doc = p.document();
+            (
+                doc.find_html_element(doc.root(), "button").expect("bouton"),
+                doc.find_html_element(doc.root(), "div").expect("bloc"),
+            )
+        };
+        let vus = Arc::new(Mutex::new(Vec::new()));
+        // Capture sur le bloc : avant l'écouteur du script, et il modifie le document.
+        let journal = Arc::clone(&vus);
+        let capture = p
+            .add_event_listener(bloc, "click", true, move |event, doc| {
+                journal.lock().expect("journal").push(format!(
+                    "{} phase {} cible {}",
+                    event.kind,
+                    event.phase,
+                    event.target == Some(bouton)
+                ));
+                if let Some(cible) = event.target {
+                    doc.set_attr(cible, "title", "vu");
+                }
+                EventReply::default()
+            })
+            .expect("moteur");
+        // Sur le bouton, après l'écouteur du script : arrête la propagation.
+        let journal = Arc::clone(&vus);
+        p.add_event_listener(bouton, "click", false, move |event, _| {
+            journal
+                .lock()
+                .expect("journal")
+                .push(format!("cible phase {}", event.phase));
+            EventReply {
+                stop_propagation: true,
+                ..EventReply::default()
+            }
+        });
+        assert!(!p.dispatch_event(bouton, "click", true, true));
+        assert_eq!(
+            *vus.lock().expect("journal"),
+            ["click phase 1 cible true", "cible phase 2"]
+        );
+        // Le script a vu la modification de l'hôte ; le corps n'a rien reçu.
+        assert_eq!(body_text(&p), "script false vu;ok");
+        // Un écouteur retiré ne reçoit plus rien ; un autre annule l'événement.
+        assert!(p.remove_event_listener(capture));
+        assert!(!p.remove_event_listener(capture));
+        p.add_event_listener(bloc, "signal", true, |_, _| EventReply {
+            prevent_default: true,
+            ..EventReply::default()
+        });
+        assert!(p.dispatch_event(bouton, "signal", true, true));
+        assert!(!p.dispatch_event(bouton, "signal", true, false));
+        assert_eq!(vus.lock().expect("journal").len(), 2);
+        assert_eq!(body_text(&p), "script false vu;signal true;signal false;ok");
     }
 
     #[test]
