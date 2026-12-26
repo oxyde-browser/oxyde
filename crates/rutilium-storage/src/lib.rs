@@ -38,6 +38,32 @@ const HISTORY_FILE: &str = "historique";
 const BOOKMARKS_FILE: &str = "favoris";
 const SETTINGS_FILE: &str = "reglages";
 
+/// Tous les fichiers d'un profil.
+const FILES: [&str; 4] = [SESSION_FILE, HISTORY_FILE, BOOKMARKS_FILE, SETTINGS_FILE];
+
+/// Dossier du profil par défaut d'un projet nommé `name` (`lower` là où
+/// l'usage veut des minuscules), si le système en désigne un.
+fn default_dir_of(name: &str, lower: &str) -> Option<PathBuf> {
+    let var = |variable: &str| {
+        std::env::var_os(variable)
+            .filter(|value| !value.is_empty())
+            .map(PathBuf::from)
+    };
+    if cfg!(windows) {
+        Some(var("LOCALAPPDATA")?.join(name).join("Profil"))
+    } else if cfg!(target_os = "macos") {
+        Some(
+            var("HOME")?
+                .join("Library/Application Support")
+                .join(name)
+                .join("Profil"),
+        )
+    } else {
+        let data = var("XDG_DATA_HOME").or_else(|| Some(var("HOME")?.join(".local/share")))?;
+        Some(data.join(lower).join("profil"))
+    }
+}
+
 /// Dossier d'un profil.
 #[derive(Clone, Debug)]
 pub struct Profile {
@@ -56,25 +82,59 @@ impl Profile {
     }
 
     /// Dossier du profil par défaut de l'utilisateur, si le système en
-    /// désigne un : `%LOCALAPPDATA%\Oxyde\Profil` sous Windows,
-    /// `~/Library/Application Support/Oxyde/Profil` sous macOS,
-    /// `$XDG_DATA_HOME/oxyde/profil` (ou `~/.local/share/oxyde/profil`)
+    /// désigne un : `%LOCALAPPDATA%\Rutilium\Profil` sous Windows,
+    /// `~/Library/Application Support/Rutilium/Profil` sous macOS,
+    /// `$XDG_DATA_HOME/rutilium/profil` (ou `~/.local/share/rutilium/profil`)
     /// ailleurs.
     #[must_use]
     pub fn default_dir() -> Option<PathBuf> {
-        let var = |name: &str| {
-            std::env::var_os(name)
-                .filter(|value| !value.is_empty())
-                .map(PathBuf::from)
-        };
-        if cfg!(windows) {
-            Some(var("LOCALAPPDATA")?.join("Oxyde").join("Profil"))
-        } else if cfg!(target_os = "macos") {
-            Some(var("HOME")?.join("Library/Application Support/Oxyde/Profil"))
-        } else {
-            let data = var("XDG_DATA_HOME").or_else(|| Some(var("HOME")?.join(".local/share")))?;
-            Some(data.join("oxyde").join("profil"))
+        default_dir_of("Rutilium", "rutilium")
+    }
+
+    /// Dossier qu'avait le profil par défaut quand le projet s'appelait
+    /// Oxyde (`%LOCALAPPDATA%\Oxyde\Profil` sous Windows) : voir
+    /// [`Profile::adopt`].
+    #[must_use]
+    pub fn legacy_default_dir() -> Option<PathBuf> {
+        default_dir_of("Oxyde", "oxyde")
+    }
+
+    /// Reprend dans ce profil, s'il est encore vide, les fichiers du profil
+    /// rangé dans `old` ; rend le nombre de fichiers repris.
+    ///
+    /// Les fichiers sont copiés : `old` n'est ni modifié ni supprimé. Rien
+    /// n'est repris si ce profil a déjà l'un de ses fichiers, pour ne jamais
+    /// écraser des données plus récentes, ni si `old` n'existe pas.
+    ///
+    /// # Errors
+    /// Un fichier n'a pas pu être copié. Ce profil reste alors vide : la
+    /// reprise sera retentée au prochain appel.
+    pub fn adopt(&self, old: &Path) -> io::Result<usize> {
+        if old == self.dir || FILES.iter().any(|name| self.dir.join(name).exists()) {
+            return Ok(0);
         }
+        let present: Vec<&str> = FILES
+            .iter()
+            .copied()
+            .filter(|name| old.join(name).is_file())
+            .collect();
+        // Tout est d'abord copié à côté : si une copie échoue, aucun fichier
+        // n'a encore pris sa place et le profil reste vide.
+        let copied = present.iter().try_for_each(|name| {
+            let temporary = self.dir.join(format!("{name}.tmp"));
+            fs::copy(old.join(name), &temporary)?;
+            File::open(&temporary)?.sync_all()
+        });
+        if let Err(error) = copied {
+            for name in &present {
+                let _ = fs::remove_file(self.dir.join(format!("{name}.tmp")));
+            }
+            return Err(error);
+        }
+        for name in &present {
+            fs::rename(self.dir.join(format!("{name}.tmp")), self.dir.join(name))?;
+        }
+        Ok(present.len())
     }
 
     /// Dossier du profil.
@@ -278,6 +338,75 @@ mod tests {
             .filter(|entry| entry.file_name().to_string_lossy().ends_with(".tmp"))
             .count();
         assert_eq!(leftovers, 0);
+        Ok(())
+    }
+
+    /// Profil tel que l'écrivait le navigateur avant son renommage.
+    fn write_legacy_profile(dir: &Path) -> io::Result<()> {
+        fs::create_dir_all(dir)?;
+        fs::write(
+            dir.join(SESSION_FILE),
+            "oxyde session 1\ntab\thttps://a.example/\tA\t1\t0\n",
+        )?;
+        fs::write(
+            dir.join(HISTORY_FILE),
+            "oxyde historique 1\nv\t7\thttps://a.example/\tA\n",
+        )?;
+        fs::write(
+            dir.join(BOOKMARKS_FILE),
+            "oxyde favoris 1\n3\thttps://a.example/\tA\n",
+        )
+    }
+
+    #[test]
+    fn a_profile_from_before_the_renaming_is_adopted() -> io::Result<()> {
+        let scratch = Scratch::new("reprise");
+        let old = scratch.0.join("Oxyde/Profil");
+        write_legacy_profile(&old)?;
+        let before = fs::read(old.join(HISTORY_FILE))?;
+
+        let profile = Profile::open(scratch.0.join("Rutilium/Profil"))?;
+        // Trois fichiers sur quatre existaient : les réglages manquaient.
+        assert_eq!(profile.adopt(&old)?, 3);
+        assert_eq!(profile.load_session().tabs.len(), 1);
+        assert_eq!(profile.load_history().visits().len(), 1);
+        assert_eq!(profile.load_bookmarks().items().len(), 1);
+        // L'ancien dossier est intact.
+        assert_eq!(fs::read(old.join(HISTORY_FILE))?, before);
+        assert!(old.join(SESSION_FILE).is_file() && old.join(BOOKMARKS_FILE).is_file());
+
+        // L'historique repris s'allonge sur place et se relit ; un fichier
+        // récrit porte le nouveau nom.
+        let mut history = profile.load_history();
+        history.record("https://b.example/", "B", 9);
+        profile.save_history(&mut history)?;
+        assert_eq!(profile.load_history().visits().len(), 2);
+        let mut bookmarks = profile.load_bookmarks();
+        bookmarks.add("https://b.example/", "B", 4);
+        profile.save_bookmarks(&mut bookmarks)?;
+        let text = fs::read_to_string(profile.dir().join(BOOKMARKS_FILE))?;
+        assert!(text.starts_with("rutilium favoris 1\n"));
+        assert_eq!(profile.load_bookmarks().items().len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn adopting_never_overwrites_a_profile_in_use() -> io::Result<()> {
+        let scratch = Scratch::new("reprise-refusee");
+        let old = scratch.0.join("ancien");
+        write_legacy_profile(&old)?;
+        let profile = Profile::open(scratch.0.join("nouveau"))?;
+        let mut settings = profile.load_settings();
+        settings.set_flag("essai", true);
+        profile.save_settings(&mut settings)?;
+
+        assert_eq!(profile.adopt(&old)?, 0);
+        assert!(profile.load_history().visits().is_empty());
+        assert!(profile.load_settings().flag("essai", false));
+        // Sans ancien profil, ou avec le même dossier, rien ne se passe.
+        let empty = Profile::open(scratch.0.join("vide"))?;
+        assert_eq!(empty.adopt(&scratch.0.join("absent"))?, 0);
+        assert_eq!(empty.adopt(empty.dir())?, 0);
         Ok(())
     }
 

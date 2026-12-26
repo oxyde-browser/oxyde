@@ -27,8 +27,10 @@ la version.
   `User-Agent` annonce `Rutilium/0.1`, la variable de journal devient `RUTILIUM_JOURNAL` et
   l'archive de publication `rutilium-<version>-windows-x86_64`. Le moteur JavaScript s'appelle
   `anatase`, le moteur de style `brookite`, la pile réseau `sagenite` ; les autres crates
-  prennent le préfixe `rutilium-`. Le profil existant est conservé : son dossier
-  (`%LOCALAPPDATA%\Oxyde\Profil`) et le format de ses fichiers ne changent pas.
+  prennent le préfixe `rutilium-`.
+- Le profil se range dans `%LOCALAPPDATA%\Rutilium\Profil`. Au premier lancement, le profil
+  tenu sous l'ancien nom (`%LOCALAPPDATA%\Oxyde\Profil`) y est copié : session, historique,
+  favoris et réglages sont repris, et l'ancien dossier reste en place, intact.
 
 ## 0.1.0-alpha.1 — non publiée
 

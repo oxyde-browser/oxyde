@@ -403,7 +403,7 @@ Branche `jalon-7-fonctions`, empilée sur `jalon-5-multi-processus`.
 
 Fait :
 
-- **Profil** (`rutilium-storage`) : un dossier (`%LOCALAPPDATA%\Oxyde\Profil`, ou `--profile`),
+- **Profil** (`rutilium-storage`) : un dossier (`%LOCALAPPDATA%\Rutilium\Profil`, ou `--profile`),
   un fichier texte par sorte de donnée, remplacé d'un coup ; l'historique est un journal
   allongé sur place. La lecture tolère un fichier tronqué ou abîmé et borne ce qu'elle accepte.
 - **Session** : onglets, onglets épinglés, espaces, vue scindée et onglets fermés reviennent au
