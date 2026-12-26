@@ -194,6 +194,30 @@ pub struct Stylesheet {
     pub scope: Option<oxyde_dom::NodeId>,
 }
 
+impl Stylesheet {
+    /// Récrit l'adresse de chaque image de fond (`url(…)`) des règles :
+    /// `rewrite` rend la nouvelle adresse, ou `None` pour garder l'ancienne.
+    /// Sert à rapporter les adresses relatives à l'adresse de la feuille.
+    pub fn rewrite_image_urls(&mut self, rewrite: impl Fn(&str) -> Option<String>) {
+        use crate::background::BgImage;
+        use crate::properties::Value;
+        for rule in &mut self.rules {
+            for declaration in &mut rule.declarations {
+                let Value::Images(images) = &mut declaration.value else {
+                    continue;
+                };
+                for image in images {
+                    if let BgImage::Url(url) = image
+                        && let Some(absolute) = rewrite(url)
+                    {
+                        *url = std::sync::Arc::from(absolute);
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// Police déclarée par une règle `@font-face`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FontFace {

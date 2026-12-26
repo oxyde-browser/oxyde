@@ -115,6 +115,13 @@ pub enum Longhand {
     TransitionDelay,
     TransitionTimingFunction,
     TransformBox,
+    BackgroundImage,
+    BackgroundPosition,
+    BackgroundSize,
+    BackgroundRepeat,
+    BackgroundOrigin,
+    BackgroundClip,
+    BoxShadow,
     Fill,
     Stroke,
     StrokeWidth,
@@ -151,6 +158,23 @@ pub enum Value {
     Line(crate::grid::GridLine),
     /// Zones nommées d'une grille.
     Areas(crate::grid::GridAreas),
+    /// Images de fond, une par couche.
+    Images(Vec<crate::background::BgImage<Length>>),
+    /// Positions de fond, une par couche.
+    Positions(
+        Vec<(
+            crate::background::BgPosition<Length>,
+            crate::background::BgPosition<Length>,
+        )>,
+    ),
+    /// Tailles de fond, une par couche.
+    BgSizes(Vec<crate::background::BgSize<Length>>),
+    /// Répétitions de fond, une par couche.
+    Repeats(Vec<(crate::background::BgRepeat, crate::background::BgRepeat)>),
+    /// Boîtes de référence de fond, une par couche.
+    Boxes(Vec<crate::background::BgBox>),
+    /// Ombres de boîte ; liste vide pour `none`.
+    Shadows(Vec<crate::background::BoxShadow<Length>>),
     /// Peinture SVG (`fill`, `stroke`).
     Paint(crate::svg::SvgPaint),
     /// Fonctions de transformation ; liste vide pour `none`.
@@ -754,27 +778,70 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
         "color" => single(Longhand::Color, color_value(tokens)),
         "background-color" => single(Longhand::BackgroundColor, color_value(tokens)),
         "background" => {
-            // Seule la couleur est retenue ; une image ou un dégradé donne `transparent`.
             if let Some(w) = wide {
-                return Some(vec![(Longhand::BackgroundColor, w)]);
+                return Some(
+                    [
+                        Longhand::BackgroundColor,
+                        Longhand::BackgroundImage,
+                        Longhand::BackgroundPosition,
+                        Longhand::BackgroundSize,
+                        Longhand::BackgroundRepeat,
+                        Longhand::BackgroundOrigin,
+                        Longhand::BackgroundClip,
+                    ]
+                    .into_iter()
+                    .map(|p| (p, w.clone()))
+                    .collect(),
+                );
             }
-            let mut found = Value::Color(crate::values::Color::TRANSPARENT);
-            let mut i = 0;
-            while i < tokens.len() {
-                if let Some((c, used)) = parse_color(&tokens[i..]) {
-                    found = match c {
-                        ParsedColor::Color(c) => Value::Color(c),
-                        ParsedColor::CurrentColor => Value::CurrentColor,
-                    };
-                    i += used;
-                } else if matches!(tokens[i], Token::Function(_)) {
-                    i = crate::syntax::matching_close(tokens, i) + 1;
-                } else {
-                    i += 1;
-                }
-            }
-            Some(vec![(Longhand::BackgroundColor, found)])
+            let parsed = crate::background::parse_background(tokens);
+            Some(vec![
+                (
+                    Longhand::BackgroundColor,
+                    match parsed.color {
+                        Some(c) => Value::Color(c),
+                        None => Value::CurrentColor,
+                    },
+                ),
+                (Longhand::BackgroundImage, Value::Images(parsed.images)),
+                (
+                    Longhand::BackgroundPosition,
+                    Value::Positions(parsed.positions),
+                ),
+                (Longhand::BackgroundSize, Value::BgSizes(parsed.sizes)),
+                (Longhand::BackgroundRepeat, Value::Repeats(parsed.repeats)),
+                (Longhand::BackgroundOrigin, Value::Boxes(parsed.origins)),
+                (Longhand::BackgroundClip, Value::Boxes(parsed.clips)),
+            ])
         }
+        "background-image" => single(
+            Longhand::BackgroundImage,
+            crate::background::parse_images(tokens).map(Value::Images),
+        ),
+        "background-position" => single(
+            Longhand::BackgroundPosition,
+            crate::background::parse_positions(tokens).map(Value::Positions),
+        ),
+        "background-size" | "-webkit-background-size" => single(
+            Longhand::BackgroundSize,
+            crate::background::parse_sizes(tokens).map(Value::BgSizes),
+        ),
+        "background-repeat" => single(
+            Longhand::BackgroundRepeat,
+            crate::background::parse_repeats(tokens).map(Value::Repeats),
+        ),
+        "background-origin" => single(
+            Longhand::BackgroundOrigin,
+            crate::background::parse_boxes(tokens).map(Value::Boxes),
+        ),
+        "background-clip" | "-webkit-background-clip" => single(
+            Longhand::BackgroundClip,
+            crate::background::parse_boxes(tokens).map(Value::Boxes),
+        ),
+        "box-shadow" | "-webkit-box-shadow" => single(
+            Longhand::BoxShadow,
+            crate::background::parse_box_shadow(tokens).map(Value::Shadows),
+        ),
         "font-size" => single(Longhand::FontSize, size(FONT_SIZES)),
         "font-weight" => single(Longhand::FontWeight, one().and_then(font_weight)),
         "font-style" => single(

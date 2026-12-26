@@ -556,6 +556,102 @@ pub fn append_scrolled(
                 );
                 clip_depth += 1;
             }
+            DisplayItem::Gradient { rect, radius, fill } => {
+                let point = |(x, y): (f32, f32)| (f64::from(x), f64::from(y));
+                let stops: Vec<peniko::ColorStop> = fill
+                    .stops
+                    .iter()
+                    .filter(|(position, _)| position.is_finite())
+                    .map(|(position, color)| (position.clamp(0.0, 1.0), to_peniko(*color)).into())
+                    .collect();
+                // Un rayon vertical différent : le cercle est aplati autour de
+                // son centre.
+                let (gradient, squash) = if fill.radial {
+                    let (rx, ry) = fill.end;
+                    if !(rx > 0.0 && ry > 0.0) {
+                        continue;
+                    }
+                    let (cx, cy) = point(fill.start);
+                    let squash = Affine::translate((cx, cy))
+                        * Affine::scale_non_uniform(1.0, f64::from(ry / rx))
+                        * Affine::translate((-cx, -cy));
+                    (peniko::Gradient::new_radial((cx, cy), rx), Some(squash))
+                } else {
+                    (
+                        peniko::Gradient::new_linear(point(fill.start), point(fill.end)),
+                        None,
+                    )
+                };
+                let mut gradient = gradient.with_stops(stops.as_slice());
+                if fill.repeating {
+                    gradient.extend = peniko::Extend::Repeat;
+                }
+                scene.fill(
+                    Fill::NonZero,
+                    transform,
+                    &gradient,
+                    squash,
+                    &shape_of(*rect, *radius),
+                );
+            }
+            DisplayItem::Pattern {
+                rect,
+                radius,
+                image,
+                origin,
+                size,
+            } => {
+                let (w, h) = (f64::from(image.width()), f64::from(image.height()));
+                if w > 0.0 && h > 0.0 && size.0 > 0.0 && size.1 > 0.0 {
+                    let brush = peniko::ImageBrush::new(image.data().clone())
+                        .with_extend(peniko::Extend::Repeat);
+                    // Une tuile : l'image posée en `origin`, à la taille `size`.
+                    let tile = Affine::translate((f64::from(origin.0), f64::from(origin.1)))
+                        * Affine::scale_non_uniform(f64::from(size.0) / w, f64::from(size.1) / h);
+                    scene.fill(
+                        Fill::NonZero,
+                        transform,
+                        &brush,
+                        Some(tile),
+                        &shape_of(*rect, *radius),
+                    );
+                }
+            }
+            DisplayItem::Shadow {
+                rect,
+                radius,
+                blur,
+                color,
+                hole,
+                hole_radius,
+            } => {
+                use vello::kurbo::Shape as _;
+                // Zone où l'ombre peut se voir : son rectangle élargi du flou,
+                // la boîte de l'élément retranchée (un trou, de sens inverse).
+                let reach = f64::from(*blur) * 1.5 + 1.0;
+                let outer = shape_of(*rect, 0.0).rect().inflate(reach, reach);
+                let mut visible = outer.to_path(0.1);
+                visible.extend(
+                    shape_of(*hole, *hole_radius)
+                        .to_path(0.1)
+                        .reverse_subpaths(),
+                );
+                if *blur > 0.0 {
+                    scene.draw_blurred_rounded_rect_in(
+                        &visible,
+                        transform,
+                        shape_of(*rect, 0.0).rect(),
+                        to_peniko(*color),
+                        f64::from(*radius),
+                        f64::from(*blur) / 2.0,
+                    );
+                } else {
+                    // Sans flou : le rectangle de l'ombre, moins la boîte.
+                    let mut ring = shape_of(*rect, *radius).to_path(0.1);
+                    ring.extend(shape_of(*hole, *hole_radius).to_path(0.1));
+                    scene.fill(Fill::EvenOdd, transform, to_peniko(*color), None, &ring);
+                }
+            }
             DisplayItem::Image { rect, image } => {
                 let (w, h) = (f64::from(image.width()), f64::from(image.height()));
                 if w > 0.0 && h > 0.0 {
