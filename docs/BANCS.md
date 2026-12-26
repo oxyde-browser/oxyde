@@ -1,6 +1,6 @@
 # Bancs d'essai d'Oxyde
 
-Rapport généré par `oxyde-bench` le 2026-11-11 (Oxyde 0.1.0, 16 cœurs logiques, windows).
+Rapport généré par `oxyde-bench` le 2026-12-26 (Oxyde 0.1.0, 16 cœurs logiques, windows).
 Pour le reproduire :
 
 ```bash
@@ -15,18 +15,18 @@ Temps d'une exécution complète, après échauffement ; médiane et minimum. Pl
 
 | Banc | Médiane | Minimum | Itérations |
 |---|---:|---:|---:|
-| Analyse HTML — 10 000 paragraphes (≈1,3 Mo) | 36.63 ms | 35.58 ms | 20 |
-| Analyse CSS — 2 000 règles | 9.20 ms | 8.90 ms | 30 |
-| Rendu complet — 1 000 paragraphes, CSS par défaut | 27.98 ms | 27.00 ms | 20 |
-| Rendu complet — 1 000 paragraphes × 500 règles CSS | 80.26 ms | 78.20 ms | 10 |
-| Rendu complet — 200 arbres de 30 div imbriqués | 20.94 ms | 20.26 ms | 20 |
-| Rendu complet — tests/pages/demo.html (sans images) | 0.56 ms | 0.55 ms | 50 |
+| Analyse HTML — 10 000 paragraphes (≈1,3 Mo) | 37.16 ms | 35.74 ms | 20 |
+| Analyse CSS — 2 000 règles | 9.45 ms | 9.29 ms | 30 |
+| Rendu complet — 1 000 paragraphes, CSS par défaut | 26.86 ms | 26.09 ms | 20 |
+| Rendu complet — 1 000 paragraphes × 500 règles CSS | 79.39 ms | 78.90 ms | 10 |
+| Rendu complet — 200 arbres de 30 div imbriqués | 21.37 ms | 19.37 ms | 20 |
+| Rendu complet — tests/pages/demo.html (sans images) | 0.62 ms | 0.61 ms | 50 |
 
 ## Sécurité — TLS et certificats
 
 Comportement de `oxyde_net` face aux serveurs de test de badssl.com.
 
-**18 / 19 conformes**
+**19 / 19 conformes**
 
 | | Contrôle | Attendu | Obtenu |
 |---|---|---|---|
@@ -38,7 +38,7 @@ Comportement de `oxyde_net` face aux serveurs de test de badssl.com.
 | ✅ | wrong.host.badssl.com — nom d'hôte incorrect | refusé | refusé (NET::ERR_CERT_COMMON_NAME_INVALID) |
 | ✅ | self-signed.badssl.com — certificat auto-signé | refusé | refusé (NET::ERR_CERT_AUTHORITY_INVALID) |
 | ✅ | untrusted-root.badssl.com — racine non reconnue | refusé | refusé (NET::ERR_CERT_AUTHORITY_INVALID) |
-| ❌ | revoked.badssl.com — certificat révoqué | refusé | accepté (HTTP 200) |
+| ✅ | revoked.badssl.com — certificat révoqué | refusé | refusé (NET::ERR_CERT_REVOKED) |
 | ✅ | no-common-name.badssl.com — certificat sans nom | refusé | refusé (NET::ERR_CERT_DATE_INVALID) |
 | ✅ | incomplete-chain.badssl.com — chaîne incomplète (plus strict que Chromium, qui la complète par AIA) | refusé | refusé (NET::ERR_CERT_AUTHORITY_INVALID) |
 | ✅ | tls-v1-0.badssl.com:1010 — TLS 1.0 obsolète | refusé | refusé (ERR_SSL_PROTOCOL_ERROR) |
@@ -54,7 +54,7 @@ Comportement de `oxyde_net` face aux serveurs de test de badssl.com.
 
 En-têtes d'une requête réelle, capturés par un serveur local.
 
-**7 / 8 conformes**
+**8 / 8 conformes**
 
 | | Contrôle | Attendu | Obtenu |
 |---|---|---|---|
@@ -64,8 +64,8 @@ En-têtes d'une requête réelle, capturés par un serveur local.
 | ✅ | En-tête `x-requested-with` — identifiant d'application | absent | absent |
 | ✅ | En-tête `sec-ch-ua-full-version-list` — empreinte détaillée par Client Hints | absent | absent |
 | ✅ | User-Agent sans version détaillée du système ni identifiant unique | chaîne courte et commune | `Mozilla/5.0 (Windows NT 10.0; Win64; x64) Oxyde/0.1` |
-| ❌ | Global Privacy Control (`Sec-GPC: 1`) | envoyé | absent |
-| ✅ | Nombre total d'en-têtes envoyés (surface d'empreinte) | ≤ 6 | 4 (host, user-agent, accept, accept-encoding) |
+| ✅ | Global Privacy Control (`Sec-GPC: 1`) | envoyé | 1 |
+| ✅ | Nombre total d'en-têtes envoyés (surface d'empreinte) | ≤ 6 | 6 (accept-encoding, host, user-agent, accept, sec-gpc, accept-language) |
 
 ## Compatibilité et bancs publics
 

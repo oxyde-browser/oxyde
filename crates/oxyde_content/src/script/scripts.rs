@@ -185,7 +185,7 @@ fn start(vm: &mut Vm, node: NodeId, checkpoint: bool) {
         if let Some(url) = target {
             super::modules::import_for_element(vm, node, &url);
             if checkpoint {
-                vm.run_microtasks();
+                super::tasks::checkpoint(vm);
             }
         }
         return;
@@ -217,7 +217,7 @@ fn start(vm: &mut Vm, node: NodeId, checkpoint: bool) {
             } else {
                 run_classic(vm, Some(node), &source);
                 if checkpoint {
-                    vm.run_microtasks();
+                    super::tasks::checkpoint(vm);
                 }
             }
         }
@@ -262,7 +262,7 @@ pub(super) fn loaded(vm: &mut Vm, node: NodeId, result: Result<crate::FetchRespo
             let source = String::from_utf8_lossy(&response.body);
             let source = source.strip_prefix('\u{feff}').unwrap_or(&source);
             run_classic(vm, Some(node), source);
-            vm.run_microtasks();
+            super::tasks::checkpoint(vm);
             dispatch_simple(vm, node, "load", false);
         }
         _ => {
