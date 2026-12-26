@@ -467,7 +467,8 @@ propriétés, WebAssembly.
 ### Jalon 9 — Plateforme web étendue
 
 Stockage (IndexedDB, quotas), audio et vidéo, canvas, WebGL et WebGPU, WebRTC, service workers,
-protocole DevTools et son écran, extensions, PDF, installateur et mises à jour.
+protocole DevTools et son écran, extensions (en WebAssembly, voir l'étape P), PDF,
+installateur et mises à jour.
 
 ### Jalon 10 — Autres systèmes
 
@@ -501,6 +502,7 @@ Trois paliers, à franchir dans l'ordre :
 | **Alpha** | lire et utiliser les sites courants, sans y passer la journée | H, I, J |
 | **Bêta** | s'en servir tous les jours, le confier à des testeurs | K, L, M, N |
 | **1.0** | le recommander à quelqu'un, chiffres à l'appui | O, P, Q, R |
+| en continu | le dépôt se comprend et se suit de l'extérieur | S |
 
 L'ordre met d'abord ce sans quoi rien d'autre ne se voit : tant que les sites courants ne se
 chargent pas et qu'on ne peut pas y taper, ni les écrans restants ni la vitesse ne comptent.
@@ -1273,7 +1275,14 @@ Fin du jalon 7 : les écrans de la maquette qui manquent.
 
 - [ ] IndexedDB, Cache API, quotas ; service workers et notifications.
 - [ ] Protocole DevTools et écran DevTools de la maquette.
-- [ ] Extensions (WebExtensions, Manifest V3) et leur écran.
+- [ ] **Extensions en WebAssembly** et leur écran. Décidé le 16 décembre 2026 : les
+      extensions d'Oxyde sont des modules WebAssembly qui accèdent au DOM des pages par
+      des fonctions hôtes Rust, sans couche JavaScript, avec une sécurité par capacités ;
+      ce choix remplace les WebExtensions (Manifest V3) prévues jusque-là. Spécification :
+      [architecture/wasm-extensions-dom.md](architecture/wasm-extensions-dom.md) ; suivi : issue n° 64 et ses
+      tâches n° 65 à 84. Le socle (DOM core dans `oxyde_dom`, seul chemin de mutation
+      partagé par JavaScript, WebAssembly et l'analyseur HTML) se fait dès maintenant,
+      sans attendre cette étape.
 - [ ] Lecteur PDF.
 - [ ] Synchronisation des favoris et des onglets entre appareils (« Onglets d'autres
       appareils » de la maquette).
@@ -1323,6 +1332,41 @@ tenu vaut mieux qu'une promesse. Un banc qui ne se termine pas est noté comme t
 par un score partiel.
 
 **1.0** quand O à R sont cochés.
+
+### S — Le dépôt et sa vitrine (en continu, dès l'alpha)
+
+Ajoutée le 26 décembre 2026. Ce chantier ne dépend d'aucune autre étape et avance à
+côté d'elles : quelqu'un qui découvre le dépôt doit comprendre en une page ce qu'est
+Oxyde, où il en est, et comment l'essayer.
+
+- [x] **README** refait : ce qu'est Oxyde, son état réel et ses chiffres, repris de
+      `conformance/` et de `docs/BANCS.md` et jamais estimés ; le détail part dans le wiki.
+- [x] **Fichiers du dépôt** : `CONTRIBUTING.md`, `SECURITY.md`, `CHANGELOG.md`, modèles de
+      PR et d'issue.
+- [x] **Wiki** : pages écrites dans `docs/wiki/`, relues comme le code.
+- [ ] Wiki publié : première page créée à la main dans l'onglet Wiki de GitHub (il n'existe
+      pas avant), puis recopie automatique de `docs/wiki/` à chaque fusion dans `main`.
+- [ ] **Releases** : préversions datées (`v0.1.0-alpha.N`), chacune avec ses notes tirées de
+      `CHANGELOG.md` et ses chiffres de conformité du jour ; méthode dans
+      `docs/RELEASES.md`. D'abord une archive de l'exécutable Windows non signé, marquée
+      « préversion » ; l'installateur signé et les mises à jour sont l'étape N.
+- [ ] Première préversion publiée.
+- [ ] **Page du projet** (GitHub Pages) : présentation, captures, état, lien vers les
+      releases. Le nom du dépôt et de l'organisation peut encore changer : l'adresse est
+      fixée à ce moment-là, et les liens internes du dépôt restent relatifs pour que le
+      renommage ne casse rien.
+- [ ] Description, sujets et adresse de la page renseignés sur la fiche GitHub du dépôt.
+- [ ] Ménage des branches, **à faire avec la première préversion** (décidé le 26 décembre
+      2026) : supprimer les branches déjà contenues dans `main`, après avoir revérifié la
+      liste ce jour-là (53 au 26 décembre) et qu'aucune PR ouverte ne s'en sert ; trancher le
+      sort des anciennes branches de jalon ; activer la suppression automatique des branches
+      fusionnées dans les réglages du dépôt.
+- [ ] PR et issues closes ou étiquetées ;
+      `conformance/README.md` (« Écarts connus ») et le tableau des bancs publics de
+      `docs/BANCS.md` remis à jour, plusieurs lignes datant d'avant le jalon 4.
+- [ ] L'en-tête de ce document (« État au 12 novembre 2026 ») remis à jour à chaque palier.
+
+L'intégration continue est l'étape K ; elle servira aussi à construire les releases.
 
 ### Règles tenues jusqu'au bout
 

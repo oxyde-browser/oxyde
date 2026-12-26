@@ -1,19 +1,17 @@
 //! Compléments du DOM : opérations de `Node`, `Element`, `CharacterData`,
 //! `Text`, `Document` et `DOMTokenList` (DOM Standard, WHATWG).
 //!
+//! Les algorithmes et les contrôles du standard sont dans `oxyde_dom` : ce
+//! module convertit les arguments et traduit un refus en `DOMException`.
+//!
 //! LIMITES CONNUES : `insertAdjacentHTML` analyse son fragment comme le contenu d'un `<body>`.
 
-use oxyde_dom::{Document, NodeData, NodeId};
+use oxyde_dom::{Document, DomError, NodeId};
 use oxyde_js::{JsResult, Value, Vm};
 
-use super::{arg, host, node_arg, node_of, number, string, this_node, wrap, wrap_all, wrap_opt};
-
-/// Profondeur maximale explorée par les comparaisons d'arbres.
-const MAX_DEPTH: usize = 2_000;
-
-fn dom_error(vm: &mut Vm, name: &str, message: &str) -> Value {
-    super::dom_exception(vm, name, message)
-}
+use super::{
+    arg, dom_result, host, node_arg, node_of, number, string, this_node, wrap, wrap_all, wrap_opt,
+};
 
 // ---- Node ----------------------------------------------------------------------------
 
@@ -144,127 +142,21 @@ pub(super) fn normalize(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult 
     Ok(Value::Undefined)
 }
 
-/// Égalité structurelle de deux nœuds (DOM Standard §4.4, « equals »).
-fn nodes_equal(doc: &Document, a: NodeId, b: NodeId, depth: usize) -> bool {
-    if depth > MAX_DEPTH {
-        return false;
-    }
-    let same = match (&doc.node(a).data, &doc.node(b).data) {
-        (NodeData::Document, NodeData::Document) | (NodeData::Fragment, NodeData::Fragment) => true,
-        (
-            NodeData::Doctype {
-                name: n1,
-                public_id: p1,
-                system_id: s1,
-            },
-            NodeData::Doctype {
-                name: n2,
-                public_id: p2,
-                system_id: s2,
-            },
-        ) => n1 == n2 && p1 == p2 && s1 == s2,
-        (NodeData::Text(x), NodeData::Text(y)) | (NodeData::Comment(x), NodeData::Comment(y)) => {
-            x == y
-        }
-        (
-            NodeData::ProcessingInstruction {
-                target: t1,
-                data: d1,
-            },
-            NodeData::ProcessingInstruction {
-                target: t2,
-                data: d2,
-            },
-        ) => t1 == t2 && d1 == d2,
-        (NodeData::Element(x), NodeData::Element(y)) => {
-            // Nom local d'un attribut : son nom qualifié sans préfixe.
-            let local = |attr: &oxyde_dom::Attribute| -> String {
-                match &attr.prefix {
-                    Some(prefix) => attr
-                        .name
-                        .get(prefix.len() + 1..)
-                        .unwrap_or(&attr.name)
-                        .to_owned(),
-                    None => attr.name.clone(),
-                }
-            };
-            x.ns == y.ns
-                && x.prefix == y.prefix
-                && x.name == y.name
-                && x.attrs.len() == y.attrs.len()
-                && x.attrs.iter().all(|attr| {
-                    y.attrs.iter().any(|other| {
-                        other.ns == attr.ns
-                            && other.value == attr.value
-                            && local(other) == local(attr)
-                    })
-                })
-        }
-        _ => false,
-    };
-    if !same {
-        return false;
-    }
-    let (left, right): (Vec<NodeId>, Vec<NodeId>) =
-        (doc.children(a).collect(), doc.children(b).collect());
-    left.len() == right.len()
-        && left
-            .iter()
-            .zip(&right)
-            .all(|(x, y)| nodes_equal(doc, *x, *y, depth + 1))
-}
-
 pub(super) fn is_equal_node(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     let Some(other) = node_of(vm, &arg(args, 0)) else {
         return Ok(Value::Bool(false));
     };
     Ok(Value::Bool(
-        host(vm).is_some_and(|h| nodes_equal(&h.doc, node, other, 0)),
+        host(vm).is_some_and(|h| h.doc.is_equal_node(node, other)),
     ))
 }
-
-const DISCONNECTED: usize = 1;
-const PRECEDING: usize = 2;
-const FOLLOWING: usize = 4;
-const CONTAINS: usize = 8;
-const CONTAINED_BY: usize = 16;
-const IMPLEMENTATION_SPECIFIC: usize = 32;
 
 pub(super) fn compare_document_position(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     let other = node_arg(vm, &arg(args, 0))?;
-    let Some(h) = host(vm) else {
-        return Ok(number(0));
-    };
-    let doc = &h.doc;
-    if node == other {
-        return Ok(number(0));
-    }
-    let root_of = |n: NodeId| doc.ancestors(n).last().unwrap_or(n);
-    let (root, other_root) = (root_of(node), root_of(other));
-    if root != other_root {
-        // Arbres distincts : l'ordre est arbitraire mais constant.
-        let order = if other.index() < node.index() {
-            PRECEDING
-        } else {
-            FOLLOWING
-        };
-        return Ok(number(DISCONNECTED | IMPLEMENTATION_SPECIFIC | order));
-    }
-    if doc.ancestors(node).any(|a| a == other) {
-        return Ok(number(CONTAINS | PRECEDING));
-    }
-    if doc.ancestors(other).any(|a| a == node) {
-        return Ok(number(CONTAINED_BY | FOLLOWING));
-    }
-    // Ordre du document : le premier des deux rencontré en parcourant l'arbre.
-    let first = doc.descendants(root).find(|n| *n == node || *n == other);
-    Ok(number(if first == Some(other) {
-        PRECEDING
-    } else {
-        FOLLOWING
-    }))
+    let position = host(vm).map_or(0, |h| h.doc.compare_document_position(node, other));
+    Ok(number(usize::from(position)))
 }
 
 // ---- insertAdjacent… ---------------------------------------------------------------------
@@ -277,33 +169,16 @@ fn insert_adjacent(
     position: &str,
     nodes: &[NodeId],
 ) -> JsResult<bool> {
-    let (parent, first, next) = match host(vm) {
-        Some(h) => {
-            let links = h.doc.node(element);
-            (links.parent, links.first_child, links.next_sibling)
-        }
-        None => return Ok(false),
+    let Some(point) = host(vm).map(|h| h.doc.adjacent_insertion_point(element, position)) else {
+        return Ok(false);
     };
-    match position.to_ascii_lowercase().as_str() {
-        "beforebegin" => match parent {
-            Some(parent) => super::tree::insert_all(vm, parent, nodes, Some(element))?,
-            None => return Ok(false),
-        },
-        "afterbegin" => super::tree::insert_all(vm, element, nodes, first)?,
-        "beforeend" => super::tree::insert_all(vm, element, nodes, None)?,
-        "afterend" => match parent {
-            Some(parent) => super::tree::insert_all(vm, parent, nodes, next)?,
-            None => return Ok(false),
-        },
-        _ => {
-            return Err(dom_error(
-                vm,
-                "SyntaxError",
-                "position attendue : beforebegin, afterbegin, beforeend ou afterend",
-            ));
+    match dom_result(vm, point)? {
+        Some((parent, before)) => {
+            super::tree::insert_all(vm, parent, nodes, before)?;
+            Ok(true)
         }
+        None => Ok(false),
     }
-    Ok(true)
 }
 
 pub(super) fn insert_adjacent_element(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
@@ -349,17 +224,6 @@ pub(super) fn insert_adjacent_html(vm: &mut Vm, this: &Value, args: &[Value]) ->
 
 // ---- CharacterData et Text ---------------------------------------------------------------
 
-/// Texte d'un nœud texte ou commentaire, en unités UTF-16.
-fn data_units(vm: &mut Vm, node: NodeId) -> Vec<u16> {
-    host(vm)
-        .and_then(|h| {
-            h.doc
-                .character_data(node)
-                .map(|t| t.encode_utf16().collect())
-        })
-        .unwrap_or_default()
-}
-
 /// Position entière d'un argument (`unsigned long`).
 pub(super) fn offset_arg(vm: &mut Vm, value: &Value) -> JsResult<usize> {
     let n = vm.to_number(value)?;
@@ -375,29 +239,22 @@ pub(super) fn offset_arg(vm: &mut Vm, value: &Value) -> JsResult<usize> {
     })
 }
 
-/// `replaceData(offset, count, data)` (DOM Standard §4.10) : la base de
-/// toutes les modifications de `CharacterData`.
-fn replace_units(
+fn narrow(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+/// Applique `operation` au document, note que la page a changé et lève la
+/// `DOMException` d'un refus.
+fn apply<T>(
     vm: &mut Vm,
-    node: NodeId,
-    offset: usize,
-    count: usize,
-    data: &str,
-) -> JsResult<()> {
-    let narrow = |n: usize| u32::try_from(n).unwrap_or(u32::MAX);
-    let done = host(vm).is_some_and(|h| {
-        h.dirty = true;
-        h.doc
-            .replace_data(node, narrow(offset), narrow(count), data)
-    });
-    if !done {
-        return Err(dom_error(
-            vm,
-            "IndexSizeError",
-            "la position dépasse la longueur des données",
-        ));
-    }
-    Ok(())
+    operation: impl FnOnce(&mut Document) -> Result<T, DomError>,
+) -> JsResult<T> {
+    let Some(h) = host(vm) else {
+        return Err(vm.error("TypeError", "document indisponible"));
+    };
+    h.dirty = true;
+    let outcome = operation(&mut h.doc);
+    dom_result(vm, outcome)
 }
 
 /// Refuse un appel à `name` qui reçoit moins de `count` arguments.
@@ -414,90 +271,59 @@ fn require(vm: &mut Vm, args: &[Value], count: usize, name: &str) -> JsResult<()
 pub(super) fn substring_data(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     require(vm, args, 2, "substringData")?;
-    let offset = offset_arg(vm, &arg(args, 0))?;
-    let count = offset_arg(vm, &arg(args, 1))?;
-    let units = data_units(vm, node);
-    if offset > units.len() {
-        return Err(dom_error(
-            vm,
-            "IndexSizeError",
-            "la position dépasse la longueur des données",
-        ));
-    }
-    let end = offset.saturating_add(count).min(units.len());
-    string(&String::from_utf16_lossy(
-        units.get(offset..end).unwrap_or(&[]),
-    ))
+    let offset = narrow(offset_arg(vm, &arg(args, 0))?);
+    let count = narrow(offset_arg(vm, &arg(args, 1))?);
+    let Some(text) = host(vm).map(|h| h.doc.substring_character_data(node, offset, count)) else {
+        return string("");
+    };
+    string(&dom_result(vm, text)?)
 }
 
 pub(super) fn append_data(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     require(vm, args, 1, "appendData")?;
     let data = vm.to_string(&arg(args, 0))?;
-    let length = data_units(vm, node).len();
-    replace_units(vm, node, length, 0, &data)?;
+    apply(vm, |doc| doc.append_character_data(node, &data))?;
     Ok(Value::Undefined)
 }
 
 pub(super) fn insert_data(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     require(vm, args, 2, "insertData")?;
-    let offset = offset_arg(vm, &arg(args, 0))?;
+    let offset = narrow(offset_arg(vm, &arg(args, 0))?);
     let data = vm.to_string(&arg(args, 1))?;
-    replace_units(vm, node, offset, 0, &data)?;
+    apply(vm, |doc| doc.replace_character_data(node, offset, 0, &data))?;
     Ok(Value::Undefined)
 }
 
 pub(super) fn delete_data(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     require(vm, args, 2, "deleteData")?;
-    let offset = offset_arg(vm, &arg(args, 0))?;
-    let count = offset_arg(vm, &arg(args, 1))?;
-    replace_units(vm, node, offset, count, "")?;
+    let offset = narrow(offset_arg(vm, &arg(args, 0))?);
+    let count = narrow(offset_arg(vm, &arg(args, 1))?);
+    apply(vm, |doc| {
+        doc.replace_character_data(node, offset, count, "")
+    })?;
     Ok(Value::Undefined)
 }
 
 pub(super) fn replace_data(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     require(vm, args, 3, "replaceData")?;
-    let offset = offset_arg(vm, &arg(args, 0))?;
-    let count = offset_arg(vm, &arg(args, 1))?;
+    let offset = narrow(offset_arg(vm, &arg(args, 0))?);
+    let count = narrow(offset_arg(vm, &arg(args, 1))?);
     let data = vm.to_string(&arg(args, 2))?;
-    replace_units(vm, node, offset, count, &data)?;
+    apply(vm, |doc| {
+        doc.replace_character_data(node, offset, count, &data)
+    })?;
     Ok(Value::Undefined)
 }
 
 pub(super) fn split_text(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
-    let offset = u32::try_from(offset_arg(vm, &arg(args, 0))?).unwrap_or(u32::MAX);
-    let new = host(vm).and_then(|h| {
-        h.dirty = true;
-        h.doc.split_text(node, offset)
-    });
-    match new {
-        Some(new) => Ok(wrap(vm, new)),
-        None => Err(dom_error(
-            vm,
-            "IndexSizeError",
-            "la position dépasse la longueur du texte",
-        )),
-    }
-}
-
-/// `wholeText` : le texte de ce nœud et de ses voisins texte contigus.
-pub(super) fn whole_text(doc: &Document, node: NodeId) -> String {
-    let is_text = |n: NodeId| matches!(doc.node(n).data, NodeData::Text(_));
-    let mut first = node;
-    while let Some(previous) = doc.node(first).prev_sibling.filter(|p| is_text(*p)) {
-        first = previous;
-    }
-    let mut out = String::new();
-    let mut current = Some(first);
-    while let Some(n) = current.filter(|n| is_text(*n)) {
-        out.push_str(doc.text(n).unwrap_or(""));
-        current = doc.node(n).next_sibling;
-    }
-    out
+    let offset = narrow(offset_arg(vm, &arg(args, 0))?);
+    let new = apply(vm, |doc| doc.split_text_at(node, offset))?;
+    Ok(wrap(vm, new))
 }
 
 // ---- Document ------------------------------------------------------------------------------
