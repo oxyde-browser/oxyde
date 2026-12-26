@@ -1229,7 +1229,36 @@ Fin du jalon 5. Un navigateur lit du contenu hostile : sans ce bloc, pas de test
 - [ ] Un processus par site, cadres compris ; deux onglets d'un même site partagent le leur.
 - [ ] Erreurs de certificat complètes (révocation, HSTS, liste de préchargement) ; contenu
       mixte bloqué ; mode « HTTPS seulement ».
-- [ ] CSP, `X-Frame-Options`, `Referrer-Policy`, CORP, COOP et COEP.
+- [ ] **Politique de sécurité de contenu (CSP)**. MANQUE constaté le 26 décembre 2026 : rien
+      n'est appliqué. L'en-tête `Content-Security-Policy` n'est pas lu, la balise
+      `<meta http-equiv>` non plus, et ni `eval` ni les scripts en ligne ne sont contrôlés :
+      une page qui se protège ainsi contre l'injection de script ne l'est pas dans Rutilium.
+      Découpage en lots, dans l'ordre conseillé (chaque lot se mesure sur le dossier
+      `content-security-policy` de WPT) :
+  - [ ] **Lot 1 — Lire la politique.** Analyse de l'en-tête (plusieurs en-têtes, plusieurs
+        politiques séparées par des virgules) en directives et listes de sources ; la
+        politique est attachée au document et transmise au processus de rendu. Aucun
+        blocage encore : le lot ne peut casser aucun site.
+  - [ ] **Lot 2 — Scripts.** `script-src` avec repli sur `default-src` : sources par hôte et
+        schéma, `'self'`, `'none'`, `'nonce-…'`, empreintes `'sha256-…'`, `'strict-dynamic'` ;
+        scripts en ligne, attributs d'évènement (`onclick=`) et adresses `javascript:` refusés
+        sans `'unsafe-inline'`. C'est le lot qui porte la protection : à faire en premier.
+  - [ ] **Lot 3 — `eval`.** `eval`, `Function`, `setTimeout` et `setInterval` avec du texte
+        refusés sans `'unsafe-eval'` ; `'wasm-unsafe-eval'` pour WebAssembly. Demande à
+        `anatase` un point d'accroche que l'hôte consulte avant de compiler du texte.
+  - [ ] **Lot 4 — Balise `<meta http-equiv="Content-Security-Policy">`**, appliquée à ce qui
+        suit dans le document ; `frame-ancestors`, `sandbox` et `report-uri` y sont ignorés.
+  - [ ] **Lot 5 — Autres ressources.** `style-src` (feuilles, `<style>`, attribut `style`),
+        `img-src`, `font-src`, `connect-src` (`fetch`, `XMLHttpRequest`, WebSocket,
+        `EventSource`), `media-src`, `worker-src`, `object-src`, `base-uri`, `form-action`.
+        Le contrôle se fait en un seul point, là où une requête de page est émise.
+  - [ ] **Lot 6 — Cadres.** `frame-src`, `child-src`, `frame-ancestors` (qui remplace
+        `X-Frame-Options`) et `sandbox` ; s'appuie sur les cadres (`<iframe>`) déjà en place.
+  - [ ] **Lot 7 — Rapports.** Évènement `securitypolicyviolation`, message dans la console,
+        `Content-Security-Policy-Report-Only`, `report-uri` et `report-to`.
+  - [ ] **Lot 8 — Durcissement.** `upgrade-insecure-requests`, `require-trusted-types-for`
+        et `trusted-types`.
+- [ ] `X-Frame-Options`, `Referrer-Policy`, CORP, COOP et COEP.
 - [ ] Autorisations par site (localisation, notifications, caméra, micro, presse-papiers),
       avec l'écran « Infos du site » de la maquette.
 - [ ] **Fuzzing** des analyseurs qui lisent le réseau (HTML, CSS, JavaScript, images,
