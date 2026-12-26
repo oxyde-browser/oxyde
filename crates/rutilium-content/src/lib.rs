@@ -298,6 +298,21 @@ pub struct FetchResponse {
     pub body: Vec<u8>,
 }
 
+/// Synchronous read of a resource by the embedder, for what a script waits
+/// for on the spot (a worker's `importScripts`). It blocks the page until the
+/// answer arrives: the embedder applies its own timeouts.
+pub type BlockingFetcher =
+    std::sync::Arc<dyn Fn(&FetchRequest) -> Result<FetchResponse, String> + Send + Sync>;
+
+/// The lent fetcher, as the page keeps it.
+struct LentFetcher(BlockingFetcher);
+
+impl std::fmt::Debug for LentFetcher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LentFetcher")
+    }
+}
+
 /// Côté maximal d'une image décodée, en pixels.
 const MAX_IMAGE_SIDE: u32 = 16_384;
 /// Mémoire maximale allouée pour décoder une image (256 Mio).
@@ -1003,6 +1018,8 @@ pub struct Page {
     /// Instructions accordées à chaque tâche de script ; `None` : la valeur
     /// par défaut du moteur.
     task_budget: Option<u64>,
+    /// Synchronous fetcher lent by the embedder, if any.
+    blocking_fetcher: Option<LentFetcher>,
     /// Texte de `document.cookie`, tel que l'embarqueur l'a fourni.
     cookies: String,
     styles: StyleMap,
@@ -1515,6 +1532,7 @@ impl Page {
             frames,
             engine: None,
             task_budget: None,
+            blocking_fetcher: None,
             cookies: String::new(),
             styles: StyleMap::default(),
             tree: None,
@@ -1935,6 +1953,7 @@ impl Page {
         if let Some(budget) = self.task_budget {
             engine.set_task_budget(budget);
         }
+        engine.set_blocking_fetcher(self.blocking_fetcher.as_ref().map(|lent| lent.0.clone()));
         engine.set_cookies(&self.cookies);
         engine.set_viewport(self.viewport.width, self.viewport.height);
         engine.set_layout_env(self.layout_env());
@@ -2044,6 +2063,18 @@ impl Page {
         if let Some(engine) = self.engine.as_mut() {
             engine.set_task_budget(budget);
         }
+    }
+
+    /// Lends the page a synchronous network read. Without it,
+    /// `importScripts` only serves scripts whose address is written as a
+    /// literal in the worker source, read ahead of time; with it, a computed
+    /// address is read on the spot. The embedder enforces its policy
+    /// (allowed schemes, timeouts) in the function it lends.
+    pub fn set_blocking_fetcher(&mut self, fetcher: BlockingFetcher) {
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_blocking_fetcher(Some(fetcher.clone()));
+        }
+        self.blocking_fetcher = Some(LentFetcher(fetcher));
     }
 
     /// Fixe la taille de la fenêtre que voient les scripts avant la première

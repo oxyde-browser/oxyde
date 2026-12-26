@@ -817,6 +817,8 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
     journal("document reçu", started);
     let xml = xml_type_of(&url);
     let mut page = Page::from_source(url, &html, xml);
+    // A worker's `importScripts` reads a computed address on the spot.
+    page.set_blocking_fetcher(std::sync::Arc::new(fetch_for_script));
     let document = page.url().clone();
     if let Some(cookies) = read_cookies(&document) {
         page.set_cookies(&cookies);

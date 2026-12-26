@@ -48,7 +48,7 @@
 //   sans retirer ses écouteurs ni relancer `load`.
 (function (parseHtmlDocument, attachShadowRoot, shadowRootOf, shadowHostOf, assignedSlotOf,
   assignedNodesOf, deepFocused, shadowRootList, parseXmlDocument, defineCustomElement,
-  markCustomElement, setReactionHandler, setSheetText) {
+  markCustomElement, setReactionHandler, setSheetText, hostServes, hostGet, hostSet) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -1211,4 +1211,76 @@
       enumerable: true, configurable: true,
     });
   }
+
+  // ---- Node attributes as prototype accessors --------------------------------------------------------------
+  // The host serves a node's attributes on the object itself. Libraries
+  // take them through their descriptor as soon as they load
+  // (`Object.getOwnPropertyDescriptor(Node.prototype, "firstChild").get`,
+  // Svelte 5): each prototype therefore carries the accessor of its
+  // attributes. Only attributes the host really serves are installed, so
+  // that a `"x" in Element.prototype` test does not lie; a capitalized name
+  // is a read-only attribute.
+  // KNOWN LIMIT: `[PutForwards]` (`classList`, `style`) and `[Replaceable]`
+  // are not told apart from an ordinary attribute.
+  const attributes = {
+    Node: "NodeType NodeName BaseURI IsConnected OwnerDocument ParentNode ParentElement ChildNodes "
+      + "FirstChild LastChild PreviousSibling NextSibling nodeValue textContent",
+    Element: "NamespaceURI Prefix LocalName TagName id className classList slot Attributes ShadowRoot "
+      + "innerHTML outerHTML scrollTop scrollLeft ScrollWidth ScrollHeight ClientTop ClientLeft "
+      + "ClientWidth ClientHeight Children FirstElementChild LastElementChild ChildElementCount "
+      + "PreviousElementSibling NextElementSibling AssignedSlot",
+    CharacterData: "data Length PreviousElementSibling NextElementSibling",
+    Text: "WholeText AssignedSlot",
+    HTMLElement: "title lang translate dir hidden inert accessKey AccessKeyLabel draggable spellcheck "
+      + "innerText outerText style Dataset nonce autofocus tabIndex OffsetParent OffsetTop OffsetLeft "
+      + "OffsetWidth OffsetHeight contentEditable IsContentEditable",
+    SVGElement: "style Dataset nonce autofocus tabIndex",
+    Document: "URL DocumentURI CompatMode CharacterSet Charset InputEncoding ContentType Doctype "
+      + "DocumentElement Implementation domain Referrer cookie ReadyState title dir body Head Images "
+      + "Embeds Plugins Links Forms Scripts CurrentScript DefaultView designMode Hidden VisibilityState "
+      + "ActiveElement Children FirstElementChild LastElementChild ChildElementCount",
+    DocumentType: "Name PublicId SystemId",
+    DocumentFragment: "Children FirstElementChild LastElementChild ChildElementCount",
+    Attr: "NamespaceURI Prefix LocalName Name value OwnerElement Specified",
+  };
+  const probes = {
+    Node: () => [global.document.createElement("div"), global.document.createTextNode("")],
+    Element: () => [global.document.createElement("div")],
+    CharacterData: () => [global.document.createTextNode("")],
+    Text: () => [global.document.createTextNode("")],
+    HTMLElement: () => [global.document.createElement("div")],
+    SVGElement: () => [global.document.createElementNS(SVG_NS, "g")],
+    Document: () => [global.document],
+    DocumentType: () => [global.document.implementation.createDocumentType("html", "", "")],
+    DocumentFragment: () => [global.document.createDocumentFragment()],
+    Attr: () => [global.document.createAttribute("a")],
+  };
+  // The probes need a document: installation waits for the window's first
+  // task, when `document` exists (see `install_accessors`).
+  return () => {
+  for (const [interfaceName, names] of Object.entries(attributes)) {
+    const Interface = global[interfaceName];
+    if (typeof Interface !== "function") continue;
+    let samples;
+    try { samples = probes[interfaceName](); } catch { continue; }
+    for (const listed of names.split(" ")) {
+      const readOnly = listed[0] !== listed[0].toLowerCase() && listed !== "URL";
+      const name = listed === "URL" ? listed : listed[0].toLowerCase() + listed.slice(1);
+      if (Object.prototype.hasOwnProperty.call(Interface.prototype, name)) continue;
+      if (!samples.some((sample) => hostServes(sample, name))) continue;
+      const accessor = {
+        get [name]() { return hostGet(this, name); },
+        set [name](value) {
+          if (hostSet(this, name, value)) return;
+          // The host does not keep this write: as before, the value becomes
+          // a property of the object.
+          define(this, name, { value, writable: true, enumerable: true, configurable: true });
+        },
+      };
+      const descriptor = Object.getOwnPropertyDescriptor(accessor, name);
+      if (readOnly || name === "URL") descriptor.set = undefined;
+      define(Interface.prototype, name, descriptor);
+    }
+  }
+  };
 })
