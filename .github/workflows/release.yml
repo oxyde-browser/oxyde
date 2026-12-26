@@ -1,0 +1,56 @@
+# Construit l'exécutable Windows et prépare une release en brouillon
+# quand une étiquette v* est poussée. Méthode : docs/RELEASES.md.
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Installer Rust
+        shell: bash
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Construire
+        run: cargo build --release --locked -p oxyde
+      - name: Composer l'archive et les notes
+        shell: bash
+        env:
+          ETIQUETTE: ${{ github.ref_name }}
+        run: |
+          version="${ETIQUETTE#v}"
+          dossier="oxyde-${version}-windows-x86_64"
+          mkdir -p "${dossier}/licences-polices"
+          cp target/release/oxyde.exe LICENSE README.md CHANGELOG.md "${dossier}/"
+          for f in assets/fonts/*/OFL.txt; do
+            cp "$f" "${dossier}/licences-polices/$(basename "$(dirname "$f")")-OFL.txt"
+          done
+          7z a "${dossier}.zip" "${dossier}"
+          # Notes : la section du journal qui porte cette version.
+          awk -v v="${version}" '
+            /^## / { dans = (index($0, "## " v " ") == 1 || $0 == "## " v) }
+            dans && !/^## / { print }
+          ' CHANGELOG.md > notes.md
+          if [ ! -s notes.md ]; then
+            echo "Aucune section ${version} dans CHANGELOG.md" >&2
+            exit 1
+          fi
+          printf '\n---\nExécutable Windows non signé, sans mises à jour automatiques. Oxyde est en cours de développement : ne pas l'"'"'utiliser pour des données sensibles.\n' >> notes.md
+          echo "ARCHIVE=${dossier}.zip" >> "$GITHUB_ENV"
+      - name: Créer la release en brouillon
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          ETIQUETTE: ${{ github.ref_name }}
+        run: |
+          options=(--draft --title "Oxyde ${ETIQUETTE#v}" --notes-file notes.md)
+          case "${ETIQUETTE}" in *-*) options+=(--prerelease) ;; esac
+          gh release create "${ETIQUETTE}" "${ARCHIVE}" "${options[@]}"
