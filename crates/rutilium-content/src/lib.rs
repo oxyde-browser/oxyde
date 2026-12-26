@@ -1269,6 +1269,13 @@ fn image_target(
 /// Images du document. Celles de `previous` dont l'adresse n'a pas changé
 /// sont conservées ; une image déjà reçue sert à tous les éléments qui la
 /// montrent.
+/// Whether `node` is an image with `loading=lazy`.
+fn is_lazy(doc: &Document, node: NodeId) -> bool {
+    doc.element(node)
+        .and_then(|el| el.attr("loading"))
+        .is_some_and(|value| value.eq_ignore_ascii_case("lazy"))
+}
+
 fn collect_images(
     doc: &Document,
     base: &Url,
@@ -2006,6 +2013,20 @@ impl Page {
                 frame.xml,
             );
         }
+        // Images already received tell their element before the window
+        // fires `load`, as the page waits for them. Lazy images do not hold
+        // the window back: theirs come after.
+        let mut later = std::collections::VecDeque::new();
+        for task in std::mem::take(&mut self.tasks) {
+            match task {
+                Task::Image { node, loaded } if !is_lazy(&self.doc, node) => {
+                    let kind = if loaded { "load" } else { "error" };
+                    engine.dispatch_from_host(&mut self.doc, node, kind, false, false);
+                }
+                other => later.push_back(other),
+            }
+        }
+        self.tasks = later;
         engine.dispatch(&mut self.doc, None, "load");
         engine.take_dirty();
         self.engine = Some(engine);
