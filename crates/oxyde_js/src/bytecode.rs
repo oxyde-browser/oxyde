@@ -667,6 +667,10 @@ pub(crate) struct FunctionProto {
     /// Les éléments de `arguments` sont liés aux paramètres : fonction non
     /// stricte dont les paramètres sont de simples identifiants distincts.
     pub(crate) mapped_arguments: bool,
+    /// Le code lit les arguments reçus au-delà des registres de ses
+    /// paramètres (`arguments`, paramètre de reste, `eval` direct) : l'appel
+    /// doit alors en garder la liste dans le cadre.
+    pub(crate) needs_args: bool,
     /// Vrai si l'objet `arguments` de la fonction porte `callee` (fonction
     /// non stricte aux paramètres simples) ; sinon y lire `callee` lève
     /// `TypeError`.

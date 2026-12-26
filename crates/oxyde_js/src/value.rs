@@ -371,6 +371,41 @@ pub fn string_to_number(s: &str) -> f64 {
     s.parse::<f64>().unwrap_or(f64::NAN)
 }
 
+/// Reste d'une division, `x % y` (ECMA-262 §6.1.6.1.6).
+///
+/// Entre deux entiers, cas de loin le plus courant, le reste se calcule sur
+/// des entiers : celui des flottants passe par une routine bien plus lente.
+#[must_use]
+pub fn remainder(x: f64, y: f64) -> f64 {
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "l'aller-retour ci-dessous écarte tout nombre que la conversion change"
+    )]
+    let (xi, yi) = (x as i64, y as i64);
+    #[expect(
+        clippy::cast_precision_loss,
+        clippy::float_cmp,
+        reason = "égalité exacte voulue : le nombre est un entier représentable"
+    )]
+    if xi as f64 == x
+        && yi as f64 == y
+        && let Some(rest) = xi.checked_rem(yi)
+    {
+        // Un reste nul garde le signe du dividende : `-4 % 2` vaut `-0`.
+        return if rest == 0 && x.is_sign_negative() {
+            -0.0
+        } else {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "plus petit en valeur absolue que x"
+            )]
+            let rest = rest as f64;
+            rest
+        };
+    }
+    x % y
+}
+
 /// `ToInt32` (ECMA-262 §7.1.6).
 #[must_use]
 pub fn to_int32(n: f64) -> i32 {
@@ -382,6 +417,17 @@ pub fn to_int32(n: f64) -> i32 {
 pub fn to_uint32(n: f64) -> u32 {
     if !n.is_finite() {
         return 0;
+    }
+    // Cas courant : le nombre tient dans un entier de 64 bits, dont les
+    // 32 bits de poids faible sont le résultat. Bien moins cher que le
+    // reste d'une division flottante.
+    if n.abs() < 9_007_199_254_740_992.0 {
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "troncature voulue : modulo 2^32 d'un entier inférieur à 2^53"
+        )]
+        return n as i64 as u32;
     }
     // Modulo 2^32 du nombre tronqué ; `rem_euclid` garde le résultat positif.
     #[expect(
