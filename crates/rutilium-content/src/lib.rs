@@ -1048,6 +1048,13 @@ pub struct Page {
     /// Nombre de nœuds vivants à partir duquel la page cherche des nœuds
     /// détachés à libérer (voir [`Page::free_detached_nodes`]).
     next_node_sweep: usize,
+    /// `load` and `error` events owed to `<link>` elements whose sheet
+    /// arrived before the page had a script engine.
+    link_events: Vec<(NodeId, &'static str)>,
+    /// `<link rel=preload>` elements already told `load`, with the address
+    /// they had then, and the document version of the last scan.
+    preloads_told: std::collections::HashSet<(NodeId, String)>,
+    preloads_scanned: Option<u64>,
     /// Zones qui ont défilé à l'image précédente : celles qui ne bougent
     /// plus à l'image suivante reçoivent `scrollend`.
     scroll_ending: Vec<u32>,
@@ -1556,6 +1563,9 @@ impl Page {
             copied: None,
             hovered: None,
             next_node_sweep: NODE_SWEEP_MIN,
+            link_events: Vec::new(),
+            preloads_told: std::collections::HashSet::new(),
+            preloads_scanned: None,
             scroll_ending: Vec::new(),
             tasks: std::collections::VecDeque::new(),
             buttons: 0,
@@ -1605,7 +1615,7 @@ impl Page {
         self.resolve_stylesheet(url, "", "error")
     }
 
-    fn resolve_stylesheet(&mut self, url: &Url, css: &str, event: &str) -> bool {
+    fn resolve_stylesheet(&mut self, url: &Url, css: &str, event: &'static str) -> bool {
         let mut found = false;
         for slot in &mut self.sheets {
             if let SheetSlot::External { url: u, sheet } = slot
@@ -1633,10 +1643,10 @@ impl Page {
     /// of the document whose sheet is at `url`. Script loaders wait for
     /// this event before they go on (a bundler's CSS chunk, for one).
     ///
-    /// LIMIT: a sheet that arrives before the page has a script engine
-    /// (a `<link>` of the source, fetched before the scripts run) fires
-    /// nothing; neither does `<link rel=preload>`.
-    fn dispatch_sheet_event(&mut self, url: &Url, kind: &str) {
+    /// A sheet that arrives before the page has a script engine (a
+    /// `<link>` of the source, fetched before the scripts run) is noted:
+    /// its event is fired by [`Page::pump_link_events`] once scripts ran.
+    fn dispatch_sheet_event(&mut self, url: &Url, kind: &'static str) {
         let links: Vec<NodeId> = self
             .doc
             .descendants(self.doc.root())
@@ -1654,6 +1664,8 @@ impl Page {
             })
             .collect();
         let Some(mut engine) = self.engine.take() else {
+            self.link_events
+                .extend(links.into_iter().map(|link| (link, kind)));
             return;
         };
         for link in links {
@@ -1663,6 +1675,57 @@ impl Page {
             self.dirty = true;
         }
         self.engine = Some(engine);
+    }
+
+    /// Notes a `load` event for each `<link rel=preload>` not told yet
+    /// (once per address). Called after scripts and tasks ran; the events
+    /// are fired by [`Page::pump_link_events`] at the next tick.
+    ///
+    /// LIMIT: a preload is not fetched. Its `load` is fired without a
+    /// request, so that the common pattern `onload="this.rel='stylesheet'"`
+    /// goes on; `error` is never fired on a preload.
+    fn note_preloads(&mut self) {
+        if self.engine.is_none() || self.preloads_scanned == Some(self.doc.version()) {
+            return;
+        }
+        self.preloads_scanned = Some(self.doc.version());
+        for node in self.doc.descendants(self.doc.root()) {
+            let Some(el) = self.doc.element(node).filter(|el| el.is_html("link")) else {
+                continue;
+            };
+            let (Some(rel), Some(href)) = (el.attr("rel"), el.attr("href")) else {
+                continue;
+            };
+            if attr_has_token(rel, "preload")
+                && !href.is_empty()
+                && self.preloads_told.insert((node, href.to_owned()))
+            {
+                self.link_events.push((node, "load"));
+            }
+        }
+    }
+
+    /// Fires the events owed to `<link>` elements: those of sheets that
+    /// arrived before the scripts ran, and `load` on preload links.
+    /// Returns `true` if a listener changed the document.
+    fn pump_link_events(&mut self) -> bool {
+        if self.link_events.is_empty() {
+            return false;
+        }
+        let Some(mut engine) = self.engine.take() else {
+            return false;
+        };
+        for (link, kind) in std::mem::take(&mut self.link_events) {
+            if self.doc.element(link).is_some() {
+                engine.dispatch_from_host(&mut self.doc, link, kind, false, false);
+            }
+        }
+        let changed = engine.take_dirty();
+        self.engine = Some(engine);
+        if changed {
+            self.dom_changed();
+        }
+        changed
     }
 
     /// Adresses des images pas encore chargées, sans doublon : celles des
@@ -2061,6 +2124,7 @@ impl Page {
         self.engine = Some(engine);
         self.dom_changed();
         self.autofocus();
+        self.note_preloads();
     }
 
     /// La page est chargée : le premier élément `autofocus` prend le focus,
@@ -2617,6 +2681,7 @@ impl Page {
     pub fn tick(&mut self, now: Instant) -> bool {
         self.animations.advance(now);
         let mut redraw = self.pump_tasks();
+        redraw |= self.pump_link_events();
         // Les événements de défilement précèdent les minuteurs et les
         // rappels d'animation de la même image.
         redraw |= self.pump_scroll();
@@ -2630,6 +2695,7 @@ impl Page {
         {
             self.free_detached_nodes();
         }
+        self.note_preloads();
         redraw
     }
 
@@ -2725,7 +2791,8 @@ impl Page {
         let frame = (self.animations.needs_frames()
             || self.scrolling.lock().has_changed()
             || !self.scroll_ending.is_empty()
-            || !self.tasks.is_empty())
+            || !self.tasks.is_empty()
+            || (self.engine.is_some() && !self.link_events.is_empty()))
         .then(|| self.animations.instant_at(self.animations.now()) + FRAME);
         match (timer, frame) {
             (Some(a), Some(b)) => Some(a.min(b)),
