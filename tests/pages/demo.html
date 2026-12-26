@@ -1,8 +1,8 @@
 <!DOCTYPE html>
-<html lang="fr">
+<html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Rutilium — page de test</title>
+<title>Rutilium — test page</title>
 <link rel="stylesheet" href="base.css">
 <style>
   body { margin: 0; background: #F5F6F8; color: #1B1F24; font-family: Inter, "Segoe UI", sans-serif; font-size: 16px; line-height: 26px; }
@@ -24,22 +24,22 @@
 <main>
   <div class="label">CRATE</div>
   <h1>wgpu</h1>
-  <p>API graphique portable, sûre et écrite en <b>Rust</b>, fondée sur le standard <i>WebGPU</i>. Elle s'exécute nativement sur Vulkan, Metal, Direct3D&nbsp;12 et OpenGL&nbsp;ES. <span class="badge">stable</span></p>
-  <h2>Structures principales</h2>
+  <p>A portable, safe graphics API written in <b>Rust</b>, based on the <i>WebGPU</i> standard. It runs natively on Vulkan, Metal, Direct3D&nbsp;12 and OpenGL&nbsp;ES. <span class="badge">stable</span></p>
+  <h2>Main structures</h2>
   <div style="margin-top: 16px">
-    <div class="row"><a href="#instance"><code>Instance</code></a> — Point d'entrée de l'API.</div>
-    <div class="row"><a href="#adapter"><code>Adapter</code></a> — Poignée vers une carte graphique physique.</div>
-    <div class="row"><a href="suite.html"><code>Device</code></a> — Connexion ouverte à la carte graphique.</div>
+    <div class="row"><a href="#instance"><code>Instance</code></a> — Entry point of the API.</div>
+    <div class="row"><a href="#adapter"><code>Adapter</code></a> — Handle to a physical graphics card.</div>
+    <div class="row"><a href="suite.html"><code>Device</code></a> — Open connection to the graphics card.</div>
   </div>
   <h2>Images</h2>
-  <p><img src="image.png" alt="Dégradé PNG" width="240" height="120"> <img src="image.jpg" alt="Dégradé JPEG" style="width: 120px; border-radius: 10px"> <img src="absente.png" alt="[image absente : texte alternatif]"></p>
-  <h2>Listes et tableaux</h2>
+  <p><img src="image.png" alt="PNG gradient" width="240" height="120"> <img src="image.jpg" alt="JPEG gradient" style="width: 120px; border-radius: 10px"> <img src="absente.png" alt="[missing image: alternative text]"></p>
+  <h2>Lists and tables</h2>
   <ul>
-    <li>Premier élément, avec du texte assez long pour passer à la ligne suivante quand la fenêtre est étroite.</li>
-    <li>Deuxième élément <s>barré</s> et <u>souligné</u>.</li>
+    <li>First item, with text long enough to wrap onto the next line when the window is narrow.</li>
+    <li>Second item, <s>struck through</s> and <u>underlined</u>.</li>
   </ul>
-  <ol><li>Un</li><li>Deux</li></ol>
-  <table><tr><td>Analyse HTML</td><td>WHATWG</td></tr><tr><td>Texte</td><td>Parley</td></tr></table>
+  <ol><li>One</li><li>Two</li></ol>
+  <table><tr><td>HTML parsing</td><td>WHATWG</td></tr><tr><td>Text</td><td>Parley</td></tr></table>
   <pre>@vertex
 fn vs_main(@builtin(vertex_index) i: u32)
     -&gt; @builtin(position) vec4&lt;f32&gt; {
