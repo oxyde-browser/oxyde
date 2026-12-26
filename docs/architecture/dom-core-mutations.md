@@ -18,6 +18,9 @@ que convertir ses arguments, appeler le core et traduire le résultat.
   éléments personnalisés, écouteurs. Le core dit ce qui est arrivé ; la boucle d'événements
   décide quand le code s'exécute (issues #67, #68, #70).
 
+La règle qui interdit de tenir le document pendant un appel utilisateur, et les cas de
+réentrance, sont dans [`dom-reentrance.md`](dom-reentrance.md) (issue #67).
+
 ## Deux niveaux dans `oxyde_dom`
 
 | Niveau | Fonctions | Pour qui |
