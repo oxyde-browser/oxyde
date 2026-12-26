@@ -1,88 +1,90 @@
-# Rutilium face aux autres navigateurs
+# Rutilium against other browsers
 
-Ce document recevra les résultats de Rutilium sur les bancs d'essai publics, à côté de ceux des
-navigateurs établis et des autres moteurs indépendants, en particulier ceux écrits en Rust. **Rien n'y est encore mesuré** : aujourd'hui Rutilium ne fait tourner
-aucun de ces bancs jusqu'au bout. Les cases vides le restent tant qu'une mesure réelle ne les
-remplit pas ; aucun chiffre n'est estimé ni repris d'ailleurs.
+This document will receive Rutilium's results on public benchmarks, next to those of the
+established browsers and of the other independent engines, in particular those written in
+Rust. **Nothing is measured in it yet**: today Rutilium does not run any of these benchmarks
+to the end. Empty cells stay empty as long as a real measurement does not fill them; no
+figure is estimated or taken from elsewhere.
 
-Le plan qui y mène est l'étape R de la [feuille de route](../docs/FEUILLE-DE-ROUTE.md).
+The plan that leads there is step R of the [roadmap](../docs/FEUILLE-DE-ROUTE.md).
 
-## Bancs retenus
+## Benchmarks selected
 
-| Banc | Ce qu'il mesure | Ce qu'il exige de Rutilium |
+| Benchmark | What it measures | What it requires from Rutilium |
 |---|---|---|
-| [Speedometer 3](https://browserbench.org/Speedometer3.0/) | la réactivité d'applications web réelles (listes de tâches, éditeurs, graphiques) : DOM, style, mise en page, JavaScript ensemble | saisie dans les pages, éléments personnalisés, `canvas`, SVG, cadres |
-| [JetStream](https://browserbench.org/JetStream/) | le débit de JavaScript et de WebAssembly sur des programmes lourds | WebAssembly, workers, JIT |
-| [MotionMark](https://browserbench.org/MotionMark/) | le rendu graphique : combien d'éléments animés à 60 images par seconde | `canvas` 2D, SVG, transformations et animations composées |
-| [ApexMark](https://apexmark.tech/fr/) | l'appareil vu du navigateur : processeur, carte graphique, WebGPU, mémoire | workers, WebAssembly, WebGL, WebGPU |
-| [WebXPRT 4](https://www.principledtechnologies.com/benchmarkxprt/webxprt/) | des tâches de tous les jours (retouche de photos, tableur, chiffrement) | `canvas`, WebAssembly, workers |
-| [Basemark Web 3.0](https://web.basemark.com/) | un panorama : DOM, CSS, `canvas`, WebGL | WebGL, `canvas` |
+| [Speedometer 3](https://browserbench.org/Speedometer3.0/) | the responsiveness of real web applications (to-do lists, editors, charts): DOM, style, layout, JavaScript together | input in pages, custom elements, `canvas`, SVG, frames |
+| [JetStream](https://browserbench.org/JetStream/) | the throughput of JavaScript and WebAssembly on heavy programs | WebAssembly, workers, JIT |
+| [MotionMark](https://browserbench.org/MotionMark/) | graphics rendering: how many animated elements at 60 frames per second | 2D `canvas`, SVG, composited transforms and animations |
+| [ApexMark](https://apexmark.tech/fr/) | the device as seen from the browser: processor, graphics card, WebGPU, memory | workers, WebAssembly, WebGL, WebGPU |
+| [WebXPRT 4](https://www.principledtechnologies.com/benchmarkxprt/webxprt/) | everyday tasks (photo editing, spreadsheet, encryption) | `canvas`, WebAssembly, workers |
+| [Basemark Web 3.0](https://web.basemark.com/) | an overview: DOM, CSS, `canvas`, WebGL | WebGL, `canvas` |
 
-Speedometer est le banc qui ressemble le plus à l'usage réel : c'est lui qui compte d'abord.
-ApexMark se dit encore expérimental, et sa méthode peut changer ; ses résultats seront donc
-datés et accompagnés de sa version.
+Speedometer is the benchmark that most resembles real use: it is the one that counts first.
+ApexMark still calls itself experimental, and its method may change; its results will
+therefore be dated and accompanied by its version.
 
-## Navigateurs comparés
+## Browsers compared
 
-Deux groupes, parce qu'ils ne répondent pas à la même question.
+Two groups, because they do not answer the same question.
 
-**Les navigateurs établis** disent où est la barre. Chrome, Edge, Opera, Brave et Vivaldi
-partagent le même moteur (Blink et V8, de Chromium) : leurs scores sont proches, et l'écart
-entre eux mesure surtout leurs réglages et leurs ajouts. Firefox a le sien.
+**The established browsers** say where the bar is. Chrome, Edge, Opera, Brave and Vivaldi
+share the same engine (Blink and V8, from Chromium): their scores are close, and the gap
+between them mostly measures their settings and additions. Firefox has its own.
 
-| Navigateur | Moteur de rendu | Moteur JavaScript |
+| Browser | Rendering engine | JavaScript engine |
 |---|---|---|
 | Chrome | Blink | V8 |
 | Edge | Blink | V8 |
 | Opera | Blink | V8 |
 | Brave | Blink | V8 |
 | Vivaldi | Blink | V8 |
-| Firefox | Gecko (style et composition en Rust : Stylo, WebRender) | SpiderMonkey |
+| Firefox | Gecko (style and compositing in Rust: Stylo, WebRender) | SpiderMonkey |
 
-Safari (WebKit, JavaScriptCore) n'existe pas sous Windows : il rejoindra le tableau avec le
-portage macOS.
+Safari (WebKit, JavaScriptCore) does not exist on Windows: it will join the table with the
+macOS port.
 
-**Les moteurs indépendants** sont les vrais concurrents de Rutilium : des projets qui écrivent un
-moteur au lieu de reprendre Chromium. C'est face à eux que la comparaison est la plus parlante.
+**The independent engines** are Rutilium's real competitors: projects that write an engine
+instead of reusing Chromium. It is against them that the comparison says the most.
 
-| Projet | Langage | Ce que c'est |
+| Project | Language | What it is |
 |---|---|---|
-| [Servo](https://servo.org/) | Rust | moteur de rendu né chez Mozilla, aujourd'hui à la Linux Foundation Europe ; son moteur JavaScript est SpiderMonkey, en C++ |
-| [Verso](https://github.com/versotile-org/verso) | Rust | navigateur construit sur Servo |
-| [Blitz](https://github.com/DioxusLabs/blitz) | Rust | moteur HTML et CSS sans JavaScript : comparable sur la mise en page seulement |
-| [Gosub](https://gosub.io/) | Rust | moteur complet, à un stade précoce |
-| [Ladybird](https://ladybird.org/) | C++ | moteur entièrement indépendant ; pas du Rust, mais la même ambition |
+| [Servo](https://servo.org/) | Rust | rendering engine born at Mozilla, today at the Linux Foundation Europe; its JavaScript engine is SpiderMonkey, in C++ |
+| [Verso](https://github.com/versotile-org/verso) | Rust | browser built on Servo |
+| [Blitz](https://github.com/DioxusLabs/blitz) | Rust | HTML and CSS engine without JavaScript: comparable on layout only |
+| [Gosub](https://gosub.io/) | Rust | complete engine, at an early stage |
+| [Ladybird](https://ladybird.org/) | C++ | fully independent engine; not Rust, but the same ambition |
 
-Rutilium semble être le seul de ces projets dont le moteur JavaScript est lui aussi
-écrit en Rust et sans dépendance C ou C++ ; c'est à vérifier projet par projet avant de
-l'écrire ailleurs que dans ce document. L'état de ces projets change vite : la liste est à
-revoir à chaque mesure, et un projet abandonné sort du tableau.
+Rutilium seems to be the only one of these projects whose JavaScript engine is also written
+in Rust and without C or C++ dependencies; this is to be checked project by project before
+writing it anywhere other than in this document. The state of these projects changes fast:
+the list is to be reviewed at each measurement, and an abandoned project leaves the table.
 
-## Méthode
+## Method
 
-Pour qu'une comparaison vaille quelque chose :
+For a comparison to be worth something:
 
-- **Même machine, même jour** pour tous les navigateurs ; le modèle, le processeur, la carte
-  graphique, la mémoire et la version de Windows sont notés avec les résultats.
-- **Sur secteur**, sans autre programme ouvert, fenêtre de même taille, profil neuf, sans
-  extension ; les bloqueurs intégrés (Brave, Opera, Vivaldi) laissés à leur réglage d'origine,
-  et ce réglage noté.
-- **Cinq passes** par banc et par navigateur ; on publie la médiane et l'écart entre la plus
-  faible et la plus forte.
-- **Versions exactes** de chaque navigateur et de chaque banc ; pour les moteurs indépendants,
-  la version ou le commit de la préversion essayée.
-- Un banc qu'un navigateur ne termine pas est noté « ne termine pas », avec la raison ; un score
-  partiel n'est jamais publié comme un score. La règle vaut pour Rutilium comme pour les autres.
-- Les résultats précédents restent dans `bench/resultats/` : un chiffre ne doit pas reculer d'une
-  version à l'autre sans explication.
+- **Same machine, same day** for all browsers; the model, the processor, the graphics card,
+  the memory and the version of Windows are noted with the results.
+- **On mains power**, with no other program open, window of the same size, fresh profile,
+  without extensions; built-in blockers (Brave, Opera, Vivaldi) left at their original
+  setting, and that setting noted.
+- **Five runs** per benchmark and per browser; the median and the gap between the lowest and
+  the highest are published.
+- **Exact versions** of each browser and of each benchmark; for independent engines, the
+  version or the commit of the pre-release tried.
+- A benchmark that a browser does not finish is noted "does not finish", with the reason; a
+  partial score is never published as a score. The rule applies to Rutilium as to the others.
+- Previous results stay in `bench/resultats/`: a figure must not go back from one version
+  to the next without an explanation.
 
-## Résultats
+## Results
 
-Machine, date et versions : à renseigner à la première mesure. **Aucune case n'est mesurée.**
+Machine, date and versions: to be filled in at the first measurement. **No cell is
+measured.**
 
-### Face aux navigateurs établis
+### Against the established browsers
 
-| Banc | Rutilium | Chrome | Edge | Opera | Brave | Vivaldi | Firefox | Rutilium / meilleur |
+| Benchmark | Rutilium | Chrome | Edge | Opera | Brave | Vivaldi | Firefox | Rutilium / best |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
 | Speedometer 3 | — | — | — | — | — | — | — | — |
 | JetStream | — | — | — | — | — | — | — | — |
@@ -91,48 +93,49 @@ Machine, date et versions : à renseigner à la première mesure. **Aucune case 
 | WebXPRT 4 | — | — | — | — | — | — | — | — |
 | Basemark Web 3.0 | — | — | — | — | — | — | — | — |
 
-### Face aux moteurs indépendants
+### Against the independent engines
 
-| Banc | Rutilium | Servo | Verso | Gosub | Ladybird | Blitz |
+| Benchmark | Rutilium | Servo | Verso | Gosub | Ladybird | Blitz |
 |---|---:|---:|---:|---:|---:|---:|
-| Speedometer 3 | — | — | — | — | — | sans objet |
-| JetStream | — | — | — | — | — | sans objet |
+| Speedometer 3 | — | — | — | — | — | not applicable |
+| JetStream | — | — | — | — | — | not applicable |
 | MotionMark | — | — | — | — | — | — |
-| ApexMark | — | — | — | — | — | sans objet |
-| WebXPRT 4 | — | — | — | — | — | sans objet |
+| ApexMark | — | — | — | — | — | not applicable |
+| WebXPRT 4 | — | — | — | — | — | not applicable |
 | Basemark Web 3.0 | — | — | — | — | — | — |
 
-Blitz n'exécute pas JavaScript : les bancs qui en dépendent ne le concernent pas.
+Blitz does not run JavaScript: the benchmarks that depend on it do not concern it.
 
-### Conformité, pour les mêmes moteurs
+### Conformance, for the same engines
 
-Un moteur rapide qui affiche mal ne gagne rien : la vitesse se lit à côté de la conformité.
+A fast engine that displays badly gains nothing: speed is read next to conformance.
 
 | Suite | Rutilium | Servo | Gosub | Ladybird |
 |---|---:|---:|---:|---:|
-| test262 (JavaScript) | 98,6 % | — | — | — |
-| Web Platform Tests | voir [conformance/](../conformance/README.md) | — | — | — |
+| test262 (JavaScript) | 99.4% | — | — | — |
+| Web Platform Tests | see [conformance/](../conformance/README.md) | — | — | — |
 
-Le chiffre de Rutilium est mesuré sur ses dossiers `language`, `built-ins` et `annexB`. Ceux des
-autres projets seront repris de leurs propres tableaux de bord publics, avec la date et le
-lien, en vérifiant qu'ils portent sur le même périmètre ; sinon la case le dira.
+Rutilium's figure is measured on its `language`, `built-ins` and `annexB` directories
+([conformance/test262.md](../conformance/test262.md)). Those of the other projects will be
+taken from their own public dashboards, with the date and the link, checking that they cover
+the same scope; otherwise the cell will say so.
 
-Rutilium ne fait aujourd'hui tourner aucun des bancs de vitesse jusqu'au bout : c'est une
-déduction de ce qui manque au moteur, pas le résultat d'un essai. La première tâche de
-l'étape R est de lancer chaque banc dans chaque navigateur et de noter où il s'arrête.
+Rutilium does not run any of the speed benchmarks to the end today: this is a deduction
+from what the engine lacks, not the result of a trial. The first task of step R is to launch
+each benchmark in each browser and to note where it stops.
 
-## Cibles pour la version 1.0
+## Targets for version 1.0
 
-| Banc | Cible |
+| Benchmark | Target |
 |---|---|
-| Speedometer 3 | au moins la moitié du score du meilleur navigateur établi sur la même machine |
-| JetStream | au moins le tiers |
-| MotionMark | au moins la moitié |
-| ApexMark, WebXPRT 4, Basemark Web 3.0 | terminés sans erreur, scores publiés |
+| Speedometer 3 | at least half the score of the best established browser on the same machine |
+| JetStream | at least a third |
+| MotionMark | at least half |
+| ApexMark, WebXPRT 4, Basemark Web 3.0 | finished without error, scores published |
 
-S'y ajoute une cible relative : **devant tous les moteurs indépendants écrits en Rust** sur
-chaque banc que l'un d'eux termine.
+A relative target is added: **ahead of all the independent engines written in Rust** on
+each benchmark that one of them finishes.
 
-Ces seuils sont des propositions. Ils sont volontairement en dessous de la parité : les moteurs
-en face ont plus de quinze ans d'optimisation, et un chiffre honnête et tenu vaut mieux qu'une
-promesse.
+These thresholds are proposals. They are deliberately below parity: the engines on the other
+side have more than fifteen years of optimization, and an honest figure that is kept is
+worth more than a promise.
