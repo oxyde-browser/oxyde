@@ -787,6 +787,22 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
         "attributes" if is_element(doc, node) => {
             return Some(Ok(attrs::named_node_map(vm, node)));
         }
+        // État de l'image d'un `<img>` : sa taille propre une fois reçue, et
+        // `complete` tant qu'aucun chargement n'est en cours.
+        "naturalWidth" | "naturalHeight" | "complete"
+            if doc.element(node).is_some_and(|e| e.is_html("img")) =>
+        {
+            let env = h.layout_env.as_ref();
+            Ok(if key == "complete" {
+                Value::Bool(env.is_none_or(|env| !env.loading.contains(&node)))
+            } else {
+                let (width, height) = env
+                    .and_then(|env| env.sizes.get(&node).copied())
+                    .unwrap_or((0.0, 0.0));
+                let side = if key == "naturalWidth" { width } else { height };
+                Value::Number(f64::from(side.round()))
+            })
+        }
         "offsetWidth" | "offsetHeight" | "offsetTop" | "offsetLeft" | "offsetParent"
         | "clientWidth" | "clientHeight" | "clientTop" | "clientLeft" | "scrollWidth"
         | "scrollHeight" | "scrollTop" | "scrollLeft"
