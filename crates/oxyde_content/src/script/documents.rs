@@ -6,10 +6,10 @@
 //! Tous les documents d'une page vivent dans la même arène : un nœud passe de
 //! l'un à l'autre en changeant de propriétaire, sans copie.
 
-use oxyde_dom::{Namespace, NodeId};
+use oxyde_dom::{DomError, Namespace, NodeId};
 use oxyde_js::{JsResult, Value, Vm};
 
-use super::{arg, dom_exception, host, node_arg, node_of, this_node, wrap, wrap_opt};
+use super::{arg, dom_result, host, node_arg, node_of, this_node, wrap, wrap_opt};
 
 /// Emplacement qui relie un objet `DOMImplementation` à son document.
 const DOCUMENT: &str = "implémentation.document";
@@ -200,62 +200,25 @@ pub(super) fn create_document_fragment(vm: &mut Vm, this: &Value, _args: &[Value
     Ok(created_by(vm, this, node))
 }
 
-pub(super) fn create_cdata_section(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
-    let document = this_node(vm, this)?;
-    let text = vm.to_string(&arg(args, 0))?;
-    if is_html_document(vm, document) {
-        return Err(dom_exception(
-            vm,
-            "NotSupportedError",
-            "un document HTML n'a pas de section CDATA",
-        ));
-    }
-    if text.contains("]]>") {
-        return Err(dom_exception(
-            vm,
-            "InvalidCharacterError",
-            "une section CDATA ne contient pas « ]]> »",
-        ));
-    }
-    let node = host(vm).map(|h| h.doc.create_cdata(&text));
+/// Rend le nœud qu'une opération du core vient de créer pour le document
+/// `this`, ou lève la `DOMException` de son refus.
+fn created(vm: &mut Vm, this: &Value, outcome: Option<Result<NodeId, DomError>>) -> JsResult {
+    let node = outcome.map(|outcome| dom_result(vm, outcome)).transpose()?;
     Ok(created_by(vm, this, node))
 }
 
-/// Vrai si `name` suit la production `Name` de XML.
-pub(super) fn is_xml_name(name: &str) -> bool {
-    let start = |c: char| {
-        c == ':'
-            || c == '_'
-            || c.is_ascii_alphabetic()
-            || matches!(c,
-                '\u{C0}'..='\u{D6}' | '\u{D8}'..='\u{F6}' | '\u{F8}'..='\u{2FF}'
-                | '\u{370}'..='\u{37D}' | '\u{37F}'..='\u{1FFF}' | '\u{200C}'..='\u{200D}'
-                | '\u{2070}'..='\u{218F}' | '\u{2C00}'..='\u{2FEF}' | '\u{3001}'..='\u{D7FF}'
-                | '\u{F900}'..='\u{FDCF}' | '\u{FDF0}'..='\u{FFFD}' | '\u{10000}'..='\u{EFFFF}')
-    };
-    let rest = |c: char| {
-        start(c)
-            || c == '-'
-            || c == '.'
-            || c.is_ascii_digit()
-            || matches!(c, '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}')
-    };
-    let mut chars = name.chars();
-    chars.next().is_some_and(start) && chars.all(rest)
+pub(super) fn create_cdata_section(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
+    let document = this_node(vm, this)?;
+    let text = vm.to_string(&arg(args, 0))?;
+    let outcome = host(vm).map(|h| h.doc.create_cdata_section(document, &text));
+    created(vm, this, outcome)
 }
 
 pub(super) fn create_processing_instruction(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let target = vm.to_string(&arg(args, 0))?;
     let data = vm.to_string(&arg(args, 1))?;
-    if !is_xml_name(&target) || data.contains("?>") {
-        return Err(dom_exception(
-            vm,
-            "InvalidCharacterError",
-            "cible ou contenu invalide pour une instruction de traitement",
-        ));
-    }
-    let node = host(vm).map(|h| h.doc.create_processing_instruction(&target, &data));
-    Ok(created_by(vm, this, node))
+    let outcome = host(vm).map(|h| h.doc.create_checked_processing_instruction(&target, &data));
+    created(vm, this, outcome)
 }
 
 // ---- importNode, adoptNode, cloneNode --------------------------------------------------------
@@ -295,14 +258,8 @@ pub(super) fn import_node(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult
         Value::Object(_) => !vm.get(&arg(args, 1), "selfOnly")?.truthy(),
         other => other.truthy(),
     };
-    if host(vm).is_some_and(|h| h.doc.is_document(node)) {
-        return Err(dom_exception(
-            vm,
-            "NotSupportedError",
-            "un document ne s'importe pas",
-        ));
-    }
-    let copy = clone_into(vm, node, deep, document);
+    let outcome = host(vm).map(|h| h.doc.import_node(document, node, deep));
+    let copy = outcome.map(|outcome| dom_result(vm, outcome)).transpose()?;
     Ok(wrap_opt(vm, copy))
 }
 
@@ -310,17 +267,10 @@ pub(super) fn import_node(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult
 pub(super) fn adopt_node(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let document = this_node(vm, this)?;
     let node = node_arg(vm, &arg(args, 0))?;
-    if host(vm).is_some_and(|h| h.doc.is_document(node)) {
-        return Err(dom_exception(
-            vm,
-            "NotSupportedError",
-            "un document ne peut pas être adopté",
-        ));
-    }
     if let Some(h) = host(vm) {
-        h.doc.detach(node);
-        h.doc.set_owner(node, document);
-        h.dirty = true;
+        let outcome = h.doc.adopt_node(document, node);
+        h.dirty |= outcome.is_ok();
+        dom_result(vm, outcome)?;
     }
     Ok(arg(args, 0))
 }
@@ -365,22 +315,11 @@ pub(super) fn create_document_type(vm: &mut Vm, this: &Value, args: &[Value]) ->
     let name = vm.to_string(&arg(args, 0))?;
     let public_id = vm.to_string(&arg(args, 1))?;
     let system_id = vm.to_string(&arg(args, 2))?;
-    // Le standard n'exige plus qu'un nom sans espace, « > » ni caractère nul.
-    if name
-        .chars()
-        .any(|c| c.is_ascii_whitespace() || c == '>' || c == '\0')
-    {
-        return Err(dom_exception(
-            vm,
-            "InvalidCharacterError",
-            "nom de type de document invalide",
-        ));
-    }
-    let node = host(vm).map(|h| {
-        let node = h.doc.create_doctype(&name, &public_id, &system_id);
-        h.doc.set_owner(node, document);
-        node
+    let outcome = host(vm).map(|h| {
+        h.doc
+            .create_document_type(document, &name, &public_id, &system_id)
     });
+    let node = outcome.map(|outcome| dom_result(vm, outcome)).transpose()?;
     Ok(wrap_opt(vm, node))
 }
 

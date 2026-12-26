@@ -974,9 +974,7 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
             doc.character_data(node)
                 .map_or(0, |t| t.encode_utf16().count()),
         )),
-        "wholeText" if matches!(links.data, NodeData::Text(_)) => {
-            string(&dom_ops::whole_text(doc, node))
-        }
+        "wholeText" if matches!(links.data, NodeData::Text(_)) => string(&doc.whole_text(node)),
         "characterSet" | "charset" | "inputEncoding" if is_document => string("UTF-8"),
         "compatMode" if is_document => string("CSS1Compat"),
         "contentType" if is_document => string(
