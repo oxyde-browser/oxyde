@@ -1318,7 +1318,15 @@ fn set_node_property(vm: &mut Vm, data: u64, key: &str, value: &Value) -> Option
         // `element.style = "…"` écrit l'attribut `style` (PutForwards=cssText).
         "style" if doc.element(node).is_some() => doc.set_attr(node, "style", &text),
         "title" if is_document => {
-            if let Some(title) = doc.find_html_element(node, "title") {
+            // HTML Standard §3.1.6: without a title element one is created
+            // in the head; without a head the write does nothing.
+            let title = doc.find_html_element(node, "title").or_else(|| {
+                let head = doc.find_html_element(node, "head")?;
+                let title = doc.create_element("title", Namespace::Html, Vec::new());
+                doc.insert_before(head, title, None);
+                Some(title)
+            });
+            if let Some(title) = title {
                 doc.remove_children(title);
                 doc.insert_text(title, None, &text);
             }
