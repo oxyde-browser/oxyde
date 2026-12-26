@@ -50,6 +50,7 @@ mod traversal;
 mod tree;
 mod workers;
 
+pub use events::{EventReply, HostEvent};
 use events::{Listener, add_event_listener, dispatch, remove_event_listener};
 
 const CLASS_NODE: u32 = 1;
@@ -2852,6 +2853,39 @@ impl ScriptEngine {
         kind: &str,
     ) -> bool {
         self.run(doc, |vm| dispatch(vm, target, kind))
+    }
+
+    /// Enregistre un écouteur de l'hôte sur `node` pour les événements
+    /// `kind`. Rend son identité, à donner à
+    /// [`ScriptEngine::remove_host_listener`].
+    pub(crate) fn add_host_listener(
+        &mut self,
+        node: NodeId,
+        kind: &str,
+        capture: bool,
+        listener: events::HostListener,
+    ) -> Option<u64> {
+        events::add_host_listener(&mut self.vm, node, kind, capture, listener)
+    }
+
+    /// Distribue sur `node` un événement émis par l'hôte, dans une tâche.
+    /// Renvoie `true` si l'événement a été annulé.
+    pub(crate) fn dispatch_from_host(
+        &mut self,
+        doc: &mut Document,
+        node: NodeId,
+        kind: &str,
+        bubbles: bool,
+        cancelable: bool,
+    ) -> bool {
+        self.run(doc, |vm| {
+            events::dispatch_from_host(vm, node, kind, bubbles, cancelable)
+        })
+    }
+
+    /// Retire un écouteur de l'hôte. Renvoie `false` s'il n'existe pas.
+    pub(crate) fn remove_host_listener(&mut self, id: u64) -> bool {
+        events::remove_host_listener(&mut self.vm, id)
     }
 
     /// Exécute les minuteurs arrivés à échéance à l'instant `now`.
