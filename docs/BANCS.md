@@ -71,19 +71,19 @@ Headers of a real request, captured by a local server.
 
 | Benchmark | Measures | Status |
 |---|---|---|
-| [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | responsiveness of web applications | blocked — JavaScript + scriptable DOM (milestone 4) |
-| [JetStream 2.2](https://browserbench.org/JetStream2.2/) | JavaScript and WebAssembly | blocked — JavaScript (milestone 4), WebAssembly (milestone 8) |
-| [MotionMark 1.3](https://browserbench.org/MotionMark1.3/) | animated graphics rendering | blocked — JavaScript (milestone 4), canvas and compositor (milestone 6) |
-| [APEXMark](https://apexmark.tech/) | browser benchmark | blocked — JavaScript (milestone 4) |
-| [test262](https://github.com/tc39/test262) | ECMAScript conformance | blocked — `anatase` engine (milestone 4, in progress) |
-| [Web Platform Tests](https://wpt.fyi/) | conformance to web standards | blocked — reference test runner + testharness.js (milestone 4) |
-| [html5lib-tests](https://github.com/html5lib/html5lib-tests) | HTML parsing | blocked — to be wired: `--dump-dom` already produces the format |
-| [Acid3](http://acid3.acidtests.org/) | historical DOM/CSS conformance | blocked — JavaScript (milestone 4) |
-| [HTML5test](https://html5test.co/) | detected HTML5 features | blocked — JavaScript (milestone 4) |
+| [Speedometer 3.1](https://browserbench.org/Speedometer3.1/) | responsiveness of web applications | not run to the end yet (see `bench/comparaisons.md`) |
+| [JetStream 2.2](https://browserbench.org/JetStream2.2/) | JavaScript and WebAssembly | not run to the end yet (see `bench/comparaisons.md`) |
+| [MotionMark 1.3](https://browserbench.org/MotionMark1.3/) | animated graphics rendering | not run to the end yet (see `bench/comparaisons.md`) |
+| [APEXMark](https://apexmark.tech/) | browser benchmark | not run to the end yet (see `bench/comparaisons.md`) |
+| [test262](https://github.com/tc39/test262) | ECMAScript conformance | **integrated**: `conformance/test262.md` |
+| [Web Platform Tests](https://wpt.fyi/) | conformance to web standards | **integrated**: `conformance/README.md` |
+| [html5lib-tests](https://github.com/html5lib/html5lib-tests) | HTML parsing | not wired yet: `--dump-dom` already produces the format |
+| [Acid3](http://acid3.acidtests.org/) | historical DOM/CSS conformance | not tried yet |
+| [HTML5test](https://html5test.co/) | detected HTML5 features | not tried yet |
 | [badssl.com](https://badssl.com/) | TLS and certificates | **integrated** (Security section) |
-| [Qualys SSL Labs — client](https://clienttest.ssllabs.com:8443/ssltest/viewMyClient.html) | TLS protocols and suites | blocked — JavaScript (milestone 4) |
-| [PrivacyTests.org](https://privacytests.org/) | privacy protections | blocked — JavaScript, cookies and storage (milestones 4, 7, 9) |
-| [Cover Your Tracks (EFF)](https://coveryourtracks.eff.org/) | tracking and fingerprinting | blocked — JavaScript (milestone 4) |
-| [BrowserLeaks](https://browserleaks.com/) | fingerprint leaks | blocked — JavaScript (milestone 4) |
+| [Qualys SSL Labs — client](https://clienttest.ssllabs.com:8443/ssltest/viewMyClient.html) | TLS protocols and suites | not tried yet |
+| [PrivacyTests.org](https://privacytests.org/) | privacy protections | not tried yet |
+| [Cover Your Tracks (EFF)](https://coveryourtracks.eff.org/) | tracking and fingerprinting | not tried yet |
+| [BrowserLeaks](https://browserleaks.com/) | fingerprint leaks | not tried yet |
 
 The scores of these benchmarks will be added here as soon as Rutilium can run them, with the version of Chromium measured on the same machine as a reference.

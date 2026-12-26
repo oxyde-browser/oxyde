@@ -454,61 +454,61 @@ fn vie_privee() -> Resultat<Vec<Controle>> {
 
 // ───────────────────────────── compatibilité ─────────────────────────────
 
-/// Bancs et suites publics, avec leur prérequis et leur état.
+/// Bancs et suites publics, avec ce qu'ils mesurent et leur état.
 const EXTERNES: &[(&str, &str, &str, &str)] = &[
     (
         "Speedometer 3.1",
         "https://browserbench.org/Speedometer3.1/",
         "responsiveness of web applications",
-        "JavaScript + scriptable DOM (milestone 4)",
+        "not run to the end yet (see `bench/comparaisons.md`)",
     ),
     (
         "JetStream 2.2",
         "https://browserbench.org/JetStream2.2/",
         "JavaScript and WebAssembly",
-        "JavaScript (milestone 4), WebAssembly (milestone 8)",
+        "not run to the end yet (see `bench/comparaisons.md`)",
     ),
     (
         "MotionMark 1.3",
         "https://browserbench.org/MotionMark1.3/",
         "animated graphics rendering",
-        "JavaScript (milestone 4), canvas and compositor (milestone 6)",
+        "not run to the end yet (see `bench/comparaisons.md`)",
     ),
     (
         "APEXMark",
         "https://apexmark.tech/",
         "browser benchmark",
-        "JavaScript (milestone 4)",
+        "not run to the end yet (see `bench/comparaisons.md`)",
     ),
     (
         "test262",
         "https://github.com/tc39/test262",
         "ECMAScript conformance",
-        "`anatase` engine (milestone 4, in progress)",
+        "**integrated**: `conformance/test262.md`",
     ),
     (
         "Web Platform Tests",
         "https://wpt.fyi/",
         "conformance to web standards",
-        "reference test runner + testharness.js (milestone 4)",
+        "**integrated**: `conformance/README.md`",
     ),
     (
         "html5lib-tests",
         "https://github.com/html5lib/html5lib-tests",
         "HTML parsing",
-        "to be wired: `--dump-dom` already produces the format",
+        "not wired yet: `--dump-dom` already produces the format",
     ),
     (
         "Acid3",
         "http://acid3.acidtests.org/",
         "historical DOM/CSS conformance",
-        "JavaScript (milestone 4)",
+        "not tried yet",
     ),
     (
         "HTML5test",
         "https://html5test.co/",
         "detected HTML5 features",
-        "JavaScript (milestone 4)",
+        "not tried yet",
     ),
     (
         "badssl.com",
@@ -520,25 +520,25 @@ const EXTERNES: &[(&str, &str, &str, &str)] = &[
         "Qualys SSL Labs — client",
         "https://clienttest.ssllabs.com:8443/ssltest/viewMyClient.html",
         "TLS protocols and suites",
-        "JavaScript (milestone 4)",
+        "not tried yet",
     ),
     (
         "PrivacyTests.org",
         "https://privacytests.org/",
         "privacy protections",
-        "JavaScript, cookies and storage (milestones 4, 7, 9)",
+        "not tried yet",
     ),
     (
         "Cover Your Tracks (EFF)",
         "https://coveryourtracks.eff.org/",
         "tracking and fingerprinting",
-        "JavaScript (milestone 4)",
+        "not tried yet",
     ),
     (
         "BrowserLeaks",
         "https://browserleaks.com/",
         "fingerprint leaks",
-        "JavaScript (milestone 4)",
+        "not tried yet",
     ),
 ];
 
@@ -620,11 +620,6 @@ fn rapport_markdown(r: &Rapport, date: &str) -> String {
          | Benchmark | Measures | Status |\n|---|---|---|\n",
     );
     for (nom, url, quoi, etat) in EXTERNES {
-        let etat = if etat.starts_with("**") {
-            (*etat).to_owned()
-        } else {
-            format!("blocked — {etat}")
-        };
         let _ = writeln!(s, "| [{nom}]({url}) | {quoi} | {etat} |");
     }
     s.push_str(
