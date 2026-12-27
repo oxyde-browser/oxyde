@@ -1579,7 +1579,10 @@ mod tests {
 
     #[test]
     fn only_local_documents_may_read_files() {
-        let path = std::env::current_exe().expect("exécutable de test");
+        // A small file of our own: the test executable is too large to be
+        // read as a resource in a debug build.
+        let path = std::env::temp_dir().join(format!("rutilium-host-{}.txt", std::process::id()));
+        std::fs::write(&path, "local").expect("temporary file");
         let file = Url::from_file_path(&path)
             .expect("chemin absolu")
             .to_string();
