@@ -586,6 +586,12 @@ pub(super) fn foreign(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
             let Some(source) = context_of_realm(vm, viewer) else {
                 return Ok(Value::Undefined);
             };
+            // The number of a frame that has become remote names the
+            // document of the other process: a document left behind here
+            // must not speak under it.
+            if remote_realm(vm, viewer) {
+                return Ok(Value::Undefined);
+            }
             let origin = Value::string(&origin_text(vm, viewer));
             let receive = hooks_of(vm, target).and_then(|hooks| vm.get(&hooks, "receiveText").ok());
             let Some(receive) = receive else {
@@ -724,6 +730,22 @@ pub(super) fn scan(vm: &mut Vm) -> bool {
                 .filter(|url| matches!(url.scheme(), "http" | "https" | "file"))
                 .filter(|url| crate::frame_allowed(url, page))
         });
+        // A frame whose address has become remote loses the window it had
+        // here: the document it held, if any, is no longer the frame's, and
+        // an empty window stands in until the other process shows its own.
+        if target.is_none() && !first {
+            let stale = host(vm)
+                .and_then(|h| h.frames.get(&key).copied())
+                .filter(|context| remote_realm(vm, context.realm));
+            if let Some(old) = stale {
+                if let Some(h) = host(vm) {
+                    h.frames.remove(&key);
+                }
+                if let Some(fresh) = create(vm, element, old.parent_realm, old.position) {
+                    link(vm, element, fresh);
+                }
+            }
+        }
         match target {
             Some(url) => {
                 if let Some(h) = host(vm) {

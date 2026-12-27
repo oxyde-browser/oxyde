@@ -356,3 +356,34 @@ fn the_focused_element_of_the_page_is_not_shown_to_a_frame() {
     // `currentScript` is not set for the scripts of a frame yet.
     assert_eq!(journal(&page), "body true null champ;");
 }
+
+#[test]
+fn a_document_left_behind_by_a_frame_that_became_remote_is_cut_off() {
+    // The frame holds a document of the page's site, which keeps posting
+    // to its parent; then the page points the frame at another site, whose
+    // document another process would show.
+    let mut page = load(
+        &format!(
+            "<p id=journal></p><iframe src='https://consent.exemple.test/c.html'></iframe>
+             <script>{NOTE}
+               const frame = document.querySelector('iframe');
+               addEventListener('message', (event) => {{
+                 note(event.data, event.source === frame.contentWindow);
+                 event.source.postMessage('answer to ' + event.data, '*');
+               }});
+               setTimeout(() => {{ frame.src = 'https://autre.test/x.html'; note('switched'); }}, 2500);
+             </script>"
+        ),
+        &[(
+            "https://consent.exemple.test/c.html",
+            "<script>setInterval(() => parent.postMessage('old', '*'), 1000);</script>",
+        )],
+    );
+    // The old document spoke before the switch, and not after: nothing it
+    // says may pass for the remote frame, nor draw an answer meant for it.
+    let journal = journal(&page);
+    assert!(journal.starts_with("old true;"), "{journal}");
+    assert!(journal.ends_with("switched;"), "{journal}");
+    assert_eq!(page.remote_frames().len(), 1);
+    assert!(page.take_remote_messages().is_empty());
+}
