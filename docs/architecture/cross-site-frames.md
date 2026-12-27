@@ -73,7 +73,7 @@ that kept the window of a frame from before its load keeps the old, empty one.
 | --- | --- | --- | --- |
 | 1 | Boundary between origins in scripts | medium | done |
 | 2 | Frames of the page's site are loaded; `--cross-site-frames` for the others, off by default | small | done |
-| 3 | Complete the painting of frames: linked style sheets and images (done), background images, web fonts, scrolling, clicks, typing | medium | started |
+| 3 | Complete the painting of frames: linked style sheets and images (done), scrolling and clicks (done), background images, web fonts, other pointer events, typing | medium | started |
 | 4 | A process per site of frame: frame tree in the browser, site lock, remote windows, `postMessage` between processes | large | to do |
 | 5 | Picture of a remote frame: a placeholder in the display list, composited by the browser | medium | to do |
 | 6 | Input routed to a remote frame: clicks, keyboard, focus, wheel, scrolling | medium to large | to do |

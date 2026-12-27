@@ -22,6 +22,8 @@ of the version.
   them.
 - Frames: the document of an `<iframe>` is drawn with its linked style sheets and its
   images.
+- Frames: a frame whose document is larger than its box scrolls with the wheel, and a click
+  in a frame reaches its document; a link followed there navigates the frame.
 - Certificate revocation: the revocation list (CRL) named by the server certificate is
   consulted before anything is sent, and a revoked certificate is refused
   (`NET::ERR_CERT_REVOKED`). It soft-fails; intermediates are not checked.

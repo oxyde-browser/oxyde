@@ -741,6 +741,21 @@ enum ScriptSlot {
     },
 }
 
+/// Layout of the document of a frame, as last painted.
+#[derive(Debug)]
+struct FrameView {
+    /// The copy of the document that was laid out.
+    copy: Document,
+    tree: rutilium_layout::LayoutTree,
+    /// Node of the page's store behind each node of the copy, by index in
+    /// the copy.
+    origin: Vec<Option<NodeId>>,
+    /// Top left corner of the frame's content box in the page.
+    corner: (f32, f32),
+    /// Address of the frame's document.
+    base: Url,
+}
+
 /// Image shown by the document of a frame.
 #[derive(Debug, Default)]
 struct FrameImage {
@@ -1078,6 +1093,9 @@ pub struct Page {
     frame_sheets: HashMap<NodeId, Vec<SheetSlot>>,
     /// Images shown by the documents of the frames, by address.
     frame_images: HashMap<Url, FrameImage>,
+    /// Layout of the document of each painted frame, by `<iframe>`
+    /// element: what a click in the frame is resolved against.
+    frame_views: HashMap<NodeId, FrameView>,
     engine: Option<Box<ScriptEngine>>,
     /// Instructions accordées à chaque tâche de script ; `None` : la valeur
     /// par défaut du moteur.
@@ -1630,6 +1648,7 @@ impl Page {
             svg_images: HashMap::new(),
             frame_sheets: HashMap::new(),
             frame_images: HashMap::new(),
+            frame_views: HashMap::new(),
             backgrounds: Backgrounds::default(),
             styled: false,
             import_map: std::sync::Arc::new(import_map),
@@ -2998,6 +3017,9 @@ impl Page {
     /// n'a pas été annulée.
     pub fn click(&mut self, x: f32, y: f32) -> Option<Url> {
         let node = self.node_at(x, y)?;
+        if let Some((inner, local)) = self.frame_node_at(node, x, y) {
+            return self.click_in_frame(node, inner, local);
+        }
         // Le clic reprend le rang et les touches du bouton relâché.
         let pointer = self.client_input(&MouseInput {
             x,
@@ -3347,6 +3369,91 @@ impl Page {
 
     /// Clic sur `node` ; `pointer` : le pointeur, dans le repère de la
     /// fenêtre, quand le clic vient de la souris.
+    /// Node of the document of the frame `element` under the point (`x`,
+    /// `y`) of the page, and that point in the frame's own viewport.
+    ///
+    /// LIMIT: a transform on the frame or on one of its ancestors is not
+    /// taken into account.
+    fn frame_node_at(&self, element: NodeId, x: f32, y: f32) -> Option<(NodeId, (f32, f32))> {
+        let view = self.frame_views.get(&element)?;
+        let (mut left, mut top) = (x - view.corner.0, y - view.corner.1);
+        let own = {
+            let tree = self.scrolling.lock();
+            // The zones that hold the frame have moved it.
+            for ancestor in self.doc.ancestors(element) {
+                let (dx, dy) = tree.offset(scroll_id(ancestor));
+                left += dx;
+                top += dy;
+            }
+            tree.offset(scroll_id(element))
+        };
+        let root = view.tree.root.as_ref()?;
+        let inner = rutilium_layout::hit_test_scrolled(
+            &view.copy,
+            root,
+            left + own.0,
+            top + own.1,
+            &|_| (0.0, 0.0),
+        )?;
+        let outer = (*view.origin.get(inner.index())?)?;
+        Some((outer, (left, top)))
+    }
+
+    /// A click on `node`, of the document of the frame `element`, at the
+    /// point `local` of the frame's viewport. A link followed there
+    /// navigates the frame; one that targets `_top` or `_parent`
+    /// navigates the page, and its address is returned.
+    ///
+    /// LIMIT: the caret is not placed in a text field of a frame.
+    fn click_in_frame(&mut self, element: NodeId, node: NodeId, local: (f32, f32)) -> Option<Url> {
+        let pointer = MouseInput {
+            x: local.0,
+            y: local.1,
+            button: 0,
+            buttons: 0,
+            detail: self.released.detail.max(1),
+            ..self.released
+        };
+        self.released = MouseInput::default();
+        let base = self.frame_views.get(&element)?.base.clone();
+        let link = std::iter::once(node)
+            .chain(self.doc.ancestors(node))
+            .find_map(|n| {
+                let el = self.doc.element(n).filter(|el| el.is_html("a"))?;
+                let url = base.join(el.attr("href")?).ok()?;
+                let top = el.attr("target").is_some_and(|target| {
+                    target.eq_ignore_ascii_case("_top") || target.eq_ignore_ascii_case("_parent")
+                });
+                Some((url, top))
+            });
+        self.ensure_engine();
+        let engine = self.engine.as_mut()?;
+        let prevented = engine.click(&mut self.doc, node, Some(&pointer));
+        if engine.take_dirty() {
+            self.dom_changed();
+        }
+        let (url, top) = link.filter(|_| !prevented)?;
+        if top {
+            return Some(url);
+        }
+        // The frame itself goes there, if the page may hold that document.
+        if matches!(url.scheme(), "http" | "https")
+            && frame_allowed(&url, &self.url)
+            && self.frames.len() < MAX_FRAMES * 4
+        {
+            self.frames.push(FrameSlot {
+                element,
+                url,
+                resolved: false,
+                document: None,
+                scripts: Vec::new(),
+                loaded: false,
+                xml: None,
+            });
+        }
+        None
+    }
+
     fn click_with(&mut self, node: NodeId, pointer: Option<&MouseInput>) -> Option<Url> {
         let link = self.link_from(node);
         // Une page sans script a aussi des formulaires : le moteur naît au
@@ -3526,10 +3633,12 @@ impl Page {
             let root = copy.root();
             copy.append_child(root, imported);
         }
+        // The document shown is the last one loaded in the frame.
         let base = self
             .frames
             .iter()
-            .find(|frame| frame.element == element)
+            .rev()
+            .find(|frame| frame.element == element && frame.loaded && frame.document.is_some())
             .map_or(&self.url, |frame| &frame.url)
             .clone();
         (copy, base)
@@ -3564,14 +3673,17 @@ impl Page {
     ///
     /// LIMITES : le document du cadre est recopié et remis en page à chaque
     /// peinture de la page ; ses images de fond, ses polices, ses
-    /// animations et les cadres qu'il contient ne sont pas dessinés ; on ne
-    /// peut ni y cliquer ni le faire défiler.
+    /// animations et les cadres qu'il contient ne sont pas dessinés. A
+    /// frame scrolls as a zone of the page, and a click reaches its
+    /// document ([`Page::click`]); the other pointer events, the keyboard
+    /// and the scroll position seen by the frame's scripts do not.
     fn paint_frames(
         &mut self,
         tree: &rutilium_layout::LayoutTree,
         text: &mut TextContext,
     ) -> HashMap<NodeId, DisplayList> {
         let mut lists = HashMap::new();
+        self.frame_views.clear();
         self.discover_frame_resources();
         let Some(engine) = self.engine.as_mut() else {
             return lists;
@@ -3628,6 +3740,27 @@ impl Page {
             lists.insert(
                 element,
                 rutilium_paint::paint_frame(&frame_tree, viewport, &image_of),
+            );
+            // The copy keeps the order of the document: its nodes are
+            // matched with the document's, one for one.
+            let mut origin = vec![None; copy.len()];
+            for (inner, outer) in copy
+                .descendants(copy.root())
+                .zip(self.doc.descendants(*document))
+            {
+                if let Some(slot) = origin.get_mut(inner.index()) {
+                    *slot = Some(outer);
+                }
+            }
+            self.frame_views.insert(
+                element,
+                FrameView {
+                    copy,
+                    tree: frame_tree,
+                    origin,
+                    corner: (rect.x, rect.y),
+                    base,
+                },
             );
         }
         lists
@@ -8036,6 +8169,69 @@ mod tests {
                 matches!(item, DisplayItem::Image { rect, .. } if (rect.w, rect.h) == (4.0, 3.0))
             }),
             "{items:?}"
+        );
+    }
+
+    #[test]
+    fn a_frame_scrolls_and_takes_clicks() {
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<body style='margin:0'><div style='height:20px'></div>
+             <iframe src='inner.html' style='border:0;margin-left:30px;width:200px;height:100px;display:block'></iframe>
+             <script>window.addEventListener('click', () => { document.title = 'page clicked'; });</script>",
+        );
+        let frame = Url::parse("https://exemple.test/dossier/inner.html").expect("url");
+        assert!(p.set_frame(
+            &frame,
+            Some(
+                "<body style='margin:0'>
+                 <div id=first style='height:150px'>first</div>
+                 <a id=stay href='next.html' style='display:block;height:50px'>stay</a>
+                 <a id=out target=_top href='out.html' style='display:block;height:50px'>out</a>
+                 <script>
+                   var seen = [];
+                   document.addEventListener('click', (e) => {
+                     seen.push(e.target.id + ':' + e.clientX + ',' + e.clientY);
+                     parent.document.body.setAttribute('data-seen', seen.join(' '));
+                   });
+                 </script>"
+            )
+        ));
+        p.run_scripts();
+        p.load_ready_frames();
+        p.update(&mut text, VIEWPORT);
+        let seen = |p: &Page| {
+            let doc = p.document();
+            let body = doc
+                .descendants(doc.root())
+                .find(|n| doc.element(*n).is_some_and(|e| e.is_html("body")))
+                .expect("body");
+            doc.element(body)
+                .and_then(|e| e.attr("data-seen"))
+                .unwrap_or_default()
+                .to_owned()
+        };
+        // A click in the frame goes to the frame's document, at a point of
+        // the frame's viewport, and not to the page's window.
+        assert_eq!(p.click(40.0, 30.0), None);
+        assert_eq!(seen(&p), "first:10,10");
+        assert_ne!(p.title(), "page clicked");
+        // The wheel over the frame scrolls its document, not the window.
+        assert!(p.wheel(40.0, 30.0, 0.0, 100.0));
+        assert_eq!(p.scroll_offset(), (0.0, 0.0));
+        p.update(&mut text, VIEWPORT);
+        // The link now under the pointer navigates the frame, not the page.
+        assert_eq!(p.click(40.0, 90.0), None);
+        assert_eq!(seen(&p), "first:10,10 stay:10,70");
+        assert_eq!(
+            p.pending_frames(),
+            vec![Url::parse("https://exemple.test/dossier/next.html").expect("url")]
+        );
+        // A link that targets the top window navigates the page.
+        assert!(p.wheel(40.0, 30.0, 0.0, 100.0));
+        assert_eq!(
+            p.click(40.0, 80.0),
+            Some(Url::parse("https://exemple.test/dossier/out.html").expect("url"))
         );
     }
 
