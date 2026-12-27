@@ -232,9 +232,9 @@ Remaining:
   then only holds an opaque object in place of the other (`postMessage`, the tree of frames,
   `closed`, a write-only `location`), and messages cross as text, so that no object of one
   origin reaches the scripts of the other. Limitations: a frame is painted with its
-  linked style sheets, its images, its background images and, for a frame of the page's own origin, its web fonts; it scrolls and
-  takes clicks (a link followed in a frame navigates the frame), but not the other pointer
-  events nor the keyboard; a frame of another site runs in a process of its own (milestone 5)
+  linked style sheets, its images, its background images and, for a frame of the page's own origin, its web fonts; it scrolls,
+  takes clicks (a link followed in a frame navigates the frame), pointer moves and buttons,
+  and typing in its fields; a frame of another site runs in a process of its own (milestone 5)
   and exchanges messages with its page; the browser puts its picture in the page's, at the
   size of the frame, and sends it the clicks, the wheel and the keyboard (not yet text
   selection, the context menu or find in page); it stays empty

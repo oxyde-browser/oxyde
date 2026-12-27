@@ -43,7 +43,7 @@
 //! rutilium --input GESTURE …
 //!         with --screenshot --page-only --multi-process: once the page is
 //!         stable, acts on it as a user would, then renders it; GESTURE is
-//!         click:X,Y, wheel:X,Y,DY or key:KEY, at a point of the page's
+//!         click:X,Y, move:X,Y, wheel:X,Y,DY or key:KEY, at a point of the page's
 //!         window; may be given several times, played in order
 //! ```
 //!
@@ -77,6 +77,7 @@ use rutilium_ui::{LibrarySection, theme};
 
 use crate::browser::Browser;
 use crate::renderer::host::{PageHost, RemotePage};
+use crate::renderer::protocol::MouseKind;
 
 struct Args {
     target: Option<String>,
@@ -117,8 +118,11 @@ struct Args {
 /// What a user does to a page, for `--input`.
 #[derive(Clone, Debug, PartialEq)]
 enum Gesture {
-    /// A click at a point of the page's window.
+    /// A click at a point of the page's window: the button pressed and
+    /// released there, then the click.
     Click(f32, f32),
+    /// The pointer moved to a point of the page's window.
+    Move(f32, f32),
     /// The wheel turned down by so many pixels at a point.
     Wheel(f32, f32, f32),
     /// A key pressed and released.
@@ -126,7 +130,7 @@ enum Gesture {
 }
 
 impl Gesture {
-    /// Reads `click:X,Y`, `wheel:X,Y,DY` or `key:KEY`.
+    /// Reads `click:X,Y`, `move:X,Y`, `wheel:X,Y,DY` or `key:KEY`.
     fn parse(text: &str) -> Option<Self> {
         let (kind, value) = text.split_once(':')?;
         let numbers = || -> Option<Vec<f32>> {
@@ -138,6 +142,10 @@ impl Gesture {
         match kind {
             "click" => match numbers()?.as_slice() {
                 [x, y] => Some(Self::Click(*x, *y)),
+                _ => None,
+            },
+            "move" => match numbers()?.as_slice() {
+                [x, y] => Some(Self::Move(*x, *y)),
                 _ => None,
             },
             "wheel" => match numbers()?.as_slice() {
@@ -153,7 +161,23 @@ impl Gesture {
     fn play(&self, page: &mut PageHost) {
         match self {
             Self::Click(x, y) => {
+                let input = rutilium_content::MouseInput {
+                    x: *x,
+                    y: *y,
+                    detail: 1,
+                    ..Default::default()
+                };
+                page.mouse(MouseKind::Down, &input);
+                page.mouse(MouseKind::Up, &input);
                 page.click(*x, *y);
+            }
+            Self::Move(x, y) => {
+                let input = rutilium_content::MouseInput {
+                    x: *x,
+                    y: *y,
+                    ..Default::default()
+                };
+                page.mouse(MouseKind::Move, &input);
             }
             Self::Wheel(x, y, dy) => {
                 let input = rutilium_content::MouseInput {
@@ -253,7 +277,7 @@ fn parse_args() -> Result<Args> {
             "--input" => {
                 let value = it.next().context("--input expects a gesture")?;
                 let gesture = Gesture::parse(&value)
-                    .context("--input expects click:X,Y, wheel:X,Y,DY or key:KEY")?;
+                    .context("--input expects click:X,Y, move:X,Y, wheel:X,Y,DY or key:KEY")?;
                 if args.inputs.len() >= 64 {
                     bail!("--input: at most 64 gestures");
                 }
@@ -764,6 +788,10 @@ mod gesture_tests {
             Some(Gesture::Click(45.0, 55.0))
         );
         assert_eq!(
+            Gesture::parse("move:45,55"),
+            Some(Gesture::Move(45.0, 55.0))
+        );
+        assert_eq!(
             Gesture::parse("wheel:100, 100, -380"),
             Some(Gesture::Wheel(100.0, 100.0, -380.0))
         );
@@ -774,6 +802,7 @@ mod gesture_tests {
         for wrong in [
             "click:1",
             "click:1,2,3",
+            "move:1",
             "click:a,b",
             "wheel:1,2",
             "key:",
