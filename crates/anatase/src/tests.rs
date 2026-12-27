@@ -4028,6 +4028,29 @@ fn host_weak_references_and_conditional_roots() {
     }
 }
 
+/// Code run by a direct `eval` can itself call `eval`: the inner one still
+/// sees the variables of the functions around the outer call.
+#[test]
+fn nested_direct_eval_sees_the_enclosing_functions() {
+    let run = "var f = function () {
+                 var seven = function () { return 7; };
+                 let three = 3;
+                 return function (code) {
+                   return (function (inner) { return eval(inner); })(code);
+                 };
+               }();";
+    assert_eq!(
+        eval(&format!(
+            "{run} f(\"(function () {{ return eval('seven() + three'); }})()\")"
+        )),
+        "10"
+    );
+    assert_eq!(
+        eval(&format!("{run} f(\"eval('eval(\\\\'seven()\\\\')')\")")),
+        "7"
+    );
+}
+
 /// A scope large enough to be searched through its name table resolves
 /// names like a small one: the last declaration of a name wins.
 #[test]

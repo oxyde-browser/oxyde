@@ -3773,6 +3773,13 @@ impl Compiler {
                     }
                 }
             }
+            // Code compiled by an enclosing direct `eval`: what its caller
+            // had captured stays visible to an `eval` nested in this code.
+            for (name, ..) in &state.known_upvalues {
+                if !names.contains(name) {
+                    names.push(Arc::clone(name));
+                }
+            }
         }
         let mut locals = Vec::new();
         let mut upvalues = Vec::new();
