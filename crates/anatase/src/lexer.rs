@@ -119,6 +119,9 @@ fn is_line_terminator(c: char) -> bool {
 #[derive(Clone)]
 pub(crate) struct Lexer {
     src: std::sync::Arc<[char]>,
+    /// Index of the first character of each line, built at the first error
+    /// and shared by the copies made to read ahead.
+    line_starts: std::sync::Arc<std::sync::OnceLock<Vec<usize>>>,
     pub(crate) pos: usize,
     /// Le jeton en cours de lecture contient un échappement d'identifiant.
     escaped: bool,
@@ -134,6 +137,7 @@ impl Lexer {
     pub(crate) fn new(source: &str) -> Self {
         Self {
             src: source.chars().collect::<Vec<char>>().into(),
+            line_starts: std::sync::Arc::default(),
             pos: 0,
             escaped: false,
             octal: false,
@@ -148,16 +152,27 @@ impl Lexer {
     }
 
     pub(crate) fn error_at(&self, index: usize, message: impl Into<String>) -> SyntaxError {
-        let mut line = 1u32;
-        let mut column = 1u32;
-        for c in self.src.iter().take(index) {
-            if *c == '\n' {
-                line = line.saturating_add(1);
-                column = 1;
-            } else {
-                column = column.saturating_add(1);
-            }
-        }
+        // The parser reads ahead and gives up by an error (is this
+        // parenthesis the parameters of an arrow function?), thousands of
+        // times in a large script: finding the line must not walk the
+        // source from its start each time.
+        let starts = self.line_starts.get_or_init(|| {
+            std::iter::once(0)
+                .chain(
+                    self.src
+                        .iter()
+                        .enumerate()
+                        .filter(|(_, c)| **c == '\n')
+                        .map(|(at, _)| at + 1),
+                )
+                .collect()
+        });
+        let index = index.min(self.src.len());
+        // Lines that start at or before `index`: never zero.
+        let line = starts.partition_point(|start| *start <= index);
+        let start = starts.get(line.wrapping_sub(1)).copied().unwrap_or(0);
+        let line = u32::try_from(line).unwrap_or(u32::MAX);
+        let column = u32::try_from(index - start + 1).unwrap_or(u32::MAX);
         SyntaxError {
             message: message.into(),
             line,
@@ -718,6 +733,28 @@ impl Lexer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_error_knows_its_line_and_column() {
+        let lexer = Lexer::new("ab\ncd\n\nef");
+        let at = |index| {
+            let error = lexer.error_at(index, "x");
+            (error.line, error.column)
+        };
+        assert_eq!(at(0), (1, 1));
+        assert_eq!(at(1), (1, 2));
+        // The line break itself still belongs to its line.
+        assert_eq!(at(2), (1, 3));
+        assert_eq!(at(3), (2, 1));
+        assert_eq!(at(6), (3, 1));
+        assert_eq!(at(7), (4, 1));
+        assert_eq!(at(8), (4, 2));
+        // The end of the source, and beyond.
+        assert_eq!(at(9), (4, 3));
+        assert_eq!(at(500), (4, 3));
+        // A copy made to read ahead shares the line table.
+        assert_eq!(lexer.clone().error_at(3, "x").line, 2);
+    }
 
     fn toks(src: &str) -> Vec<Tok> {
         let mut lexer = Lexer::new(src);
