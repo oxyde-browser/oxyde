@@ -2204,14 +2204,19 @@ impl<'a> RuleIndex<'a> {
         }
         if !self.attrs.is_empty() {
             for attr in &element.attrs {
-                let name = attr.local();
-                let rules = if name.bytes().any(|b| b.is_ascii_uppercase()) {
-                    self.attrs.get(name.to_ascii_lowercase().as_str())
-                } else {
-                    self.attrs.get(name)
-                };
-                if let Some(rules) = rules {
-                    out.extend_from_slice(rules);
+                // A selector names an attribute by its whole name
+                // (`[xlink\:href]`) or, with `*|`, by its local name.
+                let local = attr.local();
+                let whole = (local.len() != attr.name.len()).then_some(attr.name.as_str());
+                for name in std::iter::once(local).chain(whole) {
+                    let rules = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+                        self.attrs.get(name.to_ascii_lowercase().as_str())
+                    } else {
+                        self.attrs.get(name)
+                    };
+                    if let Some(rules) = rules {
+                        out.extend_from_slice(rules);
+                    }
                 }
             }
         }
@@ -2885,6 +2890,29 @@ mod tests {
         assert_eq!(after.color, Color::rgb(5, 5, 5));
         assert!(map.pseudo(node("p"), PseudoElement::After).is_none());
         assert!(map.pseudo(node("body"), PseudoElement::Before).is_none());
+    }
+
+    #[test]
+    fn rules_keyed_by_a_prefixed_attribute_reach_their_elements() {
+        // An attribute in a namespace is named whole (`xlink:href`) by a
+        // plain selector and by its local name with `*|`.
+        let (doc, map) = styled(
+            "<style>
+               [xlink\\:href] { color: rgb(7, 7, 7) }
+               [*|href] { opacity: 0.5 }
+             </style>
+             <svg><use xlink:href='#a'></use><g></g></svg>",
+        );
+        let style = |name: &str| {
+            let node = doc
+                .descendants(doc.root())
+                .find(|n| doc.element(*n).is_some_and(|e| e.name == name))
+                .expect("element");
+            Arc::clone(map.get(node).expect("style"))
+        };
+        assert_eq!(style("use").color, Color::rgb(7, 7, 7));
+        assert!((style("use").opacity - 0.5).abs() < 1e-6);
+        assert_ne!(style("g").color, Color::rgb(7, 7, 7));
     }
 
     #[test]
