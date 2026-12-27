@@ -648,50 +648,66 @@ struct Backgrounds {
     order: Vec<Url>,
 }
 
+/// Addresses of the background and mask images that the styles `styles`
+/// of `doc` name (`url(…)`), as written, each once.
+fn style_images(doc: &Document, styles: &StyleMap) -> Vec<std::sync::Arc<str>> {
+    use brookite::PseudoElement::{After, Before};
+    let mut found: Vec<std::sync::Arc<str>> = Vec::new();
+    for node in doc.descendants(doc.root()) {
+        // The element, then its `::before` and `::after` boxes.
+        let boxes = [
+            styles.get(node),
+            styles.pseudo(node, Before),
+            styles.pseudo(node, After),
+        ];
+        // Les images de masque se chargent comme celles de fond.
+        let layers = boxes
+            .into_iter()
+            .flatten()
+            .flat_map(|style| [style.background.as_deref(), style.mask.as_deref()]);
+        for image in layers.flatten().flat_map(|l| &l.images) {
+            if let brookite::BgImage::Url(raw) = image
+                && !found.contains(raw)
+            {
+                found.push(std::sync::Arc::clone(raw));
+            }
+        }
+    }
+    found
+}
+
+/// Absolute address of a style image written as `raw` in a document of
+/// base `base`. Une adresse relative l'est au document : celles des
+/// feuilles externes ont déjà été rapportées à leur feuille.
+fn style_image_url(raw: &str, base: &Url) -> Option<Url> {
+    Url::parse(raw).or_else(|_| base.join(raw)).ok()
+}
+
 impl Backgrounds {
     /// Relève les images de fond des styles `styles` qui ne sont pas
     /// encore connues.
     fn discover(&mut self, doc: &Document, styles: &StyleMap, base: &Url) {
-        use brookite::PseudoElement::{After, Before};
-        for node in doc.descendants(doc.root()) {
-            // The element, then its `::before` and `::after` boxes.
-            let boxes = [
-                styles.get(node),
-                styles.pseudo(node, Before),
-                styles.pseudo(node, After),
-            ];
-            // Les images de masque se chargent comme celles de fond.
-            let layers = boxes
-                .into_iter()
-                .flatten()
-                .flat_map(|style| [style.background.as_deref(), style.mask.as_deref()]);
-            for image in layers.flatten().flat_map(|l| &l.images) {
-                let brookite::BgImage::Url(raw) = image else {
-                    continue;
-                };
-                if self.urls.contains_key(raw) || self.order.len() >= MAX_IMAGES {
-                    continue;
-                }
-                // Une adresse relative l'est au document : celles des
-                // feuilles externes ont déjà été rapportées à leur feuille.
-                let Ok(url) = Url::parse(raw).or_else(|_| base.join(raw)) else {
-                    continue;
-                };
-                self.urls.insert(std::sync::Arc::clone(raw), url.clone());
-                if !self.slots.contains_key(&url) {
-                    self.order.push(url.clone());
-                    self.slots.insert(
-                        url.clone(),
-                        ImageSlot {
-                            url,
-                            resolved: false,
-                            image: None,
-                            density: 1.0,
-                            responsive: false,
-                            announced: true,
-                        },
-                    );
-                }
+        for raw in &style_images(doc, styles) {
+            if self.urls.contains_key(raw) || self.order.len() >= MAX_IMAGES {
+                continue;
+            }
+            let Some(url) = style_image_url(raw, base) else {
+                continue;
+            };
+            self.urls.insert(std::sync::Arc::clone(raw), url.clone());
+            if !self.slots.contains_key(&url) {
+                self.order.push(url.clone());
+                self.slots.insert(
+                    url.clone(),
+                    ImageSlot {
+                        url,
+                        resolved: false,
+                        image: None,
+                        density: 1.0,
+                        responsive: false,
+                        announced: true,
+                    },
+                );
             }
         }
     }
@@ -1117,6 +1133,10 @@ pub struct Page {
     frame_sheets: HashMap<NodeId, Vec<SheetSlot>>,
     /// Images shown by the documents of the frames, by address.
     frame_images: HashMap<Url, FrameImage>,
+    /// What the background images of the frames were last looked up
+    /// for: the version of the document and the count of frame style
+    /// sheets received.
+    frame_backgrounds_at: Option<(u64, usize)>,
     /// Layout of the document of each painted frame, by `<iframe>`
     /// element: what a click in the frame is resolved against.
     frame_views: HashMap<NodeId, FrameView>,
@@ -1674,6 +1694,7 @@ impl Page {
             svg_images: HashMap::new(),
             frame_sheets: HashMap::new(),
             frame_images: HashMap::new(),
+            frame_backgrounds_at: None,
             frame_views: HashMap::new(),
             embedded: false,
             backgrounds: Backgrounds::default(),
@@ -3753,6 +3774,7 @@ impl Page {
         let documents = engine.frame_documents(&self.doc);
         self.frame_sheets
             .retain(|element, _| documents.iter().any(|(e, _)| e == element));
+        let mut copies = Vec::new();
         for (element, document) in documents {
             let (copy, base) = self.frame_copy(element, document);
             let previous = self.frame_sheets.remove(&element).unwrap_or_default();
@@ -3764,6 +3786,37 @@ impl Page {
                 }
                 self.frame_images.entry(url).or_default();
             }
+            copies.push((element, copy, base));
+        }
+        // The background images are only known from the computed styles:
+        // they are computed again when the document changes or a style
+        // sheet of a frame arrives, not at each call.
+        let received: usize = self
+            .frame_sheets
+            .values()
+            .map(|slots| usable_sheets(slots).len())
+            .sum();
+        let at = Some((self.doc.version(), received));
+        if self.frame_backgrounds_at == at {
+            return;
+        }
+        self.frame_backgrounds_at = at;
+        for (element, copy, base) in copies {
+            let sheets = self
+                .frame_sheets
+                .get(&element)
+                .map(|slots| usable_sheets(slots))
+                .unwrap_or_default();
+            // LIMIT: at the size of the page's window, not of the frame.
+            let styles = brookite::compute_styles(&copy, &sheets, self.viewport);
+            for raw in style_images(&copy, &styles) {
+                if self.frame_images.len() >= MAX_IMAGES {
+                    break;
+                }
+                if let Some(url) = style_image_url(&raw, &base) {
+                    self.frame_images.entry(url).or_default();
+                }
+            }
         }
     }
 
@@ -3771,7 +3824,7 @@ impl Page {
     /// qui occupe une place dans `tree`, à la taille de sa boîte de contenu.
     ///
     /// LIMITES : le document du cadre est recopié et remis en page à chaque
-    /// peinture de la page ; ses images de fond, ses polices, ses
+    /// peinture de la page ; ses polices, ses
     /// animations et les cadres qu'il contient ne sont pas dessinés. A
     /// frame scrolls as a zone of the page, and a click reaches its
     /// document ([`Page::click`]); the other pointer events, the keyboard
@@ -3867,9 +3920,22 @@ impl Page {
             let frame_tree =
                 rutilium_layout::layout_document(&copy, &styles, text, viewport, &intrinsic);
             let image_of = |node: NodeId| shown.get(&node).map(|(image, _)| image.clone());
+            // The background images of the frame that are loaded; one the
+            // styles name at this size only is asked for from now on.
+            let mut backgrounds = rutilium_paint::BackgroundImages::new();
+            for raw in style_images(&copy, &styles) {
+                let Some(url) = style_image_url(&raw, &base) else {
+                    continue;
+                };
+                if (self.frame_images.len() < MAX_IMAGES || self.frame_images.contains_key(&url))
+                    && let Some(image) = self.frame_images.entry(url).or_default().image.clone()
+                {
+                    backgrounds.insert(raw, image);
+                }
+            }
             lists.insert(
                 element,
-                rutilium_paint::paint_frame(&frame_tree, viewport, &image_of),
+                rutilium_paint::paint_frame_with(&frame_tree, viewport, &image_of, &backgrounds),
             );
             // The copy keeps the order of the document: its nodes are
             // matched with the document's, one for one.
@@ -8300,6 +8366,64 @@ mod tests {
             }),
             "{items:?}"
         );
+    }
+
+    #[test]
+    fn a_frame_shows_its_background_images() {
+        use rutilium_paint::DisplayItem;
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<body style='margin:0'>
+             <iframe src='cadre/inner.html' style='border:0;width:100px;height:60px;display:block'></iframe>",
+        );
+        let frame = Url::parse("https://exemple.test/dossier/cadre/inner.html").expect("url");
+        assert!(p.set_frame(
+            &frame,
+            Some(
+                "<link rel=stylesheet href='css/look.css'><body style='margin:0'>
+                 <div id=inline style='width:40px;height:10px;background:url(back.png) no-repeat'></div>
+                 <div id=sheet></div>"
+            )
+        ));
+        p.run_scripts();
+        p.load_ready_frames();
+        // The image of the inline style is asked for as soon as the frame
+        // is loaded, before any paint, relative to the frame's document.
+        let back = Url::parse("https://exemple.test/dossier/cadre/back.png").expect("url");
+        let sheet = Url::parse("https://exemple.test/dossier/cadre/css/look.css").expect("url");
+        assert_eq!(p.pending_images(), vec![back.clone()]);
+        // The one of the linked sheet, once the sheet is there, relative
+        // to the sheet; the same image is asked for once.
+        assert!(p.set_stylesheet(
+            &sheet,
+            "#sheet { width: 30px; height: 20px; background: url(tile.png) }
+             #sheet::before { content: ''; background: url(tile.png) }"
+        ));
+        let tile = Url::parse("https://exemple.test/dossier/cadre/css/tile.png").expect("url");
+        let mut pending = p.pending_images();
+        pending.sort();
+        assert_eq!(pending, vec![back.clone(), tile.clone()]);
+        // Nothing of the frame is drawn from an image that is not there.
+        p.update(&mut text, VIEWPORT);
+        let drawn = |p: &Page| {
+            p.display_list()
+                .items
+                .iter()
+                .filter(|item| {
+                    matches!(
+                        item,
+                        DisplayItem::Image { .. } | DisplayItem::Pattern { .. }
+                    )
+                })
+                .count()
+        };
+        assert_eq!(drawn(&p), 0);
+        let image = Image::from_rgba(4, 3, vec![200u8; 4 * 3 * 4]).expect("image");
+        assert!(p.set_image(&back, Some(image.clone())));
+        assert!(p.set_image(&tile, Some(image)));
+        assert!(p.pending_images().is_empty());
+        p.update(&mut text, VIEWPORT);
+        assert!(drawn(&p) >= 2, "{:?}", p.display_list().items);
     }
 
     #[test]

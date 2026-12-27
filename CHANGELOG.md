@@ -20,8 +20,8 @@ of the version.
   `naturalHeight` and `complete` report the real state of the image, and an image created
   with `new Image()` is loaded. A script that waits for these events to show an image gets
   them.
-- Frames: the document of an `<iframe>` is drawn with its linked style sheets and its
-  images.
+- Frames: the document of an `<iframe>` is drawn with its linked style sheets, its
+  images and its background images.
 - Frames: a frame of another site than its page now runs, in a renderer process of its own
   locked to its site, and exchanges messages with its page (`postMessage`). The browser
   draws it in the page at the size of the frame, and it takes clicks, the wheel and the
@@ -73,6 +73,8 @@ of the version.
 
 ### Fixed
 
+- With a renderer process, a background image named by a style sheet that arrives after the
+  page is loaded is now asked for.
 - A frame of another site whose process stops no longer keeps the keyboard: what is typed
   next goes to the page.
 - The margins, borders and padding of an inline element stay on the line of its text: a line
