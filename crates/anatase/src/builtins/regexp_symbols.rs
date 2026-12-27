@@ -70,7 +70,7 @@ fn species_intact(vm: &Vm) -> bool {
 fn receiver(vm: &mut Vm, this: &Value, method: &str) -> JsResult<()> {
     if this.as_object().is_none() {
         return Err(vm.type_error(&format!(
-            "RegExp.prototype[{method}] : le receveur doit être un objet"
+            "RegExp.prototype[{method}]: the receiver must be an object"
         )));
     }
     Ok(())
@@ -81,7 +81,7 @@ fn set_strict(vm: &mut Vm, object: &Value, key: &str, value: Value) -> JsResult<
     if vm.put(object, key, value)? {
         Ok(())
     } else {
-        Err(vm.type_error(&format!("impossible d'écrire la propriété « {key} »")))
+        Err(vm.type_error(&format!("cannot write property '{key}'")))
     }
 }
 
@@ -131,7 +131,7 @@ fn regexp_exec(vm: &mut Vm, regexp: &Value, string: &JsStr) -> JsResult {
     if is_callable(vm, &exec) {
         let result = vm.call(&exec, regexp, &[Value::String(Arc::clone(string))])?;
         if result.as_object().is_none() && result != Value::Null {
-            return Err(vm.type_error("« exec » doit rendre un objet ou null"));
+            return Err(vm.type_error("'exec' must return an object or null"));
         }
         return Ok(result);
     }
@@ -409,7 +409,7 @@ fn species_constructor(vm: &mut Vm, regexp: &Value) -> JsResult {
         return Ok(default);
     }
     if constructor.as_object().is_none() {
-        return Err(vm.type_error("« constructor » doit être un objet"));
+        return Err(vm.type_error("'constructor' must be an object"));
     }
     let key = PropertyKey::Symbol(vm.well_known.species.clone());
     let species = vm.get_key(&constructor, &key)?;
@@ -417,7 +417,7 @@ fn species_constructor(vm: &mut Vm, regexp: &Value) -> JsResult {
         return Ok(default);
     }
     if !vm.is_constructor(&species) {
-        return Err(vm.type_error("Symbol.species doit désigner un constructeur"));
+        return Err(vm.type_error("Symbol.species must name a constructor"));
     }
     Ok(species)
 }
@@ -551,7 +551,7 @@ fn string_iterator_next(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult 
             _ => None,
         });
     let Some((id, matcher, Value::String(string), global, unicode, done)) = state else {
-        return Err(vm.type_error("le receveur n'est pas un itérateur de matchAll"));
+        return Err(vm.type_error("the receiver is not a matchAll iterator"));
     };
     if done {
         return Ok(vm.iter_result(Value::Undefined, true));

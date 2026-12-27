@@ -120,13 +120,13 @@ impl Vm {
             let key = PropertyKey::Symbol(self.well_known.async_iterator.clone());
             let method = self.get_key(source, &key)?;
             if !method.is_nullish() && !is_callable(self, &method) {
-                return Err(self.type_error("Symbol.asyncIterator n'est pas une fonction"));
+                return Err(self.type_error("Symbol.asyncIterator is not a function"));
             }
             if is_callable(self, &method) {
                 let iterator = self.call(&method, source, &[])?;
                 if iterator.as_object().is_none() {
                     return Err(
-                        self.type_error("Symbol.asyncIterator doit renvoyer un objet itérateur")
+                        self.type_error("Symbol.asyncIterator must return an iterator object")
                     );
                 }
                 return Ok(iterator);
@@ -138,11 +138,11 @@ impl Vm {
         let method = self.get_key(source, &key)?;
         if !is_callable(self, &method) {
             let shown = self.display(source);
-            return Err(self.type_error(&format!("{shown} n'est pas itérable")));
+            return Err(self.type_error(&format!("{shown} is not iterable")));
         }
         let iterator = self.call(&method, source, &[])?;
         if iterator.as_object().is_none() {
-            return Err(self.type_error("Symbol.iterator doit renvoyer un objet itérateur"));
+            return Err(self.type_error("Symbol.iterator must return an iterator object"));
         }
         self.async_from_sync(iterator)
     }
@@ -248,7 +248,7 @@ fn sync_continuation(vm: &mut Vm, iterator: &Value, result: JsResult, close: boo
     let step = (|| {
         let result = result?;
         if result.as_object().is_none() {
-            return Err(vm.type_error("le résultat d'un itérateur doit être un objet"));
+            return Err(vm.type_error("the result of an iterator must be an object"));
         }
         let done = vm.get(&result, "done")?.truthy();
         let value = vm.get(&result, "value")?;
@@ -302,7 +302,7 @@ fn sync_throw(vm: &mut Vm, data: &[Value], _this: &Value, args: &[Value]) -> JsR
     if method.is_nullish() {
         // L'itérateur ne sait pas recevoir d'exception : on le ferme.
         sync_close(vm, &iterator);
-        let error = vm.type_error("l'itérateur n'a pas de méthode « throw »");
+        let error = vm.type_error("the iterator has no 'throw' method");
         return Ok(vm.promise_rejected(error));
     }
     let result = vm.call(&method, &iterator, args.get(..1).unwrap_or(&[]));
@@ -327,7 +327,7 @@ fn sync_rejected(vm: &mut Vm, data: &[Value], _this: &Value, args: &[Value]) -> 
 fn request(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult {
     let promise = vm.new_promise();
     let Some(generator) = vm.async_generator_id(this) else {
-        let error = vm.type_error("le receveur n'est pas un générateur async");
+        let error = vm.type_error("the receiver is not an async generator");
         vm.settle(promise, true, error);
         return Ok(Value::Object(promise));
     };

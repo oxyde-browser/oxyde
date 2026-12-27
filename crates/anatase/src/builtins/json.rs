@@ -39,7 +39,7 @@ impl Parser<'_> {
     fn error(&self, vm: &mut Vm, what: &str) -> Value {
         vm.error(
             "SyntaxError",
-            &format!("JSON invalide : {what} (position {})", self.pos),
+            &format!("invalid JSON: {what} (position {})", self.pos),
         )
     }
 
@@ -58,13 +58,13 @@ impl Parser<'_> {
             self.pos += word.len();
             return Ok(value);
         }
-        Err(self.error(vm, "valeur inattendue"))
+        Err(self.error(vm, "unexpected value"))
     }
 
     /// Analyse une valeur. Avec `self.records`, rend aussi son instantané.
     fn value(&mut self, vm: &mut Vm, depth: usize) -> JsResult<(Value, Option<Record>)> {
         if depth > MAX_DEPTH {
-            return Err(self.error(vm, "imbrication trop profonde"));
+            return Err(self.error(vm, "nesting too deep"));
         }
         self.skip_ws();
         let start = self.pos;
@@ -91,12 +91,12 @@ impl Parser<'_> {
                 loop {
                     self.skip_ws();
                     if self.bytes.get(self.pos) != Some(&b'"') {
-                        return Err(self.error(vm, "nom de propriété attendu"));
+                        return Err(self.error(vm, "property name expected"));
                     }
                     let key: JsStr = Arc::from(self.string(vm)?);
                     self.skip_ws();
                     if self.bytes.get(self.pos) != Some(&b':') {
-                        return Err(self.error(vm, "« : » attendu"));
+                        return Err(self.error(vm, "':' expected"));
                     }
                     self.pos += 1;
                     let (value, record) = self.value(vm, depth + 1)?;
@@ -120,7 +120,7 @@ impl Parser<'_> {
                             let record = container(&object, Vec::new(), entries);
                             return Ok((object, record));
                         }
-                        _ => return Err(self.error(vm, "« , » ou « } » attendu")),
+                        _ => return Err(self.error(vm, "',' or '}' expected")),
                     }
                 }
             }
@@ -138,7 +138,7 @@ impl Parser<'_> {
                         match self.bytes.get(self.pos) {
                             Some(b',') => self.pos += 1,
                             Some(b']') => break,
-                            _ => return Err(self.error(vm, "« , » ou « ] » attendu")),
+                            _ => return Err(self.error(vm, "',' or ']' expected")),
                         }
                     }
                 }
@@ -152,7 +152,7 @@ impl Parser<'_> {
             Some(b'f') => self.literal(vm, "false", Value::Bool(false))?,
             Some(b'n') => self.literal(vm, "null", Value::Null)?,
             Some(b'-' | b'0'..=b'9') => self.number(vm)?,
-            _ => return Err(self.error(vm, "valeur attendue")),
+            _ => return Err(self.error(vm, "value expected")),
         };
         // Primitive : son texte source accompagne l'instantané.
         let record = records.then(|| Record {
@@ -180,12 +180,12 @@ impl Parser<'_> {
         let int_len = digits(self);
         // Pas de zéro non significatif : « 01 » est invalide.
         if int_len == 0 || (int_len > 1 && self.bytes.get(int_start) == Some(&b'0')) {
-            return Err(self.error(vm, "nombre invalide"));
+            return Err(self.error(vm, "invalid number"));
         }
         if self.bytes.get(self.pos) == Some(&b'.') {
             self.pos += 1;
             if digits(self) == 0 {
-                return Err(self.error(vm, "nombre invalide"));
+                return Err(self.error(vm, "invalid number"));
             }
         }
         if matches!(self.bytes.get(self.pos), Some(b'e' | b'E')) {
@@ -194,7 +194,7 @@ impl Parser<'_> {
                 self.pos += 1;
             }
             if digits(self) == 0 {
-                return Err(self.error(vm, "nombre invalide"));
+                return Err(self.error(vm, "invalid number"));
             }
         }
         match self
@@ -203,7 +203,7 @@ impl Parser<'_> {
             .and_then(|s| s.parse::<f64>().ok())
         {
             Some(n) => Ok(Value::Number(n)),
-            None => Err(self.error(vm, "nombre invalide")),
+            None => Err(self.error(vm, "invalid number")),
         }
     }
 
@@ -248,7 +248,7 @@ impl Parser<'_> {
                         Some(b't') => out.push('\t'),
                         Some(b'u') => {
                             let Some(unit) = self.hex4() else {
-                                return Err(self.error(vm, "échappement invalide"));
+                                return Err(self.error(vm, "invalid escape"));
                             };
                             let mut code = unit;
                             // Paire de substituts écrite en deux échappements.
@@ -269,10 +269,10 @@ impl Parser<'_> {
                             }
                             out.push(char::from_u32(code).unwrap_or('\u{fffd}'));
                         }
-                        _ => return Err(self.error(vm, "échappement invalide")),
+                        _ => return Err(self.error(vm, "invalid escape")),
                     }
                 }
-                _ => return Err(self.error(vm, "chaîne non terminée")),
+                _ => return Err(self.error(vm, "unterminated string")),
             }
         }
     }
@@ -289,7 +289,7 @@ fn parse_text(vm: &mut Vm, text: &str, records: bool) -> JsResult<(Value, Option
     let parsed = parser.value(vm, 0)?;
     parser.skip_ws();
     if parser.pos != text.len() {
-        return Err(parser.error(vm, "texte inattendu après la valeur"));
+        return Err(parser.error(vm, "unexpected text after the value"));
     }
     Ok(parsed)
 }
@@ -338,7 +338,7 @@ fn internalize(
     depth: usize,
 ) -> JsResult {
     if depth > MAX_DEPTH {
-        return Err(vm.error("RangeError", "JSON.parse : imbrication trop profonde"));
+        return Err(vm.error("RangeError", "JSON.parse: nesting too deep"));
     }
     let value = vm.get(holder, name)?;
     let context = vm.new_object();
@@ -414,14 +414,14 @@ fn json_raw_json(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     if text.is_empty() || blank(text.chars().next()) || blank(text.chars().next_back()) {
         return Err(vm.error(
             "SyntaxError",
-            "JSON.rawJSON : texte vide ou bordé de blancs",
+            "JSON.rawJSON: text empty or bordered by white space",
         ));
     }
     let (value, _) = parse_text(vm, &text, false)?;
     if value.as_object().is_some() {
         return Err(vm.error(
             "SyntaxError",
-            "JSON.rawJSON : un objet ou un tableau n'est pas accepté",
+            "JSON.rawJSON: an object or an array is not accepted",
         ));
     }
     let object = vm.heap.alloc(Object::new(None, Kind::RawJson));
@@ -510,7 +510,7 @@ impl Writer {
             Value::Number(_) => self.out.push_str("null"),
             Value::String(s) => quote(s, &mut self.out),
             Value::BigInt(_) => {
-                return Err(vm.type_error("JSON.stringify ne sait pas sérialiser un BigInt"));
+                return Err(vm.type_error("JSON.stringify cannot serialize a BigInt"));
             }
             Value::Object(id) => {
                 let id = *id;
@@ -533,10 +533,10 @@ impl Writer {
     /// `SerializeJSONObject` et `SerializeJSONArray`.
     fn container(&mut self, vm: &mut Vm, value: &Value, id: ObjId) -> JsResult<()> {
         if self.stack.contains(&id) {
-            return Err(vm.type_error("JSON.stringify : la structure contient un cycle"));
+            return Err(vm.type_error("JSON.stringify: the structure contains a cycle"));
         }
         if self.stack.len() > MAX_DEPTH {
-            return Err(vm.error("RangeError", "JSON.stringify : imbrication trop profonde"));
+            return Err(vm.error("RangeError", "JSON.stringify: nesting too deep"));
         }
         self.stack.push(id);
         let stepback = self.indent.clone();

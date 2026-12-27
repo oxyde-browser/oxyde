@@ -75,7 +75,7 @@ fn decode_chunk(chunk: &[u8], strict: bool) -> Result<Vec<u8>, &'static str> {
         _ => 3,
     };
     if strict && bytes[kept..].iter().any(|b| *b != 0) {
-        return Err("bits non nuls après le dernier octet");
+        return Err("non-zero bits after the last byte");
     }
     Ok(bytes[..kept].to_vec())
 }
@@ -103,10 +103,10 @@ fn from_base64(units: &[u16], url_safe: bool, last_chunk: LastChunk, max_length:
             if !chunk.is_empty() {
                 match last_chunk {
                     LastChunk::StopBeforePartial => return decoded,
-                    LastChunk::Strict => return fail(decoded, "dernier groupe sans remplissage"),
+                    LastChunk::Strict => return fail(decoded, "last group without padding"),
                     LastChunk::Loose => {
                         if chunk.len() == 1 {
-                            return fail(decoded, "dernier groupe d'un seul caractère");
+                            return fail(decoded, "last group of a single character");
                         }
                         match decode_chunk(&chunk, false) {
                             Ok(bytes) => decoded.bytes.extend(bytes),
@@ -121,7 +121,7 @@ fn from_base64(units: &[u16], url_safe: bool, last_chunk: LastChunk, max_length:
         index += 1;
         if unit == u16::from(b'=') {
             if chunk.len() < 2 {
-                return fail(decoded, "remplissage mal placé");
+                return fail(decoded, "misplaced padding");
             }
             index = skip_whitespace(units, index);
             if chunk.len() == 2 {
@@ -139,7 +139,7 @@ fn from_base64(units: &[u16], url_safe: bool, last_chunk: LastChunk, max_length:
                 }
             }
             if index < units.len() {
-                return fail(decoded, "caractères après le remplissage");
+                return fail(decoded, "characters after the padding");
             }
             match decode_chunk(&chunk, last_chunk == LastChunk::Strict) {
                 Ok(bytes) => decoded.bytes.extend(bytes),
@@ -151,7 +151,7 @@ fn from_base64(units: &[u16], url_safe: bool, last_chunk: LastChunk, max_length:
         // L'alphabet pour adresses se ramène à l'alphabet ordinaire.
         let unit = if url_safe {
             match u8::try_from(unit) {
-                Ok(b'+' | b'/') => return fail(decoded, "caractère hors de l'alphabet"),
+                Ok(b'+' | b'/') => return fail(decoded, "character outside the alphabet"),
                 Ok(b'-') => u16::from(b'+'),
                 Ok(b'_') => u16::from(b'/'),
                 _ => unit,
@@ -160,7 +160,7 @@ fn from_base64(units: &[u16], url_safe: bool, last_chunk: LastChunk, max_length:
             unit
         };
         let Some(value) = sextet(unit) else {
-            return fail(decoded, "caractère hors de l'alphabet");
+            return fail(decoded, "character outside the alphabet");
         };
         // Plus assez de place pour les octets du groupe en cours.
         let remaining = max_length - decoded.bytes.len();
@@ -190,7 +190,7 @@ fn from_hex(units: &[u16], max_length: usize) -> Decoded {
         error: None,
     };
     if !units.len().is_multiple_of(2) {
-        decoded.error = Some("nombre impair de chiffres hexadécimaux");
+        decoded.error = Some("odd number of hexadecimal digits");
         return decoded;
     }
     let digit = |unit: u16| {
@@ -204,7 +204,7 @@ fn from_hex(units: &[u16], max_length: usize) -> Decoded {
             units.get(decoded.read + 1).copied().and_then(digit),
         );
         let (Some(high), Some(low)) = pair else {
-            decoded.error = Some("chiffre hexadécimal invalide");
+            decoded.error = Some("invalid hexadecimal digit");
             return decoded;
         };
         decoded.read += 2;
@@ -217,7 +217,7 @@ fn from_hex(units: &[u16], max_length: usize) -> Decoded {
 fn string_units(vm: &mut Vm, value: &Value) -> JsResult<Vec<u16>> {
     match value {
         Value::String(text) => Ok(text.encode_utf16().collect()),
-        _ => Err(vm.type_error("une chaîne est attendue")),
+        _ => Err(vm.type_error("a string is expected")),
     }
 }
 
@@ -227,7 +227,7 @@ fn options_object(vm: &mut Vm, value: &Value) -> JsResult<Option<Value>> {
     match value {
         Value::Undefined => Ok(None),
         Value::Object(_) => Ok(Some(value.clone())),
-        _ => Err(vm.type_error("les options doivent être un objet")),
+        _ => Err(vm.type_error("the options must be an object")),
     }
 }
 
@@ -245,9 +245,9 @@ fn string_option(
         Value::Undefined => Ok(None),
         Value::String(text) => match allowed.iter().position(|a| *a == &*text) {
             Some(position) => Ok(Some(position)),
-            None => Err(vm.type_error(&format!("valeur inconnue pour l'option « {name} »"))),
+            None => Err(vm.type_error(&format!("unknown value for option '{name}'"))),
         },
-        _ => Err(vm.type_error(&format!("l'option « {name} » doit être une chaîne"))),
+        _ => Err(vm.type_error(&format!("option '{name}' must be a string"))),
     }
 }
 
@@ -277,7 +277,7 @@ fn this_bytes(vm: &mut Vm, this: &Value) -> JsResult<ObjId> {
             .is_some_and(|view| view.kind == ElementKind::Uint8)
     }) {
         Some(id) => Ok(id),
-        None => Err(vm.type_error("le receveur n'est pas un Uint8Array")),
+        None => Err(vm.type_error("the receiver is not a Uint8Array")),
     }
 }
 
@@ -394,7 +394,7 @@ fn write_decoded(vm: &mut Vm, id: ObjId, decoded: &Decoded) -> JsResult {
 fn set_from_base64(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let id = this_bytes(vm, this)?;
     if vm.typed_immutable(id) {
-        return Err(vm.type_error("le tampon du tableau typé est immuable"));
+        return Err(vm.type_error("the buffer of the typed array is immutable"));
     }
     let units = string_units(vm, &arg(args, 0))?;
     let options = options_object(vm, &arg(args, 1))?;
@@ -408,7 +408,7 @@ fn set_from_base64(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 fn set_from_hex(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let id = this_bytes(vm, this)?;
     if vm.typed_immutable(id) {
-        return Err(vm.type_error("le tampon du tableau typé est immuable"));
+        return Err(vm.type_error("the buffer of the typed array is immutable"));
     }
     let units = string_units(vm, &arg(args, 0))?;
     let (_, length) = validate(vm, this)?;

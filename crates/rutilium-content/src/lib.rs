@@ -4425,7 +4425,7 @@ mod tests {
         assert_eq!(console.len(), 3, "{console:?}");
         assert!(console[0].text.contains("TypeError"));
         assert!(console[1].text.contains("SyntaxError"));
-        assert!(console[2].text.contains("temps d'exécution dépassé"));
+        assert!(console[2].text.contains("execution time exceeded"));
     }
 
     #[test]

@@ -48,6 +48,8 @@ of the version.
   welcome screen and error pages. French stays available under Settings › Appearance ›
   Language; the choice is kept in the profile. An existing profile is read as before and
   opens in English until French is chosen.
+- JavaScript error messages are now in English (`TypeError: cannot read property 'x' of
+  undefined`, `ReferenceError: x is not defined`…), in the console as in `error.message`.
 
 ### Fixed
 

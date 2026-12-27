@@ -38,7 +38,7 @@ fn to_temporal_instant(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let global = vm.global;
     vm.materialize_temporal(global)?;
     let Some(parts) = vm.slot(global, PARTS_SLOT) else {
-        return Err(vm.type_error("Temporal n'est pas disponible dans ce royaume"));
+        return Err(vm.type_error("Temporal is not available in this realm"));
     };
     let convert = vm.get(&parts, "toTemporalInstant")?;
     vm.call(&convert, &Value::Undefined, std::slice::from_ref(this))

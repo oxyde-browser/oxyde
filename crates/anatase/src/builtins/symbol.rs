@@ -15,7 +15,7 @@ use crate::vm::{JsResult, NativeFn, Vm};
 
 fn symbol_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     if vm.constructing {
-        return Err(vm.type_error("Symbol n'est pas un constructeur"));
+        return Err(vm.type_error("Symbol is not a constructor"));
     }
     let description = match arg(args, 0) {
         Value::Undefined => None,
@@ -36,7 +36,7 @@ fn symbol_for(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 
 fn symbol_key_for(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let Value::Symbol(symbol) = arg(args, 0) else {
-        return Err(vm.type_error("Symbol.keyFor : un symbole est attendu"));
+        return Err(vm.type_error("Symbol.keyFor: a symbol is expected"));
     };
     Ok(vm
         .symbol_registry
@@ -51,9 +51,9 @@ fn this_symbol(vm: &mut Vm, this: &Value) -> JsResult<Symbol> {
         Value::Symbol(symbol) => Ok(symbol.clone()),
         Value::Object(id) => match &vm.heap.get(*id).kind {
             Kind::Primitive(Value::Symbol(symbol)) => Ok(symbol.clone()),
-            _ => Err(vm.type_error("un symbole est attendu")),
+            _ => Err(vm.type_error("a symbol is expected")),
         },
-        _ => Err(vm.type_error("un symbole est attendu")),
+        _ => Err(vm.type_error("a symbol is expected")),
     }
 }
 
@@ -82,7 +82,7 @@ fn iterator_next(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
         .as_object()
         .is_some_and(|id| matches!(vm.heap.get(id).kind, Kind::Iterator(_)));
     if !is_iterator {
-        return Err(vm.type_error("next : le receveur n'est pas un itérateur"));
+        return Err(vm.type_error("next: the receiver is not an iterator"));
     }
     let next = vm.iterator_next(this)?;
     let done = next.is_none();
@@ -97,7 +97,7 @@ fn iterator_self(_vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
 /// `String.prototype[Symbol.iterator]` : parcours par points de code.
 fn string_iterator(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     if this.is_nullish() {
-        return Err(vm.type_error("méthode de chaîne appelée sur null ou undefined"));
+        return Err(vm.type_error("string method called on null or undefined"));
     }
     let text = vm.to_string(this)?;
     let values = text
