@@ -191,6 +191,10 @@ pub struct HttpRequest {
     /// autre site que celui du document ne reçoit que les cookies
     /// `SameSite=None`.
     pub initiator: Option<Url>,
+    /// True for a request that takes no part in the user's cookies: none
+    /// is sent with it and those of its answer are not kept. Its answers
+    /// are cached apart from the others.
+    pub anonymous: bool,
 }
 
 impl HttpRequest {
@@ -203,6 +207,7 @@ impl HttpRequest {
             headers: Vec::new(),
             body: Vec::new(),
             initiator: None,
+            anonymous: false,
         }
     }
 }
@@ -590,7 +595,7 @@ impl Client {
             .initiator
             .as_ref()
             .is_some_and(|initiator| !same_site(initiator, url));
-        let cookie = if has("cookie") {
+        let cookie = if has("cookie") || request.anonymous {
             None
         } else {
             self.jar
@@ -748,7 +753,9 @@ impl Client {
 
         let status = response.status();
         // Les cookies posés par la réponse, y compris celle d'une redirection.
-        if let Ok(mut jar) = self.jar.lock() {
+        if !request.anonymous
+            && let Ok(mut jar) = self.jar.lock()
+        {
             for value in response.headers().get_all(header::SET_COOKIE) {
                 if let Ok(text) = value.to_str() {
                     jar.store(url, text, Access::Http, cross_site);
@@ -1061,6 +1068,7 @@ mod tests {
                             lower.starts_with("x-essai")
                                 || lower.starts_with("content-type")
                                 || lower.starts_with("sec-gpc")
+                                || lower.starts_with("cookie")
                         })
                         .collect();
                     let text = format!("{first}|{}|{body}", kept.join(";"));
@@ -1086,6 +1094,27 @@ mod tests {
     }
 
     #[test]
+    fn an_anonymous_request_goes_without_cookies() {
+        let port = echo(2);
+        let client = Client::new().expect("client");
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/page")).expect("url");
+        assert!(client.set_cookie_from_script(&url, "session=secret"));
+        let ask = |anonymous: bool| {
+            let request = HttpRequest {
+                anonymous,
+                // Kept out of the cache, so that the server sees both.
+                headers: vec![("Cache-Control".to_owned(), "no-cache".to_owned())],
+                ..HttpRequest::get(&url)
+            };
+            let response = client.send(&request).expect("réponse");
+            String::from_utf8_lossy(&response.body).to_ascii_lowercase()
+        };
+        let with = ask(false);
+        assert!(with.contains("cookie: session=secret"), "{with}");
+        assert!(!ask(true).contains("cookie:"));
+    }
+
+    #[test]
     fn post_sends_method_headers_and_body() {
         let port = echo(1);
         let client = Client::new().expect("client");
@@ -1099,6 +1128,7 @@ mod tests {
             ],
             body: b"bonjour".to_vec(),
             initiator: None,
+            anonymous: false,
         };
         let response = client.send(&request).expect("réponse");
         let text = String::from_utf8_lossy(&response.body).into_owned();
@@ -1122,6 +1152,7 @@ mod tests {
             headers: vec![("Content-Type".to_owned(), "text/plain".to_owned())],
             body: b"corps".to_vec(),
             initiator: None,
+            anonymous: false,
         };
         let response = client.send(&request).expect("réponse");
         let text = String::from_utf8_lossy(&response.body).into_owned();

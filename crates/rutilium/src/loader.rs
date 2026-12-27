@@ -420,6 +420,7 @@ fn fetch_http(
     let request = sagenite::HttpRequest {
         initiator: initiator.cloned(),
         headers: kind.headers(url),
+        anonymous: network::is_without_cookies(),
         ..sagenite::HttpRequest::get(url)
     };
     let response = network::send(&request).map_err(|e| network_error(url, &e))?;
@@ -467,6 +468,7 @@ pub(crate) fn post_http(
         },
         body: form.body.clone(),
         initiator: None,
+        anonymous: crate::network::is_without_cookies(),
     })
     .map_err(|e| network_error(url, &e))?;
     // Les noms d'en-têtes sont en minuscules.
@@ -521,6 +523,7 @@ pub(crate) fn fetch_for_script(
             headers,
             body,
             initiator: Some(request.initiator.clone()),
+            anonymous: crate::network::is_without_cookies(),
         })
         .map(|response| rutilium_content::FetchResponse {
             url: response.url,

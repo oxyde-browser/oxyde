@@ -23,8 +23,8 @@
 //! resources on behalf of other sites, without their cookies.
 //!
 //! LIMITES CONNUES : a frame of another site is not drawn and takes no
-//! input yet, the frames of its own document stay empty, and it reads and
-//! writes the cookies of its site as a page of that site would ; deux onglets du
+//! input yet, the frames of its own document stay empty, and it has no
+//! cookies at all until they can be kept apart for each embedding site ; deux onglets du
 //! même site ont chacun leur processus ; la
 //! lecture de l'arbre d'accessibilité d'une page distante n'est pas faite.
 

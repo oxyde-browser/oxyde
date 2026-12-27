@@ -91,9 +91,10 @@ sending process is locked to before it carries the message.
 What step 4b leaves out: a remote frame is not drawn and takes no input (steps 5 and 6);
 its window has a fixed size of 300 by 150; the frames of its own document stay empty (one
 level of remote frames); without a renderer process (`--single-process`) it stays empty;
-its process reads and writes the cookies of its site as a top-level page of that site
-would, so a frame can follow a user across the sites that embed it until cookies are
-partitioned by the site of the top page.
+its process has no cookies at all (none sent, none kept, and what its scripts write never leaves the process:
+`SiteLock::keeps_cookies` in `renderer/host.rs` is the one place that decides), so that a
+frame cannot follow a user across the sites that embed it; cookies kept apart for each
+site of the top page are to replace that.
 
 The picture of a remote frame alone (step 5 before step 4) was considered and set aside: the
 frames that sites wait for talk to their page with `postMessage`, so the process and the

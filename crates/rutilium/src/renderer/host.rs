@@ -151,9 +151,26 @@ struct SiteLock {
     /// Adresse vers laquelle cette navigation a été redirigée, sur un
     /// autre site : elle doit être reprise par un autre processus.
     redirected: Option<Url>,
+    /// True for the process of a frame embedded by a page of another site.
+    embedded: bool,
 }
 
 impl SiteLock {
+    /// Whether the documents of this process take part in the user's
+    /// cookies. A frame of another site than its page does not: no cookie
+    /// goes with its requests, none of their answers is kept, and what its
+    /// scripts write to `document.cookie` never leaves its process (it is
+    /// gone at the page's next exchange of cookies with the browser), so
+    /// it cannot follow the user from one embedding site to the next. This
+    /// is the one place that decides it.
+    ///
+    /// LIMIT: to be replaced by cookies kept apart for each site of the
+    /// top page. The cookies sent when a frame opens a WebSocket do not
+    /// follow this rule yet.
+    fn keeps_cookies(&self) -> bool {
+        !self.embedded
+    }
+
     /// Vrai si `url` est du site auquel le processus est voué.
     fn allows(&self, url: &Url) -> bool {
         self.site
@@ -289,6 +306,7 @@ impl RemotePage {
             outbox: Vec::new(),
         };
         if embedded {
+            locked(&page.lock).embedded = true;
             page.send(&ToRenderer::Embed);
         }
         page.load(url, post);
@@ -360,6 +378,9 @@ impl RemotePage {
         let spawned = std::thread::Builder::new()
             .name("rutilium-reseau".to_owned())
             .spawn(move || {
+                if !locked(&lock).keeps_cookies() {
+                    crate::network::without_cookies();
+                }
                 let reply = answer(request, &lock);
                 // Le processus de rendu a pu disparaître entre-temps.
                 let _ = sender.send(&ToRenderer::Network { id, reply });
@@ -890,13 +911,20 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
         NetworkRequest::Cookies { document } => NetworkReply::Cookies(
             Url::parse(&document)
                 .ok()
-                .filter(|document| locked(lock).allows(document))
+                .filter(|document| {
+                    let lock = locked(lock);
+                    lock.keeps_cookies() && lock.allows(document)
+                })
                 .and_then(|document| loader::read_cookies(&document))
                 .unwrap_or_default(),
         ),
         NetworkRequest::SetCookie { document, text } => {
+            let allowed = |document: &Url| {
+                let lock = locked(lock);
+                lock.keeps_cookies() && lock.allows(document)
+            };
             if let Ok(document) = Url::parse(&document)
-                && locked(lock).allows(&document)
+                && allowed(&document)
             {
                 loader::write_cookie(&document, &text);
             }
@@ -1360,6 +1388,7 @@ mod tests {
             site: site.map(parse),
             expected: expected.map(parse),
             redirected: None,
+            embedded: false,
         })
     }
 
@@ -1425,6 +1454,19 @@ mod tests {
         assert!(target_of_site(&lock, "*"));
         assert!(target_of_site(&lock, "https://www.exemple.test"));
         assert!(!target_of_site(&lock, "https://autre.test"));
+        // The process of a frame of another site has no cookies: its
+        // scripts read none and write none.
+        let frame = lock_on(Some("https://www.exemple.test/page"), None);
+        locked(&frame).embedded = true;
+        let read = answer(
+            NetworkRequest::Cookies {
+                document: "https://www.exemple.test/page".to_owned(),
+            },
+            &frame,
+        );
+        assert!(matches!(read, NetworkReply::Cookies(text) if text.is_empty()));
+        assert!(!locked(&frame).keeps_cookies());
+        assert!(locked(&lock).keeps_cookies());
         // A process that has not committed a document is nobody's yet.
         let empty = lock_on(None, Some("https://www.exemple.test/page"));
         assert!(!origin_of_site(&empty, "https://www.exemple.test"));
