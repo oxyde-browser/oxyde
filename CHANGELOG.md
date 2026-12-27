@@ -73,6 +73,8 @@ of the version.
 
 ### Fixed
 
+- A frame of another site whose process stops no longer keeps the keyboard: what is typed
+  next goes to the page.
 - The margins, borders and padding of an inline element stay on the line of its text: a line
   no longer breaks between a padded word and its padding, and a box sized to its content
   with `white-space: nowrap` counts them.
