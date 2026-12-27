@@ -125,8 +125,16 @@ the keyboard goes back to the page. A frame never takes the keyboard by itself: 
 click of the user in it gives it. An element of the page that paints nothing at the point
 (a transparent layer) does not hide the frame from the pointer.
 
-What steps 4b and 5 leave out: the frames of a remote frame's own document stay empty (one
-level of remote frames); without a renderer process (`--single-process`) it stays empty;
+A remote frame's own document may hold frames of other sites: they get processes too, one
+in the other down to three (`MAX_FRAME_DEPTH`), and thirty-two for a whole page at all
+depths (`MAX_TREE_FRAMES`); past either bound a frame stays empty. Each `RemotePage` looks
+after its own frames as a page does: it puts their pictures in its own, carries their
+messages to and from its document, and hands the pointer, the keyboard, the selection and
+the context menu on to the frame under the point, level by level. Their cookies are kept
+under the site of the page at the top, not of the frame in between (`RemotePage::embedding`).
+Left out: find in page does not search a frame held by a remote frame.
+
+What steps 4b and 5 leave out: without a renderer process (`--single-process`) it stays empty;
 the cookies sent when a frame opens a WebSocket do not follow the rule below.
 
 The cookies of a remote frame are kept apart, by site of the page at the top
