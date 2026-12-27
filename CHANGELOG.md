@@ -70,6 +70,7 @@ of the version.
 
 ### Fixed
 
+- A script that writes `location = address` navigates, as `location.href = address` does.
 - Horizontal margins, borders and padding of an inline element (a `<span>`, a link) take
   their room in the line: the text that follows no longer touches or overlaps it.
 - Recently closed tabs are no longer forgotten at startup when the previous session had no

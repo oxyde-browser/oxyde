@@ -174,3 +174,20 @@ fn a_message_from_a_window_the_page_does_not_know_is_dropped() {
     assert_eq!(journal(&alone), "true true;");
     assert!(alone.take_remote_messages().is_empty());
 }
+
+#[test]
+fn an_embedded_page_navigates_itself() {
+    let (_outer, mut inner, _frame) =
+        pair("", "setTimeout(() => { location = '/suite.html'; }, 10);");
+    settle(&mut inner, 1);
+    // The embedder then loads that document in the frame's process.
+    let navigations = inner.take_navigations();
+    assert!(
+        matches!(
+            navigations.as_slice(),
+            [rutilium_content::Navigation::Load { url, .. }]
+                if url.as_str() == "https://autre.test/suite.html"
+        ),
+        "{navigations:?}"
+    );
+}

@@ -76,6 +76,8 @@ pub(crate) struct RemotePage {
     /// aucun, 1 des passifs seulement, 2 au moins un qui peut annuler.
     wheel_listeners: u8,
     crashed: bool,
+    /// True once a picture of the last committed document has arrived.
+    shown: bool,
     /// Site auquel ce processus est voué, tenu par le navigateur seul.
     lock: Arc<Mutex<SiteLock>>,
     /// Wakes the browser when this process, or the process of one of its
@@ -298,6 +300,7 @@ impl RemotePage {
             context: None,
             wheel_listeners: 0,
             crashed: false,
+            shown: false,
             lock: Arc::default(),
             wake,
             embedded,
@@ -362,6 +365,13 @@ impl RemotePage {
     /// Vrai si le processus de rendu a disparu.
     pub(crate) fn is_crashed(&self) -> bool {
         self.crashed
+    }
+
+    /// Whether a picture of the last committed document has arrived. The
+    /// commit and its picture can be read in one go, so that the order in
+    /// which a caller looks at them says nothing.
+    pub(crate) fn is_shown(&self) -> bool {
+        self.shown
     }
 
     /// Chargements terminés depuis le dernier appel.
@@ -500,6 +510,7 @@ impl RemotePage {
                         self.url = url.clone();
                         self.scroll = ScrollTree::new();
                         self.commits.push(Commit { url, error });
+                        self.shown = false;
                         redraw = true;
                     }
                 }
@@ -525,6 +536,7 @@ impl RemotePage {
                             self.title = frame.title;
                             self.wheel_listeners = frame.wheel;
                             self.dirty = true;
+                            self.shown = true;
                             redraw = true;
                         }
                         Err(error) => {
