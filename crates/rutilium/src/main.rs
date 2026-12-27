@@ -27,6 +27,9 @@
 //!         ouvre l'historique, les favoris, les paramètres ou la palette
 //! rutilium --find TEXTE …
 //!         ouvre la barre de recherche dans la page sur TEXTE
+//! rutilium --settle-time SECONDES …
+//!         with --screenshot --page-only, --dump-dom or --diagnostic: virtual
+//!         time granted to the page's timers before the rendering (default 2)
 //! rutilium --single-process …
 //!         garde toutes les pages dans le processus du navigateur
 //! rutilium --no-sandbox …
@@ -167,6 +170,14 @@ fn parse_args() -> Result<Args> {
             "--single-process" => args.single_process = true,
             "--multi-process" => args.multi_process = true,
             "--no-sandbox" => renderer::host::disable_sandbox(),
+            "--settle-time" => {
+                let value = it.next().context("--settle-time expects SECONDS")?;
+                let seconds: u64 = value.parse().context("--settle-time: invalid SECONDS")?;
+                if !(1..=120).contains(&seconds) {
+                    bail!("--settle-time expects between 1 and 120 seconds");
+                }
+                loader::set_settle_time(std::time::Duration::from_secs(seconds));
+            }
             "--size" => {
                 let value = it.next().context("--size attend LARGEURxHAUTEUR")?;
                 let (w, h) = value
