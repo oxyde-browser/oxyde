@@ -48,7 +48,11 @@
 //!         with --screenshot --page-only --multi-process: once the page is
 //!         stable, acts on it as a user would, then renders it; GESTURE is
 //!         click:X,Y, move:X,Y, wheel:X,Y,DY or key:KEY, at a point of the page's
-//!         window; may be given several times, played in order
+//!         window; select:X,Y,X2,Y2 drags a text selection, word:X,Y selects
+//!         a word, context:X,Y asks the context menu, edit:copy and
+//!         edit:select-all are its entries, paste:TEXT pastes; what the
+//!         context menu would offer and what was copied are printed; may be
+//!         given several times, played in order
 //! ```
 //!
 //! `rutilium --type=renderer` et `rutilium --type=network` sont réservés au
@@ -81,7 +85,7 @@ use rutilium_ui::{LibrarySection, theme};
 
 use crate::browser::Browser;
 use crate::renderer::host::{PageHost, RemotePage};
-use crate::renderer::protocol::MouseKind;
+use crate::renderer::protocol::{EditAction, MouseKind, SelectGesture};
 
 struct Args {
     target: Option<String>,
@@ -133,6 +137,16 @@ enum Gesture {
     Wheel(f32, f32, f32),
     /// A key pressed and released.
     Key(String),
+    /// A text selection dragged from a point to another.
+    Select(f32, f32, f32, f32),
+    /// A double click: the word at a point is selected.
+    Word(f32, f32),
+    /// The context menu asked at a point.
+    Context(f32, f32),
+    /// An entry of the context menu: copy, or select all.
+    Edit(EditAction),
+    /// A text pasted where the keyboard is.
+    Paste(String),
 }
 
 impl Gesture {
@@ -159,6 +173,24 @@ impl Gesture {
                 _ => None,
             },
             "key" if !value.is_empty() => Some(Self::Key(value.to_owned())),
+            "select" => match numbers()?.as_slice() {
+                [x, y, to_x, to_y] => Some(Self::Select(*x, *y, *to_x, *to_y)),
+                _ => None,
+            },
+            "word" => match numbers()?.as_slice() {
+                [x, y] => Some(Self::Word(*x, *y)),
+                _ => None,
+            },
+            "context" => match numbers()?.as_slice() {
+                [x, y] => Some(Self::Context(*x, *y)),
+                _ => None,
+            },
+            "edit" => match value {
+                "copy" => Some(Self::Edit(EditAction::Copy)),
+                "select-all" => Some(Self::Edit(EditAction::SelectAll)),
+                _ => None,
+            },
+            "paste" if !value.is_empty() => Some(Self::Paste(value.to_owned())),
             _ => None,
         }
     }
@@ -193,14 +225,35 @@ impl Gesture {
                 };
                 page.wheel(&input, 0.0, *dy);
             }
+            Self::Select(x, y, to_x, to_y) => {
+                page.select(SelectGesture::Start, *x, *y);
+                page.select(SelectGesture::Extend, *to_x, *to_y);
+            }
+            Self::Word(x, y) => {
+                page.select(SelectGesture::Word, *x, *y);
+            }
+            Self::Context(x, y) => {
+                page.context_at(*x, *y);
+            }
+            Self::Edit(action) => {
+                page.edit(*action);
+            }
+            Self::Paste(text) => {
+                page.paste(text);
+            }
             Self::Key(key) => {
+                // `Ctrl+c`: the key with the control key held.
+                let (ctrl, key) = match key.strip_prefix("Ctrl+") {
+                    Some(key) if !key.is_empty() => (true, key),
+                    _ => (false, key.as_str()),
+                };
                 for down in [true, false] {
                     page.key_event(
                         down,
                         &rutilium_content::KeyInput {
                             key,
                             code: key,
-                            ctrl: false,
+                            ctrl,
                             shift: false,
                             alt: false,
                             meta: false,
@@ -290,8 +343,11 @@ fn parse_args() -> Result<Args> {
             "--cross-site-frames" => renderer::allow_cross_site_frames(),
             "--input" => {
                 let value = it.next().context("--input expects a gesture")?;
-                let gesture = Gesture::parse(&value)
-                    .context("--input expects click:X,Y, move:X,Y, wheel:X,Y,DY or key:KEY")?;
+                let gesture = Gesture::parse(&value).context(
+                    "--input expects click:X,Y, move:X,Y, wheel:X,Y,DY, key:KEY, \
+                         select:X,Y,X2,Y2, word:X,Y, context:X,Y, edit:copy, edit:select-all \
+                         or paste:TEXT",
+                )?;
                 if args.inputs.len() >= 64 {
                     bail!("--input: at most 64 gestures");
                 }
@@ -379,6 +435,19 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
             args.find_steps,
             &args.inputs,
         )?;
+        let mut page = page;
+        if let Some(info) = page.take_context() {
+            eprintln!(
+                "context: link {:?}, selection {}, editable {}, prevented {}",
+                info.link.as_ref().map(url::Url::as_str),
+                info.selection,
+                info.editable,
+                info.prevented
+            );
+        }
+        if let Some(text) = page.take_copied() {
+            eprintln!("copied: {text:?}");
+        }
         if args.find_steps != 0 {
             let found = page.find_status();
             eprintln!("find: {} of {}", found.current, found.count);
@@ -832,6 +901,32 @@ mod gesture_tests {
             Gesture::parse("key:Enter"),
             Some(Gesture::Key("Enter".to_owned()))
         );
+        assert_eq!(
+            Gesture::parse("select:5,10,100,30"),
+            Some(Gesture::Select(5.0, 10.0, 100.0, 30.0))
+        );
+        assert_eq!(Gesture::parse("word:5,10"), Some(Gesture::Word(5.0, 10.0)));
+        assert_eq!(
+            Gesture::parse("context:5,10"),
+            Some(Gesture::Context(5.0, 10.0))
+        );
+        assert_eq!(
+            Gesture::parse("edit:copy"),
+            Some(Gesture::Edit(crate::renderer::protocol::EditAction::Copy))
+        );
+        assert_eq!(
+            Gesture::parse("edit:select-all"),
+            Some(Gesture::Edit(
+                crate::renderer::protocol::EditAction::SelectAll
+            ))
+        );
+        assert_eq!(
+            Gesture::parse("paste:a:b"),
+            Some(Gesture::Paste("a:b".to_owned()))
+        );
+        for wrong in ["select:1,2,3", "word:1", "context:", "edit:cut", "paste:"] {
+            assert_eq!(Gesture::parse(wrong), None, "{wrong}");
+        }
         for wrong in [
             "click:1",
             "click:1,2,3",

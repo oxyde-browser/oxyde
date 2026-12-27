@@ -89,6 +89,15 @@ pub(crate) struct RemotePage {
     /// Vrai si le navigateur attend la réponse à une demande de menu
     /// contextuel.
     context_expected: bool,
+    /// For a page: the frame of another process whose document holds the
+    /// text selection, if it is not the page's own.
+    selecting: Option<u32>,
+    /// For a page: where the window of that frame is in the page's, as it
+    /// was when the selection started.
+    select_shift: (f32, f32),
+    /// For a page: the frame of another process the last context menu
+    /// was asked of, if it was not the page itself.
+    context_frame: Option<u32>,
     /// Réponse à cette demande, en attente du navigateur.
     context: Option<ContextInfo>,
     /// Écouteurs de molette de la page, d'après sa dernière image : 0
@@ -361,6 +370,9 @@ impl RemotePage {
             copy_expected: false,
             copied: None,
             context_expected: false,
+            selecting: None,
+            select_shift: (0.0, 0.0),
+            context_frame: None,
             context: None,
             wheel_listeners: 0,
             crashed: false,
@@ -413,7 +425,8 @@ impl RemotePage {
         parts
     }
 
-    /// The process that shows the document `part` of the search.
+    /// The process that shows the document `part` of a page: the page's
+    /// own (`None`), or that of one of its frames.
     fn find_part(&mut self, part: Option<u32>) -> Option<&mut Self> {
         match part {
             None => Some(self),
@@ -903,6 +916,93 @@ impl RemotePage {
             rutilium_paint::frame_at(&self.own, x, y, &|zone| self.scroll.offset(zone))?;
         let page = &self.frames.get(&frame)?.page;
         (page.shown && !page.crashed).then_some((frame, x, y))
+    }
+
+    /// A text selection gesture at a point of this page's window. A
+    /// selection that starts in a frame of another process is that
+    /// frame's, and stays so while it is extended, even past the frame's
+    /// edge; the document it leaves loses its own.
+    fn select(&mut self, gesture: SelectGesture, x: f32, y: f32) {
+        let message = |x: f32, y: f32| ToRenderer::Select {
+            gesture: gesture.code(),
+            x,
+            y,
+        };
+        if gesture != SelectGesture::Extend {
+            let under = self.frame_under(x, y);
+            let target = under.map(|(frame, ..)| frame);
+            if self.selecting != target {
+                // An empty selection, started nowhere, clears the old one.
+                let clear = ToRenderer::Select {
+                    gesture: SelectGesture::Start.code(),
+                    x: -1.0,
+                    y: -1.0,
+                };
+                match self.selecting {
+                    Some(old) => {
+                        if let Some(frame) = self.frames.get_mut(&old) {
+                            frame.page.send(&clear);
+                        }
+                    }
+                    None => self.send(&clear),
+                }
+            }
+            self.selecting = target;
+            self.select_shift = under.map_or((0.0, 0.0), |(_, inner_x, inner_y)| {
+                (x - inner_x, y - inner_y)
+            });
+        }
+        let (shift_x, shift_y) = self.select_shift;
+        match self.selecting.and_then(|frame| self.frames.get_mut(&frame)) {
+            Some(frame) => frame.page.send(&message(x - shift_x, y - shift_y)),
+            None => {
+                // The frame is gone: the gesture is the page's again.
+                self.selecting = None;
+                self.select_shift = (0.0, 0.0);
+                self.send(&message(x, y));
+            }
+        }
+    }
+
+    /// Asks what a context menu opened at a point of this page's window
+    /// must offer: the frame of another process under the point answers
+    /// for its own document, the page otherwise. An answer still awaited
+    /// from another document is no longer.
+    fn ask_context(&mut self, x: f32, y: f32) {
+        self.context = None;
+        self.context_expected = false;
+        for frame in self.frames.values_mut() {
+            frame.page.context = None;
+            frame.page.context_expected = false;
+        }
+        let under = self.frame_under(x, y);
+        self.context_frame = under.map(|(frame, ..)| frame);
+        let (page, x, y) = match under.and_then(|(frame, x, y)| {
+            self.frames
+                .get_mut(&frame)
+                .map(|frame| (&mut *frame.page, x, y))
+        }) {
+            Some(target) => target,
+            None => (self, x, y),
+        };
+        page.context_expected = true;
+        page.send(&ToRenderer::Context { x, y });
+    }
+
+    /// The process the last context menu was asked of: its entries act
+    /// on that document.
+    fn context_page(&mut self) -> Option<&mut Self> {
+        let frame = self
+            .context_frame
+            .filter(|frame| self.frames.contains_key(frame));
+        self.find_part(frame)
+    }
+
+    /// The process that has the keyboard: a frame of another process
+    /// that took it by a click, the page otherwise.
+    fn keyboard_page(&mut self) -> Option<&mut Self> {
+        let frame = self.focus.filter(|frame| self.frames.contains_key(frame));
+        self.find_part(frame)
     }
 
     /// The wheel at a point of this page's window; `true` if what is
@@ -1515,13 +1615,8 @@ impl PageHost {
             Self::Remote(page) => {
                 // The keyboard follows the last click: to the frame of
                 // another process that took it, while it is there.
-                let page: &mut RemotePage = page;
-                let page = match page.focus.filter(|frame| page.frames.contains_key(frame)) {
-                    Some(frame) => match page.frames.get_mut(&frame) {
-                        Some(frame) => &mut *frame.page,
-                        None => return (false, false),
-                    },
-                    None => page,
+                let Some(page) = page.keyboard_page() else {
+                    return (false, false);
                 };
                 if down
                     && input.ctrl
@@ -1551,11 +1646,7 @@ impl PageHost {
         match self {
             Self::Local(page) => gesture.apply(page, x, y),
             Self::Remote(page) => {
-                page.send(&ToRenderer::Select {
-                    gesture: gesture.code(),
-                    x,
-                    y,
-                });
+                page.select(gesture, x, y);
                 false
             }
         }
@@ -1577,9 +1668,7 @@ impl PageHost {
                 })
             }
             Self::Remote(page) => {
-                page.context = None;
-                page.context_expected = true;
-                page.send(&ToRenderer::Context { x, y });
+                page.ask_context(x, y);
                 None
             }
         }
@@ -1589,7 +1678,7 @@ impl PageHost {
     pub(crate) fn take_context(&mut self) -> Option<ContextInfo> {
         match self {
             Self::Local(_) => None,
-            Self::Remote(page) => page.context.take(),
+            Self::Remote(page) => page.context_page()?.context.take(),
         }
     }
 
@@ -1600,6 +1689,11 @@ impl PageHost {
         match self {
             Self::Local(page) => action.apply(page),
             Self::Remote(page) => {
+                // The entry of a context menu acts on the document the
+                // menu was opened on.
+                let Some(page) = page.context_page() else {
+                    return false;
+                };
                 if action == EditAction::Copy {
                     page.copy_expected = true;
                 }
@@ -1622,9 +1716,12 @@ impl PageHost {
                 redraw
             }
             Self::Remote(page) => {
-                page.send(&ToRenderer::Paste {
-                    text: text.to_owned(),
-                });
+                // What is pasted goes where the keyboard is.
+                if let Some(page) = page.keyboard_page() {
+                    page.send(&ToRenderer::Paste {
+                        text: text.to_owned(),
+                    });
+                }
                 false
             }
         }
@@ -1635,7 +1732,13 @@ impl PageHost {
     pub(crate) fn take_copied(&mut self) -> Option<String> {
         match self {
             Self::Local(page) => page.take_copied(),
-            Self::Remote(page) => page.copied.take(),
+            // A frame's process is believed like the page's: only when
+            // the user has just copied in its document.
+            Self::Remote(page) => page.copied.take().or_else(|| {
+                page.frames
+                    .values_mut()
+                    .find_map(|frame| frame.page.copied.take())
+            }),
         }
     }
 

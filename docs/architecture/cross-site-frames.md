@@ -98,8 +98,17 @@ process marks nothing outside its own picture. Left out: the page does not scrol
 frame that holds the current occurrence, and the order is the page then the frames, not
 the order of the text on the screen.
 
-What step 6 leaves out: text selection, the context menu, and copy and paste still go to
-the page's process only; the page's `<iframe>` element gets no focus and
+Text selection, the context menu and copy and paste reach a remote frame too. A selection
+gesture that starts over a frame goes to its process, at the point of its own window, and
+stays its own while it is extended, even past the frame's edge; the document the selection
+leaves is told to drop its own, so that one selection shows. The context menu asks the
+frame under the pointer, and its entries (copy, select all) act on the document it was
+opened on; a link the frame offers passes the same check as a navigation it would ask for.
+What is pasted goes where the keyboard is. A process's copied text reaches the clipboard
+only when the user has just copied in its document, by the keyboard that it holds or by
+its own menu: a frame cannot write to the clipboard by itself, nor read it.
+
+What step 6 leaves out: a selection does not span a frame and its page; the page's `<iframe>` element gets no focus and
 the page's `document.activeElement` does not change when the frame takes the keyboard; a
 mouse button pressed in a frame and released outside is seen as released by the page only;
 the scroll bars of a frame's document are not drawn.
