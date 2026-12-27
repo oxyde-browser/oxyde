@@ -242,7 +242,7 @@ impl Vm {
     /// `ToPropertyDescriptor` (ECMA-262 §6.2.6.5).
     pub(crate) fn to_descriptor(&mut self, value: &Value) -> JsResult<Descriptor> {
         let Some(id) = value.as_object() else {
-            return Err(self.type_error("un descripteur de propriété doit être un objet"));
+            return Err(self.type_error("a property descriptor must be an object"));
         };
         let field = |vm: &mut Self, name: &str| -> JsResult<Option<Value>> {
             let key = PropertyKey::String(Arc::from(name));
@@ -263,13 +263,13 @@ impl Vm {
         desc.set = field(self, "set")?;
         for accessor in [&desc.get, &desc.set].into_iter().flatten() {
             if *accessor != Value::Undefined && !is_callable(self, accessor) {
-                return Err(self.type_error("get et set doivent être des fonctions ou undefined"));
+                return Err(self.type_error("get and set must be functions or undefined"));
             }
         }
         if desc.is_accessor() && desc.is_data() {
-            return Err(self.type_error(
-                "un descripteur ne peut pas être à la fois un accesseur et une donnée",
-            ));
+            return Err(
+                self.type_error("a descriptor cannot be both an accessor and a data descriptor")
+            );
         }
         Ok(desc)
     }
@@ -622,7 +622,7 @@ impl Vm {
             Ok(())
         } else {
             Err(self.type_error(&format!(
-                "la propriété « {} » ne peut pas être redéfinie",
+                "property '{}' cannot be redefined",
                 key.describe()
             )))
         }
@@ -664,7 +664,7 @@ impl Vm {
             return Ok(false);
         };
         if index >= length && index - length > MAX_ARRAY_GAP {
-            return Err(self.error("RangeError", "index de tableau trop grand"));
+            return Err(self.error("RangeError", "array index too large"));
         }
         let object = self.heap.get_mut(id);
         let Kind::Array(items) = &mut object.kind else {
@@ -705,7 +705,7 @@ impl Vm {
             let length = to_uint32(number);
             // Seconde conversion, observable, exigée par le standard.
             if f64::from(length) != self.to_number(value)? {
-                return Err(self.error("RangeError", "longueur de tableau invalide"));
+                return Err(self.error("RangeError", "invalid array length"));
             }
             desc.value = Some(Value::Number(f64::from(length)));
             new_length = Some(length as usize);
@@ -718,7 +718,7 @@ impl Vm {
         if let Some(new_length) = new_length {
             let old_length = self.array_length(id);
             if new_length > old_length && new_length - old_length > MAX_ARRAY_GAP {
-                return Err(self.error("RangeError", "longueur de tableau invalide"));
+                return Err(self.error("RangeError", "invalid array length"));
             }
             let object = self.heap.get_mut(id);
             let mut final_length = new_length;

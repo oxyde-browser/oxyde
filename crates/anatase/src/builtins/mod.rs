@@ -54,7 +54,7 @@ pub(crate) fn callable(vm: &mut Vm, value: &Value) -> JsResult<Value> {
         return Ok(value.clone());
     }
     let shown = vm.display(value);
-    Err(vm.type_error(&format!("{shown} n'est pas une fonction")))
+    Err(vm.type_error(&format!("{shown} is not a function")))
 }
 
 /// Index relatif (`slice`, `at`…) ramené dans `[0, len]`.
@@ -171,7 +171,7 @@ pub(crate) fn install(vm: &mut Vm) {
 fn object_arg(vm: &mut Vm, args: &[Value], what: &str) -> JsResult<ObjId> {
     match arg(args, 0).as_object() {
         Some(id) => Ok(id),
-        None => Err(vm.type_error(&format!("{what} : un objet est attendu"))),
+        None => Err(vm.type_error(&format!("{what}: an object is expected"))),
     }
 }
 
@@ -243,7 +243,7 @@ fn object_entries(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 fn object_from_entries(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let source = arg(args, 0);
     if source.is_nullish() {
-        return Err(vm.type_error("Object.fromEntries : un itérable est attendu"));
+        return Err(vm.type_error("Object.fromEntries: an iterable is expected"));
     }
     let result = vm.new_object();
     // Chaque entrée est traitée dès qu'elle est lue ; une erreur ferme
@@ -262,7 +262,7 @@ fn object_from_entries(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 /// Ajoute à `result` la propriété que décrit l'entrée `[clé, valeur]`.
 fn from_entry(vm: &mut Vm, result: ObjId, entry: &Value) -> JsResult<()> {
     if entry.as_object().is_none() {
-        return Err(vm.type_error("Object.fromEntries : chaque entrée doit être un objet"));
+        return Err(vm.type_error("Object.fromEntries: each entry must be an object"));
     }
     let key = vm.get(entry, "0")?;
     let value = vm.get(entry, "1")?;
@@ -291,7 +291,7 @@ fn object_assign(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
             let value = vm.get_key(&from, &key)?;
             if !vm.put_key(&target, &key, value)? {
                 return Err(vm.type_error(&format!(
-                    "Object.assign : la propriété « {} » ne peut pas être écrite",
+                    "Object.assign: property '{}' cannot be written",
                     key.describe()
                 )));
             }
@@ -327,7 +327,7 @@ fn object_create(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let proto = match arg(args, 0) {
         Value::Null => None,
         Value::Object(id) => Some(id),
-        _ => return Err(vm.type_error("Object.create : le prototype doit être un objet ou null")),
+        _ => return Err(vm.type_error("Object.create: the prototype must be an object or null")),
     };
     let object = vm.heap.alloc(Object::new(proto, Kind::Ordinary));
     let properties = arg(args, 1);
@@ -349,21 +349,21 @@ fn object_get_prototype_of(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResu
 fn object_set_prototype_of(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let target = arg(args, 0);
     if target.is_nullish() {
-        return Err(vm.type_error("Object.setPrototypeOf : la cible est null ou undefined"));
+        return Err(vm.type_error("Object.setPrototypeOf: the target is null or undefined"));
     }
     let proto = match arg(args, 1) {
         Value::Null => None,
         Value::Object(id) => Some(id),
         _ => {
             return Err(
-                vm.type_error("Object.setPrototypeOf : le prototype doit être un objet ou null")
+                vm.type_error("Object.setPrototypeOf: the prototype must be an object or null")
             );
         }
     };
     if let Some(id) = target.as_object()
         && !vm.set_prototype_of(id, proto)?
     {
-        return Err(vm.type_error("Object.setPrototypeOf : le prototype ne peut pas être changé"));
+        return Err(vm.type_error("Object.setPrototypeOf: the prototype cannot be changed"));
     }
     Ok(target)
 }
@@ -377,7 +377,7 @@ pub(super) fn define_from_descriptor(
     descriptor: &Value,
 ) -> JsResult<()> {
     let Some(id) = target.as_object() else {
-        return Err(vm.type_error("Object.defineProperty : un objet est attendu"));
+        return Err(vm.type_error("Object.defineProperty: an object is expected"));
     };
     let descriptor = vm.to_descriptor(descriptor)?;
     vm.define_or_throw(id, key, descriptor)
@@ -386,7 +386,7 @@ pub(super) fn define_from_descriptor(
 fn object_define_property(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let target = arg(args, 0);
     if target.as_object().is_none() {
-        return Err(vm.type_error("Object.defineProperty : un objet est attendu"));
+        return Err(vm.type_error("Object.defineProperty: an object is expected"));
     }
     let key = vm.to_key(&arg(args, 1))?;
     define_from_descriptor(vm, &target, &key, &arg(args, 2))?;
@@ -462,9 +462,7 @@ pub(crate) fn freeze(vm: &mut Vm, id: ObjId) -> JsResult<()> {
 /// `SetIntegrityLevel` (ECMA-262 §7.3.15) : scelle ou fige `id`.
 fn set_integrity(vm: &mut Vm, id: ObjId, frozen: bool, what: &str) -> JsResult<()> {
     if !vm.prevent_extensions(id)? {
-        return Err(vm.type_error(&format!(
-            "{what} : l'objet ne peut pas être rendu non extensible"
-        )));
+        return Err(vm.type_error(&format!("{what}: the object cannot be made non-extensible")));
     }
     for key in vm.own_property_keys(id)? {
         let descriptor = if frozen {
@@ -538,9 +536,9 @@ fn object_prevent_extensions(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsRe
     if let Some(id) = target.as_object()
         && !vm.prevent_extensions(id)?
     {
-        return Err(vm.type_error(
-            "Object.preventExtensions : l'objet ne peut pas être rendu non extensible",
-        ));
+        return Err(
+            vm.type_error("Object.preventExtensions: the object cannot be made non-extensible")
+        );
     }
     Ok(target)
 }
@@ -661,7 +659,7 @@ fn object_proto_get_proto(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResul
 
 fn object_proto_set_proto(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     if this.is_nullish() {
-        return Err(vm.type_error("__proto__ : this est null ou undefined"));
+        return Err(vm.type_error("__proto__: this is null or undefined"));
     }
     let proto = match arg(args, 0) {
         Value::Null => None,
@@ -671,7 +669,7 @@ fn object_proto_set_proto(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult
     if let Some(id) = this.as_object()
         && !vm.set_prototype_of(id, proto)?
     {
-        return Err(vm.type_error("__proto__ : le prototype ne peut pas être changé"));
+        return Err(vm.type_error("__proto__: the prototype cannot be changed"));
     }
     Ok(Value::Undefined)
 }
@@ -681,7 +679,7 @@ fn define_accessor(vm: &mut Vm, this: &Value, args: &[Value], getter: bool) -> J
     let target = vm.to_object(this)?;
     let function = arg(args, 1);
     if !is_callable(vm, &function) {
-        return Err(vm.type_error("une fonction est attendue"));
+        return Err(vm.type_error("a function is expected"));
     }
     let key = vm.to_key(&arg(args, 0))?;
     let mut descriptor = Descriptor {
@@ -864,7 +862,7 @@ fn restricted_property(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     if lenient {
         Ok(Value::Undefined)
     } else {
-        Err(vm.type_error("« caller » et « arguments » ne sont pas accessibles sur cette fonction"))
+        Err(vm.type_error("'caller' and 'arguments' cannot be accessed on this function"))
     }
 }
 
@@ -966,13 +964,13 @@ pub(crate) fn array_like_to_vec(vm: &mut Vm, value: &Value) -> JsResult<Vec<Valu
         return vm.iterate_to_vec(value);
     }
     if value.as_object().is_none() {
-        return Err(vm.type_error("un objet de type tableau est attendu"));
+        return Err(vm.type_error("an array-like object is expected"));
     }
     let length = vm.get(value, "length")?;
     let length = vm.to_number(&length)?;
     // Borne : un `length` hostile ne doit pas faire réserver des gigaoctets.
     if !(0.0..=16_777_216.0).contains(&length) {
-        return Err(vm.error("RangeError", "longueur de liste d'arguments invalide"));
+        return Err(vm.error("RangeError", "invalid argument list length"));
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -1065,7 +1063,7 @@ fn printable_name(name: &str) -> bool {
 /// pour les autres.
 fn function_to_string(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let Some(id) = this.as_object().filter(|id| vm.heap.get(*id).is_callable()) else {
-        return Err(vm.type_error("Function.prototype.toString attend une fonction"));
+        return Err(vm.type_error("Function.prototype.toString expects a function"));
     };
     if let Kind::Closure(closure) = &vm.heap.get(id).kind
         && let Some(source) = &closure.proto.source
@@ -1178,7 +1176,7 @@ error_ctor!(error_ctor_uri, "URIError");
 
 fn error_to_string(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     if this.as_object().is_none() {
-        return Err(vm.type_error("Error.prototype.toString : un objet est attendu"));
+        return Err(vm.type_error("Error.prototype.toString: an object is expected"));
     }
     let name = match vm.get(this, "name")? {
         Value::Undefined => Arc::from("Error"),
@@ -1218,7 +1216,7 @@ fn plain_text(vm: &Vm, id: ObjId, key: &str) -> Option<crate::value::JsStr> {
 /// pile d'appels n'est pas enregistrée), `undefined` pour un autre objet.
 fn error_stack_get(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let Some(id) = this.as_object() else {
-        return Err(vm.type_error("« stack » attend un objet comme receveur"));
+        return Err(vm.type_error("'stack' expects an object as the receiver"));
     };
     if !matches!(vm.heap.get(id).kind, Kind::Error) {
         return Ok(Value::Undefined);
@@ -1236,14 +1234,14 @@ fn error_stack_get(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
 /// jamais sur `Error.prototype`.
 fn error_stack_set(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let Some(id) = this.as_object() else {
-        return Err(vm.type_error("« stack » attend un objet comme receveur"));
+        return Err(vm.type_error("'stack' expects an object as the receiver"));
     };
     let value = arg(args, 0);
     if !matches!(value, Value::String(_)) {
-        return Err(vm.type_error("« stack » attend une chaîne"));
+        return Err(vm.type_error("'stack' expects a string"));
     }
     if id == vm.intrinsics.error_proto {
-        return Err(vm.type_error("« stack » ne peut pas être écrite sur Error.prototype"));
+        return Err(vm.type_error("'stack' cannot be written on Error.prototype"));
     }
     let key = PropertyKey::String(Arc::from("stack"));
     let written = if vm.get_own_property(id, &key)?.is_none() {
@@ -1254,7 +1252,7 @@ fn error_stack_set(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     if written {
         Ok(Value::Undefined)
     } else {
-        Err(vm.type_error("« stack » ne peut pas être écrite sur cet objet"))
+        Err(vm.type_error("'stack' cannot be written on this object"))
     }
 }
 
@@ -1579,7 +1577,7 @@ fn decode_uri(vm: &mut Vm, args: &[Value], reserved: &str) -> JsResult {
         }
         u8::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()
     };
-    let malformed = |vm: &mut Vm| vm.error("URIError", "séquence d'échappement d'URI mal formée");
+    let malformed = |vm: &mut Vm| vm.error("URIError", "malformed URI escape sequence");
     let mut out = String::with_capacity(text.len());
     let mut copied = 0;
     let mut i = 0;

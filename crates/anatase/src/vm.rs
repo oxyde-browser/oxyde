@@ -694,7 +694,7 @@ impl Vm {
     fn dead_zone(&mut self, name: &str) -> Value {
         self.error(
             "ReferenceError",
-            &format!("{name} est utilisé avant son initialisation"),
+            &format!("{name} is used before its initialization"),
         )
     }
 
@@ -719,10 +719,7 @@ impl Vm {
         if *budget < steps {
             *budget = 0;
             self.interrupted = true;
-            return Err(self.error(
-                "RangeError",
-                "script interrompu : temps d'exécution dépassé",
-            ));
+            return Err(self.error("RangeError", "script interrupted: execution time exceeded"));
         }
         *budget -= steps;
         Ok(())
@@ -1223,11 +1220,11 @@ impl Vm {
                 let column = before.iter().rev().take_while(|c| **c != '\n').count() + 1;
                 Some(format!(" [{line}:{column}]"))
             });
-            format!(" (dans {name}{})", position.unwrap_or_default())
+            format!(" (in {name}{})", position.unwrap_or_default())
         });
         let text = format!("{class}: {message}{site}");
         if self.traced_errors.len() < MAX_TRACED && self.traced_errors.insert(text.clone()) {
-            crate::builtins::console_message(self, "levée", text);
+            crate::builtins::console_message(self, "thrown", text);
         }
     }
 
@@ -1619,13 +1616,11 @@ impl Vm {
         construct: bool,
     ) -> JsResult<()> {
         let Kind::Closure(c) = &self.heap.get(closure).kind else {
-            return Err(self.type_error("la valeur appelée n'est pas une fonction"));
+            return Err(self.type_error("the called value is not a function"));
         };
         let proto = Arc::clone(&c.proto);
         if !construct && matches!(proto.kind, FunctionKind::ClassConstructor { .. }) {
-            return Err(
-                self.type_error("le constructeur d'une classe doit être appelé avec « new »")
-            );
+            return Err(self.type_error("a class constructor must be called with 'new'"));
         }
         let scope = c.scope;
         let lexical_this = c.bound_this.is_some();
@@ -1649,7 +1644,7 @@ impl Vm {
         };
         let base = self.stack.len();
         if self.frames.len() >= MAX_FRAMES || base + usize::from(proto.registers) > MAX_STACK {
-            return Err(self.error("RangeError", "pile d'appels dépassée"));
+            return Err(self.error("RangeError", "call stack exceeded"));
         }
         self.stack
             .resize(base + usize::from(proto.registers), Value::Undefined);
@@ -1700,10 +1695,10 @@ impl Vm {
                 if !close.is_nullish() {
                     let closed = self.call(&close, iterator, &[])?;
                     if closed.as_object().is_none() {
-                        return Err(self.type_error("le résultat de « return » doit être un objet"));
+                        return Err(self.type_error("the result of 'return' must be an object"));
                     }
                 }
-                return Err(self.type_error("l'itérateur délégué n'a pas de méthode « throw »"));
+                return Err(self.type_error("the delegated iterator has no 'throw' method"));
             }
             self.call(&throw, iterator, &[received])?
         } else if returning {
@@ -1724,7 +1719,7 @@ impl Vm {
     fn delegate_finish(&mut self, result: &Value, mode: &Value) -> JsResult<(Value, bool, bool)> {
         let returning = *mode == Value::Number(2.0);
         if result.as_object().is_none() {
-            return Err(self.type_error("le résultat d'un itérateur doit être un objet"));
+            return Err(self.type_error("the result of an iterator must be an object"));
         }
         let done = self.get(result, "done")?.truthy();
         let value = self.get(result, "value")?;
@@ -1771,12 +1766,12 @@ impl Vm {
         let name = symbol.description().unwrap_or("");
         if !merging && object.symbols.contains_key(symbol) {
             return Err(self.type_error(&format!(
-                "le membre privé {name} est déjà défini sur cet objet"
+                "the private member {name} is already defined on this object"
             )));
         }
         if !object.extensible {
             return Err(self.type_error(&format!(
-                "le membre privé {name} ne peut pas être ajouté à un objet non extensible"
+                "the private member {name} cannot be added to a non-extensible object"
             )));
         }
         Ok(())
@@ -1787,7 +1782,7 @@ impl Vm {
     fn check_redefinable(&mut self, id: ObjId, key: &crate::value::PropertyKey) -> JsResult<()> {
         if self.heap.get(id).prop(key).is_some_and(|p| !p.configurable) {
             return Err(self.type_error(&format!(
-                "la propriété « {} » ne peut pas être redéfinie",
+                "property '{}' cannot be redefined",
                 key.describe()
             )));
         }
@@ -1970,7 +1965,7 @@ impl Vm {
         if value == Value::Hole {
             return Err(self.error(
                 "ReferenceError",
-                &format!("{name} est utilisé avant son initialisation"),
+                &format!("{name} is used before its initialization"),
             ));
         }
         Ok(Some(value))
@@ -1983,9 +1978,7 @@ impl Vm {
 
     /// Erreur d'une écriture refusée en mode strict.
     fn rejected_write(&mut self, key: &str) -> Value {
-        self.type_error(&format!(
-            "impossible d'écrire la propriété « {key} » (mode strict)"
-        ))
+        self.type_error(&format!("cannot write property '{key}' (strict mode)"))
     }
 
     /// Objet où le code courant résout ses noms de premier niveau : la portée
@@ -2013,7 +2006,7 @@ impl Vm {
     /// pas appelable.
     pub fn call(&mut self, callee: &Value, this: &Value, args: &[Value]) -> JsResult {
         let Some(id) = callee.as_object() else {
-            return Err(self.type_error("la valeur appelée n'est pas une fonction"));
+            return Err(self.type_error("the called value is not a function"));
         };
         match &self.heap.get(id).kind {
             Kind::Native { func, .. } => {
@@ -2066,13 +2059,13 @@ impl Vm {
                 self.run_nested(depth)
             }
             Kind::Proxy(proxy) if proxy.callable => self.proxy_call(id, this, args),
-            _ => Err(self.type_error("la valeur appelée n'est pas une fonction")),
+            _ => Err(self.type_error("the called value is not a function")),
         }
     }
 
     fn enter_native(&mut self) -> JsResult<()> {
         if self.native_depth >= MAX_NATIVE_DEPTH {
-            return Err(self.error("RangeError", "pile d'appels dépassée"));
+            return Err(self.error("RangeError", "call stack exceeded"));
         }
         self.native_depth += 1;
         Ok(())
@@ -2104,7 +2097,7 @@ impl Vm {
                 Kind::Bound { target, .. } => Some(*target),
                 Kind::Proxy(proxy) => match proxy.target {
                     Some(target) => Some(target),
-                    None => return Err(self.type_error("le mandataire est révoqué")),
+                    None => return Err(self.type_error("the proxy is revoked")),
                 },
                 _ => return Ok(object.realm),
             };
@@ -2182,7 +2175,7 @@ impl Vm {
     /// n'est pas un constructeur.
     pub fn construct(&mut self, callee: &Value, args: &[Value], new_target: &Value) -> JsResult {
         let Some(id) = callee.as_object() else {
-            return Err(self.type_error("la valeur n'est pas un constructeur"));
+            return Err(self.type_error("the value is not a constructor"));
         };
         match &self.heap.get(id).kind {
             Kind::Native {
@@ -2239,7 +2232,7 @@ impl Vm {
                 let kind = c.proto.kind;
                 let fields = c.fields;
                 if !c.proto.is_constructor() {
-                    return Err(self.type_error("la valeur n'est pas un constructeur"));
+                    return Err(self.type_error("the value is not a constructor"));
                 }
                 // Dans une classe dérivée, `this` n'existe qu'après `super()`.
                 let this = if kind == (FunctionKind::ClassConstructor { derived: true }) {
@@ -2264,7 +2257,7 @@ impl Vm {
                 self.run_nested(depth)
             }
             Kind::Proxy(proxy) if proxy.constructor => self.proxy_construct(id, args, new_target),
-            _ => Err(self.type_error("la valeur n'est pas un constructeur")),
+            _ => Err(self.type_error("the value is not a constructor")),
         }
     }
 
@@ -2299,7 +2292,7 @@ impl Vm {
         {
             let (kind, fields) = (c.proto.kind, c.fields);
             if !c.proto.is_constructor() {
-                return Err(self.type_error("la valeur n'est pas un constructeur"));
+                return Err(self.type_error("the value is not a constructor"));
             }
             let this = if kind == (FunctionKind::ClassConstructor { derived: true }) {
                 Value::Hole
@@ -2804,10 +2797,9 @@ impl Vm {
             if let Some(budget) = &mut self.budget {
                 if *budget == 0 {
                     self.interrupted = true;
-                    return Err(self.error(
-                        "RangeError",
-                        "script interrompu : temps d'exécution dépassé",
-                    ));
+                    return Err(
+                        self.error("RangeError", "script interrupted: execution time exceeded")
+                    );
                 }
                 *budget -= 1;
             }
@@ -2836,7 +2828,7 @@ impl Vm {
                     let Some(coroutine) = self.frames.last().and_then(|f| f.generator) else {
                         return Err(self.error(
                             "SyntaxError",
-                            "« yield » ou « await » hors d'un générateur ou d'une fonction async",
+                            "'yield' or 'await' outside a generator or an async function",
                         ));
                     };
                     // Le cadre quitte la pile ; il y reviendra à la reprise.
@@ -2890,7 +2882,7 @@ impl Vm {
                     if this == Value::Hole {
                         return Err(self.error(
                             "ReferenceError",
-                            "« super() » doit être appelé avant d'utiliser « this »",
+                            "'super()' must be called before using 'this'",
                         ));
                     }
                     self.set_reg(dst, this);
@@ -2936,7 +2928,7 @@ impl Vm {
                             .and_then(|hooks| (hooks.global)(self, &name));
                         let Some(value) = named else {
                             return Err(
-                                self.error("ReferenceError", &format!("{name} n'est pas défini"))
+                                self.error("ReferenceError", &format!("{name} is not defined"))
                             );
                         };
                         self.set_reg(dst, value);
@@ -2957,7 +2949,7 @@ impl Vm {
                             Some(binding) if binding.writable => binding.slot = Slot::Data(value),
                             _ => {
                                 return Err(
-                                    self.type_error(&format!("affectation à la constante {name}"))
+                                    self.type_error(&format!("assignment to constant {name}"))
                                 );
                             }
                         }
@@ -2984,7 +2976,7 @@ impl Vm {
                         // Affecter une variable non déclarée est une erreur.
                         if !self.has_property(target, &name) {
                             return Err(
-                                self.error("ReferenceError", &format!("{name} n'est pas défini"))
+                                self.error("ReferenceError", &format!("{name} is not defined"))
                             );
                         }
                         if !self.put(&Value::Object(target), &name, value)? {
@@ -3011,7 +3003,7 @@ impl Vm {
                     };
                     if collides {
                         return Err(
-                            self.error("SyntaxError", &format!("« {name} » est déjà déclaré"))
+                            self.error("SyntaxError", &format!("'{name}' is already declared"))
                         );
                     }
                 }
@@ -3061,8 +3053,8 @@ impl Vm {
                         if !self.heap.get(scope).props.contains_key(&name) {
                             if !self.heap.get(scope).extensible {
                                 return Err(self.type_error(&format!(
-                                "impossible de déclarer « {name} » : l'objet global n'est pas extensible"
-                            )));
+                                    "cannot declare '{name}': the global object is not extensible"
+                                )));
                             }
                             // Une variable de script ne se supprime pas ; celle
                             // que crée un `eval`, si.
@@ -3120,12 +3112,12 @@ impl Vm {
                     let method = self.get_key(&source, &key)?;
                     if !crate::builtins::is_callable(self, &method) {
                         let shown = self.display(&source);
-                        return Err(self.type_error(&format!("{shown} n'est pas itérable")));
+                        return Err(self.type_error(&format!("{shown} is not iterable")));
                     }
                     let iterator = self.call(&method, &source, &[])?;
                     if iterator.as_object().is_none() {
                         return Err(
-                            self.type_error("Symbol.iterator doit renvoyer un objet itérateur")
+                            self.type_error("Symbol.iterator must return an iterator object")
                         );
                     }
                     let next = self.get(&iterator, "next")?;
@@ -3218,9 +3210,8 @@ impl Vm {
                         }
                     };
                     if !allowed {
-                        return Err(self.type_error(&format!(
-                            "impossible de déclarer la fonction globale « {name} »"
-                        )));
+                        return Err(self
+                            .type_error(&format!("cannot declare the global function '{name}'")));
                     }
                 }
                 Op::TemplateObject { dst, index } => {
@@ -3229,7 +3220,7 @@ impl Vm {
                 }
                 Op::RequireObject { src } => {
                     if self.reg(src).as_object().is_none() {
-                        return Err(self.type_error("le résultat de « return » doit être un objet"));
+                        return Err(self.type_error("the result of 'return' must be an object"));
                     }
                 }
                 Op::ToObject { dst, src } => {
@@ -3259,13 +3250,13 @@ impl Vm {
                         let name = self.name(name);
                         return Err(self.error(
                             "ReferenceError",
-                            &format!("{name} est utilisé avant son initialisation"),
+                            &format!("{name} is used before its initialization"),
                         ));
                     }
                 }
                 Op::ThrowConstAssign { name } => {
                     let name = self.name(name);
-                    return Err(self.type_error(&format!("affectation à la constante {name}")));
+                    return Err(self.type_error(&format!("assignment to constant {name}")));
                 }
                 Op::GetProp { dst, obj, name } => {
                     let (target, name) = (self.reg(obj), self.name(name));
@@ -3276,8 +3267,8 @@ impl Vm {
                     {
                         let shown = self.display(&target);
                         return Err(self.type_error(&format!(
-                        "impossible de lire la propriété « {name} » de {shown} (valeur de {origin})"
-                    )));
+                            "cannot read property '{name}' of {shown} (value of {origin})"
+                        )));
                     }
                     let value = self.get(&target, &name)?;
                     self.set_reg(dst, value);
@@ -3305,7 +3296,7 @@ impl Vm {
                     let deleted = self.delete(&target, &name)?;
                     if !deleted && self.strict() {
                         return Err(self.type_error(&format!(
-                            "impossible de supprimer la propriété « {name} » (mode strict)"
+                            "cannot delete property '{name}' (strict mode)"
                         )));
                     }
                     self.set_reg(dst, Value::Bool(deleted));
@@ -3331,7 +3322,7 @@ impl Vm {
                     let deleted = self.delete_key(&target, &key)?;
                     if !deleted && self.strict() {
                         return Err(self.type_error(&format!(
-                            "impossible de supprimer la propriété « {} » (mode strict)",
+                            "cannot delete property '{}' (strict mode)",
                             key.describe()
                         )));
                     }
@@ -3358,7 +3349,7 @@ impl Vm {
                         .map_or(Value::Undefined, |f| f.this.clone());
                     let Some(parent) = self.reg(base).as_object() else {
                         return Err(self.type_error(&format!(
-                            "« super » n'a pas de prototype où lire « {} »",
+                            "'super' has no prototype to read '{}' from",
                             key.describe()
                         )));
                     };
@@ -3376,11 +3367,11 @@ impl Vm {
                         None => (Value::Undefined, true),
                     };
                     let Some(parent) = self.reg(base).as_object() else {
-                        return Err(self.type_error("« super » n'a pas de prototype où écrire"));
+                        return Err(self.type_error("'super' has no prototype to write to"));
                     };
                     if !self.set_with_receiver(parent, &key, value, &this)? && strict {
                         return Err(self.type_error(&format!(
-                            "la propriété « {} » ne peut pas être écrite",
+                            "property '{}' cannot be written",
                             key.describe()
                         )));
                     }
@@ -3389,8 +3380,7 @@ impl Vm {
                     let base = self.reg(obj);
                     if base.is_nullish() {
                         let shown = self.display(&base);
-                        return Err(self
-                            .type_error(&format!("impossible de lire une propriété de {shown}")));
+                        return Err(self.type_error(&format!("cannot read a property of {shown}")));
                     }
                     let current = self.reg(key);
                     if current.as_object().is_some() {
@@ -3551,7 +3541,7 @@ impl Vm {
                                 .insert(symbol.clone(), Property::data(value));
                         } else if !self.create_data_property(id, &key, value)? {
                             return Err(self.type_error(&format!(
-                                "le champ « {} » ne peut pas être défini",
+                                "field '{}' cannot be defined",
                                 key.describe()
                             )));
                         }
@@ -3687,7 +3677,7 @@ impl Vm {
                                 crate::bigint::BigInt::from_i64(if increment { 1 } else { -1 });
                             match big.add(&one) {
                                 Ok(result) => Value::BigInt(Arc::new(result)),
-                                Err(_) => return Err(self.error("RangeError", "BigInt trop grand")),
+                                Err(_) => return Err(self.error("RangeError", "BigInt too large")),
                             }
                         }
                         other => {
@@ -3882,7 +3872,7 @@ impl Vm {
                         _ => (None, None),
                     };
                     if parent.is_none() {
-                        return Err(self.type_error("« super() » hors d'une classe dérivée"));
+                        return Err(self.type_error("'super()' outside a derived class"));
                     }
                     // Le constructeur parent est le prototype actuel de la
                     // classe, lu au moment de l'appel.
@@ -3892,7 +3882,7 @@ impl Vm {
                         .proto
                         .map_or(Value::Null, Value::Object);
                     if !self.is_constructor(&parent) {
-                        return Err(self.type_error("la classe mère n'est pas un constructeur"));
+                        return Err(self.type_error("the parent class is not a constructor"));
                     }
                     let instance = self.construct(&parent, &args, &new_target)?;
                     // `this` n'est lié qu'une fois, après le retour du constructeur parent.
@@ -3900,7 +3890,9 @@ impl Vm {
                     let bound = self.frames.last().is_some_and(|f| f.this != Value::Hole)
                         || this_cell.is_some_and(|cell| self.cell_value(cell) != Value::Hole);
                     if bound {
-                        return Err(self.error("ReferenceError", "« super() » a déjà été appelé"));
+                        return Err(
+                            self.error("ReferenceError", "'super()' has already been called")
+                        );
                     }
                     if let Some(frame) = self.frames.last_mut() {
                         frame.this = instance.clone();
@@ -4054,7 +4046,7 @@ impl Vm {
                         Some(value) => {
                             if !self.is_constructor(value) {
                                 return Err(
-                                    self.type_error("la classe mère n'est pas un constructeur")
+                                    self.type_error("the parent class is not a constructor")
                                 );
                             }
                             proto_parent = match self.get(value, "prototype")? {
@@ -4062,7 +4054,7 @@ impl Vm {
                                 Value::Null => None,
                                 _ => {
                                     return Err(self.type_error(
-                                        "le prototype de la classe mère n'est ni un objet ni null",
+                                        "the prototype of the parent class is neither an object nor null",
                                     ));
                                 }
                             };
@@ -4162,8 +4154,8 @@ impl Vm {
         let origin = self.origin_of(reg);
         let shown = self.display(callee);
         Err(self.type_error(&match origin {
-            Some(origin) => format!("{origin} n'est pas une fonction (c'est {shown})"),
-            None => format!("{shown} n'est pas une fonction"),
+            Some(origin) => format!("{origin} is not a function (it is {shown})"),
+            None => format!("{shown} is not a function"),
         }))
     }
 
@@ -4175,7 +4167,7 @@ impl Vm {
             return Ok(());
         }
         let shown = self.display(callee);
-        Err(self.type_error(&format!("{shown} n'est pas une fonction")))
+        Err(self.type_error(&format!("{shown} is not a function")))
     }
 
     /// Termine le cadre courant avec `value`.
@@ -4187,13 +4179,13 @@ impl Vm {
             let derived = frame.proto.kind == (FunctionKind::ClassConstructor { derived: true });
             if derived && value != Value::Undefined {
                 return Err(self.type_error(
-                    "le constructeur d'une classe dérivée ne peut rendre qu'un objet ou undefined",
+                    "the constructor of a derived class can only return an object or undefined",
                 ));
             }
             if frame.this == Value::Hole {
                 return Err(self.error(
                     "ReferenceError",
-                    "le constructeur d'une classe dérivée doit appeler « super() »",
+                    "the constructor of a derived class must call 'super()'",
                 ));
             }
             frame.this
@@ -4405,12 +4397,12 @@ impl Vm {
     pub(crate) fn resume(&mut self, coroutine: ObjId, mode: Resume) -> JsResult<CoOutcome> {
         let state = match &mut self.heap.get_mut(coroutine).kind {
             Kind::Coroutine(c) => std::mem::replace(&mut c.state, CoState::Running),
-            _ => return Err(self.type_error("le receveur n'est pas un générateur")),
+            _ => return Err(self.type_error("the receiver is not a generator")),
         };
         let depth = self.frames.len();
         match state {
             CoState::Running => {
-                return Err(self.type_error("le générateur est déjà en cours d'exécution"));
+                return Err(self.type_error("the generator is already running"));
             }
             CoState::Done => {
                 self.set_coroutine_state(coroutine, CoState::Done);
@@ -4465,7 +4457,7 @@ impl Vm {
                 let base = self.stack.len();
                 if self.frames.len() >= MAX_FRAMES || base + saved.registers.len() > MAX_STACK {
                     self.set_coroutine_state(coroutine, CoState::Done);
-                    return Err(self.error("RangeError", "pile d'appels dépassée"));
+                    return Err(self.error("RangeError", "call stack exceeded"));
                 }
                 self.stack.extend(saved.registers);
                 // Les variables capturées reviennent dans la pile : leur

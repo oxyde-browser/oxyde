@@ -21,7 +21,7 @@ pub(super) const MAX_STRING: usize = 1 << 28;
 
 fn this_str(vm: &mut Vm, this: &Value) -> JsResult<JsStr> {
     if this.is_nullish() {
-        return Err(vm.type_error("méthode de chaîne appelée sur null ou undefined"));
+        return Err(vm.type_error("string method called on null or undefined"));
     }
     vm.to_string(this)
 }
@@ -155,7 +155,7 @@ fn string_raw(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
             out.push_str(&vm.to_string(substitution)?);
         }
         if out.len() > MAX_STRING {
-            return Err(vm.error("RangeError", "chaîne trop longue"));
+            return Err(vm.error("RangeError", "string too long"));
         }
         index += 1;
     }
@@ -192,7 +192,7 @@ fn from_code_point(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         };
         match c {
             Some(c) => out.push(c),
-            None => return Err(vm.error("RangeError", "point de code invalide")),
+            None => return Err(vm.error("RangeError", "invalid code point")),
         }
     }
     string(&out)
@@ -317,7 +317,7 @@ fn last_index_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 fn includes(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let s = this_str(vm, this)?;
     if is_regexp(vm, &arg(args, 0))? {
-        return Err(vm.type_error("includes : une expression rationnelle n'est pas acceptée"));
+        return Err(vm.type_error("includes: a regular expression is not accepted"));
     }
     let needle = vm.to_string(&arg(args, 0))?;
     let length = vm.string_units(&s);
@@ -331,7 +331,7 @@ fn includes(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 fn starts_with(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let s = this_str(vm, this)?;
     if is_regexp(vm, &arg(args, 0))? {
-        return Err(vm.type_error("startsWith : une expression rationnelle n'est pas acceptée"));
+        return Err(vm.type_error("startsWith: a regular expression is not accepted"));
     }
     let needle = vm.to_string(&arg(args, 0))?;
     let length = vm.string_units(&s);
@@ -345,7 +345,7 @@ fn starts_with(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 fn ends_with(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let s = this_str(vm, this)?;
     if is_regexp(vm, &arg(args, 0))? {
-        return Err(vm.type_error("endsWith : une expression rationnelle n'est pas acceptée"));
+        return Err(vm.type_error("endsWith: a regular expression is not accepted"));
     }
     let needle = vm.to_string(&arg(args, 0))?;
     let len = vm.string_units(&s);
@@ -408,7 +408,7 @@ fn normalize(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         _ => {
             return Err(vm.error(
                 "RangeError",
-                "normalize : la forme doit être NFC, NFD, NFKC ou NFKD",
+                "normalize: the form must be NFC, NFD, NFKC or NFKD",
             ));
         }
     };
@@ -441,7 +441,7 @@ fn pad(vm: &mut Vm, this: &Value, args: &[Value], at_start: bool) -> JsResult {
     }
     #[expect(clippy::cast_precision_loss, reason = "borne de validation")]
     if target > MAX_STRING as f64 {
-        return Err(vm.error("RangeError", "chaîne trop longue"));
+        return Err(vm.error("RangeError", "string too long"));
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -483,7 +483,7 @@ fn repeat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let count = vm.to_number(&arg(args, 0))?;
     #[expect(clippy::cast_precision_loss, reason = "borne de validation")]
     if count < 0.0 || count.is_infinite() || count * s.len() as f64 > MAX_STRING as f64 {
-        return Err(vm.error("RangeError", "nombre de répétitions invalide"));
+        return Err(vm.error("RangeError", "invalid repeat count"));
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -504,7 +504,7 @@ fn concat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 /// `RequireObjectCoercible(this)`.
 fn coercible(vm: &mut Vm, this: &Value) -> JsResult<()> {
     if this.is_nullish() {
-        return Err(vm.type_error("méthode de chaîne appelée sur null ou undefined"));
+        return Err(vm.type_error("string method called on null or undefined"));
     }
     Ok(())
 }
@@ -520,8 +520,8 @@ fn symbol_method(vm: &mut Vm, value: &Value, symbol: &Symbol) -> JsResult<Option
     }
     if !is_callable(vm, &method) {
         return Err(vm.type_error(&format!(
-            "{} n'est pas une fonction",
-            symbol.description().unwrap_or("la méthode")
+            "{} is not a function",
+            symbol.description().unwrap_or("the method")
         )));
     }
     Ok(Some(method))
@@ -548,7 +548,7 @@ fn require_global(vm: &mut Vm, regexp: &Value, method: &str) -> JsResult<()> {
     let flags = vm.get(regexp, "flags")?;
     if flags.is_nullish() || !vm.to_string(&flags)?.contains('g') {
         return Err(vm.type_error(&format!(
-            "{method} exige une expression rationnelle globale (drapeau g)"
+            "{method} requires a global regular expression (g flag)"
         )));
     }
     Ok(())
@@ -683,7 +683,7 @@ fn replace_impl(vm: &mut Vm, this: &Value, args: &[Value], all: bool) -> JsResul
             cursor += c.len_utf8();
         }
         if out.len() > MAX_STRING {
-            return Err(vm.error("RangeError", "chaîne trop longue"));
+            return Err(vm.error("RangeError", "string too long"));
         }
     }
     out.push_str(s.get(cursor..).unwrap_or(""));
@@ -790,7 +790,7 @@ fn number_to_string_method(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResul
         other => vm.to_number(&other)?,
     };
     if !(2.0..=36.0).contains(&radix) || radix.fract() != 0.0 {
-        return Err(vm.error("RangeError", "la base doit être comprise entre 2 et 36"));
+        return Err(vm.error("RangeError", "the radix must be between 2 and 36"));
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -912,7 +912,7 @@ fn number_to_fixed(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let Some(fraction) = digit_count(vm, &arg(args, 0), 0.0)? else {
         return Err(vm.error(
             "RangeError",
-            "toFixed : le nombre de décimales doit être entre 0 et 100",
+            "toFixed: the number of digits must be between 0 and 100",
         ));
     };
     if !n.is_finite() || n.abs() >= 1e21 {
@@ -945,7 +945,7 @@ fn number_to_exponential(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult 
     let Some(fraction) = fraction else {
         return Err(vm.error(
             "RangeError",
-            "toExponential : le nombre de décimales doit être entre 0 et 100",
+            "toExponential: the number of digits must be between 0 and 100",
         ));
     };
     let (digits, exponent) = if n == 0.0 {
@@ -981,7 +981,7 @@ fn number_to_precision(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let Some(precision) = precision else {
         return Err(vm.error(
             "RangeError",
-            "toPrecision : la précision doit être entre 1 et 100",
+            "toPrecision: the precision must be between 1 and 100",
         ));
     };
     let (digits, exponent) = if n == 0.0 {
@@ -1277,7 +1277,7 @@ impl PreciseSum {
 fn math_sum_precise(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let source = arg(args, 0);
     if source.is_nullish() {
-        return Err(vm.type_error("Math.sumPrecise : un itérable est attendu"));
+        return Err(vm.type_error("Math.sumPrecise: an iterable is expected"));
     }
     let iterator = vm.iterator_for(&source)?;
     let mut sum = PreciseSum::default();
@@ -1287,7 +1287,7 @@ fn math_sum_precise(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     while let Some(value) = vm.iterator_next(&iterator)? {
         let Value::Number(n) = value else {
             vm.iterator_close(&iterator, true)?;
-            return Err(vm.type_error("Math.sumPrecise : chaque valeur doit être un nombre"));
+            return Err(vm.type_error("Math.sumPrecise: each value must be a number"));
         };
         if n.is_nan() {
             nan = true;

@@ -90,8 +90,7 @@ impl Vm {
             super::console_message(
                 self,
                 "error",
-                "file de microtâches saturée : des réactions de promesses sont abandonnées"
-                    .to_owned(),
+                "microtask queue full: promise reactions are dropped".to_owned(),
             );
             // Dépasse la borne d'un cran pour ne signaler l'incident qu'une fois.
             self.jobs.push_back(job);
@@ -173,7 +172,7 @@ impl Vm {
     pub(crate) fn resolve_promise(&mut self, promise: ObjId, value: Value) {
         if let Value::Object(id) = &value {
             if *id == promise {
-                let error = self.type_error("une promesse ne peut pas se résoudre avec elle-même");
+                let error = self.type_error("a promise cannot be resolved with itself");
                 return self.settle(promise, true, error);
             }
             match self.get(&value, "then") {
@@ -361,13 +360,13 @@ impl Vm {
         }
         let mut shown = self.display(&reason);
         if let Some(site) = self.throw_site(&reason) {
-            shown.push_str("\n    dans ");
+            shown.push_str("\n    at ");
             shown.push_str(&site);
         }
         super::console_message(
             self,
             "error",
-            format!("Promesse rejetée sans gestionnaire : {shown}"),
+            format!("Unhandled promise rejection: {shown}"),
         );
     }
 
@@ -541,7 +540,7 @@ fn capability_executor(vm: &mut Vm, data: &[Value], _this: &Value, args: &[Value
     let holder = data.first().cloned().unwrap_or(Value::Undefined);
     if list_get(vm, &holder, 0) != Value::Undefined || list_get(vm, &holder, 1) != Value::Undefined
     {
-        return Err(vm.type_error("l'exécuteur d'une capacité de promesse a déjà été appelé"));
+        return Err(vm.type_error("the executor of a promise capability has already been called"));
     }
     if let Some(items) = list_mut(vm, &holder) {
         *items = vec![arg(args, 0), arg(args, 1)];
@@ -567,7 +566,7 @@ impl Vm {
             });
         }
         if !self.is_constructor(ctor) {
-            return Err(self.type_error("un constructeur de promesse est attendu"));
+            return Err(self.type_error("a promise constructor is expected"));
         }
         let holder = self.new_array(vec![Value::Undefined, Value::Undefined]);
         let executor = anonymous(self, capability_executor, vec![holder.clone()], 2.0);
@@ -575,9 +574,9 @@ impl Vm {
         let resolve = list_get(self, &holder, 0);
         let reject = list_get(self, &holder, 1);
         if !is_callable(self, &resolve) || !is_callable(self, &reject) {
-            return Err(self.type_error(
-                "le constructeur de promesse n'a pas fourni ses fonctions de résolution",
-            ));
+            return Err(
+                self.type_error("the promise constructor did not provide its resolving functions")
+            );
         }
         Ok(Capability {
             promise,
@@ -600,7 +599,7 @@ fn promise_species(vm: &mut Vm, promise: &Value) -> JsResult {
         return Ok(vm.promise_ctor_value());
     }
     if ctor.as_object().is_none() {
-        return Err(vm.type_error("la propriété « constructor » n'est pas un objet"));
+        return Err(vm.type_error("the 'constructor' property is not an object"));
     }
     let key = PropertyKey::Symbol(vm.well_known.species.clone());
     let species = vm.get_key(&ctor, &key)?;
@@ -610,7 +609,7 @@ fn promise_species(vm: &mut Vm, promise: &Value) -> JsResult {
     if vm.is_constructor(&species) {
         Ok(species)
     } else {
-        Err(vm.type_error("l'espèce de la promesse n'est pas un constructeur"))
+        Err(vm.type_error("the species of the promise is not a constructor"))
     }
 }
 
@@ -638,7 +637,7 @@ fn promise_resolve_with(vm: &mut Vm, ctor: &Value, value: &Value) -> JsResult {
 
 fn promise_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     if !vm.constructing {
-        return Err(vm.type_error("Promise doit être appelé avec « new »"));
+        return Err(vm.type_error("Promise must be called with 'new'"));
     }
     let executor = super::callable(vm, &arg(args, 0))?;
     let promise = vm.new_promise();
@@ -652,7 +651,7 @@ fn promise_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 fn this_promise(vm: &mut Vm, this: &Value) -> JsResult<ObjId> {
     match this.as_object() {
         Some(id) if matches!(vm.heap.get(id).kind, Kind::Promise(_)) => Ok(id),
-        _ => Err(vm.type_error("le receveur n'est pas une promesse")),
+        _ => Err(vm.type_error("the receiver is not a promise")),
     }
 }
 
@@ -678,7 +677,7 @@ fn promise_catch(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 /// `Promise.prototype.finally` (ECMA-262 §27.2.5.3).
 fn promise_finally(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     if this.as_object().is_none() {
-        return Err(vm.type_error("le receveur de « finally » n'est pas un objet"));
+        return Err(vm.type_error("the receiver of 'finally' is not an object"));
     }
     let ctor = promise_species(vm, this)?;
     let callback = arg(args, 0);
@@ -725,7 +724,7 @@ fn throw_value(_vm: &mut Vm, data: &[Value], _this: &Value, _args: &[Value]) -> 
 
 fn promise_static_resolve(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     if this.as_object().is_none() {
-        return Err(vm.type_error("Promise.resolve : le receveur n'est pas un objet"));
+        return Err(vm.type_error("Promise.resolve: the receiver is not an object"));
     }
     promise_resolve_with(vm, this, &arg(args, 0))
 }
@@ -754,7 +753,7 @@ fn promise_with_resolvers(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResul
 /// promesse de son résultat, rejetée s'il lève une exception.
 fn promise_try(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     if this.as_object().is_none() {
-        return Err(vm.type_error("Promise.try : le receveur n'est pas un objet"));
+        return Err(vm.type_error("Promise.try: the receiver is not an object"));
     }
     let capability = vm.new_capability(this)?;
     let rest = args.get(1..).unwrap_or(&[]);
@@ -856,7 +855,7 @@ fn already_called(vm: &mut Vm, cell: &Value) -> bool {
 fn conclusion(vm: &mut Vm, element: Element, values: &Value, keys: &Value) -> JsResult {
     let items = list_mut(vm, values).cloned().unwrap_or_default();
     if element == Element::Error {
-        let error = vm.error("AggregateError", "toutes les promesses ont été rejetées");
+        let error = vm.error("AggregateError", "all promises were rejected");
         let errors = vm.new_array(items);
         if let Some(id) = error.as_object() {
             vm.define_hidden(id, "errors", errors);
@@ -1012,7 +1011,7 @@ fn perform(
     // `GetPromiseResolve(C)`.
     let resolve = vm.get(ctor, "resolve")?;
     if !is_callable(vm, &resolve) {
-        return Err(vm.type_error("la méthode « resolve » du constructeur n'est pas une fonction"));
+        return Err(vm.type_error("the 'resolve' method of the constructor is not a function"));
     }
     let values = vm.new_array(Vec::new());
     let keys = if keyed {
@@ -1031,7 +1030,7 @@ fn perform(
     };
     if keyed {
         let Some(id) = source.as_object() else {
-            return Err(vm.type_error("un objet de promesses est attendu"));
+            return Err(vm.type_error("an object of promises is expected"));
         };
         let mut index = 0;
         for key in vm.own_property_keys(id)? {

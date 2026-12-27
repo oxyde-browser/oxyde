@@ -274,7 +274,7 @@ pub(crate) fn parse_module(source: &str) -> PResult<(Vec<Stmt>, ModuleInfo)> {
         if !declared.contains(local) {
             return Err(parser
                 .lexer
-                .error_at(0, format!("« {local} » est exporté sans être déclaré")));
+                .error_at(0, format!("'{local}' is exported without being declared")));
         }
     }
     Ok((body, info))
@@ -417,7 +417,7 @@ impl Parser {
     /// Spécificateur de module (`"./chemin.js"`), enregistré dans `info`.
     fn module_request(&mut self, info: &mut ModuleInfo) -> PResult<usize> {
         let Tok::Str(specifier) = &self.tok.tok else {
-            return self.error("nom de module attendu (chaîne)");
+            return self.error("module name expected (string)");
         };
         let specifier = specifier.clone();
         self.advance()?;
@@ -430,22 +430,20 @@ impl Parser {
             while !self.eat_punct("}")? {
                 let key = match &self.tok.tok {
                     Tok::Ident(name) | Tok::Str(name) => name.clone(),
-                    _ => return self.error("nom d'attribut d'importation attendu"),
+                    _ => return self.error("import attribute name expected"),
                 };
                 self.advance()?;
                 if seen.contains(&key) {
-                    return self.error(format!("attribut d'importation « {key} » répété"));
+                    return self.error(format!("import attribute '{key}' repeated"));
                 }
                 self.expect_punct(":")?;
                 let Tok::Str(value) = &self.tok.tok else {
-                    return self.error("valeur d'attribut d'importation attendue (chaîne)");
+                    return self.error("import attribute value expected (string)");
                 };
                 if key == "type" {
                     kind = Some(value.clone());
                 } else {
-                    return self.error(format!(
-                        "attribut d'importation « {key} » non pris en charge"
-                    ));
+                    return self.error(format!("import attribute '{key}' is not supported"));
                 }
                 self.advance()?;
                 seen.push(key);
@@ -463,7 +461,7 @@ impl Parser {
 
     fn from_clause(&mut self, info: &mut ModuleInfo) -> PResult<usize> {
         if !self.eat_kw("from")? {
-            return self.error("« from » attendu");
+            return self.error("'from' expected");
         }
         self.module_request(info)
     }
@@ -477,7 +475,7 @@ impl Parser {
                 !RESERVED.contains(&name.as_str()),
             ),
             Tok::Str(name) => (Arc::<str>::from(name.as_str()), false),
-            _ => return self.error("nom d'export attendu"),
+            _ => return self.error("export name expected"),
         };
         self.advance()?;
         Ok(name)
@@ -521,7 +519,7 @@ impl Parser {
         if more {
             if self.eat_punct("*")? {
                 if !self.eat_kw("as")? {
-                    return self.error("« as » attendu");
+                    return self.error("'as' expected");
                 }
                 bindings.push((None, self.binding_ident()?));
             } else if self.eat_punct("{")? {
@@ -534,7 +532,7 @@ impl Parser {
                         self.check_identifier(&imported, true)?;
                         Arc::clone(&imported)
                     } else {
-                        return self.error("« as » attendu");
+                        return self.error("'as' expected");
                     };
                     bindings.push((Some(imported), local));
                     if !self.is_punct("}") {
@@ -542,7 +540,7 @@ impl Parser {
                     }
                 }
             } else {
-                return self.error("liaisons d'importation attendues");
+                return self.error("import bindings expected");
             }
         }
         let request = self.from_clause(info)?;
@@ -552,7 +550,7 @@ impl Parser {
         }
         for (name, local) in bindings {
             if info.imports.iter().any(|i| i.local == local) {
-                return self.error(format!("« {local} » est importé deux fois"));
+                return self.error(format!("'{local}' is imported twice"));
             }
             info.imports.push(Import {
                 request,
@@ -571,7 +569,7 @@ impl Parser {
         local: Arc<str>,
     ) -> PResult<()> {
         if info.exports(&exported) {
-            return self.error(format!("« {exported} » est exporté deux fois"));
+            return self.error(format!("'{exported}' is exported twice"));
         }
         info.local_exports.push((exported, local));
         Ok(())
@@ -591,7 +589,7 @@ impl Parser {
             match alias {
                 Some(alias) => {
                     if info.exports(&alias) {
-                        return self.error(format!("« {alias} » est exporté deux fois"));
+                        return self.error(format!("'{alias}' is exported twice"));
                     }
                     info.indirect_exports.push((alias, request, None));
                 }
@@ -624,13 +622,12 @@ impl Parser {
                 match request {
                     Some(request) => {
                         if info.exports(&exported) {
-                            return self.error(format!("« {exported} » est exporté deux fois"));
+                            return self.error(format!("'{exported}' is exported twice"));
                         }
                         info.indirect_exports.push((exported, request, Some(local)));
                     }
                     None if !is_binding => {
-                        return self
-                            .error(format!("« {local} » ne désigne pas une liaison locale"));
+                        return self.error(format!("'{local}' does not name a local binding"));
                     }
                     None => self.add_export(info, exported, local)?,
                 }
@@ -697,7 +694,7 @@ impl Parser {
             }
             Stmt::Function(func) => names.extend(func.name.clone()),
             Stmt::Class(class) => names.extend(class.name.clone()),
-            _ => return self.error("déclaration attendue après « export »"),
+            _ => return self.error("declaration expected after 'export'"),
         }
         body.push(statement);
         for name in names {
@@ -713,9 +710,7 @@ impl Parser {
     }
 
     fn unsupported<T>(&self, what: &str) -> PResult<T> {
-        self.error(format!(
-            "{what} : non pris en charge par Rutilium pour l'instant"
-        ))
+        self.error(format!("{what}: not supported by Rutilium yet"))
     }
 
     /// Texte source qui va de `start` à la fin du dernier jeton consommé.
@@ -733,7 +728,7 @@ impl Parser {
         if self.strict && next.legacy_octal {
             return Err(self
                 .lexer
-                .error_at(next.start, "forme octale interdite en mode strict"));
+                .error_at(next.start, "octal form not allowed in strict mode"));
         }
         Ok(std::mem::replace(&mut self.tok, next))
     }
@@ -754,7 +749,7 @@ impl Parser {
         if self.eat_punct(p)? {
             Ok(())
         } else {
-            self.error(format!("« {p} » attendu"))
+            self.error(format!("'{p}' expected"))
         }
     }
 
@@ -775,7 +770,7 @@ impl Parser {
         if self.eat_kw(k)? {
             Ok(())
         } else {
-            self.error(format!("« {k} » attendu"))
+            self.error(format!("'{k}' expected"))
         }
     }
 
@@ -798,7 +793,7 @@ impl Parser {
     fn identifier(&mut self, binding: bool) -> PResult<Arc<str>> {
         let name: Arc<str> = match &self.tok.tok {
             Tok::Ident(name) if !RESERVED.contains(&name.as_str()) => Arc::from(name.as_str()),
-            _ => return self.error("identifiant attendu"),
+            _ => return self.error("identifier expected"),
         };
         self.check_identifier(&name, binding)?;
         self.advance()?;
@@ -838,19 +833,19 @@ impl Parser {
     /// Refuse les mots qui ne sont réservés que selon le contexte.
     fn check_identifier(&self, name: &str, binding: bool) -> PResult<()> {
         if self.strict && STRICT_RESERVED.contains(&name) {
-            return self.error(format!("« {name} » est réservé en mode strict"));
+            return self.error(format!("'{name}' is reserved in strict mode"));
         }
         if binding && self.strict && (name == "eval" || name == "arguments") {
-            return self.error(format!("« {name} » ne peut pas être lié en mode strict"));
+            return self.error(format!("'{name}' cannot be bound in strict mode"));
         }
         if name == "yield" && self.in_generator {
-            return self.error("« yield » est réservé dans un générateur");
+            return self.error("'yield' is reserved in a generator");
         }
         if name == "await" && (self.in_async || self.module || self.in_static_block) {
-            return self.error("« await » est réservé ici");
+            return self.error("'await' is reserved here");
         }
         if !binding && name == "arguments" && self.in_field_init {
-            return self.error("« arguments » est interdit dans un initialiseur de champ");
+            return self.error("'arguments' is not allowed in a field initializer");
         }
         Ok(())
     }
@@ -858,12 +853,10 @@ impl Parser {
     /// Refuse `eval` et `arguments` comme cibles d'affectation en mode strict.
     fn check_assignable(&self, name: &str) -> PResult<()> {
         if name == "import.meta" {
-            return self.error("« import.meta » n'est pas une cible d'affectation");
+            return self.error("'import.meta' is not an assignment target");
         }
         if self.strict && (name == "eval" || name == "arguments") {
-            return self.error(format!(
-                "« {name} » ne peut pas être affecté en mode strict"
-            ));
+            return self.error(format!("'{name}' cannot be assigned in strict mode"));
         }
         Ok(())
     }
@@ -878,7 +871,7 @@ impl Parser {
         start: usize,
     ) -> PResult<()> {
         if &*name == "constructor" {
-            return Err(self.lexer.error_at(start, "« #constructor » est interdit"));
+            return Err(self.lexer.error_at(start, "'#constructor' is not allowed"));
         }
         let Some(scope) = self.private_scopes.last_mut() else {
             return Ok(());
@@ -899,7 +892,7 @@ impl Parser {
         if clash {
             return Err(self
                 .lexer
-                .error_at(start, format!("« #{name} » est déclaré deux fois")));
+                .error_at(start, format!("'#{name}' is declared twice")));
         }
         scope.declared.push((name, kind, is_static));
         Ok(())
@@ -913,7 +906,7 @@ impl Parser {
             }
             None => Err(self
                 .lexer
-                .error_at(start, format!("nom privé « #{name} » hors d'une classe"))),
+                .error_at(start, format!("private name '#{name}' outside a class"))),
         }
     }
 
@@ -933,7 +926,7 @@ impl Parser {
                 None => {
                     return Err(self
                         .lexer
-                        .error_at(start, format!("nom privé « #{name} » non déclaré")));
+                        .error_at(start, format!("private name '#{name}' is not declared")));
                 }
             }
         }
@@ -966,7 +959,7 @@ impl Parser {
                 self.use_private(&name, self.tok.start)?;
                 Arc::from(format!("#{name}"))
             }
-            _ => return self.error("nom de propriété attendu"),
+            _ => return self.error("property name expected"),
         };
         self.advance()?;
         Ok(name)
@@ -980,13 +973,13 @@ impl Parser {
         if self.is_punct("}") || self.tok.tok == Tok::Eof || self.tok.newline_before {
             return Ok(());
         }
-        self.error("« ; » attendu")
+        self.error("';' expected")
     }
 
     fn enter(&mut self) -> PResult<()> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
-            return self.error("imbrication trop profonde");
+            return self.error("nesting too deep");
         }
         Ok(())
     }
@@ -1002,7 +995,7 @@ impl Parser {
         {
             return Err(self
                 .lexer
-                .error_at(start, "littéral objet invalide hors d'un motif"));
+                .error_at(start, "invalid object literal outside a pattern"));
         }
         result
     }
@@ -1032,7 +1025,7 @@ impl Parser {
             body.push(self.statement()?);
         }
         if found && octal {
-            return self.error("forme octale interdite en mode strict");
+            return self.error("octal form not allowed in strict mode");
         }
         Ok(found)
     }
@@ -1047,7 +1040,7 @@ impl Parser {
         let directive = self.directives(&mut body)?;
         while !self.is_punct("}") {
             if self.tok.tok == Tok::Eof {
-                return self.error("« } » attendu");
+                return self.error("'}' expected");
             }
             body.push(self.statement()?);
         }
@@ -1114,7 +1107,7 @@ impl Parser {
     /// ou `await`.
     fn using_declaration(&mut self, kind: VarKind) -> PResult<Stmt> {
         if self.no_using {
-            return self.error("déclaration « using » interdite ici");
+            return self.error("'using' declaration not allowed here");
         }
         if kind == VarKind::AwaitUsing {
             self.top_level_await |= self.module && !self.in_function;
@@ -1133,31 +1126,31 @@ impl Parser {
             && !self.tok.escaped
         {
             match word.as_str() {
-                "class" | "const" => return self.error("déclaration interdite ici"),
+                "class" | "const" => return self.error("declaration not allowed here"),
                 "function" => {
                     if !allow_function || self.strict || self.peek_is_punct("*")? {
-                        return self.error("déclaration de fonction interdite ici");
+                        return self.error("function declaration not allowed here");
                     }
                 }
                 "async" if self.async_function_follows()? => {
-                    return self.error("déclaration de fonction interdite ici");
+                    return self.error("function declaration not allowed here");
                 }
                 "using" if self.using_follows()? => {
-                    return self.error("déclaration interdite ici");
+                    return self.error("declaration not allowed here");
                 }
                 "await" if self.await_using_follows()? => {
-                    return self.error("déclaration interdite ici");
+                    return self.error("declaration not allowed here");
                 }
                 "let" => {
                     let next = self.peek()?;
                     match next.tok {
-                        Tok::Punct("[") => return self.error("déclaration interdite ici"),
+                        Tok::Punct("[") => return self.error("declaration not allowed here"),
                         // `let` puis un saut de ligne : l'identifiant `let`.
                         Tok::Ident(_) | Tok::Punct("{") if next.newline_before => {
                             return self.expression_statement();
                         }
                         Tok::Ident(_) | Tok::Punct("{") => {
-                            return self.error("déclaration interdite ici");
+                            return self.error("declaration not allowed here");
                         }
                         _ => {}
                     }
@@ -1173,7 +1166,7 @@ impl Parser {
             labeled = true;
         }
         if labeled && matches!(inner, Stmt::Function(_)) {
-            return self.error("déclaration de fonction interdite ici");
+            return self.error("function declaration not allowed here");
         }
         Ok(statement)
     }
@@ -1182,11 +1175,11 @@ impl Parser {
     fn labeled_statement(&mut self) -> PResult<Stmt> {
         let label = self.label()?;
         if self.labels.contains(&label) {
-            return self.error(format!("étiquette « {label} » déjà employée"));
+            return self.error(format!("label '{label}' already used"));
         }
         self.advance()?;
         if self.is_kw("function") && (self.strict || self.peek_is_punct("*")?) {
-            return self.error("déclaration de fonction interdite ici");
+            return self.error("function declaration not allowed here");
         }
         // Une étiquette précède une instruction, jamais une déclaration.
         let lexical = self.is_kw("const")
@@ -1200,7 +1193,7 @@ impl Parser {
                     || (!next.newline_before && matches!(next.tok, Tok::Ident(_) | Tok::Punct("{")))
             });
         if lexical && !self.tok.escaped {
-            return self.error("déclaration interdite après une étiquette");
+            return self.error("declaration not allowed after a label");
         }
         self.labels.push(Arc::clone(&label));
         let body = self.statement();
@@ -1214,7 +1207,7 @@ impl Parser {
         let mut body = Vec::new();
         while !self.is_punct("}") {
             if self.tok.tok == Tok::Eof {
-                return self.error("« } » attendu");
+                return self.error("'}' expected");
             }
             body.push(self.statement()?);
         }
@@ -1332,7 +1325,7 @@ impl Parser {
             }
             "return" => {
                 if self.no_return {
-                    return self.error("« return » interdit dans un bloc statique");
+                    return self.error("'return' not allowed in a static block");
                 }
                 self.advance()?;
                 let value = if self.is_punct(";")
@@ -1364,7 +1357,7 @@ impl Parser {
             "throw" => {
                 self.advance()?;
                 if self.tok.newline_before {
-                    return self.error("saut de ligne interdit après « throw »");
+                    return self.error("line break not allowed after 'throw'");
                 }
                 let value = self.expression()?;
                 self.semicolon()?;
@@ -1378,12 +1371,12 @@ impl Parser {
                 Ok(Stmt::Empty)
             }
             "import" if !matches!(self.peek()?.tok, Tok::Punct("(" | ".")) => {
-                self.unsupported("les modules (import)")
+                self.unsupported("modules (import)")
             }
-            "export" => self.unsupported("les modules (export)"),
+            "export" => self.unsupported("modules (export)"),
             "with" => {
                 if self.strict {
-                    return self.error("« with » est interdit en mode strict");
+                    return self.error("'with' is not allowed in strict mode");
                 }
                 self.advance()?;
                 self.expect_punct("(")?;
@@ -1409,13 +1402,13 @@ impl Parser {
         loop {
             let pattern = self.binding_pattern()?;
             if kind.is_using() && !matches!(pattern, Pattern::Ident(_)) {
-                return self.error("« using » ne lie que des identifiants");
+                return self.error("'using' only binds identifiers");
             }
             if kind != VarKind::Var {
                 let mut names = Vec::new();
                 crate::compiler::pattern_names(&pattern, &mut names);
                 if names.iter().any(|name| &**name == "let") {
-                    return self.error("« let » ne peut pas nommer une liaison lexicale");
+                    return self.error("'let' cannot name a lexical binding");
                 }
             }
             let init = if self.eat_punct("=")? {
@@ -1425,10 +1418,10 @@ impl Parser {
             };
             if init.is_none() && !self.no_in {
                 if kind == VarKind::Const || kind.is_using() {
-                    return self.error("une constante doit être initialisée");
+                    return self.error("a constant must be initialized");
                 }
                 if !matches!(pattern, Pattern::Ident(_)) {
-                    return self.error("un motif de déstructuration doit être initialisé");
+                    return self.error("a destructuring pattern must be initialized");
                 }
             }
             decls.push((pattern, init));
@@ -1443,7 +1436,7 @@ impl Parser {
         let is_await = self.is_kw("await");
         if is_await {
             if !self.in_async {
-                return self.error("« for await » n'est permis que dans une fonction async");
+                return self.error("'for await' is only allowed in an async function");
             }
             self.top_level_await |= self.module && !self.in_function;
             self.advance()?;
@@ -1475,7 +1468,7 @@ impl Parser {
                 let mut probe = self.lexer.clone();
                 let of = matches!(probe.next()?.tok, Tok::Ident(w) if w == "of");
                 if of && probe.next()?.tok != Tok::Punct("=>") {
-                    return self.error("« for (async of » est interdit");
+                    return self.error("'for (async of' is not allowed");
                 }
             }
             self.rest_comma = None;
@@ -1499,7 +1492,7 @@ impl Parser {
                 let target = match parsed {
                     ForInit::Decl(kind, mut decls) => {
                         if decls.len() != 1 || (kind.is_using() && !of) {
-                            return self.error("déclaration invalide dans for…in / for…of");
+                            return self.error("invalid declaration in for…in / for…of");
                         }
                         let (pattern, init) = decls.remove(0);
                         if let Some(init) = init {
@@ -1511,7 +1504,7 @@ impl Parser {
                                 && kind == VarKind::Var
                                 && matches!(pattern, Pattern::Ident(_));
                             if !allowed {
-                                return self.error("déclaration invalide dans for…in / for…of");
+                                return self.error("invalid declaration in for…in / for…of");
                             }
                             for_in_init = Some(Stmt::VarDecl(
                                 VarKind::Var,
@@ -1524,13 +1517,13 @@ impl Parser {
                         // `for ({ a = 1 } of xs)` : l'objet est bien un motif.
                         if matches!(expr, Expr::Object(_) | Expr::Array(_)) {
                             if self.paren_literal == Some(self.tok.start) {
-                                return self.error("cible d'affectation invalide");
+                                return self.error("invalid assignment target");
                             }
                             self.cover_init = None;
                             if let Some(position) = self.rest_comma.take() {
                                 return Err(self.lexer.error_at(
                                     position,
-                                    "l'élément de reste doit être le dernier du motif",
+                                    "the rest element must be the last of the pattern",
                                 ));
                             }
                         }
@@ -1548,7 +1541,7 @@ impl Parser {
                 };
                 self.expect_punct(")")?;
                 if is_await && !of {
-                    return self.error("« for await » exige la forme « of »");
+                    return self.error("'for await' requires the 'of' form");
                 }
                 let body = self.substatement(false)?;
                 if let ForTarget::Decl(kind, pattern) = &target
@@ -1571,7 +1564,7 @@ impl Parser {
                 });
             }
             if is_await {
-                return self.error("« for await » exige la forme « of »");
+                return self.error("'for await' requires the 'of' form");
             }
             if let ForInit::Decl(kind, decls) = &parsed {
                 for (pattern, value) in decls {
@@ -1580,7 +1573,7 @@ impl Parser {
                             || kind.is_using()
                             || !matches!(pattern, Pattern::Ident(_)))
                     {
-                        return self.error("déclaration sans initialisation");
+                        return self.error("declaration without an initializer");
                     }
                 }
             }
@@ -1624,7 +1617,7 @@ impl Parser {
         crate::compiler::var_names(std::slice::from_ref(body), &mut vars);
         for (i, name) in names.iter().enumerate() {
             if names.get(..i).is_some_and(|seen| seen.contains(name)) || vars.contains(name) {
-                return self.error(format!("« {name} » est déjà déclaré"));
+                return self.error(format!("'{name}' is already declared"));
             }
         }
         Ok(())
@@ -1657,7 +1650,7 @@ impl Parser {
                     if names.get(..i).is_some_and(|seen| seen.contains(name))
                         || lexical.contains(name)
                     {
-                        return self.error(format!("« {name} » est déjà déclaré"));
+                        return self.error(format!("'{name}' is already declared"));
                     }
                 }
             }
@@ -1669,7 +1662,7 @@ impl Parser {
             None
         };
         if handler.is_none() && finalizer.is_none() {
-            return self.error("« catch » ou « finally » attendu");
+            return self.error("'catch' or 'finally' expected");
         }
         Ok(Stmt::Try {
             block,
@@ -1690,7 +1683,7 @@ impl Parser {
         while !self.eat_punct("}")? {
             let test = if self.eat_kw("default")? {
                 if std::mem::replace(&mut has_default, true) {
-                    return self.error("plusieurs « default » dans un switch");
+                    return self.error("several 'default' clauses in a switch");
                 }
                 None
             } else {
@@ -1703,7 +1696,7 @@ impl Parser {
             let mut body = Vec::new();
             while !self.is_kw("case") && !self.is_kw("default") && !self.is_punct("}") {
                 if self.tok.tok == Tok::Eof {
-                    return self.error("« } » attendu");
+                    return self.error("'}' expected");
                 }
                 body.push(self.statement()?);
             }
@@ -1832,7 +1825,7 @@ impl Parser {
                 .iter()
                 .all(|p| p.default.is_none() && matches!(p.pattern, Pattern::Ident(_)));
         if directive && !simple {
-            return self.error("« use strict » interdit avec des paramètres non simples");
+            return self.error("'use strict' not allowed with non-simple parameters");
         }
         let mut names = Vec::new();
         for param in params {
@@ -1844,7 +1837,7 @@ impl Parser {
         if unique || !simple || self.strict {
             for (i, name) in names.iter().enumerate() {
                 if names[..i].contains(name) {
-                    return self.error(format!("paramètre « {name} » en double"));
+                    return self.error(format!("duplicate parameter '{name}'"));
                 }
             }
         }
@@ -1853,7 +1846,7 @@ impl Parser {
             // aussi pour le nom et les paramètres, déjà lus.
             for bound in names.iter().map(|n| &**n).chain(name) {
                 if bound == "eval" || bound == "arguments" || STRICT_RESERVED.contains(&bound) {
-                    return self.error(format!("« {bound} » ne peut pas être lié en mode strict"));
+                    return self.error(format!("'{bound}' cannot be bound in strict mode"));
                 }
             }
         }
@@ -1881,9 +1874,9 @@ impl Parser {
         if valid {
             Ok(())
         } else if is_getter {
-            self.error("un accesseur « get » n'a pas de paramètre")
+            self.error("a 'get' accessor has no parameter")
         } else {
-            self.error("un accesseur « set » a exactement un paramètre")
+            self.error("a 'set' accessor has exactly one parameter")
         }
     }
 
@@ -1964,7 +1957,7 @@ impl Parser {
                 self.expect_punct("]")?;
                 return Ok(PropKey::Computed(Box::new(expr)));
             }
-            _ => return self.error("nom de propriété attendu"),
+            _ => return self.error("property name expected"),
         };
         self.advance()?;
         Ok(key)
@@ -2017,7 +2010,7 @@ impl Parser {
     fn class_tail(&mut self, name_required: bool) -> PResult<Class> {
         let name = match &self.tok.tok {
             Tok::Ident(w) if w != "extends" || self.tok.escaped => Some(self.binding_ident()?),
-            _ if name_required => return self.error("nom de classe attendu"),
+            _ if name_required => return self.error("class name expected"),
             _ => None,
         };
         let parent = if self.eat_kw("extends")? {
@@ -2094,11 +2087,11 @@ impl Parser {
             }
             let kind = if is_method {
                 if is_static && named_prototype {
-                    return self.error("une méthode statique ne peut pas se nommer « prototype »");
+                    return self.error("a static method cannot be named 'prototype'");
                 }
                 let is_constructor = !is_static && named_constructor;
                 if is_constructor && (accessor.is_some() || is_async || is_generator) {
-                    return self.error("le constructeur est une méthode ordinaire");
+                    return self.error("the constructor is an ordinary method");
                 }
                 self.derived_ctor = is_constructor && derived;
                 self.fn_start = Some(member_start);
@@ -2113,7 +2106,7 @@ impl Parser {
                 }
                 if is_constructor {
                     if constructor.replace(func).is_some() {
-                        return self.error("une classe n'a qu'un constructeur");
+                        return self.error("a class has only one constructor");
                     }
                     continue;
                 }
@@ -2124,10 +2117,10 @@ impl Parser {
                 }
             } else {
                 if accessor.is_some() || is_async || is_generator {
-                    return self.error("« ( » attendu");
+                    return self.error("'(' expected");
                 }
                 if named_constructor || (is_static && named_prototype) {
-                    return self.error("nom de champ interdit");
+                    return self.error("field name not allowed");
                 }
                 let value = if self.eat_punct("=")? {
                     Some(self.field_initializer()?)
@@ -2167,7 +2160,7 @@ impl Parser {
                 }
                 let is_plain_ident = matches!(&self.tok.tok, Tok::Ident(_));
                 if matches!(self.tok.tok, Tok::Private(_)) {
-                    return self.error("nom privé interdit dans un motif");
+                    return self.error("private name not allowed in a pattern");
                 }
                 let key = self.property_key()?;
                 let pattern = if self.eat_punct(":")? {
@@ -2178,7 +2171,7 @@ impl Parser {
                             self.check_identifier(name, true)?;
                             Pattern::Ident(Arc::clone(name))
                         }
-                        _ => return self.error("« : » attendu"),
+                        _ => return self.error("':' expected"),
                     }
                 };
                 let default = if self.eat_punct("=")? {
@@ -2262,12 +2255,12 @@ impl Parser {
                             props.push((property.key, pattern, default));
                         }
                         PropKind::Spread(inner) => rest = Some(Box::new(self.to_pattern(inner)?)),
-                        _ => return self.error("cible d'affectation invalide"),
+                        _ => return self.error("invalid assignment target"),
                     }
                 }
                 Pattern::Object { props, rest }
             }
-            _ => return self.error("cible d'affectation invalide"),
+            _ => return self.error("invalid assignment target"),
         })
     }
 
@@ -2411,7 +2404,7 @@ impl Parser {
     /// `yield`, `yield expr` ou `yield* expr` ; le jeton courant est `yield`.
     fn yield_expression(&mut self) -> PResult<Expr> {
         if self.in_params {
-            return self.error("« yield » est interdit dans des paramètres");
+            return self.error("'yield' is not allowed in parameters");
         }
         self.advance()?;
         let delegate = !self.tok.newline_before && self.eat_punct("*")?;
@@ -2491,7 +2484,7 @@ impl Parser {
                 let start = self.tok.start;
                 let name = self.binding_ident()?;
                 if self.tok.newline_before {
-                    return self.error("saut de ligne interdit avant « => »");
+                    return self.error("line break not allowed before '=>'");
                 }
                 self.advance()?;
                 self.fn_start = Some(start);
@@ -2515,11 +2508,11 @@ impl Parser {
                 // faire suivre d'une expression est une erreur.
                 if !matches!(self.peek()?.tok, Tok::Punct(_) | Tok::Eof) {
                     return self.error(format!(
-                        "« {name} » n'est permis que dans {}",
+                        "'{name}' is only allowed in {}",
                         if name == "yield" {
-                            "un générateur"
+                            "a generator"
                         } else {
-                            "une fonction async"
+                            "an async function"
                         }
                     ));
                 }
@@ -2547,13 +2540,13 @@ impl Parser {
         };
         if op == AssignOp::Assign && matches!(left, Expr::Object(_) | Expr::Array(_)) {
             if self.paren_literal == Some(self.tok.start) {
-                return self.error("cible d'affectation invalide");
+                return self.error("invalid assignment target");
             }
             self.cover_init = None;
             if let Some(position) = self.rest_comma {
                 return Err(self
                     .lexer
-                    .error_at(position, "l'élément de reste doit être le dernier du motif"));
+                    .error_at(position, "the rest element must be the last of the pattern"));
             }
         }
         self.rest_comma = None;
@@ -2581,7 +2574,7 @@ impl Parser {
                 }
                 | Expr::SuperMember(_)),
             ) => Pattern::Expr(left),
-            _ => return self.error("cible d'affectation invalide"),
+            _ => return self.error("invalid assignment target"),
         };
         self.advance()?;
         let value = self.assignment()?;
@@ -2652,7 +2645,7 @@ impl Parser {
             if matches!(right, Expr::PrivateName(_))
                 || (matches!(left, Expr::PrivateName(_)) && op != Ok(BinaryOp::In))
             {
-                return self.error("nom privé inattendu");
+                return self.error("unexpected private name");
             }
             if let Err(logical) = op {
                 let nullish = logical == LogicalOp::Nullish;
@@ -2661,7 +2654,7 @@ impl Parser {
                 };
                 if clashes(bare) || clashes(right_bare) {
                     return self
-                        .error("« ?? » ne se mêle pas à « || » ni à « && » sans parenthèses");
+                        .error("'??' cannot be mixed with '||' or '&&' without parentheses");
                 }
             }
             bare = op.err();
@@ -2691,7 +2684,7 @@ impl Parser {
     fn unary_inner(&mut self) -> PResult<Expr> {
         if self.in_async && self.is_kw("await") {
             if self.in_params {
-                return self.error("« await » est interdit dans des paramètres");
+                return self.error("'await' is not allowed in parameters");
             }
             self.top_level_await |= self.module && !self.in_function;
             self.advance()?;
@@ -2715,16 +2708,16 @@ impl Parser {
             if op == UnaryOp::Delete {
                 match &arg {
                     Expr::Ident(_) if self.strict => {
-                        return self.error("« delete » d'une variable interdit en mode strict");
+                        return self.error("'delete' of a variable not allowed in strict mode");
                     }
                     Expr::Index { index, .. } if matches!(**index, Expr::PrivateName(_)) => {
-                        return self.error("« delete » d'un membre privé interdit");
+                        return self.error("'delete' of a private member not allowed");
                     }
                     _ => {}
                 }
             }
             if self.is_punct("**") {
-                return self.error("opérande unaire interdit à gauche de « ** »");
+                return self.error("unary operand not allowed on the left of '**'");
             }
             return Ok(Expr::Unary {
                 op,
@@ -2776,7 +2769,7 @@ impl Parser {
                 }
                 | Expr::SuperMember(_)
         ) {
-            return self.error("cible d'incrémentation invalide");
+            return self.error("invalid increment target");
         }
         if let Expr::Ident(name) = &target {
             self.check_assignable(name)?;
@@ -2811,7 +2804,7 @@ impl Parser {
             if self.eat_punct(".")? {
                 self.expect_kw("target")?;
                 if !self.in_function {
-                    return self.error("« new.target » hors d'une fonction");
+                    return self.error("'new.target' outside a function");
                 }
                 Expr::NewTarget
             } else {
@@ -2822,7 +2815,7 @@ impl Parser {
                 } else if self.is_kw("import")
                     && (self.peek_is_punct("(")? || self.import_phase_follows()?)
                 {
-                    return self.error("« new import() » est interdit");
+                    return self.error("'new import()' is not allowed");
                 } else {
                     self.primary()?
                 };
@@ -2856,14 +2849,14 @@ impl Parser {
             self.advance()?;
             if self.is_punct("(") {
                 if !self.super_call {
-                    return self.error("« super() » hors du constructeur d'une classe dérivée");
+                    return self.error("'super()' outside the constructor of a derived class");
                 }
                 Expr::SuperCall(self.arguments()?)
             } else if !self.super_property {
-                return self.error("« super » hors d'une méthode");
+                return self.error("'super' outside a method");
             } else if self.eat_punct(".")? {
                 if matches!(self.tok.tok, Tok::Private(_)) {
-                    return self.error("nom privé interdit après « super. »");
+                    return self.error("private name not allowed after 'super.'");
                 }
                 Expr::SuperMember(PropKey::Name(self.property_name()?))
             } else if self.eat_punct("[")? {
@@ -2871,7 +2864,7 @@ impl Parser {
                 self.expect_punct("]")?;
                 Expr::SuperMember(PropKey::Computed(Box::new(index)))
             } else {
-                return self.error("« super » doit être suivi d'un appel ou d'un accès");
+                return self.error("'super' must be followed by a call or a property access");
             }
         } else {
             self.primary()?
@@ -2923,7 +2916,7 @@ impl Parser {
                 };
             } else if matches!(self.tok.tok, Tok::Template { .. }) {
                 if in_optional_chain {
-                    return self.error("gabarit étiqueté interdit dans une chaîne optionnelle");
+                    return self.error("tagged template not allowed in an optional chain");
                 }
                 let (cooked, raw, exprs) = self.template_parts()?;
                 expr = Expr::TaggedTemplate {
@@ -2950,7 +2943,7 @@ impl Parser {
         let Some(quasis) = cooked.into_iter().collect::<Option<Vec<_>>>() else {
             return Err(self
                 .lexer
-                .error_at(start, "séquence d'échappement invalide dans un gabarit"));
+                .error_at(start, "invalid escape sequence in a template"));
         };
         Ok(Expr::Template { quasis, exprs })
     }
@@ -2963,7 +2956,7 @@ impl Parser {
         let mut exprs = Vec::new();
         loop {
             let Tok::Template { cooked, raw, tail } = &self.tok.tok else {
-                return self.error("gabarit mal formé");
+                return self.error("malformed template");
             };
             cooked_parts.push(cooked.as_deref().map(Arc::from));
             raw_parts.push(Arc::from(raw.as_str()));
@@ -2974,7 +2967,7 @@ impl Parser {
             self.advance()?;
             exprs.push(self.expression()?);
             if !self.is_punct("}") {
-                return self.error("« } » attendu dans le gabarit");
+                return self.error("'}' expected in the template");
             }
             // Le lexer est positionné juste après le `}` : on reprend le gabarit.
             self.tok = self.lexer.template_continue()?;
@@ -3000,7 +2993,7 @@ impl Parser {
                 let name: Arc<str> = Arc::from(format!("#{bare}"));
                 self.advance()?;
                 if !self.is_kw("in") {
-                    return self.error("nom privé inattendu");
+                    return self.error("unexpected private name");
                 }
                 Ok(Expr::PrivateName(name))
             }
@@ -3013,7 +3006,7 @@ impl Parser {
             Tok::Punct("/" | "/=") => {
                 self.tok = self.lexer.regex_at(self.tok.start)?;
                 let Tok::Regex { pattern, flags } = &self.tok.tok else {
-                    return self.error("expression rationnelle mal formée");
+                    return self.error("malformed regular expression");
                 };
                 // Une expression rationnelle mal formée est une erreur
                 // précoce ; ce que le moteur ne sait pas encore traiter n'est
@@ -3024,10 +3017,10 @@ impl Parser {
                         .char_indices()
                         .any(|(at, flag)| flags.get(..at).is_some_and(|seen| seen.contains(flag)))
                 {
-                    return self.error(format!("drapeaux « {flags} » invalides"));
+                    return self.error(format!("invalid flags '{flags}'"));
                 }
                 if let Err(message) = crate::regexp::compile(pattern, flags)
-                    && !message.contains("non pris en charge")
+                    && !message.contains("not supported")
                 {
                     return self.error(message);
                 }
@@ -3065,7 +3058,7 @@ impl Parser {
             }
             Tok::Ident(word) => match word.as_str() {
                 w if self.tok.escaped && RESERVED.contains(&w) => {
-                    self.error(format!("mot-clé « {w} » écrit avec un échappement"))
+                    self.error(format!("keyword '{w}' written with an escape"))
                 }
                 "true" | "false" => {
                     let value = word == "true";
@@ -3147,16 +3140,16 @@ impl Parser {
                         return Ok(Expr::ImportCall(Box::new(specifier), None, source));
                     }
                     if !self.module || !self.eat_kw("meta")? {
-                        return self.error("« meta » attendu après « import. »");
+                        return self.error("'meta' expected after 'import.'");
                     }
                     // Lu comme une liaison de la portée du module (voir `module.rs`).
                     Ok(Expr::Ident(Arc::from("import.meta")))
                 }
-                w if RESERVED.contains(&w) => self.error(format!("« {w} » inattendu")),
+                w if RESERVED.contains(&w) => self.error(format!("unexpected '{w}'")),
                 _ => Ok(Expr::Ident(self.identifier(false)?)),
             },
-            Tok::Eof => self.error("fin de script inattendue"),
-            _ => self.error("expression attendue"),
+            Tok::Eof => self.error("unexpected end of script"),
+            _ => self.error("expression expected"),
         }
     }
 
@@ -3239,7 +3232,7 @@ impl Parser {
         if let Some(is_getter) = accessor {
             self.advance()?;
             if matches!(self.tok.tok, Tok::Private(_)) {
-                return self.error("nom privé interdit dans un littéral objet");
+                return self.error("private name not allowed in an object literal");
             }
             let key = self.property_key()?;
             self.fn_start = Some(start);
@@ -3261,7 +3254,7 @@ impl Parser {
         };
         let key_start = self.tok.start;
         if matches!(self.tok.tok, Tok::Private(_)) {
-            return self.error("nom privé interdit dans un littéral objet");
+            return self.error("private name not allowed in an object literal");
         }
         let key = self.property_key()?;
         if self.is_punct("(") {
@@ -3278,7 +3271,7 @@ impl Parser {
             });
         }
         if is_async || is_generator {
-            return self.error("« ( » attendu");
+            return self.error("'(' expected");
         }
         if self.eat_punct(":")? {
             let value = self.assignment()?;
@@ -3291,7 +3284,7 @@ impl Parser {
             return Ok(Property { key, kind });
         }
         let Some(name) = shorthand else {
-            return self.error("« : » attendu");
+            return self.error("':' expected");
         };
         self.check_identifier(&name, false)?;
         // `{ a }` ou, dans un motif, `{ a = défaut }`.
@@ -3470,10 +3463,7 @@ mod tests {
     fn unsupported_syntax_says_so() {
         for src in ["import x from 'y'", "export default 1"] {
             let message = parse_program(src).expect_err("non pris en charge").message;
-            assert!(
-                message.contains("non pris en charge"),
-                "{src:?} → {message}"
-            );
+            assert!(message.contains("not supported"), "{src:?} → {message}");
         }
     }
 
