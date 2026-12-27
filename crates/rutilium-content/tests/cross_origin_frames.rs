@@ -387,3 +387,24 @@ fn a_document_left_behind_by_a_frame_that_became_remote_is_cut_off() {
     assert_eq!(page.remote_frames().len(), 1);
     assert!(page.take_remote_messages().is_empty());
 }
+
+#[test]
+fn a_frame_of_another_origin_brings_no_font_to_the_page() {
+    // The page and its frames share one set of font families: a frame of
+    // another origin that declared one could change what the page's own
+    // text shows.
+    let page = load(
+        "<p style='font-family: Shared'>text of the page</p>
+         <iframe src='https://cadre.exemple.test/inner.html'></iframe>",
+        &[(
+            "https://cadre.exemple.test/inner.html",
+            "<style>@font-face { font-family: Shared; src: url(glyphs.woff2) }</style>
+             <p style='font-family: Shared'>text of the frame</p>",
+        )],
+    );
+    assert!(
+        page.pending_fonts().is_empty(),
+        "{:?}",
+        page.pending_fonts()
+    );
+}
