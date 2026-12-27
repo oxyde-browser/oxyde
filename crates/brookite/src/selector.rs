@@ -218,6 +218,10 @@ pub enum SubjectKey<'a> {
     Class(&'a str),
     /// L'élément porte ce nom (en minuscules).
     Tag(&'a str),
+    /// The element carries this attribute (name in lower case).
+    Attr(&'a str),
+    /// The element is `:root`: it has no parent element.
+    Root,
     /// Aucune exigence simple : tout élément est candidat.
     Any,
 }
@@ -240,6 +244,15 @@ impl Selector {
             SubjectKey::Class(class)
         } else if let Some(tag) = &self.subject.tag {
             SubjectKey::Tag(tag)
+        } else if let Some(attr) = self.subject.attrs.first() {
+            SubjectKey::Attr(&attr.name)
+        } else if self
+            .subject
+            .pseudos
+            .iter()
+            .any(|p| matches!(p, Pseudo::Root))
+        {
+            SubjectKey::Root
         } else {
             SubjectKey::Any
         }

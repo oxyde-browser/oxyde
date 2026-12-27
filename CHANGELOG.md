@@ -104,6 +104,10 @@ of the version.
   (`getBoundingClientRect`, `offsetWidth`, `scrollTo`…) no longer makes the whole document
   be styled and laid out again when no style sheet reads that attribute: on a page of
   18,000 elements each such read cost about 60 ms, and 200 of them now take 64 ms in all.
+- Styles are computed faster on pages with large style sheets: a rule whose selector ends
+  with an attribute test (`[data-mode=dark]`) or with `:root` is tried only on the elements
+  that carry the attribute or have no parent, and generated content only tries the rules
+  written for `::before` and `::after`.
 - A read of a position or a size no longer parses and copies every style sheet of the page:
   the parsed sheets are kept from one read to the next while the document names the same
   `<style>` texts and style sheet links.
