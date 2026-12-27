@@ -48,7 +48,7 @@ pub use style::{
     Alignment, BorderStyle, Clear, ComputedStyle, Display, Edges, FlexDirection, FlexWrap, Float,
     LineHeight, ListStyle, Overflow, OverflowWrap, Overscroll, Position, Size, SizeKeyword,
     StyleMap, TextAlign, TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
-    collect_style_elements, compute_styles, compute_styles_at, is_style_element,
+    collect_style_elements, compute_styles, compute_styles_at, is_style_element, ua_attributes,
 };
 pub use stylesheet::{FontFace, Stylesheet, Viewport, parse_stylesheet};
 pub use svg::{SvgLineCap, SvgLineJoin, SvgPaint, SvgStyle, TransformBox};

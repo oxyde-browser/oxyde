@@ -196,6 +196,10 @@ pub struct Stylesheet {
     /// dans cet arbre (et, par `:host` et `::slotted()`, pour son hôte et
     /// les nœuds qu'il y distribue). `None` : feuille du document.
     pub scope: Option<rutilium_dom::NodeId>,
+    /// Lower-case names of the attributes the sheet may read: every name
+    /// that opens a `[…]` block or an `attr()` function, wherever it stands.
+    /// An attribute absent from every sheet cannot change a style.
+    pub attributes: Vec<String>,
 }
 
 impl Stylesheet {
@@ -371,6 +375,27 @@ pub fn parse_stylesheet(source: &str) -> Stylesheet {
     parse_rules(&tokens, &[], &mut sheet.rules, 0);
     collect_font_faces(&tokens, &mut sheet.font_faces, 0);
     collect_keyframes(&tokens, &mut sheet.keyframes, 0);
+    for (at, token) in tokens.iter().enumerate() {
+        if !matches!(token, Token::OpenBracket)
+            && !matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("attr"))
+        {
+            continue;
+        }
+        // `[ns|name]` and `attr(ns|name)`: every word up to the operator.
+        for next in &tokens[at + 1..] {
+            match next {
+                Token::Ident(name) => {
+                    let name = name.to_ascii_lowercase();
+                    if !sheet.attributes.contains(&name) {
+                        sheet.attributes.push(name);
+                    }
+                }
+                Token::Whitespace => {}
+                Token::Delim(c) if *c == '|' || *c == '*' => {}
+                _ => break,
+            }
+        }
+    }
     sheet
 }
 
@@ -618,6 +643,37 @@ fn nest_selector(parent: &[Token], nested: &[Token]) -> Option<Vec<Token>> {
         }
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod attribute_tests {
+    use super::parse_stylesheet;
+
+    #[test]
+    fn a_sheet_lists_the_attributes_it_reads() {
+        let sheet = parse_stylesheet(
+            "a[HREF^='x'], :not([data-a]) > b:has([aria-busy=true]) { color: red }
+             @media screen { c { & [data-nested] { color: red } } }
+             d::after { content: 'x' attr( data-label ) }
+             e[*|lang] { width: attr(data-w px, 3px) }",
+        );
+        let mut names = sheet.attributes.clone();
+        names.sort();
+        assert_eq!(
+            names,
+            [
+                "aria-busy",
+                "data-a",
+                "data-label",
+                "data-nested",
+                "data-w",
+                "href",
+                "lang",
+                // More than needed is harmless: the unit of `attr()` is listed.
+                "px",
+            ]
+        );
+    }
 }
 
 #[cfg(test)]

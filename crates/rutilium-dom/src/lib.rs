@@ -274,6 +274,14 @@ pub struct Document {
     sheet_texts: std::collections::HashMap<NodeId, (String, String)>,
     /// Compteur de modifications (voir [`Document::version`]).
     version: u64,
+    /// How many steps of `version` came from a change of a `data-*` or
+    /// `aria-*` attribute, which alters rendering only when a style sheet
+    /// names that attribute.
+    quiet_changes: u64,
+    /// Those attributes, each with the version its last change gave the
+    /// document. Bounded: past [`MAX_QUIET_NAMES`] names, such a change
+    /// counts as any other.
+    quiet_names: Vec<(String, u64)>,
     /// Élément qui a le focus, s'il y en a un.
     focus: Option<NodeId>,
     /// Position du curseur dans la valeur du champ de texte qui a le focus,
@@ -339,6 +347,10 @@ pub enum Mutation {
 /// Nombre maximal de modifications gardées dans le journal entre deux relevés.
 const MAX_MUTATIONS: usize = 100_000;
 
+/// Most `data-*` and `aria-*` attribute names whose changes are told apart
+/// from the other changes of a document.
+const MAX_QUIET_NAMES: usize = 64;
+
 impl Default for Document {
     fn default() -> Self {
         Self::new()
@@ -371,6 +383,8 @@ impl Document {
             custom: reactions::CustomElements::default(),
             sheet_texts: std::collections::HashMap::new(),
             version: 0,
+            quiet_changes: 0,
+            quiet_names: Vec::new(),
             focus: None,
             caret: 0,
             anchor: 0,
@@ -884,6 +898,40 @@ impl Document {
         self.version
     }
 
+    /// Counter that moves with every change except those of `data-*` and
+    /// `aria-*` attributes: with [`Document::quiet_attributes_since`], it
+    /// tells whether styles computed at an earlier version still hold.
+    #[must_use]
+    pub fn render_version(&self) -> u64 {
+        self.version.wrapping_sub(self.quiet_changes)
+    }
+
+    /// The `data-*` and `aria-*` attributes changed after the document was
+    /// at `version`, on any element.
+    pub fn quiet_attributes_since(&self, version: u64) -> impl Iterator<Item = &str> {
+        self.quiet_names
+            .iter()
+            .filter(move |(_, at)| *at > version)
+            .map(|(name, _)| name.as_str())
+    }
+
+    /// Records that the attribute `name` is about to be logged as changed:
+    /// to call right before [`Document::log`].
+    pub(crate) fn note_attribute(&mut self, name: &str) {
+        if !(name.starts_with("data-") || name.starts_with("aria-")) {
+            return;
+        }
+        let next = self.version.wrapping_add(1);
+        if let Some(entry) = self.quiet_names.iter_mut().find(|(n, _)| n == name) {
+            entry.1 = next;
+        } else if self.quiet_names.len() < MAX_QUIET_NAMES {
+            self.quiet_names.push((name.to_owned(), next));
+        } else {
+            return;
+        }
+        self.quiet_changes = self.quiet_changes.wrapping_add(1);
+    }
+
     fn log(&mut self, mutation: impl FnOnce() -> Mutation) {
         self.version = self.version.wrapping_add(1);
         if !self
@@ -961,6 +1009,7 @@ impl Document {
                 }
             };
             self.reactions_after_attribute(id, name, Namespace::None, old.as_deref(), Some(value));
+            self.note_attribute(name);
             self.log(|| Mutation::Attribute {
                 target: id,
                 name: name.to_owned(),

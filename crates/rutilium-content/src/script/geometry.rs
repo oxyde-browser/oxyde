@@ -33,6 +33,11 @@ pub(super) struct Geometry {
     /// Version du document et fenêtre pour lesquelles elle vaut.
     version: u64,
     viewport: (f32, f32),
+    /// [`Document::render_version`] at that version, and the attributes the
+    /// style sheets read: a later change of a `data-*` or `aria-*`
+    /// attribute that no sheet names leaves this geometry valid.
+    render_version: u64,
+    attributes: std::collections::HashSet<String>,
     /// Instant du calcul, si une animation ou une transition y contribuait :
     /// la géométrie ne vaut alors que pour cet instant.
     time: Option<f64>,
@@ -226,21 +231,37 @@ fn measure(doc: &Document, geometry: &mut Geometry, scroll: &dyn Fn(u32) -> (f32
     geometry.extents = extents;
 }
 
+/// True if every change of `doc` since `geometry` was computed is one of a
+/// `data-*` or `aria-*` attribute that no style sheet reads: neither the
+/// styles nor the layout can differ.
+fn unchanged_for_rendering(doc: &rutilium_dom::Document, geometry: &Geometry) -> bool {
+    doc.render_version() == geometry.render_version
+        && doc
+            .quiet_attributes_since(geometry.version)
+            .all(|name| !geometry.attributes.contains(name))
+}
+
 /// Géométrie à jour du document de la page, recalculée si besoin.
 fn ensure(vm: &mut Vm) -> Option<&Geometry> {
     let h = host(vm)?;
     let version = h.doc.version();
     let viewport = h.viewport;
     let now = h.layout_env.as_ref().map(|env| env.animations.now());
-    let fresh = h.geometry.as_ref().is_some_and(|g| {
+    let doc = &h.doc;
+    let fresh = h.geometry.as_mut().is_some_and(|g| {
+        if g.version != version && unchanged_for_rendering(doc, g) {
+            g.version = version;
+        }
         g.version == version && g.viewport == viewport && (g.time.is_none() || g.time == now)
     });
     if !fresh {
         let env = h.layout_env.as_ref()?;
         let text = h.text.get_or_insert_with(TextContext::new);
-        let (styles, tree, time) = crate::layout_snapshot(&h.doc, env, viewport, text);
+        let (styles, tree, time, attributes) = crate::layout_snapshot(&h.doc, env, viewport, text);
         h.geometry = Some(Geometry {
             version,
+            render_version: h.doc.render_version(),
+            attributes,
             viewport,
             time,
             boxes: HashMap::new(),

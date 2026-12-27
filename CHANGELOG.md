@@ -100,6 +100,10 @@ of the version.
   dropped at layout, so a fixed menu or dialog declared in such a box never showed.
 - Only the root element and `<body>` give their background to the whole page: the first
   absolutely positioned or fixed box with a background no longer colours it.
+- A script that writes a `data-*` or `aria-*` attribute and then reads a position or a size
+  (`getBoundingClientRect`, `offsetWidth`, `scrollTo`…) no longer makes the whole document
+  be styled and laid out again when no style sheet reads that attribute: on a page of
+  18,000 elements each such read cost about 60 ms, and 200 of them now take 64 ms in all.
 - Find in page marked occurrences under a box that hides its overflow, over the rest of the
   page. They are still found and counted, and only what the box shows is marked.
 - A document that held a frame at its own address, or at that of a document around it, was

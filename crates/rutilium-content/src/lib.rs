@@ -20,7 +20,7 @@ pub mod wire;
 
 pub use cors::preflight_allows;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::time::{Duration, Instant};
 
@@ -634,7 +634,7 @@ pub(crate) fn layout_snapshot(
     env: &LayoutEnv,
     viewport: (f32, f32),
     text: &mut TextContext,
-) -> (StyleMap, LayoutTree, Option<f64>) {
+) -> (StyleMap, LayoutTree, Option<f64>, HashSet<String>) {
     register_fonts(&env.fonts, text);
     // Les `<style>` sont relus dans le document, qui a pu changer.
     let slots = collect_sheets(doc, &env.base, env.sheets.clone());
@@ -642,7 +642,16 @@ pub(crate) fn layout_snapshot(
         width: viewport.0,
         height: viewport.1,
     };
-    let (styles, time) = env.animations.styles(doc, &usable_sheets(&slots), viewport);
+    let sheets = usable_sheets(&slots);
+    // The attributes a style may depend on: those of the page's sheets and
+    // of the browser's own.
+    let attributes: HashSet<String> = sheets
+        .iter()
+        .flat_map(|sheet| sheet.attributes.iter())
+        .chain(brookite::ua_attributes())
+        .cloned()
+        .collect();
+    let (styles, time) = env.animations.styles(doc, &sheets, viewport);
     let intrinsic = |node: NodeId| {
         env.sizes
             .get(&node)
@@ -660,7 +669,7 @@ pub(crate) fn layout_snapshot(
             })
     };
     let tree = pseudo::layout(doc, &styles, text, viewport, &intrinsic);
-    (styles, tree, time)
+    (styles, tree, time, attributes)
 }
 
 /// Images de fond de la page (`background-image: url(…)`), connues une
@@ -8678,6 +8687,48 @@ mod tests {
         assert_eq!(
             doc.element(body).and_then(|e| e.attr("data-out")),
             Some("rgb(1, 2, 3)|8px|rgb(1, 2, 3)|[]|rgb(9, 9, 9)|20px|true|true")
+        );
+    }
+
+    #[test]
+    fn geometry_follows_the_attributes_that_style_sheets_read() {
+        let mut p = page(
+            "<body style='margin:0'><style>
+               #a { height: 10px }
+               [data-open] > #a { height: 50px }
+               #a[aria-expanded=true] { width: 70px }
+               #b::after { content: attr(data-label); display: block; height: 20px }
+               #b[data-label]::after { height: 30px }
+             </style>
+             <div id=a></div><div id=b></div>
+             <script>
+               const a = document.getElementById('a'), b = document.getElementById('b');
+               const seen = [a.getBoundingClientRect().height];
+               a.setAttribute('data-unused', '1');
+               a.setAttribute('aria-label', 'x');
+               seen.push(a.getBoundingClientRect().height);
+               document.body.setAttribute('data-open', '');
+               seen.push(a.getBoundingClientRect().height);
+               a.setAttribute('aria-expanded', 'true');
+               seen.push(a.getBoundingClientRect().width);
+               seen.push(b.getBoundingClientRect().height);
+               b.setAttribute('data-label', 'x');
+               seen.push(b.getBoundingClientRect().height);
+               a.setAttribute('data-unused', '2');
+               document.body.removeAttribute('data-open');
+               seen.push(a.getBoundingClientRect().height);
+               a.dataset.other = '3';
+               a.style.height = '15px';
+               seen.push(a.getBoundingClientRect().height);
+               document.body.setAttribute('data-out', seen.join('|'));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some("10|10|50|70|20|30|10|15")
         );
     }
 
