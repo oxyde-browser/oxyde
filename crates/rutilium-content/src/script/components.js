@@ -21,8 +21,8 @@
 //   chaque mutation et le moteur les remet ici à la fin de l'opération
 //   qui les a causées (voir `reactions.rs`) ; ce fichier ne garde que les
 //   définitions, les constructeurs et l'appel des rappels. Pas d'éléments
-//   natifs personnalisés (`extends`, attribut `is`), pas
-//   d'`ElementInternals` ; une copie (`cloneNode`) n'est mise à niveau
+//   natifs personnalisés (`extends`, attribut `is`) ; `ElementInternals`
+//   existe sans effet sur les formulaires ; une copie (`cloneNode`) n'est mise à niveau
 //   qu'à son insertion dans le document.
 // - Shadow DOM : `adoptedStyleSheets` est rendu par des éléments `<style>`
 //   ajoutés à l'arbre (voir plus bas) ; l'arbre fantôme déclaratif
@@ -841,6 +841,190 @@
   define(CustomElementRegistry.prototype, Symbol.toStringTag, { value: "CustomElementRegistry", configurable: true });
   expose("CustomElementRegistry", CustomElementRegistry);
   expose("customElements", new CustomElementRegistry());
+
+  // ---- ElementInternals ----------------------------------------------------------------------
+  // `attachInternals()` of a custom element. Design systems call it in
+  // their constructors, so its absence broke every such component.
+  //
+  // LIMITS: the form value set here is kept but not submitted with the
+  // form, validity is stored but never blocks a submission, the ARIA
+  // properties are stored without effect, and `:state()` does not match
+  // the custom states.
+  const internalsOf = new WeakMap();
+  const internalsToken = Symbol("internals");
+  class CustomStateSet extends Set {}
+  define(CustomStateSet.prototype, Symbol.toStringTag, { value: "CustomStateSet", configurable: true });
+  class ElementInternals {
+    #target; #value = null; #state = null; #flags = {}; #message = "";
+    constructor(token, target) {
+      if (token !== internalsToken) throw new TypeError("Illegal constructor");
+      this.#target = target;
+      this.states = new CustomStateSet();
+      define(this, "behaviors", { value: Object.freeze([]), enumerable: true });
+    }
+    get shadowRoot() { return shadowRootOf(this.#target); }
+    get form() { return this.#target.closest("form"); }
+    get labels() {
+      const id = this.#target.id;
+      const root = this.#target.getRootNode();
+      const found = id && root.querySelectorAll
+        ? Array.from(root.querySelectorAll("label")).filter((label) => label.htmlFor === id)
+        : [];
+      const inside = this.#target.closest("label");
+      if (inside !== null && !found.includes(inside)) found.push(inside);
+      return found;
+    }
+    setFormValue(value, state = value) {
+      this.#value = value ?? null;
+      this.#state = state ?? null;
+    }
+    setValidity(flags = {}, message = "") {
+      this.#flags = {};
+      for (const [name, on] of Object.entries(flags ?? {})) this.#flags[name] = Boolean(on);
+      const invalid = Object.values(this.#flags).some(Boolean);
+      if (invalid && String(message ?? "") === "") {
+        throw new TypeError("setValidity: a message is expected with a flag");
+      }
+      this.#message = invalid ? String(message) : "";
+    }
+    get willValidate() { return !this.#target.hasAttribute("disabled"); }
+    get validationMessage() { return this.#message; }
+    get validity() {
+      const flags = this.#flags;
+      const names = ["valueMissing", "typeMismatch", "patternMismatch", "tooLong", "tooShort",
+        "rangeUnderflow", "rangeOverflow", "stepMismatch", "badInput", "customError"];
+      const out = Object.fromEntries(names.map((name) => [name, Boolean(flags[name])]));
+      out.valid = !names.some((name) => out[name]);
+      return Object.freeze(out);
+    }
+    checkValidity() {
+      if (this.validity.valid) return true;
+      this.#target.dispatchEvent(new Event("invalid", { cancelable: true }));
+      return false;
+    }
+    reportValidity() { return this.checkValidity(); }
+  }
+  for (const name of ["role", "ariaAtomic", "ariaAutoComplete", "ariaBusy", "ariaChecked",
+    "ariaColCount", "ariaColIndex", "ariaColSpan", "ariaCurrent", "ariaDescription", "ariaDisabled",
+    "ariaExpanded", "ariaHasPopup", "ariaHidden", "ariaInvalid", "ariaKeyShortcuts", "ariaLabel",
+    "ariaLevel", "ariaLive", "ariaModal", "ariaMultiLine", "ariaMultiSelectable", "ariaOrientation",
+    "ariaPlaceholder", "ariaPosInSet", "ariaPressed", "ariaReadOnly", "ariaRequired",
+    "ariaRoleDescription", "ariaRowCount", "ariaRowIndex", "ariaRowSpan", "ariaSelected",
+    "ariaSetSize", "ariaSort", "ariaValueMax", "ariaValueMin", "ariaValueNow", "ariaValueText"]) {
+    define(ElementInternals.prototype, name, { value: null, writable: true, enumerable: true, configurable: true });
+  }
+  define(ElementInternals.prototype, Symbol.toStringTag, { value: "ElementInternals", configurable: true });
+  expose("ElementInternals", ElementInternals);
+  expose("CustomStateSet", CustomStateSet);
+  define(global.HTMLElement.prototype, "attachInternals", {
+    value: function attachInternals(options = undefined) {
+      // No element behavior exists here (a tentative proposal), so nothing
+      // listed under `behaviors` can be one.
+      if (Array.from(options?.behaviors ?? []).length > 0) {
+        throw new TypeError("attachInternals: unknown element behavior");
+      }
+      const definition = definitions.get(this.localName);
+      if (definition === undefined || !this.localName.includes("-")) {
+        throw new DOMException("attachInternals: the element is not a custom element", "NotSupportedError");
+      }
+      if (definition.constructor.disabledFeatures?.includes?.("internals")) {
+        throw new DOMException("attachInternals: the definition disables internals", "NotSupportedError");
+      }
+      if (internalsOf.has(this)) {
+        throw new DOMException("attachInternals: internals are already attached", "NotSupportedError");
+      }
+      const internals = new ElementInternals(internalsToken, this);
+      internalsOf.set(this, internals);
+      return internals;
+    },
+    writable: true, enumerable: true, configurable: true,
+  });
+
+  // ---- Members that scripts call without checking ---------------------------------------------
+  const member = (target, name, value) => {
+    if (!target || name in target) return;
+    define(target, name, { value, writable: true, enumerable: true, configurable: true });
+  };
+  const getter = (target, name, get) => {
+    if (!target || name in target) return;
+    define(target, name, { get, enumerable: true, configurable: true });
+  };
+  const elementProto = global.Element.prototype;
+  // Pointer capture. LIMIT: the capture is remembered, but pointer events
+  // are not redirected to the capturing element.
+  const captures = new Map();
+  member(elementProto, "setPointerCapture", function setPointerCapture(id) {
+    if (!this.isConnected) throw new DOMException("the element is not in a document", "InvalidStateError");
+    captures.set(Number(id), new WeakRef(this));
+  });
+  member(elementProto, "releasePointerCapture", function releasePointerCapture(id) {
+    if (captures.get(Number(id))?.deref() === this) captures.delete(Number(id));
+  });
+  member(elementProto, "hasPointerCapture", function hasPointerCapture(id) {
+    return captures.get(Number(id))?.deref() === this;
+  });
+  // `checkVisibility()`: no box when the element or an ancestor has
+  // `display: none`; the options add `visibility` and `opacity`.
+  member(elementProto, "checkVisibility", function checkVisibility(options = {}) {
+    if (!this.isConnected) return false;
+    const view = this.ownerDocument?.defaultView ?? global;
+    const style = view.getComputedStyle(this);
+    if (options?.visibilityProperty || options?.checkVisibilityCSS) {
+      if (style.visibility === "hidden" || style.visibility === "collapse") return false;
+    }
+    for (let node = this; node !== null && node.nodeType === 1; node = node.parentElement ?? node.getRootNode().host ?? null) {
+      const own = node === this ? style : view.getComputedStyle(node);
+      if (own.display === "none") return false;
+      if ((options?.opacityProperty || options?.checkOpacity) && Number(own.opacity) === 0) return false;
+    }
+    return true;
+  });
+  // Full screen is not offered: asking for it is refused, as the standard
+  // says when it is not allowed.
+  member(elementProto, "requestFullscreen", function requestFullscreen() {
+    return Promise.reject(new TypeError("fullscreen is not supported"));
+  });
+  const documentProto = global.Document.prototype;
+  getter(documentProto, "fullscreenEnabled", () => false);
+  getter(documentProto, "fullscreenElement", () => null);
+  getter(documentProto, "pictureInPictureElement", () => null);
+  getter(documentProto, "pictureInPictureEnabled", () => false);
+  getter(documentProto, "pointerLockElement", () => null);
+  member(documentProto, "exitFullscreen", function exitFullscreen() { return Promise.resolve(); });
+  // Editing commands: none is supported, and each says so.
+  member(documentProto, "execCommand", function execCommand() { return false; });
+  member(documentProto, "queryCommandSupported", function queryCommandSupported() { return false; });
+  member(documentProto, "queryCommandEnabled", function queryCommandEnabled() { return false; });
+  member(documentProto, "queryCommandState", function queryCommandState() { return false; });
+  member(documentProto, "queryCommandValue", function queryCommandValue() { return ""; });
+  // Storage access: a document always has access to its own storage here.
+  member(documentProto, "hasStorageAccess", function hasStorageAccess() { return Promise.resolve(true); });
+  member(documentProto, "requestStorageAccess", function requestStorageAccess() { return Promise.resolve(); });
+  // Notifications are not shown: permission is denied, and says so.
+  if (!("Notification" in global)) {
+    class Notification extends EventTarget {
+      constructor(title) {
+        if (arguments.length === 0) throw new TypeError("Notification: a title is expected");
+        super();
+        this.title = String(title);
+        this.onclick = null;
+        this.onclose = null;
+        this.onerror = null;
+        this.onshow = null;
+        // A notification that may not be shown fires `error`.
+        Promise.resolve().then(() => this.dispatchEvent(new Event("error")));
+      }
+      static get permission() { return "denied"; }
+      static get maxActions() { return 0; }
+      static requestPermission(callback) {
+        if (typeof callback === "function") callback("denied");
+        return Promise.resolve("denied");
+      }
+      close() {}
+    }
+    define(Notification.prototype, Symbol.toStringTag, { value: "Notification", configurable: true });
+    expose("Notification", Notification);
+  }
 
   // `createElement` d'un nom défini rend un élément déjà mis à niveau.
   define(global.Document.prototype, "createElement", {
