@@ -37,7 +37,7 @@ pub(super) struct Geometry {
     /// style sheets read: a later change of a `data-*` or `aria-*`
     /// attribute that no sheet names leaves this geometry valid.
     render_version: u64,
-    attributes: std::collections::HashSet<String>,
+    attributes: Arc<std::collections::HashSet<String>>,
     /// Instant du calcul, si une animation ou une transition y contribuait :
     /// la géométrie ne vaut alors que pour cet instant.
     time: Option<f64>,
