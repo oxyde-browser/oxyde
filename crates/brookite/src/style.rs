@@ -632,6 +632,9 @@ pub struct ComputedStyle {
     /// Propriétés `background-*` autres que la couleur ; `None` : aucune
     /// n'est déclarée.
     pub background: Option<Arc<BackgroundStyle>>,
+    /// Propriétés `mask-*`, rangées comme celles d'un fond ; `None` : aucun
+    /// masque.
+    pub mask: Option<Arc<BackgroundStyle>>,
     /// `box-shadow` ; `None` : `none`.
     pub box_shadow: Option<Arc<[BoxShadow<Size>]>>,
     /// Propriétés de peinture SVG (`fill`, `stroke`…), toutes héritées.
@@ -755,6 +758,7 @@ impl ComputedStyle {
             content: None,
             custom: crate::custom::CustomProperties::default(),
             background: None,
+            mask: None,
             box_shadow: None,
             svg: Arc::clone(&NO_SVG),
         }
@@ -924,6 +928,33 @@ fn background_mut(style: &mut ComputedStyle) -> &mut BackgroundStyle {
     Arc::make_mut(style.background.get_or_insert_with(Default::default))
 }
 
+/// Propriétés `mask-*` de `style`, créées au besoin. Un masque se place dans
+/// la boîte de bordure.
+fn mask_mut(style: &mut ComputedStyle) -> &mut BackgroundStyle {
+    Arc::make_mut(style.mask.get_or_insert_with(|| {
+        Arc::new(BackgroundStyle {
+            origins: vec![crate::background::BgBox::Border],
+            ..BackgroundStyle::default()
+        })
+    }))
+}
+
+/// Les couches que vise `property` : celles du masque ou celles du fond.
+fn layers_mut(style: &mut ComputedStyle, property: Longhand) -> &mut BackgroundStyle {
+    if is_mask(property) {
+        mask_mut(style)
+    } else {
+        background_mut(style)
+    }
+}
+
+fn is_mask(property: Longhand) -> bool {
+    matches!(
+        property,
+        Longhand::MaskImage | Longhand::MaskPosition | Longhand::MaskSize | Longhand::MaskRepeat
+    )
+}
+
 /// Propriétés `animation-*` de `style`, créées au besoin.
 fn animation_mut(style: &mut ComputedStyle) -> &mut AnimationStyle {
     Arc::make_mut(style.animation.get_or_insert_with(Arc::default))
@@ -1086,6 +1117,22 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
                 Longhand::BackgroundRepeat => target.repeats = source.repeats,
                 Longhand::BackgroundOrigin => target.origins = source.origins,
                 _ => target.clips = source.clips,
+            }
+        }
+        Longhand::MaskImage
+        | Longhand::MaskPosition
+        | Longhand::MaskSize
+        | Longhand::MaskRepeat => {
+            if from.mask.is_none() && style.mask.is_none() {
+                return;
+            }
+            let source = from.mask.as_deref().cloned().unwrap_or_default();
+            let target = mask_mut(style);
+            match property {
+                Longhand::MaskImage => target.images = source.images,
+                Longhand::MaskPosition => target.positions = source.positions,
+                Longhand::MaskSize => target.sizes = source.sizes,
+                _ => target.repeats = source.repeats,
             }
         }
         Longhand::BoxShadow => style.box_shadow.clone_from(&from.box_shadow),
@@ -1513,22 +1560,27 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
         }
         // Résolues par la cascade, avant toute autre propriété.
         Longhand::Custom | Longhand::Pending => {}
-        Longhand::BackgroundImage => {
+        Longhand::BackgroundImage | Longhand::MaskImage => {
             if let Value::Images(list) = &decl.value {
                 let drawn = list
                     .iter()
                     .any(|image| !matches!(image, crate::background::BgImage::None));
-                // `none` sur un élément sans fond : rien à retenir.
-                if drawn || style.background.is_some() {
+                let present = if is_mask(property) {
+                    style.mask.is_some()
+                } else {
+                    style.background.is_some()
+                };
+                // `none` sur un élément sans fond ni masque : rien à retenir.
+                if drawn || present {
                     let images = list
                         .iter()
                         .map(|image| image.map(|length| length_px(length, fs, cx)))
                         .collect();
-                    background_mut(style).images = images;
+                    layers_mut(style, property).images = images;
                 }
             }
         }
-        Longhand::BackgroundPosition => {
+        Longhand::BackgroundPosition | Longhand::MaskPosition => {
             if let Value::Positions(list) = &decl.value {
                 let positions = list
                     .iter()
@@ -1539,21 +1591,21 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                         )
                     })
                     .collect();
-                background_mut(style).positions = positions;
+                layers_mut(style, property).positions = positions;
             }
         }
-        Longhand::BackgroundSize => {
+        Longhand::BackgroundSize | Longhand::MaskSize => {
             if let Value::BgSizes(list) = &decl.value {
                 let sizes = list
                     .iter()
                     .map(|size| size.map(|length| length_px(length, fs, cx)))
                     .collect();
-                background_mut(style).sizes = sizes;
+                layers_mut(style, property).sizes = sizes;
             }
         }
-        Longhand::BackgroundRepeat => {
+        Longhand::BackgroundRepeat | Longhand::MaskRepeat => {
             if let Value::Repeats(list) = &decl.value {
-                background_mut(style).repeats.clone_from(list);
+                layers_mut(style, property).repeats.clone_from(list);
             }
         }
         Longhand::BackgroundOrigin | Longhand::BackgroundClip => {
@@ -2634,6 +2686,7 @@ fn style_from(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::background::{BgBox, BgImage, BgRepeat, BgSize};
 
     const VIEWPORT: Viewport = Viewport {
         width: 1000.0,
@@ -2652,6 +2705,36 @@ mod tests {
             .find_html_element(doc.root(), tag)
             .expect("élément présent");
         Arc::clone(map.get(node).expect("style calculé"))
+    }
+
+    #[test]
+    fn mask_properties_are_kept_like_background_layers() {
+        let (doc, map) = styled(
+            "<style>
+               div { -webkit-mask: url(a.svg) no-repeat center / contain; background: red }
+               span { mask-image: url(b.png), none; mask-size: 10px 20px }
+               em { mask-image: none }
+             </style><div><span></span><em></em></div>",
+        );
+        let div = style_of(&doc, &map, "div");
+        let mask = div.mask.as_deref().expect("masque du div");
+        let layers = mask.layers();
+        assert_eq!(layers.len(), 1);
+        assert!(matches!(layers[0].image, BgImage::Url(url) if &**url == "a.svg"));
+        assert_eq!(layers[0].repeat, (BgRepeat::NoRepeat, BgRepeat::NoRepeat));
+        assert_eq!(layers[0].size, BgSize::Contain);
+        assert_eq!(layers[0].origin, BgBox::Border);
+        // Le raccourci `mask` ne touche pas au fond.
+        assert_eq!(div.background_color, Color::rgb(255, 0, 0));
+        // Non hérité.
+        let span = style_of(&doc, &map, "span");
+        let mask = span.mask.as_deref().expect("masque du span");
+        assert_eq!(mask.images.len(), 2);
+        assert_eq!(
+            mask.layers()[0].size,
+            BgSize::Explicit(Some(Size::Px(10.0)), Some(Size::Px(20.0)))
+        );
+        assert!(style_of(&doc, &map, "em").mask.is_none());
     }
 
     #[test]

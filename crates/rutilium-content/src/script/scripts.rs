@@ -200,7 +200,10 @@ fn start(vm: &mut Vm, node: NodeId, checkpoint: bool) {
     }
     let action = match element.attr("src").map(str::trim) {
         Some(src) if !src.is_empty() => match h.url.join(src) {
-            Ok(url) if matches!(url.scheme(), "http" | "https") => Action::Fetch(url),
+            // A `data:` address carries the script itself; the host
+            // decodes it and answers like a fetch, so the script still runs
+            // later, as a fetched one does.
+            Ok(url) if matches!(url.scheme(), "http" | "https" | "data") => Action::Fetch(url),
             _ => Action::Fail,
         },
         Some(_) => Action::Fail,

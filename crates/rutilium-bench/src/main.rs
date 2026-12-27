@@ -94,7 +94,7 @@ fn main() -> Resultat<()> {
         if hors_ligne {
             rapport
                 .notes
-                .push("Sécurité TLS non mesurée (exécution hors ligne).".into());
+                .push("TLS security not measured (offline run).".into());
         } else {
             eprintln!("== sécurité (réseau : badssl.com)");
             rapport.securite = securite()?;
@@ -208,7 +208,7 @@ fn performances(racine: &Path) -> Resultat<Vec<Mesure>> {
 
     let gros = page_paragraphes(10_000);
     mesures.push(chronometrer(
-        "Analyse HTML — 10 000 paragraphes (≈1,3 Mo)",
+        "HTML parsing — 10,000 paragraphs (≈1.3 MB)",
         20,
         || {
             std::hint::black_box(rutilium_html::parse_document(&gros));
@@ -216,13 +216,13 @@ fn performances(racine: &Path) -> Resultat<Vec<Mesure>> {
     ));
 
     let css = feuille_css(2_000);
-    mesures.push(chronometrer("Analyse CSS — 2 000 règles", 30, || {
+    mesures.push(chronometrer("CSS parsing — 2,000 rules", 30, || {
         std::hint::black_box(brookite::parse_stylesheet(&css));
     }));
 
     let moyen = page_paragraphes(1_000);
     mesures.push(chronometrer(
-        "Rendu complet — 1 000 paragraphes, CSS par défaut",
+        "Full rendering — 1,000 paragraphs, default CSS",
         20,
         || {
             let mut p = Page::from_html(url.clone(), &moyen);
@@ -237,7 +237,7 @@ fn performances(racine: &Path) -> Resultat<Vec<Mesure>> {
         page_paragraphes(1_000)
     );
     mesures.push(chronometrer(
-        "Rendu complet — 1 000 paragraphes × 500 règles CSS",
+        "Full rendering — 1,000 paragraphs × 500 CSS rules",
         10,
         || {
             let mut p = Page::from_html(url.clone(), &style);
@@ -248,7 +248,7 @@ fn performances(racine: &Path) -> Resultat<Vec<Mesure>> {
 
     let profond = page_imbriquee(30, 200);
     mesures.push(chronometrer(
-        "Rendu complet — 200 arbres de 30 div imbriqués",
+        "Full rendering — 200 trees of 30 nested divs",
         20,
         || {
             let mut p = Page::from_html(url.clone(), &profond);
@@ -264,7 +264,7 @@ fn performances(racine: &Path) -> Resultat<Vec<Mesure>> {
     ) {
         let demo_url = Url::parse("https://banc.rutilium.test/demo.html")?;
         mesures.push(chronometrer(
-            "Rendu complet — tests/pages/demo.html (sans images)",
+            "Full rendering — tests/pages/demo.html (without images)",
             50,
             || {
                 let mut p = Page::from_html(demo_url.clone(), &html);
@@ -284,28 +284,32 @@ fn performances(racine: &Path) -> Resultat<Vec<Mesure>> {
 /// Sites de badssl.com et comportement attendu d'un navigateur sûr
 /// (celui de Chromium sauf mention).
 const BADSSL: &[(&str, bool, &str)] = &[
-    ("sha256.badssl.com", true, "certificat valide"),
-    ("ecc256.badssl.com", true, "clé ECDSA P-256"),
-    ("rsa2048.badssl.com", true, "clé RSA 2048"),
+    ("sha256.badssl.com", true, "valid certificate"),
+    ("ecc256.badssl.com", true, "ECDSA P-256 key"),
+    ("rsa2048.badssl.com", true, "RSA 2048 key"),
     ("tls-v1-2.badssl.com:1012", true, "TLS 1.2"),
-    ("expired.badssl.com", false, "certificat expiré"),
-    ("wrong.host.badssl.com", false, "nom d'hôte incorrect"),
-    ("self-signed.badssl.com", false, "certificat auto-signé"),
-    ("untrusted-root.badssl.com", false, "racine non reconnue"),
-    ("revoked.badssl.com", false, "certificat révoqué"),
-    ("no-common-name.badssl.com", false, "certificat sans nom"),
+    ("expired.badssl.com", false, "expired certificate"),
+    ("wrong.host.badssl.com", false, "wrong host name"),
+    ("self-signed.badssl.com", false, "self-signed certificate"),
+    ("untrusted-root.badssl.com", false, "untrusted root"),
+    ("revoked.badssl.com", false, "revoked certificate"),
+    (
+        "no-common-name.badssl.com",
+        false,
+        "certificate without a name",
+    ),
     (
         "incomplete-chain.badssl.com",
         false,
-        "chaîne incomplète (plus strict que Chromium, qui la complète par AIA)",
+        "incomplete chain (stricter than Chromium, which completes it through AIA)",
     ),
-    ("tls-v1-0.badssl.com:1010", false, "TLS 1.0 obsolète"),
-    ("tls-v1-1.badssl.com:1011", false, "TLS 1.1 obsolète"),
-    ("rc4.badssl.com", false, "chiffrement RC4"),
-    ("3des.badssl.com", false, "chiffrement 3DES"),
-    ("null.badssl.com", false, "chiffrement nul"),
-    ("dh480.badssl.com", false, "Diffie-Hellman 480 bits"),
-    ("dh1024.badssl.com", false, "Diffie-Hellman 1024 bits"),
+    ("tls-v1-0.badssl.com:1010", false, "obsolete TLS 1.0"),
+    ("tls-v1-1.badssl.com:1011", false, "obsolete TLS 1.1"),
+    ("rc4.badssl.com", false, "RC4 cipher"),
+    ("3des.badssl.com", false, "3DES cipher"),
+    ("null.badssl.com", false, "null cipher"),
+    ("dh480.badssl.com", false, "480-bit Diffie-Hellman"),
+    ("dh1024.badssl.com", false, "1024-bit Diffie-Hellman"),
 ];
 
 fn securite() -> Resultat<Vec<Controle>> {
@@ -315,18 +319,18 @@ fn securite() -> Resultat<Vec<Controle>> {
         let url = Url::parse(&format!("https://{hote}/"))?;
         let resultat = client.get(&url);
         let (accepte, obtenu) = match &resultat {
-            Ok(r) => (true, format!("accepté (HTTP {})", r.status)),
+            Ok(r) => (true, format!("accepted (HTTP {})", r.status)),
             Err(e @ (NetError::Connect { .. } | NetError::Timeout)) => {
                 // Le serveur n'a pas pu être joint : on ne conclut rien.
                 controles.push(Controle {
                     nom: format!("{hote} — {libelle}"),
                     attendu: attendu(accepter),
-                    obtenu: format!("injoignable ({})", e.code()),
+                    obtenu: format!("unreachable ({})", e.code()),
                     conforme: false,
                 });
                 continue;
             }
-            Err(e) => (false, format!("refusé ({})", e.code())),
+            Err(e) => (false, format!("refused ({})", e.code())),
         };
         let c = Controle {
             nom: format!("{hote} — {libelle}"),
@@ -342,11 +346,11 @@ fn securite() -> Resultat<Vec<Controle>> {
     let downgrade = Url::parse("https://http.badssl.com/")?;
     let r = client.get(&downgrade);
     controles.push(Controle {
-        nom: "http.badssl.com — accès https à un site servi en http".into(),
-        attendu: "refusé ou erreur".into(),
+        nom: "http.badssl.com — https access to a site served over http".into(),
+        attendu: "refused or error".into(),
         obtenu: match &r {
-            Ok(r) => format!("accepté (HTTP {})", r.status),
-            Err(e) => format!("refusé ({})", e.code()),
+            Ok(r) => format!("accepted (HTTP {})", r.status),
+            Err(e) => format!("refused ({})", e.code()),
         },
         conforme: r.is_err(),
     });
@@ -354,7 +358,7 @@ fn securite() -> Resultat<Vec<Controle>> {
 }
 
 fn attendu(accepter: bool) -> String {
-    if accepter { "accepté" } else { "refusé" }.into()
+    if accepter { "accepted" } else { "refused" }.into()
 }
 
 // ────────────────────────────── vie privée ──────────────────────────────
@@ -397,18 +401,18 @@ fn vie_privee() -> Resultat<Vec<Controle>> {
     let mut c = Vec::new();
 
     for (nom, raison) in [
-        ("cookie", "aucun cookie stocké ni envoyé"),
-        ("referer", "pas de fuite de la page précédente"),
-        ("x-client-data", "en-tête d'expérimentation propre à Chrome"),
-        ("x-requested-with", "identifiant d'application"),
+        ("cookie", "no cookie stored or sent"),
+        ("referer", "no leak of the previous page"),
+        ("x-client-data", "experiment header specific to Chrome"),
+        ("x-requested-with", "application identifier"),
         (
             "sec-ch-ua-full-version-list",
-            "empreinte détaillée par Client Hints",
+            "detailed fingerprint through Client Hints",
         ),
     ] {
         let v = valeur(nom);
         c.push(Controle {
-            nom: format!("En-tête `{nom}` — {raison}"),
+            nom: format!("Header `{nom}` — {raison}"),
             attendu: "absent".into(),
             obtenu: v.clone().unwrap_or_else(|| "absent".into()),
             conforme: v.is_none(),
@@ -417,19 +421,19 @@ fn vie_privee() -> Resultat<Vec<Controle>> {
 
     let ua = valeur("user-agent").unwrap_or_default();
     c.push(Controle {
-        nom: "User-Agent sans version détaillée du système ni identifiant unique".into(),
-        attendu: "chaîne courte et commune".into(),
+        nom: "User-Agent without detailed system version or unique identifier".into(),
+        attendu: "short, common string".into(),
         obtenu: format!("`{ua}`"),
         conforme: ua.len() < 80 && !ua.chars().any(|ch| ch == '{'),
     });
     c.push(Controle {
         nom: "Global Privacy Control (`Sec-GPC: 1`)".into(),
-        attendu: "envoyé".into(),
+        attendu: "sent".into(),
         obtenu: valeur("sec-gpc").unwrap_or_else(|| "absent".into()),
         conforme: valeur("sec-gpc").as_deref() == Some("1"),
     });
     c.push(Controle {
-        nom: "Nombre total d'en-têtes envoyés (surface d'empreinte)".into(),
+        nom: "Total number of headers sent (fingerprinting surface)".into(),
         attendu: "≤ 6".into(),
         obtenu: format!(
             "{} ({})",
@@ -450,91 +454,91 @@ fn vie_privee() -> Resultat<Vec<Controle>> {
 
 // ───────────────────────────── compatibilité ─────────────────────────────
 
-/// Bancs et suites publics, avec leur prérequis et leur état.
+/// Bancs et suites publics, avec ce qu'ils mesurent et leur état.
 const EXTERNES: &[(&str, &str, &str, &str)] = &[
     (
         "Speedometer 3.1",
         "https://browserbench.org/Speedometer3.1/",
-        "réactivité des applications web",
-        "JavaScript + DOM scriptable (jalon 4)",
+        "responsiveness of web applications",
+        "not run to the end yet (see `bench/comparaisons.md`)",
     ),
     (
         "JetStream 2.2",
         "https://browserbench.org/JetStream2.2/",
-        "JavaScript et WebAssembly",
-        "JavaScript (jalon 4), WebAssembly (jalon 8)",
+        "JavaScript and WebAssembly",
+        "not run to the end yet (see `bench/comparaisons.md`)",
     ),
     (
         "MotionMark 1.3",
         "https://browserbench.org/MotionMark1.3/",
-        "rendu graphique animé",
-        "JavaScript (jalon 4), canvas et compositeur (jalon 6)",
+        "animated graphics rendering",
+        "not run to the end yet (see `bench/comparaisons.md`)",
     ),
     (
         "APEXMark",
         "https://apexmark.tech/",
-        "banc navigateur",
-        "JavaScript (jalon 4)",
+        "browser benchmark",
+        "not run to the end yet (see `bench/comparaisons.md`)",
     ),
     (
         "test262",
         "https://github.com/tc39/test262",
-        "conformité ECMAScript",
-        "moteur `anatase` (jalon 4, en cours)",
+        "ECMAScript conformance",
+        "**integrated**: `conformance/test262.md`",
     ),
     (
         "Web Platform Tests",
         "https://wpt.fyi/",
-        "conformité des standards du web",
-        "lanceur de tests de référence + testharness.js (jalon 4)",
+        "conformance to web standards",
+        "**integrated**: `conformance/README.md`",
     ),
     (
         "html5lib-tests",
         "https://github.com/html5lib/html5lib-tests",
-        "analyse HTML",
-        "à brancher : `--dump-dom` produit déjà le format",
+        "HTML parsing",
+        "not wired yet: `--dump-dom` already produces the format",
     ),
     (
         "Acid3",
         "http://acid3.acidtests.org/",
-        "conformité historique DOM/CSS",
-        "JavaScript (jalon 4)",
+        "historical DOM/CSS conformance",
+        "not tried yet",
     ),
     (
         "HTML5test",
         "https://html5test.co/",
-        "fonctions HTML5 détectées",
-        "JavaScript (jalon 4)",
+        "detected HTML5 features",
+        "not tried yet",
     ),
     (
         "badssl.com",
         "https://badssl.com/",
-        "TLS et certificats",
-        "**intégré** (section Sécurité)",
+        "TLS and certificates",
+        "**integrated** (Security section)",
     ),
     (
         "Qualys SSL Labs — client",
         "https://clienttest.ssllabs.com:8443/ssltest/viewMyClient.html",
-        "protocoles et suites TLS",
-        "JavaScript (jalon 4)",
+        "TLS protocols and suites",
+        "not tried yet",
     ),
     (
         "PrivacyTests.org",
         "https://privacytests.org/",
-        "protections de la vie privée",
-        "JavaScript, cookies et stockage (jalons 4, 7, 9)",
+        "privacy protections",
+        "not tried yet",
     ),
     (
         "Cover Your Tracks (EFF)",
         "https://coveryourtracks.eff.org/",
-        "pistage et empreinte",
-        "JavaScript (jalon 4)",
+        "tracking and fingerprinting",
+        "not tried yet",
     ),
     (
         "BrowserLeaks",
         "https://browserleaks.com/",
-        "fuites d'empreinte",
-        "JavaScript (jalon 4)",
+        "fingerprint leaks",
+        "not tried yet",
     ),
 ];
 
@@ -546,8 +550,8 @@ fn coche(ok: bool) -> &'static str {
 
 fn tableau_controles(s: &mut String, controles: &[Controle]) {
     let ok = controles.iter().filter(|c| c.conforme).count();
-    let _ = writeln!(s, "**{ok} / {} conformes**\n", controles.len());
-    s.push_str("| | Contrôle | Attendu | Obtenu |\n|---|---|---|---|\n");
+    let _ = writeln!(s, "**{ok} / {} compliant**\n", controles.len());
+    s.push_str("| | Check | Expected | Obtained |\n|---|---|---|---|\n");
     for c in controles {
         let _ = writeln!(
             s,
@@ -565,24 +569,24 @@ fn rapport_markdown(r: &Rapport, date: &str) -> String {
     let mut s = String::new();
     let _ = writeln!(
         s,
-        "# Bancs d'essai de Rutilium\n\n\
-         Rapport généré par `rutilium-bench` le {date} (Rutilium {}, {} cœurs logiques, {}).\n\
-         Pour le reproduire :\n\n\
+        "# Rutilium benchmarks\n\n\
+         Report generated by `rutilium-bench` on {date} (Rutilium {}, {} logical cores, {}).\n\
+         To reproduce it:\n\n\
          ```bash\ncargo run -p rutilium-bench --release -- tout --publier\n```\n\n\
-         Les mesures brutes sont dans [`bench/resultats/`](../bench/resultats/). Aucun score n'est \
-         estimé : un banc qui ne peut pas encore tourner est marqué comme tel.\n",
+         Raw measurements are in [`bench/resultats/`](../bench/resultats/). No score is \
+         estimated: a benchmark that cannot run yet is marked as such.\n",
         env!("CARGO_PKG_VERSION"),
         std::thread::available_parallelism().map_or(0, std::num::NonZero::get),
         std::env::consts::OS,
     );
 
-    s.push_str("## Performances de la chaîne de rendu\n\n");
+    s.push_str("## Rendering pipeline performance\n\n");
     if r.perf.is_empty() {
-        s.push_str("Non mesurées lors de cette exécution.\n\n");
+        s.push_str("Not measured during this run.\n\n");
     } else {
         s.push_str(
-            "Temps d'une exécution complète, après échauffement ; médiane et minimum. \
-             Plus bas est meilleur.\n\n| Banc | Médiane | Minimum | Itérations |\n|---|---:|---:|---:|\n",
+            "Time of a complete run, after warm-up; median and minimum. \
+             Lower is better.\n\n| Benchmark | Median | Minimum | Iterations |\n|---|---:|---:|---:|\n",
         );
         for m in &r.perf {
             let _ = writeln!(
@@ -597,35 +601,30 @@ fn rapport_markdown(r: &Rapport, date: &str) -> String {
         s.push('\n');
     }
 
-    s.push_str("## Sécurité — TLS et certificats\n\nComportement de `sagenite` face aux serveurs de test de badssl.com.\n\n");
+    s.push_str("## Security — TLS and certificates\n\nBehavior of `sagenite` against the badssl.com test servers.\n\n");
     if r.securite.is_empty() {
-        s.push_str("Non mesurée lors de cette exécution.\n\n");
+        s.push_str("Not measured during this run.\n\n");
     } else {
         tableau_controles(&mut s, &r.securite);
     }
 
-    s.push_str("## Vie privée — ce que le navigateur envoie\n\nEn-têtes d'une requête réelle, capturés par un serveur local.\n\n");
+    s.push_str("## Privacy — what the browser sends\n\nHeaders of a real request, captured by a local server.\n\n");
     if r.vie_privee.is_empty() {
-        s.push_str("Non mesurée lors de cette exécution.\n\n");
+        s.push_str("Not measured during this run.\n\n");
     } else {
         tableau_controles(&mut s, &r.vie_privee);
     }
 
     s.push_str(
-        "## Compatibilité et bancs publics\n\n\
-         | Banc | Mesure | État |\n|---|---|---|\n",
+        "## Compatibility and public benchmarks\n\n\
+         | Benchmark | Measures | Status |\n|---|---|---|\n",
     );
     for (nom, url, quoi, etat) in EXTERNES {
-        let etat = if etat.starts_with("**") {
-            (*etat).to_owned()
-        } else {
-            format!("bloqué — {etat}")
-        };
         let _ = writeln!(s, "| [{nom}]({url}) | {quoi} | {etat} |");
     }
     s.push_str(
-        "\nLes scores de ces bancs seront ajoutés ici dès que Rutilium pourra les exécuter, \
-         avec la version de Chromium mesurée sur la même machine comme référence.\n",
+        "\nThe scores of these benchmarks will be added here as soon as Rutilium can run them, \
+         with the version of Chromium measured on the same machine as a reference.\n",
     );
     if !r.notes.is_empty() {
         s.push_str("\n## Notes\n\n");

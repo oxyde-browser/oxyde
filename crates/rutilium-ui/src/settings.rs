@@ -75,13 +75,22 @@ fn navigation(p: &mut Painter<'_>, view: &SettingsView<'_>) {
     }
     p.stroke_path(ICON_BACK, back.x + 10.0, back.y + 12.0, theme::ICON, 1.5);
     p.label(
-        &Label::new("Retour aux onglets", 14.0, theme::ICON),
+        &Label::new(
+            p.tr("Back to tabs", "Retour aux onglets"),
+            14.0,
+            theme::ICON,
+        ),
         back.x + 36.0,
         back.y,
         back.h,
         w - 46.0,
     );
-    p.target(back, Hit::LibraryBack, Role::Button, "Retour aux onglets");
+    p.target(
+        back,
+        Hit::LibraryBack,
+        Role::Button,
+        p.tr("Back to tabs", "Retour aux onglets"),
+    );
     y += 40.0 + 12.0 + 2.0;
     for (index, group) in view.groups.iter().enumerate() {
         let r = rect(x, y, w, 40.0);
@@ -277,7 +286,7 @@ pub(crate) fn build(
     let x = panel.x + (panel.w - inner_w) / 2.0;
     let origin = panel.y - scroll;
 
-    let heading = Label::new("Paramètres", 32.0, theme::TEXT)
+    let heading = Label::new(p.tr("Settings", "Paramètres"), 32.0, theme::TEXT)
         .weight(600.0)
         .family(DISPLAY_FONT)
         .line(1.25);
@@ -285,7 +294,7 @@ pub(crate) fn build(
     p.describe(
         rect(x, origin + PANEL_PADDING, inner_w, 40.0),
         Role::Heading,
-        "Paramètres",
+        p.tr("Settings", "Paramètres"),
     );
 
     let mut row_index = 0;

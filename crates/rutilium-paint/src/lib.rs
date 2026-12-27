@@ -108,6 +108,13 @@ pub enum DisplayItem {
     },
     /// Fin de la zone de découpe ou du calque le plus récent.
     PopClip,
+    /// Ouvre un calque de masque : ce qui est dessiné jusqu'au
+    /// [`DisplayItem::PopClip`] correspondant ne se voit pas, mais son
+    /// opacité en chaque point est appliquée au calque qui l'entoure.
+    PushMask {
+        /// Zone couverte par le masque.
+        rect: Rect,
+    },
     /// Début d'un groupe transformé : tout ce qui suit, jusqu'au
     /// [`DisplayItem::PopTransform`] correspondant, subit la transformation
     /// affine `matrix`, notée comme `matrix(a, b, c, d, e, f)` en CSS.
@@ -806,7 +813,8 @@ fn paint_box(
         list.items
             .push(DisplayItem::PushTransform { matrix: matrix.0 });
     }
-    let translucent = style.opacity < 1.0;
+    let masked = background::has_mask(style);
+    let translucent = style.opacity < 1.0 || masked;
     if translucent {
         // Le calque couvre largement la boîte : son contenu peut en déborder.
         let margin = 100_000.0;
@@ -938,6 +946,9 @@ fn paint_box(
     }
     if clips {
         list.items.push(DisplayItem::PopClip);
+    }
+    if masked {
+        background::paint_mask(list, b);
     }
     if translucent {
         list.items.push(DisplayItem::PopClip);
@@ -1157,7 +1168,9 @@ mod tests {
             .filter(|item| {
                 matches!(
                     item,
-                    DisplayItem::PushClip { .. } | DisplayItem::PushOpacity { .. }
+                    DisplayItem::PushClip { .. }
+                        | DisplayItem::PushOpacity { .. }
+                        | DisplayItem::PushMask { .. }
                 )
             })
             .count();
@@ -1260,6 +1273,44 @@ mod tests {
             })
             .collect();
         assert_eq!(layers, ["calque", "découpe", "fin", "fin"]);
+    }
+
+    #[test]
+    fn a_mask_is_painted_in_its_own_layer() {
+        let list = paint_html(
+            "<style>body{margin:0} i{display:block;width:20px;height:20px;background:#010101}
+               #m{mask-image:linear-gradient(black,transparent)}
+               #svg{mask:url(#clip)}
+             </style><i id=m></i><i id=svg></i>",
+        );
+        let order: Vec<&str> = list
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::PushOpacity { .. } => Some("calque"),
+                DisplayItem::Rect { color, .. } if color.r == 1 => Some("fond"),
+                DisplayItem::PushMask { .. } => Some("masque"),
+                DisplayItem::PushClip { .. } => Some("clip"),
+                DisplayItem::Gradient { .. } => Some("dégradé"),
+                DisplayItem::PopClip => Some("fin"),
+                _ => None,
+            })
+            .collect();
+        // Le second élément vise un `<mask>` de SVG, non géré : il reste peint.
+        assert_eq!(
+            order,
+            [
+                "calque",
+                "fond",
+                "masque",
+                "clip",
+                "dégradé",
+                "fin",
+                "fin",
+                "fin",
+                "fond"
+            ]
+        );
     }
 
     #[test]

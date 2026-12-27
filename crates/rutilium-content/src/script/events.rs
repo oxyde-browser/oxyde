@@ -1007,7 +1007,17 @@ pub(super) fn dispatch_event(vm: &mut Vm, this: &Value, args: &[Value]) -> JsRes
     }
     set_flag(vm, event, TRUSTED, false);
     let target = target_of(vm, this);
-    let canceled = fire(vm, target, event);
+    // A click built by a script activates its target like `click()` does.
+    let node = match target {
+        Target::Node(index) if super::is_activation_event(vm, &arg(args, 0), this) => {
+            host(vm).and_then(|h| h.doc.id_from_index(index as usize))
+        }
+        _ => None,
+    };
+    let canceled = match node {
+        Some(node) => super::with_activation(vm, node, |vm| fire(vm, target, event)),
+        None => fire(vm, target, event),
+    };
     Ok(Value::Bool(!canceled))
 }
 

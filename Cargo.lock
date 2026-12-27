@@ -3449,6 +3449,8 @@ version = "0.1.0"
 name = "rutilium-text"
 version = "0.1.0"
 dependencies = [
+ "brotli-decompressor",
+ "flate2",
  "parley",
 ]
 

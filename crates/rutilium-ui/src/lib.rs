@@ -16,6 +16,7 @@
 
 mod find;
 mod horizontal;
+mod lang;
 mod library;
 mod menu;
 mod onboarding;
@@ -23,6 +24,8 @@ mod palette;
 mod panes;
 mod settings;
 pub mod theme;
+
+pub use lang::Lang;
 
 use std::sync::OnceLock;
 
@@ -468,6 +471,8 @@ pub struct ChromeState<'a> {
     pub onboarding: Option<OnboardingView<'a>>,
     /// Couleur d'accent.
     pub accent: Color,
+    /// Language of every text the interface draws or exposes.
+    pub lang: Lang,
     /// Fenêtre de navigation privée.
     pub private: bool,
     /// Onglets horizontaux, dans la barre de titre, plutôt que la barre latérale.
@@ -570,6 +575,8 @@ pub(crate) struct Painter<'a> {
     pub(crate) hover: Option<Hit>,
     /// Couleur d'accent.
     pub(crate) accent: Color,
+    /// Interface language.
+    pub(crate) lang: Lang,
 }
 
 #[derive(Clone, Copy)]
@@ -654,6 +661,11 @@ fn parse_facets(source: &str) -> Vec<(BezPath, Color)> {
 }
 
 impl Painter<'_> {
+    /// The text for the interface language.
+    pub(crate) fn tr(&self, en: &'static str, fr: &'static str) -> &'static str {
+        self.lang.pick(en, fr)
+    }
+
     /// Symbole de Rutilium dans un carré de côté `size` dont le coin haut gauche est en (x, y).
     pub(crate) fn logo(&mut self, x: f32, y: f32, size: f32) {
         let scale = size / LOGO_VIEW_BOX;
@@ -902,10 +914,10 @@ pub(crate) fn initial(host: &str, title: &str) -> String {
 }
 
 /// Titre affiché pour un onglet.
-pub(crate) fn tab_title<'a>(tab: &TabView<'a>) -> &'a str {
+pub(crate) fn tab_title<'a>(tab: &TabView<'a>, lang: Lang) -> &'a str {
     match tab.content {
-        PaneContent::NewTab => "Nouvel onglet",
-        _ if tab.loading && tab.title.is_empty() => "Chargement…",
+        PaneContent::NewTab => lang.pick("New tab", "Nouvel onglet"),
+        _ if tab.loading && tab.title.is_empty() => lang.pick("Loading…", "Chargement…"),
         _ => tab.title,
     }
 }
@@ -933,6 +945,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
         widgets: Vec::new(),
         hover: state.hover,
         accent: state.accent,
+        lang: state.lang,
     };
     let (w, h) = (state.width, state.height);
     p.fill(rect(0.0, 0.0, w, h), theme::WINDOW, 0.0);
@@ -954,7 +967,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
             .family(DISPLAY_FONT);
         let name_w = p.label(&name, 44.0, 0.0, title_h, 120.0);
         if state.private {
-            let text = "Navigation privée";
+            let text = p.tr("Private browsing", "Navigation privée");
             let label = Label::new(text, 12.0, theme::PRIVATE_CHIP_TEXT);
             let chip = rect(
                 44.0 + name_w + 10.0,
@@ -967,9 +980,9 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
             p.describe(chip, Role::Text, text);
         }
         let buttons = [
-            (Hit::Minimize, ICON_WIN_MIN, "Réduire"),
-            (Hit::Maximize, ICON_WIN_MAX, "Agrandir"),
-            (Hit::CloseWindow, ICON_WIN_CLOSE, "Fermer"),
+            (Hit::Minimize, ICON_WIN_MIN, p.tr("Minimize", "Réduire")),
+            (Hit::Maximize, ICON_WIN_MAX, p.tr("Maximize", "Agrandir")),
+            (Hit::CloseWindow, ICON_WIN_CLOSE, p.tr("Close", "Fermer")),
         ];
         for (i, (hit, icon, label)) in buttons.into_iter().enumerate() {
             #[expect(clippy::cast_precision_loss, reason = "trois boutons")]
@@ -1032,14 +1045,19 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
         let mut y = title_h + 4.0;
 
         let nav = [
-            (Hit::Back, ICON_BACK, state.can_back, "Page précédente"),
+            (
+                Hit::Back,
+                ICON_BACK,
+                state.can_back,
+                p.tr("Back", "Page précédente"),
+            ),
             (
                 Hit::Forward,
                 ICON_FORWARD,
                 state.can_forward,
-                "Page suivante",
+                p.tr("Forward", "Page suivante"),
             ),
-            (Hit::Reload, ICON_RELOAD, true, "Actualiser"),
+            (Hit::Reload, ICON_RELOAD, true, p.tr("Reload", "Actualiser")),
         ];
         for (i, (hit, icon, enabled, label)) in nav.into_iter().enumerate() {
             #[expect(clippy::cast_precision_loss, reason = "trois boutons")]
@@ -1064,7 +1082,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
         p.icon_button(
             split_r,
             Hit::SplitToggle,
-            "Vue scindée",
+            p.tr("Split view", "Vue scindée"),
             ICON_SPLIT,
             16.0,
             split_color,
@@ -1092,7 +1110,12 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
             10.0,
             1.0,
         );
-        p.target(addr, Hit::Address, Role::TextInput, "Adresse");
+        p.target(
+            addr,
+            Hit::Address,
+            Role::TextInput,
+            p.tr("Address", "Adresse"),
+        );
         p.last_widget(|w| w.value = Some(state.address.to_owned()));
         let icon = if state.secure { ICON_LOCK } else { ICON_GLOBE };
         p.stroke_path(icon, addr.x + 12.0, addr.y + 12.0, theme::TEXT_MUTED, 1.3);
@@ -1145,7 +1168,10 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
                     r,
                     Hit::Tab(i),
                     Role::Tab,
-                    &format!("{}, épinglé", tab_title(tab)),
+                    &match p.lang {
+                        Lang::En => format!("{}, pinned", tab_title(tab, p.lang)),
+                        Lang::Fr => format!("{}, épinglé", tab_title(tab, p.lang)),
+                    },
                 );
                 p.last_widget(|w| w.selected = i == state.active);
             }
@@ -1157,9 +1183,13 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
         // Titre de l'espace.
         let space_name = state.spaces.get(state.space).map_or("", |s| s.name);
         let caption = if state.private {
-            "ONGLETS PRIVÉS".to_owned()
+            p.tr("PRIVATE TABS", "ONGLETS PRIVÉS").to_owned()
         } else {
-            format!("ESPACE · {}", space_name.to_uppercase())
+            format!(
+                "{} · {}",
+                p.tr("SPACE", "ESPACE"),
+                space_name.to_uppercase()
+            )
         };
         p.label(
             &Label::new(&caption, 11.0, theme::TEXT_MUTED),
@@ -1235,7 +1265,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
             } else {
                 row.x + row.w - 8.0 - title_x
             };
-            let title_text = tab_title(tab);
+            let title_text = tab_title(tab, p.lang);
             let color = if is_active {
                 theme::WHITE
             } else {
@@ -1253,7 +1283,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
                     close,
                     Hit::CloseTab(i),
                     Role::Button,
-                    &format!("Fermer {title_text}"),
+                    &format!("{} {title_text}", p.tr("Close", "Fermer")),
                 );
             }
             p.target(row, Hit::Tab(i), Role::Tab, title_text);
@@ -1262,7 +1292,11 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
 
             if group.is_some_and(|(_, last)| n == last) {
                 p.label(
-                    &Label::new("Vue scindée · 2 pages", 11.0, theme::TEXT_MUTED),
+                    &Label::new(
+                        p.tr("Split view · 2 pages", "Vue scindée · 2 pages"),
+                        11.0,
+                        theme::TEXT_MUTED,
+                    ),
                     side_x + 14.0,
                     y,
                     18.0,
@@ -1296,14 +1330,19 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
             1.5,
         );
         p.label(
-            &Label::new("Nouvel onglet", 14.0, theme::TEXT_MUTED),
+            &Label::new(p.tr("New tab", "Nouvel onglet"), 14.0, theme::TEXT_MUTED),
             new_tab.x + 40.0,
             new_tab.y,
             40.0,
             140.0,
         );
         p.key_hint("Ctrl T", new_tab.x + new_tab.w - 8.0, new_tab.y, 40.0);
-        p.target(new_tab, Hit::NewTab, Role::Button, "Nouvel onglet");
+        p.target(
+            new_tab,
+            Hit::NewTab,
+            Role::Button,
+            p.tr("New tab", "Nouvel onglet"),
+        );
 
         // Bas de la barre : espaces et paramètres.
         let bottom_y = h - 8.0 - 4.0 - 36.0;
@@ -1331,7 +1370,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
                 r,
                 Hit::Space(i),
                 Role::Button,
-                &format!("Espace {}", space.name),
+                &format!("{} {}", p.tr("Space", "Espace"), space.name),
             );
             p.last_widget(|w| w.selected = current);
             space_x += r.w + 4.0;
@@ -1340,7 +1379,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
         p.icon_button(
             settings,
             Hit::Settings,
-            "Paramètres",
+            p.tr("Settings", "Paramètres"),
             ICON_SETTINGS,
             16.0,
             theme::ICON,
@@ -1397,7 +1436,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
             p.fill(header, theme::PANE_HEADER, 0.0);
             p.list.items.push(DisplayItem::PopClip);
             let host = if tab.host.is_empty() {
-                tab_title(tab)
+                tab_title(tab, p.lang)
             } else {
                 tab.host
             };
@@ -1423,7 +1462,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
                 close,
                 Hit::ClosePane(tab_index),
                 Role::Button,
-                "Fermer ce volet",
+                p.tr("Close this pane", "Fermer ce volet"),
             );
             page = rect(frame.x, frame.y + 32.0, frame.w, (frame.h - 32.0).max(0.0));
             if tab_index == state.active {
@@ -1459,7 +1498,12 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
                 p.list.items.push(DisplayItem::PopClip);
             }
         }
-        p.target(page, Hit::Pane(tab_index), Role::Document, tab_title(tab));
+        p.target(
+            page,
+            Hit::Pane(tab_index),
+            Role::Document,
+            tab_title(tab, p.lang),
+        );
     }
 
     // ---- Palette de commandes : par-dessus les pages, et avant tout le
@@ -1471,6 +1515,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
         mut widgets,
         hover,
         accent,
+        lang,
     } = p;
     // La barre de recherche d'abord : la palette la recouvre.
     let mut front = Painter {
@@ -1480,6 +1525,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
         widgets: Vec::new(),
         hover,
         accent,
+        lang,
     };
     if let Some(view) = &typed.find {
         let pane = web_panes
@@ -1529,15 +1575,15 @@ mod tests {
 
     const SPACES: [SpaceView<'static>; 3] = [
         SpaceView {
-            name: "Travail",
+            name: "Work",
             color: theme::ACCENT,
         },
         SpaceView {
-            name: "Perso",
+            name: "Personal",
             color: theme::AMBER,
         },
         SpaceView {
-            name: "Veille",
+            name: "Watch",
             color: theme::BLUE,
         },
     ];
@@ -1580,6 +1626,7 @@ mod tests {
             menu: None,
             onboarding: None,
             accent: theme::ACCENT,
+            lang: Lang::En,
             private: false,
             horizontal: false,
         }
@@ -1799,7 +1846,7 @@ mod tests {
             chrome
                 .widgets
                 .iter()
-                .any(|w| w.role == Role::Heading && w.label == "Où allons-nous ?")
+                .any(|w| w.role == Role::Heading && w.label == "Where to?")
         );
     }
 
@@ -1827,7 +1874,7 @@ mod tests {
             .filter(|w| matches!(w.hit, Some(Hit::ErrorPrimary(_) | Hit::ErrorSecondary(_))))
             .map(|w| w.label.as_str())
             .collect();
-        assert_eq!(labels, ["Revenir en lieu sûr", "Afficher les détails"]);
+        assert_eq!(labels, ["Back to safety", "Show details"]);
 
         tabs[0].content = PaneContent::Error(view(ErrorStyle::Other));
         let chrome = build_chrome(&state(&tabs, None), &mut text);
@@ -1843,7 +1890,7 @@ mod tests {
             .filter(|w| matches!(w.hit, Some(Hit::ErrorPrimary(_) | Hit::ErrorSecondary(_))))
             .map(|w| w.label.as_str())
             .collect();
-        assert_eq!(labels, ["Recharger la page", "Fermer l'onglet"]);
+        assert_eq!(labels, ["Reload page", "Close tab"]);
     }
 
     #[test]
@@ -1852,15 +1899,15 @@ mod tests {
         let tabs = tabs();
         let chrome = build_chrome(&state(&tabs, None), &mut text);
         let find = |label: &str| chrome.widgets.iter().find(|w| w.label == label);
-        assert!(find("Page suivante").is_some_and(|w| w.disabled && w.hit.is_none()));
-        assert!(find("Page précédente").is_some_and(|w| !w.disabled && w.hit == Some(Hit::Back)));
-        let address = find("Adresse").expect("barre d'adresse");
+        assert!(find("Forward").is_some_and(|w| w.disabled && w.hit.is_none()));
+        assert!(find("Back").is_some_and(|w| !w.disabled && w.hit == Some(Hit::Back)));
+        let address = find("Address").expect("barre d'adresse");
         assert_eq!(
             (address.role, address.value.as_deref()),
             (Role::TextInput, Some("docs.rs/wgpu"))
         );
         assert!(find("wgpu — docs.rs").is_some_and(|w| w.role == Role::Tab && w.selected));
-        assert!(find("Espace Travail").is_some_and(|w| w.selected));
+        assert!(find("Space Work").is_some_and(|w| w.selected));
     }
 
     fn library_rows() -> [LibraryRow<'static>; 2] {
@@ -1922,7 +1969,7 @@ mod tests {
             chrome
                 .widgets
                 .iter()
-                .any(|w| w.role == Role::Heading && w.label == "Historique")
+                .any(|w| w.role == Role::Heading && w.label == "History")
         );
         // Le bouton de retrait n'apparaît que sur la ligne survolée, et prend le clic.
         assert!(find_hit(&chrome, Hit::LibraryRemove(0)).is_none());
@@ -2090,7 +2137,7 @@ mod tests {
                 PaletteGlyph::Badge,
                 Some("Onglets ouverts"),
             ),
-            row("Nouvel onglet", PaletteGlyph::Command, Some("Commandes")),
+            row("New tab", PaletteGlyph::Command, Some("Commandes")),
             row("Rechercher « wg »", PaletteGlyph::Search, Some("Web")),
         ];
         let filters = ["Tout", "Onglets"];
@@ -2131,7 +2178,7 @@ mod tests {
         let address = chrome
             .widgets
             .iter()
-            .find(|w| w.label == "Adresse")
+            .find(|w| w.label == "Address")
             .expect("barre d'adresse");
         assert_eq!(address.value.as_deref(), Some("docs.rs/wgpu"));
         let chosen: Vec<&str> = chrome
@@ -2140,7 +2187,7 @@ mod tests {
             .filter(|w| matches!(w.hit, Some(Hit::PaletteRow(_))) && w.selected)
             .map(|w| w.label.as_str())
             .collect();
-        assert_eq!(chosen, ["Nouvel onglet"]);
+        assert_eq!(chosen, ["New tab"]);
 
         // Dans une fenêtre basse, les lignes qui ne tiennent pas ne sont pas cliquables.
         s.height = 330.0;
@@ -2158,7 +2205,7 @@ mod tests {
             chrome.widgets.iter().map(|w| w.label.clone()).collect()
         };
         let normal = labels(&build_chrome(&s, &mut text));
-        assert!(!normal.iter().any(|label| label == "Navigation privée"));
+        assert!(!normal.iter().any(|label| label == "Private browsing"));
         s.private = true;
         let chrome = build_chrome(&s, &mut text);
         let private = labels(&chrome);
@@ -2166,20 +2213,20 @@ mod tests {
         assert_eq!(
             private
                 .iter()
-                .filter(|label| *label == "Navigation privée")
+                .filter(|label| *label == "Private browsing")
                 .count(),
             2
         );
         assert!(
             private
                 .iter()
-                .any(|label| label == "Rutilium n'enregistre pas")
+                .any(|label| label == "Rutilium does not save")
         );
         // Le champ de la page reste la barre d'adresse de l'onglet.
         let field = chrome
             .widgets
             .iter()
-            .find(|w| w.role == Role::TextInput && w.label == "Rechercher ou saisir une adresse")
+            .find(|w| w.role == Role::TextInput && w.label == "Search or enter an address")
             .expect("champ de recherche");
         assert_eq!(field.hit, Some(Hit::Address));
     }
@@ -2209,12 +2256,12 @@ mod tests {
             Some(Hit::Pane(0))
         );
         let labels: Vec<&str> = chrome.widgets.iter().map(|w| w.label.as_str()).collect();
-        assert!(labels.contains(&"3 sur 12"), "{labels:?}");
+        assert!(labels.contains(&"3 of 12"), "{labels:?}");
         // Sans la saisie, la barre d'adresse garde la sienne.
         let field = chrome
             .widgets
             .iter()
-            .find(|w| w.label == "Rechercher dans la page")
+            .find(|w| w.label == "Find in page")
             .expect("champ");
         assert_eq!(field.value.as_deref(), Some("wgpu"));
 
@@ -2229,11 +2276,11 @@ mod tests {
         });
         let chrome = build_chrome(&s, &mut text);
         let labels: Vec<&str> = chrome.widgets.iter().map(|w| w.label.as_str()).collect();
-        assert!(labels.contains(&"Aucun résultat"), "{labels:?}");
+        assert!(labels.contains(&"No results"), "{labels:?}");
         let address = chrome
             .widgets
             .iter()
-            .find(|w| w.label == "Adresse")
+            .find(|w| w.label == "Address")
             .expect("barre d'adresse");
         assert_eq!(address.value.as_deref(), Some("docs.rs/wgpu"));
     }
@@ -2271,14 +2318,14 @@ mod tests {
             assert!(find_hit(&chrome, hit).is_some(), "{hit:?}");
         }
         let found = labels(&chrome);
-        assert!(found.iter().any(|l| l == "Bienvenue dans Rutilium"));
-        assert!(found.iter().any(|l| l == "Importer et continuer"));
+        assert!(found.iter().any(|l| l == "Welcome to Rutilium"));
+        assert!(found.iter().any(|l| l == "Import and continue"));
         // « Ne rien importer » : le bouton ne promet plus d'import.
         s.onboarding = Some(view(0, 2, None));
         assert!(
             labels(&build_chrome(&s, &mut text))
                 .iter()
-                .any(|l| l == "Continuer")
+                .any(|l| l == "Continue")
         );
 
         // Seconde étape : le compte des favoris importés, puis les couleurs.
@@ -2286,21 +2333,17 @@ mod tests {
         let chrome = build_chrome(&s, &mut text);
         let found = labels(&chrome);
         assert!(
-            found.iter().any(|l| l == "12 favoris importés."),
+            found.iter().any(|l| l == "12 bookmarks imported."),
             "{found:?}"
         );
-        assert!(found.iter().any(|l| l == "Terminer"));
+        assert!(found.iter().any(|l| l == "Finish"));
         assert!(find_hit(&chrome, Hit::OnboardingAccent(1)).is_some());
         assert!(find_hit(&chrome, Hit::OnboardingSkip).is_none());
         // Fenêtre étroite : la carte seule, toujours utilisable.
         s.width = 700.0;
         let chrome = build_chrome(&s, &mut text);
         assert!(find_hit(&chrome, Hit::OnboardingNext).is_some());
-        assert!(
-            !labels(&chrome)
-                .iter()
-                .any(|l| l == "Bienvenue dans Rutilium")
-        );
+        assert!(!labels(&chrome).iter().any(|l| l == "Welcome to Rutilium"));
     }
 
     #[test]
@@ -2376,7 +2419,7 @@ mod tests {
                 separator: false,
             },
             MenuItemView {
-                label: "Actualiser",
+                label: "Reload",
                 shortcut: "Ctrl R",
                 enabled: true,
                 separator: true,
@@ -2412,5 +2455,25 @@ mod tests {
         // Rien n'est dessiné sans menu.
         s.menu = None;
         assert!(find_hit(&build_chrome(&s, &mut text), Hit::Menu).is_none());
+    }
+
+    #[test]
+    fn the_interface_speaks_the_language_of_the_state() {
+        let mut text = TextContext::new();
+        let labels = |chrome: &Chrome| -> Vec<String> {
+            chrome.widgets.iter().map(|w| w.label.clone()).collect()
+        };
+        let tabs = tabs();
+        let mut s = state(&tabs, None);
+        let english = labels(&build_chrome(&s, &mut text));
+        for expected in ["New tab", "Reload", "Address", "Settings", "Space Work"] {
+            assert!(english.iter().any(|l| l == expected), "{expected}");
+        }
+        s.lang = Lang::Fr;
+        let french = labels(&build_chrome(&s, &mut text));
+        for expected in ["Nouvel onglet", "Actualiser", "Adresse", "Paramètres"] {
+            assert!(french.iter().any(|l| l == expected), "{expected}");
+        }
+        assert_eq!(english.len(), french.len());
     }
 }

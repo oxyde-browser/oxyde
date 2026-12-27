@@ -16,11 +16,20 @@ of the version.
   `each-line`.
 - Rutilium logo: icon of the executable and of the window on Windows, symbol in the title bar
   and on the welcome screen, replacing the temporary symbol.
+- Images and scripts: an `<img>` element receives `load` or `error`, `naturalWidth`,
+  `naturalHeight` and `complete` report the real state of the image, and an image created
+  with `new Image()` is loaded. A script that waits for these events to show an image gets
+  them.
 - Certificate revocation: the revocation list (CRL) named by the server certificate is
   consulted before anything is sent, and a revoked certificate is refused
   (`NET::ERR_CERT_REVOKED`). It soft-fails; intermediates are not checked.
+- CSS masks: `mask-image`, `mask-position`, `mask-size`, `mask-repeat` and the `mask`
+  shorthand (with their `-webkit-` prefixes), from images and gradients. Icons drawn by a
+  mask over a background colour are no longer solid squares.
 - Global Privacy Control: every request carries `Sec-GPC: 1` and
   `navigator.globalPrivacyControl` is `true`.
+- Compressed web fonts: WOFF and WOFF2 files declared by `@font-face` are read. Icon fonts
+  served in these formats no longer leave empty rectangles.
 - Repository documentation: rewritten README, contribution guide, security policy, wiki pages
   in `docs/wiki/`, release process in `docs/RELEASES.md`.
 
@@ -37,6 +46,10 @@ of the version.
   untouched. If the copy fails or if the old profile is still being written, the window opens
   without a profile and the migration is retried at the next launch.
 - The public documentation of the repository is now in English.
+- The interface is now in English by default: window, settings, command palette, menus,
+  welcome screen and error pages. French stays available under Settings › Appearance ›
+  Language; the choice is kept in the profile. An existing profile is read as before and
+  opens in English until French is chosen.
 
 ### Fixed
 

@@ -6,6 +6,8 @@ pub use parley;
 
 use std::sync::Arc;
 
+pub mod woff;
+
 use parley::fontique::{Blob, FontInfoOverride};
 use parley::{FontContext, LayoutContext};
 
@@ -83,9 +85,22 @@ impl TextContext {
     /// même fichier n'est enregistré qu'une fois sous un même nom. Renvoie
     /// `false` si les données ne sont pas une police TrueType ou OpenType.
     ///
-    /// LIMITES CONNUES : les formats compressés WOFF et WOFF2 ne sont pas
-    /// lus ; la police reste enregistrée pour toutes les pages du processus.
+    /// Les formats compressés WOFF et WOFF2 sont lus (voir [`woff`]).
+    ///
+    /// LIMITE CONNUE : la police reste enregistrée pour toutes les pages du
+    /// processus.
     pub fn register_web_font(&mut self, family: &str, key: &str, data: &Arc<Vec<u8>>) -> bool {
+        // Une police WOFF ou WOFF2 est d'abord remise sous forme sfnt.
+        let unpacked;
+        let data = if woff::is_woff(data) {
+            let Some(sfnt) = woff::decode(data) else {
+                return false;
+            };
+            unpacked = Arc::new(sfnt);
+            &unpacked
+        } else {
+            data
+        };
         let sfnt = matches!(
             data.get(..4),
             Some(
@@ -171,6 +186,21 @@ pub fn css_font_family(families: &[String]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn compressed_web_fonts_register() {
+        let mut cx = TextContext::new();
+        for (name, bytes) in [
+            ("woff", &include_bytes!("essais/essai.woff")[..]),
+            ("woff2", &include_bytes!("essais/essai.woff2")[..]),
+        ] {
+            let data = Arc::new(bytes.to_vec());
+            assert!(cx.register_web_font(name, name, &data), "{name}");
+            assert!(cx.fonts.collection.family_id(name).is_some(), "{name}");
+        }
+        let broken = Arc::new(b"wOF2 en miettes".to_vec());
+        assert!(!cx.register_web_font("x", "x", &broken));
+    }
 
     #[test]
     fn bundled_fonts_register_and_are_selected() {

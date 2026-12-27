@@ -366,8 +366,11 @@ impl App {
             });
         if let Err(e) = spawned {
             // Sans fil disponible, on signale l'échec dans l'onglet plutôt que de bloquer.
-            let error =
-                loader::LoadError::other("Chargement impossible", e.to_string(), "ERR_FAILED");
+            let error = loader::LoadError::other(
+                crate::lang::tr("Unable to load", "Chargement impossible"),
+                e.to_string(),
+                "ERR_FAILED",
+            );
             let loaded = Box::new(Loaded {
                 page: rutilium_content::Page::from_html(failed_url, ""),
                 error: Some(error),
@@ -626,6 +629,8 @@ impl App {
             _ => None,
         };
         let commands = self.browser.click(hit, page_point);
+        // The click may have changed the language setting.
+        crate::lang::set(self.browser.lang());
         self.execute(event_loop, commands);
     }
 
@@ -830,6 +835,8 @@ impl ApplicationHandler<UserEvent> for App {
                     ) && let Some(hit) = a11y::hit_for(&self.chrome, request.target_node)
                     {
                         let commands = self.browser.click(hit, None);
+                        // The click may have changed the language setting.
+                        crate::lang::set(self.browser.lang());
                         self.execute(event_loop, commands);
                     }
                 }

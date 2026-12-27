@@ -1,44 +1,44 @@
 # Web Platform Tests
 
-Produit par `cargo run --release -p rutilium-wpt -- --publier dom`, sur la suite
-`web-platform-tests/wpt` déposée dans `vendor/wpt`. Seuls les tests `testharness.js`
-destinés à une fenêtre sont exécutés ; un fichier est « entièrement réussi » quand le
-harnais va au bout et que tous ses sous-tests passent.
+Produced by `cargo run --release -p rutilium-wpt -- --publier dom`, on the
+`web-platform-tests/wpt` suite placed in `vendor/wpt`. Only the `testharness.js` tests
+meant for a window are run; a file is "fully passing" when the harness
+completes and all its subtests pass.
 
-**Sous-tests réussis : 46896 / 53271 (88,0 %)** — fichiers entièrement réussis : 540 / 774 (69,8 %).
+**Subtests passed: 46896 / 53271 (88.0%)** — fully passing files: 540 / 774 (69.8%).
 
-Le taux en sous-tests surestime la conformité : un fichier qui plante ou que le harnais
-abandonne ne rapporte aucun sous-test, donc n'en fait échouer aucun. Le taux en fichiers
-est le plus honnête des deux.
+The subtest rate overestimates conformance: a file that crashes or that the harness
+gives up on reports no subtest, so it makes none fail. The file rate is the more
+honest of the two.
 
-| Dossier | Fichiers réussis | Sous-tests réussis |
+| Directory | Files passing | Subtests passed |
 |---|---:|---:|
-| `dom` | 6 / 9 | 121 / 142 (85,2 %) |
-| `dom/abort` | 5 / 6 | 36 / 37 (97,3 %) |
-| `dom/collections` | 11 / 12 | 59 / 60 (98,3 %) |
-| `dom/events` | 75 / 102 | 507 / 659 (76,9 %) |
-| `dom/events/non-cancelable-when-passive` | 42 / 42 | 53 / 53 (100,0 %) |
-| `dom/events/scrolling` | 15 / 40 | 38 / 96 (39,6 %) |
-| `dom/lists` | 4 / 5 | 181 / 189 (95,8 %) |
-| `dom/nodes` | 256 / 318 | 13209 / 16058 (82,3 %) |
-| `dom/nodes/Document-contentType/contentType` | 6 / 16 | 6 / 16 (37,5 %) |
-| `dom/nodes/insertion-removing-steps` | 12 / 22 | 20 / 39 (51,3 %) |
-| `dom/nodes/moveBefore` | 39 / 85 | 126 / 248 (50,8 %) |
-| `dom/observable/tentative` | 17 / 31 | 221 / 260 (85,0 %) |
-| `dom/ranges` | 38 / 49 | 30719 / 33615 (91,4 %) |
-| `dom/ranges/tentative` | 0 / 19 | 0 / 189 (0,0 %) |
-| `dom/traversal` | 14 / 18 | 1600 / 1610 (99,4 %) |
+| `dom` | 6 / 9 | 121 / 142 (85.2%) |
+| `dom/abort` | 5 / 6 | 36 / 37 (97.3%) |
+| `dom/collections` | 11 / 12 | 59 / 60 (98.3%) |
+| `dom/events` | 75 / 102 | 507 / 659 (76.9%) |
+| `dom/events/non-cancelable-when-passive` | 42 / 42 | 53 / 53 (100.0%) |
+| `dom/events/scrolling` | 15 / 40 | 38 / 96 (39.6%) |
+| `dom/lists` | 4 / 5 | 181 / 189 (95.8%) |
+| `dom/nodes` | 256 / 318 | 13209 / 16058 (82.3%) |
+| `dom/nodes/Document-contentType/contentType` | 6 / 16 | 6 / 16 (37.5%) |
+| `dom/nodes/insertion-removing-steps` | 12 / 22 | 20 / 39 (51.3%) |
+| `dom/nodes/moveBefore` | 39 / 85 | 126 / 248 (50.8%) |
+| `dom/observable/tentative` | 17 / 31 | 221 / 260 (85.0%) |
+| `dom/ranges` | 38 / 49 | 30719 / 33615 (91.4%) |
+| `dom/ranges/tentative` | 0 / 19 | 0 / 189 (0.0%) |
+| `dom/traversal` | 14 / 18 | 1600 / 1610 (99.4%) |
 
-## Fichiers non entièrement réussis
+## Files not fully passing
 
-| Fichier | Sous-tests | Cause |
+| File | Subtests | Cause |
 |---|---:|---|
 | `dom/abort/abort-signal-timeout.html` | 0 / 1 |  |
 | `dom/collections/HTMLCollection-as-prototype.html` | 1 / 2 |  |
 | `dom/events/Body-FrameSet-Event-Handlers.html` | 1 / 5 |  |
-| `dom/events/Event-dispatch-click.html` | 18 / 33 | harnais : délai du harnais dépassé |
+| `dom/events/Event-dispatch-click.html` | 18 / 33 | harness: harness timeout exceeded |
 | `dom/events/Event-dispatch-detached-input-and-change.html` | 8 / 12 |  |
-| `dom/events/Event-dispatch-on-disabled-elements.html` | 4 / 9 | harnais : délai du harnais dépassé |
+| `dom/events/Event-dispatch-on-disabled-elements.html` | 4 / 9 | harness: harness timeout exceeded |
 | `dom/events/Event-dispatch-single-activation-behavior.html` | 80 / 132 |  |
 | `dom/events/Event-dispatch-throwing-multiple-globals.html` | 0 / 2 |  |
 | `dom/events/Event-isTrusted.any.js` | 0 / 1 |  |
@@ -46,47 +46,47 @@ est le plus honnête des deux.
 | `dom/events/EventListener-handleEvent-cross-realm.html` | 0 / 5 |  |
 | `dom/events/EventListener-incumbent-global-1.sub.html` | 0 / 1 |  |
 | `dom/events/EventListener-incumbent-global-2.sub.html` | 0 / 1 |  |
-| `dom/events/EventListener-invoke-legacy.html` | 3 / 6 | harnais : délai du harnais dépassé |
+| `dom/events/EventListener-invoke-legacy.html` | 3 / 6 | harness: harness timeout exceeded |
 | `dom/events/EventTarget-dispatchEvent.html` | 5 / 25 |  |
 | `dom/events/click-on-absolute-pseudo.html` | 0 / 1 |  |
 | `dom/events/event-global-extra.window.js` | 0 / 6 |  |
-| `dom/events/event-global-is-still-set-when-coercing-beforeunload-result.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `dom/events/event-global-is-still-set-when-coercing-beforeunload-result.html` | 0 / 1 | harness: harness timeout exceeded |
 | `dom/events/event-global-is-still-set-when-reporting-exception-onerror.html` | 0 / 1 |  |
 | `dom/events/event-listener-not-fully-active-adopted-node.html` | 3 / 5 |  |
 | `dom/events/event-listener-not-fully-active-callback.html` | 1 / 4 |  |
 | `dom/events/event-listener-not-fully-active-navigated.html` | 0 / 3 |  |
 | `dom/events/event-listener-not-fully-active-target.html` | 3 / 16 |  |
 | `dom/events/relatedTarget.window.js` | 0 / 6 |  |
-| `dom/events/scrolling/input-text-scroll-event-when-using-arrow-keys.html` | 0 / 2 | harnais : délai du harnais dépassé |
-| `dom/events/scrolling/save-iframe-scroll-offset-when-display-none.html` | 0 / 2 | harnais : délai du harnais dépassé |
-| `dom/events/scrolling/scroll-cross-origin-iframes.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `dom/events/scrolling/input-text-scroll-event-when-using-arrow-keys.html` | 0 / 2 | harness: harness timeout exceeded |
+| `dom/events/scrolling/save-iframe-scroll-offset-when-display-none.html` | 0 / 2 | harness: harness timeout exceeded |
+| `dom/events/scrolling/scroll-cross-origin-iframes.html` | 0 / 1 | harness: harness timeout exceeded |
 | `dom/events/scrolling/scroll-event-fired-to-iframe.html` | 2 / 4 |  |
 | `dom/events/scrolling/scroll-events-fired-once-per-frame-across-display-none.html` | 0 / 2 |  |
 | `dom/events/scrolling/scrollend-event-fired-after-layout-clamping.html` | 0 / 1 |  |
 | `dom/events/scrolling/scrollend-event-fired-after-sequence-of-scrolls.tentative.html` | 0 / 2 |  |
 | `dom/events/scrolling/scrollend-event-fired-for-mandatory-snap-point-after-load.html` | 0 / 1 |  |
 | `dom/events/scrolling/scrollend-event-fired-for-programmatic-scroll.html` | 1 / 8 |  |
-| `dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html` | 2 / 8 | harnais : délai du harnais dépassé |
+| `dom/events/scrolling/scrollend-event-fired-for-scroll-attr-change.html` | 2 / 8 | harness: harness timeout exceeded |
 | `dom/events/scrolling/scrollend-event-fired-for-scrollIntoView.html` | 2 / 5 |  |
 | `dom/events/scrolling/scrollend-event-fired-once-for-interrupted-smooth-scroll.html` | 0 / 2 |  |
-| `dom/events/scrolling/scrollend-event-fired-to-document.html` | 0 / 2 | harnais : Uncaught { message: 'assert_true: expected true got false', stack: 'Error' } |
-| `dom/events/scrolling/scrollend-event-fires-for-repeat-key-ending-after-scroll-container-end-is-reached.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `dom/events/scrolling/scrollend-event-fires-on-visual-viewport.html` | 0 / 0 | harnais : Unhandled rejection: pinchZoomIn n'est pas défini |
-| `dom/events/scrolling/scrollend-event-fires-to-iframe-window.html` | 0 / 6 | harnais : délai du harnais dépassé |
-| `dom/events/scrolling/scrollend-event-for-user-scroll.html` | 4 / 5 | harnais : délai du harnais dépassé |
-| `dom/events/scrolling/scrollend-event-handler-content-attributes.html` | 2 / 4 | harnais : Uncaught { message: 'assert_true: Scrollend should not be called on: [object Document] expected true got false', stack:  |
-| `dom/events/scrolling/scrollend-event-not-fired-on-no-scroll.html` | 1 / 4 | harnais : délai du harnais dépassé |
-| `dom/events/scrolling/scrollend-fires-to-text-input.html` | 0 / 5 | harnais : délai du harnais dépassé |
+| `dom/events/scrolling/scrollend-event-fired-to-document.html` | 0 / 2 | harness: Uncaught { message: 'assert_true: expected true got false', stack: 'Error' } |
+| `dom/events/scrolling/scrollend-event-fires-for-repeat-key-ending-after-scroll-container-end-is-reached.html` | 0 / 1 | harness: harness timeout exceeded |
+| `dom/events/scrolling/scrollend-event-fires-on-visual-viewport.html` | 0 / 0 | harness: Unhandled rejection: pinchZoomIn n'est pas défini |
+| `dom/events/scrolling/scrollend-event-fires-to-iframe-window.html` | 0 / 6 | harness: harness timeout exceeded |
+| `dom/events/scrolling/scrollend-event-for-user-scroll.html` | 4 / 5 | harness: harness timeout exceeded |
+| `dom/events/scrolling/scrollend-event-handler-content-attributes.html` | 2 / 4 | harness: Uncaught { message: 'assert_true: Scrollend should not be called on: [object Document] expected true got false', stack:  |
+| `dom/events/scrolling/scrollend-event-not-fired-on-no-scroll.html` | 1 / 4 | harness: harness timeout exceeded |
+| `dom/events/scrolling/scrollend-fires-to-text-input.html` | 0 / 5 | harness: harness timeout exceeded |
 | `dom/events/scrolling/scrollend-with-snap-on-fractional-offset.html` | 0 / 1 |  |
 | `dom/events/scrolling/wheel-event-transactions-basic.html` | 1 / 3 |  |
 | `dom/events/scrolling/wheel-event-transactions-target-display-change.html` | 1 / 2 |  |
 | `dom/events/scrolling/wheel-event-transactions-target-elements.html` | 0 / 1 |  |
 | `dom/events/scrolling/wheel-event-transactions-target-resize.html` | 0 / 2 |  |
 | `dom/events/shadow-relatedTarget.html` | 0 / 2 |  |
-| `dom/events/webkit-animation-end-event.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `dom/events/webkit-animation-iteration-event.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `dom/events/webkit-animation-start-event.html` | 0 / 0 | harnais : délai du harnais dépassé |
-| `dom/events/webkit-transition-end-event.html` | 0 / 0 | harnais : délai du harnais dépassé |
+| `dom/events/webkit-animation-end-event.html` | 0 / 0 | harness: harness timeout exceeded |
+| `dom/events/webkit-animation-iteration-event.html` | 0 / 0 | harness: harness timeout exceeded |
+| `dom/events/webkit-animation-start-event.html` | 0 / 0 | harness: harness timeout exceeded |
+| `dom/events/webkit-transition-end-event.html` | 0 / 0 | harness: harness timeout exceeded |
 | `dom/idlharness.window.js` | 0 / 1 |  |
 | `dom/lists/DOMTokenList-coverage-for-attributes.html` | 167 / 175 |  |
 | `dom/nodes/CharacterData-surrogates.html` | 2 / 8 |  |
@@ -102,7 +102,7 @@ est le plus honnête des deux.
 | `dom/nodes/Document-cloneNode-srcdoc-base-url.window.js` | 0 / 4 |  |
 | `dom/nodes/Document-contentType/contentType/contenttype_bmp.html` | 0 / 1 |  |
 | `dom/nodes/Document-contentType/contentType/contenttype_css.html` | 0 / 1 |  |
-| `dom/nodes/Document-contentType/contentType/contenttype_datauri_02.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `dom/nodes/Document-contentType/contentType/contenttype_datauri_02.html` | 0 / 1 | harness: harness timeout exceeded |
 | `dom/nodes/Document-contentType/contentType/contenttype_gif.html` | 0 / 1 |  |
 | `dom/nodes/Document-contentType/contentType/contenttype_javascripturi.html` | 0 / 1 |  |
 | `dom/nodes/Document-contentType/contentType/contenttype_jpg.html` | 0 / 1 |  |
@@ -156,20 +156,20 @@ est le plus honnête des deux.
 | `dom/nodes/insertion-removing-steps/Node-appendChild-script-and-source-from-fragment.html` | 0 / 1 |  |
 | `dom/nodes/insertion-removing-steps/Node-appendChild-script-and-style.html` | 0 / 5 |  |
 | `dom/nodes/insertion-removing-steps/Node-appendChild-text-and-script-in-style.html` | 0 / 1 |  |
-| `dom/nodes/insertion-removing-steps/change-event.window.js` | 2 / 3 | harnais : délai du harnais dépassé |
+| `dom/nodes/insertion-removing-steps/change-event.window.js` | 2 / 3 | harness: harness timeout exceeded |
 | `dom/nodes/insertion-removing-steps/frame-post-connection-steps.html` | 0 / 4 |  |
 | `dom/nodes/insertion-removing-steps/insertion-removing-steps-iframe.window.js` | 3 / 4 |  |
-| `dom/nodes/moveBefore/continue-css-animation-left.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `dom/nodes/moveBefore/continue-css-animation-transform.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `dom/nodes/moveBefore/continue-css-transition-left-pseudo.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `dom/nodes/moveBefore/continue-css-transition-left.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `dom/nodes/moveBefore/continue-css-transition-transform-pseudo.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `dom/nodes/moveBefore/continue-css-transition-transform.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `dom/nodes/moveBefore/css-animation-commit-styles.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `dom/nodes/moveBefore/css-transition-cross-document.html` | 0 / 0 | le harnais n'a pas terminé |
-| `dom/nodes/moveBefore/css-transition-cross-shadow.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `dom/nodes/moveBefore/css-transition-to-disconnected-document.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `dom/nodes/moveBefore/css-transition-trigger.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `dom/nodes/moveBefore/continue-css-animation-left.html` | 0 / 1 | harness: harness timeout exceeded |
+| `dom/nodes/moveBefore/continue-css-animation-transform.html` | 0 / 1 | harness: harness timeout exceeded |
+| `dom/nodes/moveBefore/continue-css-transition-left-pseudo.html` | 0 / 1 | harness: harness timeout exceeded |
+| `dom/nodes/moveBefore/continue-css-transition-left.html` | 0 / 1 | harness: harness timeout exceeded |
+| `dom/nodes/moveBefore/continue-css-transition-transform-pseudo.html` | 0 / 1 | harness: harness timeout exceeded |
+| `dom/nodes/moveBefore/continue-css-transition-transform.html` | 0 / 1 | harness: harness timeout exceeded |
+| `dom/nodes/moveBefore/css-animation-commit-styles.html` | 0 / 1 | harness: harness timeout exceeded |
+| `dom/nodes/moveBefore/css-transition-cross-document.html` | 0 / 0 | the harness did not finish |
+| `dom/nodes/moveBefore/css-transition-cross-shadow.html` | 0 / 1 | harness: harness timeout exceeded |
+| `dom/nodes/moveBefore/css-transition-to-disconnected-document.html` | 0 / 1 | harness: harness timeout exceeded |
+| `dom/nodes/moveBefore/css-transition-trigger.html` | 0 / 1 | harness: harness timeout exceeded |
 | `dom/nodes/moveBefore/dialog-moveBefore-shadow-root.html` | 0 / 7 |  |
 | `dom/nodes/moveBefore/fire-focusin-focusout.html` | 1 / 5 |  |
 | `dom/nodes/moveBefore/focus-preserve.html` | 1 / 5 |  |
@@ -179,7 +179,7 @@ est le plus honnête des deux.
 | `dom/nodes/moveBefore/fullscreen-preserve-ancestor.html` | 0 / 1 |  |
 | `dom/nodes/moveBefore/fullscreen-preserve-cross-origin-iframe-ancestor.html` | 0 / 1 |  |
 | `dom/nodes/moveBefore/fullscreen-preserve-into-display-none.html` | 0 / 1 |  |
-| `dom/nodes/moveBefore/fullscreen-preserve-nested-iframe-ancestor.html` | 0 / 2 | harnais : délai du harnais dépassé |
+| `dom/nodes/moveBefore/fullscreen-preserve-nested-iframe-ancestor.html` | 0 / 2 | harness: harness timeout exceeded |
 | `dom/nodes/moveBefore/fullscreen-preserve-pending-request.html` | 0 / 1 |  |
 | `dom/nodes/moveBefore/fullscreen-preserve.html` | 0 / 1 |  |
 | `dom/nodes/moveBefore/hover-style-update.html` | 0 / 2 |  |
@@ -198,13 +198,13 @@ est le plus honnête des deux.
 | `dom/nodes/moveBefore/nonce.html` | 0 / 1 |  |
 | `dom/nodes/moveBefore/pointer-events.html` | 0 / 1 |  |
 | `dom/nodes/moveBefore/preserve-render-blocking-style.html` | 0 / 1 |  |
-| `dom/nodes/moveBefore/relevant-mutations.html` | 0 / 2 | harnais : délai du harnais dépassé |
+| `dom/nodes/moveBefore/relevant-mutations.html` | 0 / 2 | harness: harness timeout exceeded |
 | `dom/nodes/moveBefore/role-updates-after-move.html` | 0 / 1 |  |
 | `dom/nodes/moveBefore/select-option-optgroup.html` | 1 / 2 |  |
-| `dom/nodes/moveBefore/selection-preserve.html` | 0 / 6 | harnais : délai du harnais dépassé |
+| `dom/nodes/moveBefore/selection-preserve.html` | 0 / 6 | harness: harness timeout exceeded |
 | `dom/nodes/moveBefore/slotchange-events.html` | 2 / 4 |  |
-| `dom/nodes/moveBefore/stylesheet-cascade-order.html` | 0 / 1 | harnais : délai du harnais dépassé |
-| `dom/nodes/moveBefore/stylesheet-no-refetch.html` | 0 / 1 | harnais : délai du harnais dépassé |
+| `dom/nodes/moveBefore/stylesheet-cascade-order.html` | 0 / 1 | harness: harness timeout exceeded |
+| `dom/nodes/moveBefore/stylesheet-no-refetch.html` | 0 / 1 | harness: harness timeout exceeded |
 | `dom/nodes/namespaced-attribute-mutations.html` | 14 / 24 |  |
 | `dom/nodes/node-creation-realm.html` | 11 / 13 |  |
 | `dom/nodes/node-realm-adoption-after-frame-removal.html` | 0 / 3 |  |
@@ -213,18 +213,18 @@ est le plus honnête des deux.
 | `dom/nodes/node-realm-preserved-across-frameless-adoption.html` | 0 / 4 |  |
 | `dom/nodes/processing-instruction-attributes-clone-and-range.html` | 0 / 136 |  |
 | `dom/nodes/processing-instruction-attributes-greater-than.html` | 0 / 21 |  |
-| `dom/nodes/processing-instruction-attributes.html` | 0 / 754 | harnais : 4 duplicate test names: "Invalid attribute value: "\ufffd" (source: html-dom)", "Invalid attribute value: "\ufffd" (sour |
+| `dom/nodes/processing-instruction-attributes.html` | 0 / 754 | harness: 4 duplicate test names: "Invalid attribute value: "\ufffd" (source: html-dom)", "Invalid attribute value: "\ufffd" (sour |
 | `dom/nodes/processing-instruction-toggleAttribute.html` | 0 / 16 |  |
 | `dom/nodes/query-target-in-load-event.html` | 0 / 1 |  |
 | `dom/nodes/remove-and-adopt-thcrash.html` | 0 / 1 |  |
 | `dom/observable/tentative/idlharness.html` | 0 / 1 |  |
 | `dom/observable/tentative/observable-constructor.any.js` | 36 / 44 |  |
 | `dom/observable/tentative/observable-constructor.window.js` | 0 / 4 |  |
-| `dom/observable/tentative/observable-event-target-incumbent.html` | 0 / 6 | harnais : délai du harnais dépassé |
+| `dom/observable/tentative/observable-event-target-incumbent.html` | 0 / 6 | harness: harness timeout exceeded |
 | `dom/observable/tentative/observable-event-target-window-realm.window.js` | 0 / 4 |  |
-| `dom/observable/tentative/observable-event-target.window.js` | 2 / 3 | harnais : délai du harnais dépassé |
+| `dom/observable/tentative/observable-event-target.window.js` | 2 / 3 | harness: harness timeout exceeded |
 | `dom/observable/tentative/observable-forEach.window.js` | 1 / 2 |  |
-| `dom/observable/tentative/observable-from-iterable-abort-incumbent.html` | 0 / 5 | harnais : délai du harnais dépassé |
+| `dom/observable/tentative/observable-from-iterable-abort-incumbent.html` | 0 / 5 | harness: harness timeout exceeded |
 | `dom/observable/tentative/observable-from.any.js` | 46 / 48 |  |
 | `dom/observable/tentative/observable-from.window.js` | 0 / 2 |  |
 | `dom/observable/tentative/observable-map.window.js` | 0 / 1 |  |
@@ -240,7 +240,7 @@ est le plus honnête des deux.
 | `dom/ranges/Range-in-shadow-after-the-shadow-removed.html` | 0 / 2 |  |
 | `dom/ranges/Range-insertNode.html` | 544 / 1840 |  |
 | `dom/ranges/Range-mutations-normalize.html` | 5 / 6 |  |
-| `dom/ranges/Range-set.html` | 0 / 0 | le harnais n'a pas terminé |
+| `dom/ranges/Range-set.html` | 0 / 0 | the harness did not finish |
 | `dom/ranges/Range-surroundContents.html` | 441 / 1840 |  |
 | `dom/ranges/tentative/OpaqueRange-auto-disconnect.html` | 0 / 17 |  |
 | `dom/ranges/tentative/OpaqueRange-basic.html` | 0 / 3 |  |

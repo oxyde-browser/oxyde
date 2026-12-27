@@ -542,9 +542,6 @@
   elementInterface("HTMLImageElement", ["img"], {
     width: integer("width", 0),
     height: integer("height", 0),
-    naturalWidth: accessor(() => 0),
-    naturalHeight: accessor(() => 0),
-    complete: accessor(() => true),
     currentSrc: accessor(function () { return this.src; }),
     loading: keyword("loading", ["lazy", "eager"], "eager"),
     decoding: keyword("decoding", ["sync", "async", "auto"], "auto"),
@@ -1239,6 +1236,14 @@
     },
     // Avant `click` : une case ou un bouton radio change d'état tout de
     // suite, les écouteurs voient donc le nouvel état.
+    // A click dispatched by a script activates its target only if it is a
+    // MouseEvent (DOM Standard, activation behavior).
+    // An event that does not bubble only activates the target itself, not
+    // an ancestor of it.
+    isActivation(event, target) {
+      if (!(event instanceof MouseEvent) || event.type !== "click") return false;
+      return event.bubbles || (target.nodeType === 1 && target.matches("input, button, label"));
+    },
     before(target) {
       const control = activated(target);
       if (control === null) return null;

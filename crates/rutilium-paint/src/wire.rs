@@ -121,6 +121,9 @@ enum WireItem {
         alpha: f32,
     },
     PopClip,
+    PushMask {
+        rect: [f32; 4],
+    },
     PushTransform {
         matrix: [f32; 6],
     },
@@ -193,6 +196,7 @@ ipc_enum!(WireItem {
     14 => Gradient { rect, radius, radial, start, end, stops, repeating },
     15 => Shadow { rect, radius, blur, color, hole, hole_radius },
     16 => Pattern { rect, radius, image, origin, size },
+    17 => PushMask { rect },
 });
 
 /// Liste d'affichage sur le fil, avec les ressources que le destinataire ne
@@ -347,6 +351,9 @@ impl ResourceSender {
                     alpha: *alpha,
                 },
                 DisplayItem::PopClip => WireItem::PopClip,
+                DisplayItem::PushMask { rect } => WireItem::PushMask {
+                    rect: rect_out(*rect),
+                },
                 DisplayItem::PushTransform { matrix } => {
                     WireItem::PushTransform { matrix: *matrix }
                 }
@@ -591,6 +598,9 @@ impl ResourceStore {
                     alpha,
                 },
                 WireItem::PopClip => DisplayItem::PopClip,
+                WireItem::PushMask { rect } => DisplayItem::PushMask {
+                    rect: rect_in(rect),
+                },
                 WireItem::PushTransform { matrix } => DisplayItem::PushTransform { matrix },
                 WireItem::PopTransform => DisplayItem::PopTransform,
                 WireItem::PushScroll { id } => DisplayItem::PushScroll { id },

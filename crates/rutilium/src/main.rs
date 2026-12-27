@@ -44,6 +44,7 @@ mod app;
 mod browser;
 mod diagnostic;
 mod frame;
+mod lang;
 mod loader;
 mod network;
 mod renderer;
@@ -280,6 +281,13 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
         );
         page.background()
     } else {
+        // The language of the profile, before the page loads: a failed load
+        // writes its error page in it.
+        if let Some(dir) = &args.profile
+            && let Ok(profile) = Profile::open(dir)
+        {
+            lang::set(Browser::language_of(&profile.load_settings()));
+        }
         let mut browser = open_browser(args, false);
         // Avec `--profile`, la capture montre l'historique et les favoris du
         // profil ; elle n'y écrit rien.
@@ -332,16 +340,28 @@ fn remote_page(
     const QUIET: Duration = Duration::from_millis(300);
     /// Attente maximale.
     const LIMIT: Duration = Duration::from_secs(60);
+    /// Time a committed page is given before it may be taken for settled,
+    /// so that its timers set up to two seconds ahead fire: what
+    /// `loader::settle` grants in virtual time, in real time here.
+    const SETTLE: Duration = Duration::from_secs(2);
+    /// Script navigations followed before the page is rendered as it is.
+    const MAX_HOPS: usize = 5;
     let (wake, woken) = std::sync::mpsc::channel::<()>();
-    let remote = RemotePage::spawn(url, None, viewport, move || {
-        // Le récepteur disparaît avec la capture : rien à réveiller alors.
-        let _ = wake.send(());
-    })
-    .context("lancement du processus de rendu impossible")?;
-    if !remote.is_sandboxed() {
-        eprintln!("processus de rendu hors bac à sable");
-    }
-    let mut page = PageHost::Remote(Box::new(remote));
+    let spawn = |url: Url, post: Option<rutilium_content::FormPost>| -> Result<PageHost> {
+        let wake = wake.clone();
+        let remote = RemotePage::spawn(url, post, viewport, move || {
+            // Le récepteur disparaît avec la capture : rien à réveiller alors.
+            let _ = wake.send(());
+        })
+        .context("lancement du processus de rendu impossible")?;
+        if !remote.is_sandboxed() {
+            eprintln!("processus de rendu hors bac à sable");
+        }
+        Ok(PageHost::Remote(Box::new(remote)))
+    };
+    let mut page = spawn(url, None)?;
+    let mut hops = 0;
+    let mut committed_at = None;
     let size = Viewport {
         width: viewport.0,
         height: viewport.1,
@@ -363,9 +383,31 @@ fn remote_page(
                 }
                 committed = true;
                 painted = false;
+                committed_at.get_or_insert_with(Instant::now);
             }
         }
-        if committed && painted && timed_out {
+        // A navigation asked by a script (`location.href = …`, a form it
+        // submits) is followed, as `loader::settle` does: the last one wins.
+        let next = page
+            .take_navigations()
+            .into_iter()
+            .filter_map(|navigation| match navigation {
+                rutilium_content::Navigation::Load { url, post, .. } => Some((url, post)),
+                _ => None,
+            })
+            .next_back();
+        if let Some((url, post)) = next
+            && hops < MAX_HOPS
+        {
+            hops += 1;
+            page = spawn(url, post)?;
+            committed = false;
+            painted = false;
+            committed_at = None;
+            continue;
+        }
+        let settled = committed_at.is_some_and(|at: Instant| at.elapsed() >= SETTLE);
+        if committed && painted && timed_out && settled {
             // La page est stable : la recherche demandée part maintenant, et
             // la capture attend l'image qui porte son surlignage.
             if let Some(query) = find.take() {
@@ -454,7 +496,17 @@ fn main() -> Result<ExitCode> {
     // Processus de rendu ou processus réseau : lancé par le navigateur, il
     // ne lit rien d'autre de sa ligne de commande.
     match std::env::args().nth(1).as_deref() {
-        Some("--type=renderer") => return Ok(renderer::child::run()),
+        Some("--type=renderer") => {
+            // The browser hands over the language of the error pages.
+            if let Some(code) = std::env::args()
+                .nth(2)
+                .as_deref()
+                .and_then(|argument| argument.strip_prefix(lang::ARGUMENT))
+            {
+                lang::set(lang::Lang::from_code(code));
+            }
+            return Ok(renderer::child::run());
+        }
         Some("--type=network") => return Ok(network::run()),
         _ => {}
     }
@@ -509,6 +561,9 @@ fn run() -> Result<()> {
         .as_ref()
         .map(Profile::load_settings)
         .unwrap_or_default();
+    // Before the first page loads: a failed load writes its error page in
+    // this language.
+    lang::set(Browser::language_of(&settings));
     let session = profile
         .as_ref()
         .filter(|_| !args.private && settings.flag(browser::KEY_RESTORE, true))
