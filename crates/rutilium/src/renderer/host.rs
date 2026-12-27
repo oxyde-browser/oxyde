@@ -631,6 +631,8 @@ impl RemotePage {
                     }
                 }
                 FromRenderer::RemoteFrames { frames } => self.set_remote_frames(frames),
+                // The keyboard goes back to the page.
+                FromRenderer::Focused => self.focus = None,
                 FromRenderer::Message {
                     window,
                     text,

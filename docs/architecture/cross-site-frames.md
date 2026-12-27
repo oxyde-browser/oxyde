@@ -92,8 +92,16 @@ What step 6 leaves out: text selection, the context menu, copy and paste, and fi
 page still go to the page's process only; the page's `<iframe>` element gets no focus and
 the page's `document.activeElement` does not change when the frame takes the keyboard; a
 mouse button pressed in a frame and released outside is seen as released by the page only;
-what the page paints over a frame does not hide it from the pointer; the scroll bars of
-a frame's document are not drawn.
+the scroll bars of a frame's document are not drawn.
+
+Who gets the pointer and the keyboard is decided against the frame in case of doubt, so
+that what a user types for the page does not reach another site: a point where the page
+paints anything after the frame (a dialog, a menu, a sticky header, a field) is the page's,
+by the box of what is painted; and when an element of the page's own document takes the
+focus, by a click or by a script, the page's process says so (`FromRenderer::Focused`) and
+the keyboard goes back to the page. A frame never takes the keyboard by itself: only a
+click of the user in it gives it. An element of the page that paints nothing at the point
+(a transparent layer) does not hide the frame from the pointer.
 
 What steps 4b and 5 leave out: the frames of a remote frame's own document stay empty (one
 level of remote frames); without a renderer process (`--single-process`) it stays empty;

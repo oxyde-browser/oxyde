@@ -742,8 +742,14 @@ pub fn frame_places(list: &DisplayList) -> Vec<(u32, f32, f32)> {
 /// frame is under the clips, the transforms and the scroll zones open
 /// around it; of two frames under the point, the one painted last wins.
 ///
-/// LIMIT: what the page paints over a frame does not hide it from the
-/// pointer.
+/// A point where the page paints something after the frame is the
+/// page's, not the frame's: a dialog, a menu or a field that the page
+/// shows over a frame must keep the pointer, and with it the keyboard.
+/// The box of what is painted counts, not its exact shape: in doubt the
+/// point is the page's.
+///
+/// LIMIT: an element of the page that paints nothing at the point (a
+/// transparent layer, a box shadow) does not hide the frame.
 #[must_use]
 pub fn frame_at(
     list: &DisplayList,
@@ -838,10 +844,68 @@ pub fn frame_at(
                     found = Some((*id, px - rect.x, py - rect.y));
                 }
             }
-            _ => {}
+            // The compositor draws them over everything, for the page.
+            DisplayItem::Scrollbar { track, .. } => {
+                if found.is_some() && inside(matrix, track) {
+                    found = None;
+                }
+            }
+            // A shadow is drawn around a box, not at it.
+            DisplayItem::Shadow { .. } => {}
+            painted => {
+                if found.is_some()
+                    && clips.last().copied().unwrap_or(true)
+                    && painted_box(painted).is_some_and(|rect| inside(matrix, &rect))
+                {
+                    found = None;
+                }
+            }
         }
     }
     found
+}
+
+/// The box that `item` paints in, if it paints: wider than the shape
+/// where the shape is not a rectangle.
+fn painted_box(item: &DisplayItem) -> Option<Rect> {
+    match item {
+        DisplayItem::Rect { rect, color, .. } | DisplayItem::StrokeRect { rect, color, .. } => {
+            (color.a > 0).then_some(*rect)
+        }
+        DisplayItem::Gradient { rect, .. }
+        | DisplayItem::Pattern { rect, .. }
+        | DisplayItem::Image { rect, .. } => Some(*rect),
+        DisplayItem::Glyphs(run) => {
+            let first = run.glyphs.first()?;
+            let (mut left, mut right, mut top, mut bottom) = (first.x, first.x, first.y, first.y);
+            for glyph in &run.glyphs {
+                left = left.min(glyph.x);
+                right = right.max(glyph.x);
+                top = top.min(glyph.y);
+                bottom = bottom.max(glyph.y);
+            }
+            // A glyph is drawn from its origin on the baseline: about one
+            // size to the right and above, some of it below.
+            Some(Rect {
+                x: left - run.size * 0.25,
+                y: top - run.size,
+                w: right - left + run.size * 1.25,
+                h: bottom - top + run.size * 1.5,
+            })
+        }
+        DisplayItem::Path { path, x, y, .. } => {
+            use kurbo::Shape as _;
+            let bounds = path.bounding_box();
+            #[expect(clippy::cast_possible_truncation, reason = "coordinates of a picture")]
+            Some(Rect {
+                x: bounds.x0 as f32 + x,
+                y: bounds.y0 as f32 + y,
+                w: bounds.width() as f32,
+                h: bounds.height() as f32,
+            })
+        }
+        _ => None,
+    }
 }
 
 /// The picture of a frame that another process draws, for
@@ -1564,6 +1628,84 @@ mod tests {
             frame_at(&list, 0.0, 0.0, &|_| (f32::NAN, f32::INFINITY)),
             None
         );
+    }
+
+    #[test]
+    fn a_point_where_the_page_paints_over_a_frame_is_the_pages() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| Rect { x, y, w, h };
+        let fill = |x: f32, y: f32, w: f32, h: f32, alpha: u8| DisplayItem::Rect {
+            rect: rect(x, y, w, h),
+            color: Color {
+                a: alpha,
+                ..Color::rgb(40, 40, 40)
+            },
+            radius: 0.0,
+        };
+        let list = DisplayList {
+            items: vec![
+                // Painted before the frame: under it.
+                fill(0.0, 0.0, 400.0, 300.0, 255),
+                DisplayItem::Frame {
+                    id: 1,
+                    rect: rect(20.0, 30.0, 300.0, 200.0),
+                },
+                // A dialog of the page over the frame, moved by a group.
+                DisplayItem::PushTransform {
+                    matrix: [1.0, 0.0, 0.0, 1.0, 60.0, 50.0],
+                },
+                fill(0.0, 0.0, 100.0, 40.0, 255),
+                DisplayItem::PopTransform,
+                // The outline of a field without a background.
+                DisplayItem::StrokeRect {
+                    rect: rect(200.0, 100.0, 80.0, 20.0),
+                    color: Color::rgb(0, 0, 0),
+                    width: 1.0,
+                    radius: 0.0,
+                },
+                // Something clipped away from the point.
+                DisplayItem::PushClip {
+                    rect: rect(0.0, 0.0, 10.0, 10.0),
+                    radius: 0.0,
+                },
+                fill(20.0, 180.0, 300.0, 50.0, 255),
+                DisplayItem::PopClip,
+                // A layer that paints nothing, and a shadow.
+                fill(20.0, 140.0, 300.0, 20.0, 0),
+                DisplayItem::Shadow {
+                    rect: rect(20.0, 140.0, 300.0, 20.0),
+                    radius: 0.0,
+                    blur: 4.0,
+                    color: Color::rgb(0, 0, 0),
+                    hole: rect(0.0, 0.0, 0.0, 0.0),
+                    hole_radius: 0.0,
+                },
+                // A second frame over the first.
+                DisplayItem::Frame {
+                    id: 2,
+                    rect: rect(250.0, 160.0, 60.0, 60.0),
+                },
+            ],
+            ..DisplayList::default()
+        };
+        let still = |_: u32| (0.0, 0.0);
+        // On the frame, where nothing is over it.
+        assert_eq!(frame_at(&list, 30.0, 40.0, &still), Some((1, 10.0, 10.0)));
+        // Under the page's dialog and under the outlined field.
+        assert_eq!(frame_at(&list, 100.0, 70.0, &still), None);
+        assert_eq!(frame_at(&list, 240.0, 110.0, &still), None);
+        // Next to the dialog.
+        assert_eq!(frame_at(&list, 170.0, 70.0, &still), Some((1, 150.0, 40.0)));
+        // What is clipped away, what paints nothing and a shadow hide nothing.
+        assert_eq!(
+            frame_at(&list, 100.0, 200.0, &still),
+            Some((1, 80.0, 170.0))
+        );
+        assert_eq!(
+            frame_at(&list, 100.0, 150.0, &still),
+            Some((1, 80.0, 120.0))
+        );
+        // The frame painted last wins over the one under it.
+        assert_eq!(frame_at(&list, 260.0, 170.0, &still), Some((2, 10.0, 10.0)));
     }
 
     #[test]
