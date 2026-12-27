@@ -159,7 +159,10 @@ fn key(request: &HttpRequest) -> String {
     let mut url: Url = request.url.clone();
     url.set_fragment(None);
     let site = site_of(request.initiator.as_ref().unwrap_or(&request.url));
-    format!("{site} {url}")
+    // An answer obtained with the user's cookies is not served to a
+    // request that goes without them, nor the other way round.
+    let partition = if request.anonymous { "anonymous " } else { "" };
+    format!("{partition}{site} {url}")
 }
 
 /// Durée de fraîcheur de `response`, ou `None` s'il ne faut pas la garder.

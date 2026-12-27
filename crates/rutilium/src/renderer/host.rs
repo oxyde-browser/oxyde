@@ -8,6 +8,7 @@
 //! n'emporte que son onglet.
 
 use std::cell::Cell;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
@@ -75,8 +76,66 @@ pub(crate) struct RemotePage {
     /// aucun, 1 des passifs seulement, 2 au moins un qui peut annuler.
     wheel_listeners: u8,
     crashed: bool,
+    /// True once a picture of the last committed document has arrived.
+    shown: bool,
     /// Site auquel ce processus est voué, tenu par le navigateur seul.
     lock: Arc<Mutex<SiteLock>>,
+    /// Wakes the browser when this process, or the process of one of its
+    /// frames, has something to say.
+    wake: Wake,
+    /// True if this process shows the document of a frame of another
+    /// process's page.
+    embedded: bool,
+    /// The frames of the page that another process shows, by the number
+    /// the page gives them.
+    frames: HashMap<u32, RemoteFrame>,
+    /// For the process of a frame: the messages its page sent to the
+    /// window that embeds it, to be carried by that window's process.
+    outbox: Vec<WindowMessage>,
+}
+
+/// What wakes the browser, shared by a page's process and those of its
+/// frames.
+type Wake = Arc<Mutex<Box<dyn Fn() + Send>>>;
+
+/// A frame of a page, shown by a process of its own.
+struct RemoteFrame {
+    /// Address the page asked for.
+    url: Url,
+    page: Box<RemotePage>,
+    /// Messages of the embedding page that wait for the frame's document:
+    /// until it is committed, the browser does not know whose it is.
+    waiting: Vec<WindowMessage>,
+}
+
+/// A message between two windows of different processes (`postMessage`).
+struct WindowMessage {
+    text: String,
+    target_origin: String,
+    origin: String,
+}
+
+/// Frames of one page that get a process of their own at most.
+const MAX_REMOTE_FRAMES: usize = 16;
+/// Messages kept for a frame whose document is not committed yet.
+const MAX_WAITING_MESSAGES: usize = 64;
+/// Size of the window of a frame's document.
+///
+/// LIMIT: the size of the frame's box is not known to its process yet.
+const FRAME_VIEWPORT: (f32, f32) = (300.0, 150.0);
+
+/// True if a message whose sender says it has the origin `origin` may come
+/// from a process locked to `lock`: the origin is one of the process's
+/// site. A renderer process cannot speak for another site.
+fn origin_of_site(lock: &Mutex<SiteLock>, origin: &str) -> bool {
+    Url::parse(origin).is_ok_and(|url| locked(lock).allows(&url))
+}
+
+/// True if a message meant for a document of origin `target_origin` may be
+/// handed to a process locked to `lock`: any document (`*`), or one of
+/// that process's site. The page that receives it checks the exact origin.
+fn target_of_site(lock: &Mutex<SiteLock>, target_origin: &str) -> bool {
+    target_origin == "*" || origin_of_site(lock, target_origin)
 }
 
 /// Verrou de site d'un processus de rendu. Le navigateur le tient d'après ce
@@ -94,9 +153,25 @@ struct SiteLock {
     /// Adresse vers laquelle cette navigation a été redirigée, sur un
     /// autre site : elle doit être reprise par un autre processus.
     redirected: Option<Url>,
+    /// True for the process of a frame embedded by a page of another site.
+    embedded: bool,
 }
 
 impl SiteLock {
+    /// Whether the documents of this process take part in the user's
+    /// cookies. A frame of another site than its page does not: no cookie
+    /// goes with its requests, none of their answers is kept, and what its
+    /// scripts write to `document.cookie` never leaves its process, so it
+    /// cannot follow the user from one embedding site to the next. This is
+    /// the one place that decides it.
+    ///
+    /// LIMIT: to be replaced by cookies kept apart for each site of the
+    /// top page. The cookies sent when a frame opens a WebSocket do not
+    /// follow this rule yet.
+    fn keeps_cookies(&self) -> bool {
+        !self.embedded
+    }
+
     /// Vrai si `url` est du site auquel le processus est voué.
     fn allows(&self, url: &Url) -> bool {
         self.site
@@ -138,6 +213,22 @@ pub(crate) fn disable_sandbox() {
     SANDBOX.store(false, Ordering::Relaxed);
 }
 
+impl RemoteFrame {
+    /// Hands the frame's process a message of the page that embeds it, if
+    /// it is meant for a document of the site the process is locked to.
+    fn deliver(&mut self, message: WindowMessage) {
+        if !target_of_site(&self.page.lock, &message.target_origin) {
+            return;
+        }
+        self.page.send(&ToRenderer::Message {
+            window: 0,
+            text: message.text,
+            target_origin: message.target_origin,
+            origin: message.origin,
+        });
+    }
+}
+
 /// Lance le processus de rendu : dans le bac à sable, sauf s'il a été
 /// désactivé ou si le système le refuse — ce qui est alors signalé.
 fn launch() -> std::io::Result<rutilium_sandbox::Spawned> {
@@ -167,11 +258,27 @@ impl RemotePage {
         viewport: (f32, f32),
         wake: impl Fn() + Send + 'static,
     ) -> std::io::Result<Self> {
+        let wake: Wake = Arc::new(Mutex::new(Box::new(wake)));
+        Self::spawn_with(url, post, viewport, wake, false)
+    }
+
+    /// Launches the process of a page, or of the document of a frame
+    /// (`embedded`), and has it load `url`.
+    fn spawn_with(
+        url: Url,
+        post: Option<FormPost>,
+        viewport: (f32, f32),
+        wake: Wake,
+        embedded: bool,
+    ) -> std::io::Result<Self> {
         let child = launch()?;
+        let waker = Arc::clone(&wake);
         let mut page = Self {
             process: child.process,
             sender: Sender::new(child.stdin),
-            receiver: Receiver::new(child.stdout, wake),
+            receiver: Receiver::new(child.stdout, move || {
+                (waker.lock().unwrap_or_else(PoisonError::into_inner))();
+            }),
             sockets: loader::PageSockets::default(),
             store: ResourceStore::new(),
             list: DisplayList::default(),
@@ -193,8 +300,17 @@ impl RemotePage {
             context: None,
             wheel_listeners: 0,
             crashed: false,
+            shown: false,
             lock: Arc::default(),
+            wake,
+            embedded,
+            frames: HashMap::new(),
+            outbox: Vec::new(),
         };
+        if embedded {
+            locked(&page.lock).embedded = true;
+            page.send(&ToRenderer::Embed);
+        }
         page.load(url, post);
         Ok(page)
     }
@@ -222,6 +338,8 @@ impl RemotePage {
         }
         // La page quittée perd ses connexions.
         self.sockets.clear();
+        // And the processes of its frames.
+        self.frames.clear();
         let message = ToRenderer::Load {
             url: url.to_string(),
             post,
@@ -249,6 +367,13 @@ impl RemotePage {
         self.crashed
     }
 
+    /// Whether a picture of the last committed document has arrived. The
+    /// commit and its picture can be read in one go, so that the order in
+    /// which a caller looks at them says nothing.
+    pub(crate) fn is_shown(&self) -> bool {
+        self.shown
+    }
+
     /// Chargements terminés depuis le dernier appel.
     pub(crate) fn take_commits(&mut self) -> Vec<Commit> {
         std::mem::take(&mut self.commits)
@@ -262,6 +387,9 @@ impl RemotePage {
         let spawned = std::thread::Builder::new()
             .name("rutilium-reseau".to_owned())
             .spawn(move || {
+                if !locked(&lock).keeps_cookies() {
+                    crate::network::without_cookies();
+                }
                 let reply = answer(request, &lock);
                 // Le processus de rendu a pu disparaître entre-temps.
                 let _ = sender.send(&ToRenderer::Network { id, reply });
@@ -382,6 +510,7 @@ impl RemotePage {
                         self.url = url.clone();
                         self.scroll = ScrollTree::new();
                         self.commits.push(Commit { url, error });
+                        self.shown = false;
                         redraw = true;
                     }
                 }
@@ -407,6 +536,7 @@ impl RemotePage {
                             self.title = frame.title;
                             self.wheel_listeners = frame.wheel;
                             self.dirty = true;
+                            self.shown = true;
                             redraw = true;
                         }
                         Err(error) => {
@@ -479,9 +609,150 @@ impl RemotePage {
                         redraw = true;
                     }
                 }
+                FromRenderer::RemoteFrames { frames } => self.set_remote_frames(frames),
+                FromRenderer::Message {
+                    window,
+                    text,
+                    target_origin,
+                    origin,
+                } => {
+                    let message = WindowMessage {
+                        text,
+                        target_origin,
+                        origin,
+                    };
+                    self.message_from_page(window, message);
+                }
             }
         }
+        self.pump_frames();
         redraw
+    }
+
+    /// The page says which of its frames belong to another process: each
+    /// gets a process of its own, locked to its site by what the network
+    /// answers; those the page no longer has lose theirs.
+    ///
+    /// LIMIT: the frames of a frame's document stay empty.
+    fn set_remote_frames(&mut self, frames: Vec<(u32, String)>) {
+        if self.embedded {
+            return;
+        }
+        let wanted: HashMap<u32, Url> = frames
+            .into_iter()
+            .filter_map(|(frame, url)| Some((frame, Url::parse(&url).ok()?)))
+            .filter(|(frame, url)| {
+                // A process asks for a process only for another site than
+                // its own: its own documents are its to load.
+                *frame != 0
+                    && matches!(url.scheme(), "http" | "https")
+                    && !locked(&self.lock).allows(url)
+            })
+            .take(MAX_REMOTE_FRAMES)
+            .collect();
+        self.frames
+            .retain(|frame, held| wanted.get(frame) == Some(&held.url));
+        for (frame, url) in wanted {
+            if self.frames.contains_key(&frame) {
+                continue;
+            }
+            match Self::spawn_with(
+                url.clone(),
+                None,
+                FRAME_VIEWPORT,
+                Arc::clone(&self.wake),
+                true,
+            ) {
+                Ok(page) => {
+                    self.frames.insert(
+                        frame,
+                        RemoteFrame {
+                            url,
+                            page: Box::new(page),
+                            waiting: Vec::new(),
+                        },
+                    );
+                }
+                Err(error) => eprintln!("renderer process unavailable for a frame: {error}"),
+            }
+        }
+    }
+
+    /// A message of this process's page for the window `window` of another
+    /// process. It is carried only if the origin the page gives for itself
+    /// is of the site this process is locked to.
+    fn message_from_page(&mut self, window: u32, message: WindowMessage) {
+        if !origin_of_site(&self.lock, &message.origin) {
+            return;
+        }
+        if self.embedded {
+            // The document of a frame only knows the window that embeds
+            // it; that window's process takes the message from here.
+            if window == 0 && self.outbox.len() < MAX_WAITING_MESSAGES {
+                self.outbox.push(message);
+            }
+            return;
+        }
+        // A frame that is no longer remote, or never was, gets nothing.
+        let Some(frame) = self.frames.get_mut(&window) else {
+            return;
+        };
+        if locked(&frame.page.lock).site.is_none() {
+            if frame.waiting.len() < MAX_WAITING_MESSAGES {
+                frame.waiting.push(message);
+            }
+            return;
+        }
+        frame.deliver(message);
+    }
+
+    /// Lets the processes of the frames speak: their messages for the page
+    /// are carried to it, and a frame that navigates stays a frame.
+    fn pump_frames(&mut self) {
+        let mut for_page = Vec::new();
+        for (number, frame) in &mut self.frames {
+            frame.page.pump();
+            frame.page.take_commits();
+            if locked(&frame.page.lock).site.is_some() {
+                for message in std::mem::take(&mut frame.waiting) {
+                    frame.deliver(message);
+                }
+            }
+            for message in std::mem::take(&mut frame.page.outbox) {
+                for_page.push((*number, message));
+            }
+            // The document of a frame goes elsewhere: in the same process
+            // for its own site, in a new one otherwise.
+            for navigation in std::mem::take(&mut frame.page.navigations) {
+                let Navigation::Load { url, post, .. } = navigation else {
+                    continue;
+                };
+                if !matches!(url.scheme(), "http" | "https") {
+                    continue;
+                }
+                if frame.page.can_host(&url) && !frame.page.is_crashed() {
+                    frame.page.load(url, post);
+                } else if let Ok(page) =
+                    Self::spawn_with(url, post, FRAME_VIEWPORT, Arc::clone(&self.wake), true)
+                {
+                    *frame.page = page;
+                    frame.waiting.clear();
+                }
+            }
+        }
+        for (number, message) in for_page {
+            // The frame's process was already checked for the origin it
+            // gives; the message must also be meant for this page's site.
+            if !target_of_site(&self.lock, &message.target_origin) {
+                continue;
+            }
+            self.send(&ToRenderer::Message {
+                window: number,
+                text: message.text,
+                target_origin: message.target_origin,
+                origin: message.origin,
+            });
+        }
     }
 
     /// Adresse à afficher pour ce processus : `claimed` si elle est du site
@@ -651,13 +922,20 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
         NetworkRequest::Cookies { document } => NetworkReply::Cookies(
             Url::parse(&document)
                 .ok()
-                .filter(|document| locked(lock).allows(document))
+                .filter(|document| {
+                    let lock = locked(lock);
+                    lock.keeps_cookies() && lock.allows(document)
+                })
                 .and_then(|document| loader::read_cookies(&document))
                 .unwrap_or_default(),
         ),
         NetworkRequest::SetCookie { document, text } => {
+            let allowed = |document: &Url| {
+                let lock = locked(lock);
+                lock.keeps_cookies() && lock.allows(document)
+            };
             if let Ok(document) = Url::parse(&document)
-                && locked(lock).allows(&document)
+                && allowed(&document)
             {
                 loader::write_cookie(&document, &text);
             }
@@ -1121,6 +1399,7 @@ mod tests {
             site: site.map(parse),
             expected: expected.map(parse),
             redirected: None,
+            embedded: false,
         })
     }
 
@@ -1170,6 +1449,39 @@ mod tests {
             kind: 0,
         };
         assert_eq!(refusal(&answer(garbage, &local)), Some("ERR_INVALID_URL"));
+    }
+
+    #[test]
+    fn a_process_only_speaks_for_its_site_and_only_hears_what_is_meant_for_it() {
+        let lock = lock_on(Some("https://www.exemple.test/page"), None);
+        // The origin a page gives for its message must be of its site.
+        assert!(origin_of_site(&lock, "https://www.exemple.test"));
+        assert!(origin_of_site(&lock, "https://consent.exemple.test"));
+        assert!(!origin_of_site(&lock, "https://autre.test"));
+        assert!(!origin_of_site(&lock, "null"));
+        assert!(!origin_of_site(&lock, "*"));
+        assert!(!origin_of_site(&lock, ""));
+        // A message goes to a process only if it is meant for its site.
+        assert!(target_of_site(&lock, "*"));
+        assert!(target_of_site(&lock, "https://www.exemple.test"));
+        assert!(!target_of_site(&lock, "https://autre.test"));
+        // The process of a frame of another site has no cookies: its
+        // scripts read none and write none.
+        let frame = lock_on(Some("https://www.exemple.test/page"), None);
+        locked(&frame).embedded = true;
+        let read = answer(
+            NetworkRequest::Cookies {
+                document: "https://www.exemple.test/page".to_owned(),
+            },
+            &frame,
+        );
+        assert!(matches!(read, NetworkReply::Cookies(text) if text.is_empty()));
+        assert!(!locked(&frame).keeps_cookies());
+        assert!(locked(&lock).keeps_cookies());
+        // A process that has not committed a document is nobody's yet.
+        let empty = lock_on(None, Some("https://www.exemple.test/page"));
+        assert!(!origin_of_site(&empty, "https://www.exemple.test"));
+        assert!(!target_of_site(&empty, "https://www.exemple.test"));
     }
 
     #[test]

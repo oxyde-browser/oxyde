@@ -274,6 +274,10 @@ struct Renderer {
     sent_meta: (String, String),
     /// Écouteurs de molette annoncés au navigateur en dernier.
     sent_wheel: u8,
+    /// Remote frames of the page as last told to the browser, and the
+    /// version of the document they were read from.
+    sent_frames: Vec<(u32, String)>,
+    frames_version: Option<u64>,
 }
 
 impl Renderer {
@@ -305,6 +309,29 @@ impl Renderer {
                 self.sent_found = rutilium_content::FindStatus::default();
                 self.fetches.clear();
                 self.force_frame = true;
+                // The frames of the page that is left are no longer.
+                self.frames_version = None;
+                if !self.sent_frames.is_empty() {
+                    self.sent_frames.clear();
+                    self.link
+                        .send(&FromRenderer::RemoteFrames { frames: Vec::new() })?;
+                }
+            }
+            ToRenderer::Embed => loader::set_embedded(),
+            ToRenderer::Message {
+                window,
+                text,
+                target_origin,
+                origin,
+            } => {
+                if let Some(page) = self.page.as_mut() {
+                    let source = match window {
+                        0 => rutilium_content::RemoteWindow::Parent,
+                        frame => rutilium_content::RemoteWindow::Frame(frame),
+                    };
+                    page.deliver_remote_message(source, &text, &target_origin, &origin);
+                    loader::report_console(page);
+                }
             }
             ToRenderer::Resize { width, height } => {
                 self.viewport = Viewport { width, height };
@@ -500,6 +527,34 @@ impl Renderer {
         for navigation in page.take_navigations() {
             self.link.send(&FromRenderer::Navigate(navigation))?;
         }
+        // The frames that another process must show, when the document
+        // has changed, then what the page says to windows of other
+        // processes.
+        let version = page.document().version();
+        if self.frames_version != Some(version) {
+            self.frames_version = Some(version);
+            let frames: Vec<(u32, String)> = page
+                .remote_frames()
+                .into_iter()
+                .map(|(frame, url)| (frame, url.to_string()))
+                .collect();
+            if frames != self.sent_frames {
+                self.sent_frames.clone_from(&frames);
+                self.link.send(&FromRenderer::RemoteFrames { frames })?;
+            }
+        }
+        for message in page.take_remote_messages() {
+            let window = match message.window {
+                rutilium_content::RemoteWindow::Parent => 0,
+                rutilium_content::RemoteWindow::Frame(frame) => frame,
+            };
+            self.link.send(&FromRenderer::Message {
+                window,
+                text: message.text,
+                target_origin: message.target_origin,
+                origin: message.origin,
+            })?;
+        }
         let repainted = page.update(&mut self.text, self.viewport);
         // L'avancement de la recherche, quand il a changé (nouvelle
         // recherche, occurrence suivante, page remise en page).
@@ -612,6 +667,8 @@ pub(crate) fn run() -> ExitCode {
         force_frame: false,
         sent_meta: (String::new(), String::new()),
         sent_wheel: 0,
+        sent_frames: Vec::new(),
+        frames_version: None,
     };
     match renderer.run() {
         // Le navigateur a fermé le canal : fin normale.

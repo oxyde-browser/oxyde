@@ -1405,7 +1405,13 @@
       configurable: false,
     });
   }
-  expose("location", locationObject);
+  // `location = address` navigates, as `location.href = address` does.
+  define(global, "location", {
+    get() { return locationObject; },
+    set(value) { navigate("assign", String(value)); },
+    enumerable: true,
+    configurable: false,
+  });
   define(Document.prototype, "location", {
     // Un document sans fenêtre (`createHTMLDocument`, `new Document()`) n'a pas d'adresse.
     get() { return this === global.document ? locationObject : null; },

@@ -396,7 +396,9 @@ fn remote_page(
                     bail!("{} : {}", error.title, error.detail);
                 }
                 committed = true;
-                painted = false;
+                // The picture of this document may have come with its
+                // commit, before this loop looked at either.
+                painted = remote.is_shown();
                 committed_at.get_or_insert_with(Instant::now);
             }
         }

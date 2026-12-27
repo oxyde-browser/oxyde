@@ -106,13 +106,15 @@ struct WireRequest {
     headers: Vec<(String, String)>,
     body: Bytes,
     initiator: Option<String>,
+    anonymous: bool,
 }
 ipc_struct!(WireRequest {
     method,
     url,
     headers,
     body,
-    initiator
+    initiator,
+    anonymous
 });
 
 /// Réponse HTTP sur le fil.
@@ -568,6 +570,7 @@ fn serve_here(call: Call) -> Answer {
                     headers: request.headers,
                     body: request.body.0,
                     initiator,
+                    anonymous: request.anonymous,
                 })
                 .map_err(|e| NetFailure::from(&e))?;
             Ok(WireResponse {
@@ -869,6 +872,24 @@ pub(crate) fn open_socket(
     Socket { id }
 }
 
+thread_local! {
+    /// True on a thread that serves a document kept apart from the user's
+    /// cookies (see [`without_cookies`]).
+    static ANONYMOUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// From now on, the requests built on this thread go without the user's
+/// cookies and keep none: the thread serves a document that has no right
+/// to them.
+pub(crate) fn without_cookies() {
+    ANONYMOUS.with(|flag| flag.set(true));
+}
+
+/// True if the requests of this thread go without cookies.
+pub(crate) fn is_without_cookies() -> bool {
+    ANONYMOUS.with(std::cell::Cell::get)
+}
+
 /// Envoie une requête HTTP et suit ses redirections.
 pub(crate) fn send(request: &HttpRequest) -> Result<NetResponse, NetFailure> {
     let result = match crate::replay::answer(request) {
@@ -888,6 +909,7 @@ fn send_unrecorded(request: &HttpRequest) -> Result<NetResponse, NetFailure> {
         headers: request.headers.clone(),
         body: Bytes(request.body.clone()),
         initiator: request.initiator.as_ref().map(Url::to_string),
+        anonymous: request.anonymous,
     };
     match call(Call::Send(wire))? {
         Answer::Response(Ok(response)) => Ok(NetResponse {
@@ -1162,6 +1184,7 @@ mod tests {
             headers: Vec::new(),
             body: Bytes(Vec::new()),
             initiator: None,
+            anonymous: false,
         });
         match serve_here(call) {
             Answer::Response(Err(failure)) => assert!(failure.text.contains("protocol refused")),
@@ -1173,6 +1196,7 @@ mod tests {
             headers: Vec::new(),
             body: Bytes(Vec::new()),
             initiator: None,
+            anonymous: false,
         });
         assert!(matches!(serve_here(call), Answer::Response(Err(_))));
     }

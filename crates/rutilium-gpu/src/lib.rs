@@ -484,21 +484,21 @@ pub fn append_scrolled(
                 width,
                 radius,
             } => {
-                // Trait centré sur un rectangle rentré d'une demi-épaisseur.
-                let half = width / 2.0;
-                let inset = rutilium_paint::Rect {
-                    x: rect.x + half,
-                    y: rect.y + half,
-                    w: (rect.w - width).max(0.0),
-                    h: (rect.h - width).max(0.0),
+                // A ring filled between the outer edge and the inner edge:
+                // a centred stroke would round the outer corners of a
+                // border that has no radius.
+                use vello::kurbo::Shape as _;
+                let inner = rutilium_paint::Rect {
+                    x: rect.x + width,
+                    y: rect.y + width,
+                    w: rect.w - 2.0 * width,
+                    h: rect.h - 2.0 * width,
                 };
-                scene.stroke(
-                    &Stroke::new(f64::from(*width)),
-                    transform,
-                    to_peniko(*color),
-                    None,
-                    &shape_of(inset, (radius - half).max(0.0)),
-                );
+                let mut ring = shape_of(*rect, *radius).to_path(0.1);
+                if inner.w > 0.0 && inner.h > 0.0 {
+                    ring.extend(shape_of(inner, (radius - width).max(0.0)).path_elements(0.1));
+                }
+                scene.fill(Fill::EvenOdd, transform, to_peniko(*color), None, &ring);
             }
             DisplayItem::Glyphs(run) => {
                 let glyph_transform = run

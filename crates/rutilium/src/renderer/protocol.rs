@@ -414,6 +414,19 @@ pub(crate) enum ToRenderer {
         modifiers: u8,
         scroll: bool,
     },
+    /// The documents this process loads from now on are those of a frame
+    /// that a page of another process embeds.
+    Embed,
+    /// A message (`postMessage`) for the page, sent by a window of another
+    /// process: `window` is 0 for the window that embeds the page, else the
+    /// number of one of its remote frames. The browser has checked `origin`
+    /// against the site of the sending process.
+    Message {
+        window: u32,
+        text: String,
+        target_origin: String,
+        origin: String,
+    },
 }
 ipc_enum!(ToRenderer {
     0 => Load { url, post, width, height },
@@ -433,6 +446,8 @@ ipc_enum!(ToRenderer {
     14 => Mouse { kind, x, y, button, detail, modifiers },
     15 => Wheel { x, y, dx, dy, modifiers, scroll },
     16 => Socket { id, news },
+    17 => Embed,
+    18 => Message { window, text, target_origin, origin },
 });
 
 /// Image de la page, prête à composer.
@@ -495,6 +510,20 @@ pub(crate) enum FromRenderer {
         editable: bool,
         prevented: bool,
     },
+    /// The frames of the page whose document belongs to another process:
+    /// the number that names each one and the address it asks for. Sent
+    /// whenever the list changes.
+    RemoteFrames { frames: Vec<(u32, String)> },
+    /// A message (`postMessage`) of the page for a window of another
+    /// process: `window` is 0 for the window that embeds the page, else the
+    /// number of one of its remote frames. `origin` is what the page says
+    /// of itself: the browser checks it.
+    Message {
+        window: u32,
+        text: String,
+        target_origin: String,
+        origin: String,
+    },
 }
 ipc_enum!(FromRenderer {
     0 => Network { id, request },
@@ -507,4 +536,6 @@ ipc_enum!(FromRenderer {
     7 => Copied { text },
     8 => Context { link, selection, editable, prevented },
     9 => Socket(order),
+    10 => RemoteFrames { frames },
+    11 => Message { window, text, target_origin, origin },
 });
