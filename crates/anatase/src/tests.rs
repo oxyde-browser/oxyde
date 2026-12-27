@@ -2482,6 +2482,26 @@ fn runaway_scripts_are_interrupted() {
 }
 
 #[test]
+fn native_calls_nest_deeper_than_the_fixed_bound_on_a_script_thread() {
+    // 1 000 levels of script → native → script: fine on the large stack.
+    let source = "function g(n) { return n === 0 ? 0 : [n].map(() => g(n - 1))[0] + 1; } g(1000)";
+    let deep = with_large_stack(|| Vm::new().eval(source));
+    assert_eq!(deep, Ok(Value::Number(1000.0)));
+    // On a thread of unknown stack size the fixed bound still stands.
+    let shallow = std::thread::Builder::new()
+        .stack_size(32 * 1024 * 1024)
+        .spawn(move || {
+            let mut vm = Vm::new();
+            let caught = format!("try {{ {source} }} catch (e) {{ e.name }}");
+            vm.eval(&caught).map(|v| vm.display(&v))
+        })
+        .expect("thread")
+        .join()
+        .expect("no panic");
+    assert_eq!(shallow.as_deref(), Ok("RangeError"));
+}
+
+#[test]
 fn deep_recursion_is_a_catchable_error() {
     let outcome = with_large_stack(|| {
         let mut vm = Vm::new();
