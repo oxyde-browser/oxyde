@@ -8660,6 +8660,34 @@ mod tests {
     }
 
     #[test]
+    fn a_frame_at_the_address_of_a_document_around_it_is_not_loaded() {
+        let mut p = page("<iframe src='mid.html'></iframe>");
+        let mut asked: Vec<String> = Vec::new();
+        for round in 0..12 {
+            for url in p.pending_frames() {
+                asked.push(url.path().to_owned());
+                // The same document at every address: it holds itself (the
+                // fragment does not make another document), the page, and
+                // one frame that is neither.
+                p.set_frame(
+                    &url,
+                    Some(
+                        "<iframe src='mid.html#again'></iframe>
+                         <iframe src='page.html'></iframe>
+                         <iframe src='other.html'></iframe>",
+                    ),
+                );
+            }
+            if round == 0 {
+                p.run_scripts();
+            }
+            p.load_ready_frames();
+        }
+        asked.sort();
+        assert_eq!(asked, ["/dossier/mid.html", "/dossier/other.html"]);
+    }
+
+    #[test]
     fn a_frame_scrolls_and_takes_clicks() {
         let mut text = TextContext::new();
         let mut p = page(

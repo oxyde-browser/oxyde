@@ -668,6 +668,37 @@ fn inline_scripts(doc: &Document) -> Vec<String> {
         .collect()
 }
 
+/// Whether `url`, fragment aside, is the address of the document of
+/// `realm` or of one of the documents that hold it, up to the page.
+fn surrounds(h: &super::DomHost, realm: usize, url: &Url) -> bool {
+    let same = |other: &Url| {
+        let (mut a, mut b) = (url.clone(), other.clone());
+        a.set_fragment(None);
+        b.set_fragment(None);
+        a == b
+    };
+    let mut current = realm;
+    for _ in 0..=MAX_FRAMES {
+        let address = match h.parked.get(&current) {
+            Some(parked) if current != h.realm => &parked.url,
+            _ => &h.url,
+        };
+        if same(address) {
+            return true;
+        }
+        let parent = h
+            .frames
+            .values()
+            .find(|frame| frame.realm == current)
+            .map(|frame| frame.parent_realm);
+        match parent {
+            Some(parent) if parent != current => current = parent,
+            _ => return false,
+        }
+    }
+    false
+}
+
 /// Relève les `<iframe>` des documents affichés : un cadre neuf ou dont la
 /// source a changé prend son contenu — tout de suite pour `srcdoc` et pour
 /// un cadre vide, par une demande à l'embarqueur pour `src`. Renvoie `true`
@@ -728,6 +759,9 @@ pub(super) fn scan(vm: &mut Vm) -> bool {
                 .ok()
                 .filter(|url| matches!(url.scheme(), "http" | "https" | "file"))
                 .filter(|url| crate::frame_allowed(url, page))
+                // A document that holds a frame at its own address, or at
+                // that of a document around it, would be loaded without end.
+                .filter(|url| !surrounds(h, realm, url))
         });
         // A frame whose address has become remote loses the window it had
         // here: the document it held, if any, is no longer the frame's, and

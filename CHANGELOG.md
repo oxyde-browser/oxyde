@@ -74,6 +74,8 @@ of the version.
 
 ### Fixed
 
+- A document that held a frame at its own address, or at that of a document around it, was
+  loaded again and again. Such a frame now stays empty.
 - A page loaded from the network could show a local file (`file:///…`) as an image, a
   background, a style sheet or a frame when the browser loaded it itself (`--single-process`,
   captures). Refused, as it already was with a renderer process.
