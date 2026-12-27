@@ -41,7 +41,7 @@ Measurements published in this repository, as of the date of each report:
 | Web Platform Tests, `dom/` | 544 fully passing files out of 774 (70.3%) | [conformance/wpt.md](conformance/wpt.md) |
 | Web Platform Tests, `html/` | 2,694 files out of 7,610 (35.4%) | [conformance/wpt-html.md](conformance/wpt-html.md) |
 | Web Platform Tests, CSS layout | 612 files out of 2,364 (25.9%) | [conformance/wpt-css.md](conformance/wpt-css.md) |
-| Web Platform Tests, `css/` reference tests (image comparison) | 3,485 tests out of 7,210 (48.3%) | [conformance/wpt-reference.md](conformance/wpt-reference.md) |
+| Web Platform Tests, `css/` reference tests (image comparison) | 5,696 tests out of 11,487 (49.6%) | [conformance/wpt-reference.md](conformance/wpt-reference.md) |
 | Web Platform Tests, transforms, transitions, animations | 80 files out of 387 (20.7%) | [conformance/wpt-animations.md](conformance/wpt-animations.md) |
 | Web Platform Tests, `custom-elements/` and `shadow-dom/` | 94 files out of 599 (15.7%) | [conformance/wpt-composants.md](conformance/wpt-composants.md) |
 | Web Platform Tests, `url/` | 17 files out of 35 (48.6%) | [conformance/wpt-url.md](conformance/wpt-url.md) |

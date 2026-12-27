@@ -96,11 +96,11 @@ State of the main branch on 16 November 2026. First planned pre-release; Windows
 
 ### Measurements
 
-- test262: 48,357 tests passed out of 48,795 (99.1%).
-- Web Platform Tests: `dom/` 533 fully passing files out of 736 (72.4%); `html/` 2,398 out of
-  7,308 (32.8%); `css/` reference tests 3,485 out of 7,210 (48.3%).
+- test262: 48,501 tests passed out of 48,795 (99.4%).
+- Web Platform Tests: `dom/` 544 fully passing files out of 774 (70.3%); `html/` 2,694 out of
+  7,610 (35.4%); `css/` reference tests 5,696 out of 11,487 (49.6%).
 - Reference sites: 19 readable home pages and 13 partial ones out of 50.
-- TLS (badssl.com): 18 checks compliant out of 19.
+- TLS (badssl.com): 19 checks compliant out of 19.
 
 ### Known limitations
 
