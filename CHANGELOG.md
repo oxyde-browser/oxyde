@@ -27,7 +27,8 @@ of the version.
 - Find in page reaches the documents of the frames that the page draws: their occurrences
   are counted and marked, and stepping to one scrolls its frame to it. A frame of another
   site, shown by a process of its own, is searched too: the browser adds up what each
-  process finds and steps from the page's occurrences to those of each frame and back.
+  process finds and steps from the page's occurrences to those of each frame and back,
+  and the page scrolls to the frame that holds the current one.
 - A frame of another site than its page has cookies again, kept apart for each site of the
   top page: it finds them under that site only, and does not see the cookies its own site
   has when visited as a page. Before, such a frame had no cookies at all.

@@ -461,6 +461,48 @@ impl RemotePage {
             _ => 0,
         };
         page.send(&ToRenderer::FindHold { hold });
+        if let Some(frame) = part.filter(|_| hold != 0) {
+            self.reveal_frame(frame);
+        }
+    }
+
+    /// Scrolls the page's window so that the place of the frame `frame`
+    /// shows: the frame holds the current occurrence of a search, which
+    /// its own process scrolls to within the frame.
+    ///
+    /// LIMIT: only the window scrolls, not a scroll zone of the page that
+    /// holds the frame; a frame taller than the window is shown from its
+    /// top, wherever the occurrence is in it.
+    fn reveal_frame(&mut self, frame: u32) {
+        let Some(place) =
+            rutilium_paint::frame_box(&self.own, frame, &|zone| self.scroll.offset(zone))
+        else {
+            return;
+        };
+        let (width, height) = self.viewport;
+        let fits_x = place.x >= 0.0 && place.x + place.w <= width;
+        let fits_y = place.y >= 0.0 && place.y + place.h <= height;
+        if fits_x && fits_y {
+            return;
+        }
+        let (x, y) = self.scroll.offset(ROOT_SCROLLER);
+        let margin = 64.0f32.min(height / 4.0);
+        let target_x = if fits_x {
+            x
+        } else {
+            (x + place.x - margin).max(0.0)
+        };
+        let target_y = if fits_y {
+            y
+        } else if place.h + 2.0 * margin > height {
+            (y + place.y - margin).max(0.0)
+        } else {
+            (y + place.y + place.h / 2.0 - height / 2.0).max(0.0)
+        };
+        self.scroll
+            .scroll_within_limit(ROOT_SCROLLER, target_x, target_y);
+        self.sync_scroll();
+        self.dirty = true;
     }
 
     /// Starts the search of `query` in the page and in its frames of
@@ -506,6 +548,9 @@ impl RemotePage {
                 };
             }
             page.send(&ToRenderer::FindStep { forward });
+            if let Some(frame) = owner {
+                self.reveal_frame(frame);
+            }
         }
     }
 

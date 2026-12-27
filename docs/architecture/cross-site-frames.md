@@ -94,9 +94,11 @@ A process is told whether it holds the current occurrence (`ToRenderer::FindHold
 its first, its last); stepping past the last occurrence of a document hands it to the
 next document that has some, the page first, then the frames by their numbers. What a
 frame's process says it found is bounded by the browser and only moves the counter: a
-process marks nothing outside its own picture. Left out: the page does not scroll to a
-frame that holds the current occurrence, and the order is the page then the frames, not
-the order of the text on the screen.
+process marks nothing outside its own picture. When a frame holds the current occurrence,
+the browser scrolls the page's window to the frame's place (`rutilium_paint::frame_box`),
+and the frame's process scrolls its own document to the occurrence. Left out: a scroll
+zone of the page that holds the frame does not scroll, and the order is the page then the
+frames, not the order of the text on the screen.
 
 Text selection, the context menu and copy and paste reach a remote frame too. A selection
 gesture that starts over a frame goes to its process, at the point of its own window, and

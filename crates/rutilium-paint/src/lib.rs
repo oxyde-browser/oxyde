@@ -767,6 +767,87 @@ pub fn frame_places(list: &DisplayList) -> Vec<(u32, f32, f32)> {
     places
 }
 
+/// `outer` then `inner`, as `matrix(a, b, c, d, e, f)`.
+fn then(outer: [f32; 6], inner: [f32; 6]) -> [f32; 6] {
+    let [a, b, c, d, e, f] = outer;
+    let [g, h, i, j, k, l] = inner;
+    [
+        a * g + c * h,
+        b * g + d * h,
+        a * i + c * j,
+        b * i + d * j,
+        a * k + c * l + e,
+        b * k + d * l + f,
+    ]
+}
+
+/// Where the place of the frame `frame` of `list` is in the window: the
+/// box around it, under the transforms and the scroll zones open around
+/// it, whose positions `scroll` gives. `None` if the page has no place
+/// for it. The clips are not looked at: the box may be out of sight.
+#[must_use]
+pub fn frame_box(
+    list: &DisplayList,
+    frame: u32,
+    scroll: &dyn Fn(u32) -> (f32, f32),
+) -> Option<Rect> {
+    let moved = |x: f32, y: f32| [1.0, 0.0, 0.0, 1.0, x, y];
+    let window = scroll(ROOT_SCROLLER);
+    let mut matrix = moved(-window.0, -window.1);
+    let mut outer: Vec<[f32; 6]> = Vec::new();
+    for item in &list.items {
+        match item {
+            DisplayItem::PushTransform { matrix: inner } => {
+                outer.push(matrix);
+                matrix = then(matrix, *inner);
+            }
+            DisplayItem::PushScroll { id } => {
+                let (sx, sy) = scroll(*id);
+                outer.push(matrix);
+                matrix = then(matrix, moved(-sx, -sy));
+            }
+            DisplayItem::PushSticky(sticky) => {
+                let (sx, sy) = sticky.offset(scroll(sticky.scroller));
+                outer.push(matrix);
+                matrix = then(matrix, moved(sx, sy));
+            }
+            DisplayItem::PushFixed => {
+                outer.push(matrix);
+                matrix = then(matrix, moved(window.0, window.1));
+            }
+            DisplayItem::PopTransform => {
+                if let Some(previous) = outer.pop() {
+                    matrix = previous;
+                }
+            }
+            DisplayItem::Frame { id, rect } if *id == frame => {
+                let [a, b, c, d, e, f] = matrix;
+                let corners = [
+                    (rect.x, rect.y),
+                    (rect.x + rect.w, rect.y),
+                    (rect.x, rect.y + rect.h),
+                    (rect.x + rect.w, rect.y + rect.h),
+                ]
+                .map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+                let low = |pick: fn(&(f32, f32)) -> f32| {
+                    corners.iter().map(pick).fold(f32::INFINITY, f32::min)
+                };
+                let high = |pick: fn(&(f32, f32)) -> f32| {
+                    corners.iter().map(pick).fold(f32::NEG_INFINITY, f32::max)
+                };
+                let (x, y) = (low(|p| p.0), low(|p| p.1));
+                let (w, h) = (high(|p| p.0) - x, high(|p| p.1) - y);
+                return [x, y, w, h]
+                    .iter()
+                    .all(|n| n.is_finite())
+                    .then_some(Rect { x, y, w, h });
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
 /// The frame of `list` under the point (`x`, `y`) of the window, with
 /// that point in the coordinates of the frame's own window. `scroll`
 /// gives the scroll position of each zone of the page. The place of a
@@ -788,19 +869,6 @@ pub fn frame_at(
     y: f32,
     scroll: &dyn Fn(u32) -> (f32, f32),
 ) -> Option<(u32, f32, f32)> {
-    /// `outer` then `inner`, as `matrix(a, b, c, d, e, f)`.
-    fn then(outer: [f32; 6], inner: [f32; 6]) -> [f32; 6] {
-        let [a, b, c, d, e, f] = outer;
-        let [g, h, i, j, k, l] = inner;
-        [
-            a * g + c * h,
-            b * g + d * h,
-            a * i + c * j,
-            b * i + d * j,
-            a * k + c * l + e,
-            b * k + d * l + f,
-        ]
-    }
     /// The point of the group that `matrix` sends to (`x`, `y`).
     fn local(matrix: [f32; 6], x: f32, y: f32) -> Option<(f32, f32)> {
         let [a, b, c, d, e, f] = matrix;
@@ -1574,6 +1642,52 @@ mod tests {
             depths.push(open.len());
         }
         open.is_empty().then_some(depths)
+    }
+
+    #[test]
+    fn the_place_of_a_frame_follows_transforms_and_scroll_zones() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| Rect { x, y, w, h };
+        let list = DisplayList {
+            items: vec![
+                DisplayItem::PushScroll { id: 4 },
+                DisplayItem::Frame {
+                    id: 1,
+                    rect: rect(50.0, 1200.0, 100.0, 200.0),
+                },
+                DisplayItem::PopTransform,
+                DisplayItem::PushTransform {
+                    matrix: [2.0, 0.0, 0.0, 2.0, 200.0, 0.0],
+                },
+                DisplayItem::Frame {
+                    id: 2,
+                    rect: rect(10.0, 10.0, 40.0, 40.0),
+                },
+                DisplayItem::PopTransform,
+            ],
+            ..DisplayList::default()
+        };
+        let still = |_: u32| (0.0, 0.0);
+        assert_eq!(
+            frame_box(&list, 1, &still),
+            Some(rect(50.0, 1200.0, 100.0, 200.0))
+        );
+        // The window scrolled by 1000, the zone by 30 more.
+        let scrolled = |id: u32| match id {
+            ROOT_SCROLLER => (0.0, 1000.0),
+            4 => (0.0, 30.0),
+            _ => (0.0, 0.0),
+        };
+        assert_eq!(
+            frame_box(&list, 1, &scrolled),
+            Some(rect(50.0, 170.0, 100.0, 200.0))
+        );
+        assert_eq!(
+            frame_box(&list, 2, &still),
+            Some(rect(220.0, 20.0, 80.0, 80.0))
+        );
+        // No place for it, or one that cannot be told: nothing.
+        assert_eq!(frame_box(&list, 3, &still), None);
+        assert_eq!(frame_box(&list, 1, &|_| (f32::NAN, f32::INFINITY)), None);
     }
 
     #[test]
