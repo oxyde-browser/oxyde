@@ -28,6 +28,9 @@ of the version.
   are counted and marked, and stepping to one scrolls its frame to it. A frame of another
   site, shown by a process of its own, is searched too: the browser adds up what each
   process finds and steps from the page's occurrences to those of each frame and back.
+- A frame of another site than its page has cookies again, kept apart for each site of the
+  top page: it finds them under that site only, and does not see the cookies its own site
+  has when visited as a page. Before, such a frame had no cookies at all.
 - Text can be selected and copied in a frame of another site: a selection started in such a
   frame is its document's and gives it the keyboard, the context menu asks the frame under the pointer what to offer
   (its link, its selection, its field) and its entries act there, and what is pasted goes

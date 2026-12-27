@@ -195,6 +195,12 @@ pub struct HttpRequest {
     /// is sent with it and those of its answer are not kept. Its answers
     /// are cached apart from the others.
     pub anonymous: bool,
+    /// For the document of a frame embedded by another site: the site of
+    /// the page at the top (see [`site_key`]). The request then uses the
+    /// cookies kept for that pair only, apart from the user's own and
+    /// from those the same frame has under another site, and its answers
+    /// are cached apart too. `None`: the user's cookies.
+    pub partition: Option<String>,
 }
 
 impl HttpRequest {
@@ -208,7 +214,44 @@ impl HttpRequest {
             body: Vec::new(),
             initiator: None,
             anonymous: false,
+            partition: None,
         }
+    }
+}
+
+/// The name under which cookies are kept apart for the frames that a
+/// page of the site of `top` embeds (see [`HttpRequest::partition`]).
+#[must_use]
+pub fn site_key(top: &Url) -> String {
+    cookies::site_of(top)
+}
+
+/// Cookie jars kept apart at most, one per site of a top page; beyond,
+/// the one used longest ago is dropped.
+const MAX_PARTITIONS: usize = 256;
+
+/// The cookies of embedded frames, kept apart by site of the top page.
+#[derive(Debug, Default)]
+struct Partitions {
+    /// Name and jar, the last used at the end.
+    jars: Vec<(String, CookieJar)>,
+}
+
+impl Partitions {
+    /// The jar named `key`, made if it is not there yet.
+    fn jar(&mut self, key: &str) -> &mut CookieJar {
+        let jar = match self.jars.iter().position(|(name, _)| name == key) {
+            Some(index) => self.jars.remove(index),
+            None => {
+                if self.jars.len() >= MAX_PARTITIONS {
+                    self.jars.remove(0);
+                }
+                (key.to_owned(), CookieJar::new())
+            }
+        };
+        self.jars.push(jar);
+        let last = self.jars.len() - 1;
+        &mut self.jars[last].1
     }
 }
 
@@ -223,6 +266,8 @@ pub struct Client {
     revocation: Arc<revocation::Revocation>,
     /// Cookies reçus, joints aux requêtes suivantes.
     jar: std::sync::Mutex<CookieJar>,
+    /// Cookies of embedded frames, apart from the user's.
+    partitions: std::sync::Mutex<Partitions>,
     /// Connexions HTTP/2 ouvertes, par hôte et port : une connexion porte
     /// plusieurs requêtes à la fois, ce qui épargne à chaque ressource
     /// d'une page une poignée de main TCP et TLS.
@@ -297,6 +342,7 @@ impl Client {
             tls_http1: TlsConnector::from(Arc::new(http1)),
             revocation: Arc::new(revocation::Revocation::new(roots, provider)),
             jar: std::sync::Mutex::new(CookieJar::new()),
+            partitions: std::sync::Mutex::new(Partitions::default()),
             connections: std::sync::Mutex::new(std::collections::HashMap::new()),
             cache: std::sync::Mutex::new(cache::Cache::default()),
             idle: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -307,19 +353,51 @@ impl Client {
     /// cookies qu'un script a le droit de lire.
     #[must_use]
     pub fn cookies_for_script(&self, url: &Url) -> String {
-        self.jar
-            .lock()
-            .ok()
-            .and_then(|mut jar| jar.header_for(url, Access::Script, false))
+        self.cookies_for_script_in(None, url)
+    }
+
+    /// Like [`Client::cookies_for_script`], among the cookies kept apart
+    /// under `partition` (see [`HttpRequest::partition`]).
+    #[must_use]
+    pub fn cookies_for_script_in(&self, partition: Option<&str>, url: &Url) -> String {
+        self.with_jar(partition, |jar| jar.header_for(url, Access::Script, false))
+            .flatten()
             .unwrap_or_default()
+    }
+
+    /// Like [`Client::set_cookie_from_script`], among the cookies kept
+    /// apart under `partition`.
+    pub fn set_cookie_from_script_in(
+        &self,
+        partition: Option<&str>,
+        url: &Url,
+        text: &str,
+    ) -> bool {
+        self.with_jar(partition, |jar| jar.store(url, text, Access::Script, false))
+            .unwrap_or(false)
+    }
+
+    /// Runs `act` on the user's cookie jar, or on the one kept apart
+    /// under `partition`. `None` if the jars cannot be reached.
+    fn with_jar<R>(
+        &self,
+        partition: Option<&str>,
+        act: impl FnOnce(&mut CookieJar) -> R,
+    ) -> Option<R> {
+        match partition {
+            None => self.jar.lock().ok().map(|mut jar| act(&mut jar)),
+            Some(key) => self
+                .partitions
+                .lock()
+                .ok()
+                .map(|mut partitions| act(partitions.jar(key))),
+        }
     }
 
     /// Enregistre le cookie qu'un script du document `url` écrit dans
     /// `document.cookie`. Renvoie `false` s'il est refusé.
     pub fn set_cookie_from_script(&self, url: &Url, text: &str) -> bool {
-        self.jar
-            .lock()
-            .is_ok_and(|mut jar| jar.store(url, text, Access::Script, false))
+        self.set_cookie_from_script_in(None, url, text)
     }
 
     /// Oublie les réponses gardées en cache pour les documents du site de
@@ -598,10 +676,10 @@ impl Client {
         let cookie = if has("cookie") || request.anonymous {
             None
         } else {
-            self.jar
-                .lock()
-                .ok()
-                .and_then(|mut jar| jar.header_for(url, Access::Http, cross_site))
+            self.with_jar(request.partition.as_deref(), |jar| {
+                jar.header_for(url, Access::Http, cross_site)
+            })
+            .flatten()
         };
         // `host` : en HTTP/2 l'autorité voyage dans la cible (`:authority`) ;
         // l'envoyer aussi en en-tête fait rejeter la requête par certains
@@ -753,14 +831,14 @@ impl Client {
 
         let status = response.status();
         // Les cookies posés par la réponse, y compris celle d'une redirection.
-        if !request.anonymous
-            && let Ok(mut jar) = self.jar.lock()
-        {
-            for value in response.headers().get_all(header::SET_COOKIE) {
-                if let Ok(text) = value.to_str() {
-                    jar.store(url, text, Access::Http, cross_site);
+        if !request.anonymous {
+            self.with_jar(request.partition.as_deref(), |jar| {
+                for value in response.headers().get_all(header::SET_COOKIE) {
+                    if let Ok(text) = value.to_str() {
+                        jar.store(url, text, Access::Http, cross_site);
+                    }
                 }
-            }
+            });
         }
         if matches!(
             status,
@@ -1115,6 +1193,60 @@ mod tests {
     }
 
     #[test]
+    fn the_cookies_of_a_partition_stay_in_it() {
+        let port = echo(4);
+        let client = Client::new().expect("client");
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/page")).expect("url");
+        let top = |text: &str| site_key(&Url::parse(text).expect("url"));
+        let (one, other) = (top("https://one.test/a"), top("https://other.test/"));
+        assert_ne!(one, other);
+        // Two pages of one site name the same jar.
+        assert_eq!(one, top("https://www.one.test/b"));
+        assert!(client.set_cookie_from_script(&url, "session=user"));
+        assert!(client.set_cookie_from_script_in(Some(&one), &url, "session=framed"));
+        // A script reads the cookies of its own jar only.
+        assert_eq!(client.cookies_for_script(&url), "session=user");
+        assert_eq!(
+            client.cookies_for_script_in(Some(&one), &url),
+            "session=framed"
+        );
+        assert_eq!(client.cookies_for_script_in(Some(&other), &url), "");
+        let ask = |partition: Option<&String>, anonymous: bool| {
+            let request = HttpRequest {
+                partition: partition.cloned(),
+                anonymous,
+                headers: vec![("Cache-Control".to_owned(), "no-cache".to_owned())],
+                ..HttpRequest::get(&url)
+            };
+            let response = client.send(&request).expect("réponse");
+            String::from_utf8_lossy(&response.body).to_ascii_lowercase()
+        };
+        let user = ask(None, false);
+        assert!(user.contains("cookie: session=user"), "{user}");
+        let framed = ask(Some(&one), false);
+        assert!(framed.contains("cookie: session=framed"), "{framed}");
+        assert!(!framed.contains("session=user"), "{framed}");
+        assert!(!ask(Some(&other), false).contains("cookie:"));
+        // A request that takes no part in cookies takes none of a jar.
+        assert!(!ask(Some(&one), true).contains("cookie:"));
+    }
+
+    #[test]
+    fn the_jars_kept_apart_are_bounded() {
+        let mut partitions = Partitions::default();
+        let url = Url::parse("https://frame.test/").expect("url");
+        for index in 0..MAX_PARTITIONS + 10 {
+            let jar = partitions.jar(&format!("https://site{index}.test"));
+            assert!(jar.store(&url, "a=1", Access::Script, false));
+            // The first one is used again each time: it stays.
+            partitions.jar("https://site0.test");
+        }
+        assert_eq!(partitions.jars.len(), MAX_PARTITIONS);
+        assert_eq!(partitions.jar("https://site0.test").len(), 1);
+        assert!(partitions.jar("https://site1.test").is_empty());
+    }
+
+    #[test]
     fn post_sends_method_headers_and_body() {
         let port = echo(1);
         let client = Client::new().expect("client");
@@ -1129,6 +1261,7 @@ mod tests {
             body: b"bonjour".to_vec(),
             initiator: None,
             anonymous: false,
+            partition: None,
         };
         let response = client.send(&request).expect("réponse");
         let text = String::from_utf8_lossy(&response.body).into_owned();
@@ -1153,6 +1286,7 @@ mod tests {
             body: b"corps".to_vec(),
             initiator: None,
             anonymous: false,
+            partition: None,
         };
         let response = client.send(&request).expect("réponse");
         let text = String::from_utf8_lossy(&response.body).into_owned();

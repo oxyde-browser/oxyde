@@ -161,7 +161,12 @@ fn key(request: &HttpRequest) -> String {
     let site = site_of(request.initiator.as_ref().unwrap_or(&request.url));
     // An answer obtained with the user's cookies is not served to a
     // request that goes without them, nor the other way round.
-    let partition = if request.anonymous { "anonymous " } else { "" };
+    // Nor is one obtained with the cookies of a partition served outside it.
+    let partition = match (&request.partition, request.anonymous) {
+        (_, true) => "anonymous ".to_owned(),
+        (Some(key), false) => format!("partition {key} "),
+        (None, false) => String::new(),
+    };
     format!("{partition}{site} {url}")
 }
 

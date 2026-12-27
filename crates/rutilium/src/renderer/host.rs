@@ -28,6 +28,7 @@ use super::protocol::{
 };
 use crate::lang::tr;
 use crate::loader::{self, LoadError};
+use crate::network::CookieScope;
 
 /// Fin d'un chargement mené par un processus de rendu.
 pub(crate) struct Commit {
@@ -221,21 +222,28 @@ struct SiteLock {
     redirected: Option<Url>,
     /// True for the process of a frame embedded by a page of another site.
     embedded: bool,
+    /// For such a frame: the name of the site of the page at the top
+    /// (`sagenite::site_key`), under which its cookies are kept apart.
+    top: Option<String>,
 }
 
 impl SiteLock {
-    /// Whether the documents of this process take part in the user's
-    /// cookies. A frame of another site than its page does not: no cookie
-    /// goes with its requests, none of their answers is kept, and what its
-    /// scripts write to `document.cookie` never leaves its process, so it
-    /// cannot follow the user from one embedding site to the next. This is
-    /// the one place that decides it.
+    /// Which cookies the documents of this process take part in. A page
+    /// has the user's. A frame of another site than its page does not:
+    /// its cookies are kept apart, under the site of the page at the top,
+    /// so that what it keeps while one site embeds it is not there when
+    /// another does, and it cannot follow the user from one to the next;
+    /// nor does it see the cookies its site has as a page. Without a top
+    /// site, it has none at all. This is the one place that decides it.
     ///
-    /// LIMIT: to be replaced by cookies kept apart for each site of the
-    /// top page. The cookies sent when a frame opens a WebSocket do not
+    /// LIMIT: the cookies sent when a frame opens a WebSocket do not
     /// follow this rule yet.
-    fn keeps_cookies(&self) -> bool {
-        !self.embedded
+    fn cookies(&self) -> CookieScope {
+        match (&self.top, self.embedded) {
+            (_, false) => CookieScope::User,
+            (Some(top), true) => CookieScope::Partition(top.clone()),
+            (None, true) => CookieScope::Nothing,
+        }
     }
 
     /// Vrai si `url` est du site auquel le processus est voué.
@@ -325,17 +333,19 @@ impl RemotePage {
         wake: impl Fn() + Send + 'static,
     ) -> std::io::Result<Self> {
         let wake: Wake = Arc::new(Mutex::new(Box::new(wake)));
-        Self::spawn_with(url, post, viewport, wake, false)
+        Self::spawn_with(url, post, viewport, wake, false, None)
     }
 
     /// Launches the process of a page, or of the document of a frame
-    /// (`embedded`), and has it load `url`.
+    /// (`embedded`, with the name of the site of the page at the `top`),
+    /// and has it load `url`.
     fn spawn_with(
         url: Url,
         post: Option<FormPost>,
         viewport: (f32, f32),
         wake: Wake,
         embedded: bool,
+        top: Option<String>,
     ) -> std::io::Result<Self> {
         let child = launch()?;
         let waker = Arc::clone(&wake);
@@ -384,7 +394,11 @@ impl RemotePage {
             outbox: Vec::new(),
         };
         if embedded {
-            locked(&page.lock).embedded = true;
+            {
+                let mut lock = locked(&page.lock);
+                lock.embedded = true;
+                lock.top = top;
+            }
             page.send(&ToRenderer::Embed);
         }
         page.load(url, post);
@@ -611,9 +625,6 @@ impl RemotePage {
         let spawned = std::thread::Builder::new()
             .name("rutilium-reseau".to_owned())
             .spawn(move || {
-                if !locked(&lock).keeps_cookies() {
-                    crate::network::without_cookies();
-                }
                 let reply = answer(request, &lock);
                 // Le processus de rendu a pu disparaître entre-temps.
                 let _ = sender.send(&ToRenderer::Network { id, reply });
@@ -1092,6 +1103,7 @@ impl RemotePage {
         if self.embedded {
             return;
         }
+        let top = locked(&self.lock).site.as_ref().map(sagenite::site_key);
         let wanted: HashMap<u32, Url> = frames
             .into_iter()
             .filter_map(|(frame, url)| Some((frame, Url::parse(&url).ok()?)))
@@ -1116,6 +1128,7 @@ impl RemotePage {
                 FRAME_VIEWPORT,
                 Arc::clone(&self.wake),
                 true,
+                top.clone(),
             ) {
                 Ok(page) => {
                     self.frames.insert(
@@ -1166,6 +1179,7 @@ impl RemotePage {
     fn pump_frames(&mut self) {
         let mut for_page = Vec::new();
         let mut stale = false;
+        let top = locked(&self.lock).site.as_ref().map(sagenite::site_key);
         for (number, frame) in &mut self.frames {
             frame.page.pump();
             // A new picture of the frame, or a new document that has none
@@ -1201,9 +1215,14 @@ impl RemotePage {
                 }
                 if frame.page.can_host(&url) && !frame.page.is_crashed() {
                     frame.page.load(url, post);
-                } else if let Ok(page) =
-                    Self::spawn_with(url, post, FRAME_VIEWPORT, Arc::clone(&self.wake), true)
-                {
+                } else if let Ok(page) = Self::spawn_with(
+                    url,
+                    post,
+                    FRAME_VIEWPORT,
+                    Arc::clone(&self.wake),
+                    true,
+                    top.clone(),
+                ) {
                     *frame.page = page;
                     frame.waiting.clear();
                     stale = true;
@@ -1285,6 +1304,9 @@ impl RemotePage {
 ///   des cookies joints ;
 /// - un fichier local n'est lu que pour un document local.
 fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
+    // Everything this thread asks of the network from here on, and the
+    // cookies it reads and writes, are those the process has a right to.
+    crate::network::set_cookie_scope(locked(lock).cookies());
     let invalid = |url: &str| {
         NetworkReply::Resource(Err(LoadError::other(
             tr("Invalid address", "Adresse invalide"),
@@ -1403,18 +1425,12 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
         NetworkRequest::Cookies { document } => NetworkReply::Cookies(
             Url::parse(&document)
                 .ok()
-                .filter(|document| {
-                    let lock = locked(lock);
-                    lock.keeps_cookies() && lock.allows(document)
-                })
+                .filter(|document| locked(lock).allows(document))
                 .and_then(|document| loader::read_cookies(&document))
                 .unwrap_or_default(),
         ),
         NetworkRequest::SetCookie { document, text } => {
-            let allowed = |document: &Url| {
-                let lock = locked(lock);
-                lock.keeps_cookies() && lock.allows(document)
-            };
+            let allowed = |document: &Url| locked(lock).allows(document);
             if let Ok(document) = Url::parse(&document)
                 && allowed(&document)
             {
@@ -1879,6 +1895,7 @@ mod tests {
             expected: expected.map(parse),
             redirected: None,
             embedded: false,
+            top: None,
         })
     }
 
@@ -1947,8 +1964,8 @@ mod tests {
         assert!(target_of_site(&lock, "*"));
         assert!(target_of_site(&lock, "https://www.exemple.test"));
         assert!(!target_of_site(&lock, "https://autre.test"));
-        // The process of a frame of another site has no cookies: its
-        // scripts read none and write none.
+        // The process of a frame of another site whose top page is not
+        // known has no cookies: its scripts read none and write none.
         let frame = lock_on(Some("https://www.exemple.test/page"), None);
         locked(&frame).embedded = true;
         let read = answer(
@@ -1958,8 +1975,15 @@ mod tests {
             &frame,
         );
         assert!(matches!(read, NetworkReply::Cookies(text) if text.is_empty()));
-        assert!(!locked(&frame).keeps_cookies());
-        assert!(locked(&lock).keeps_cookies());
+        assert_eq!(locked(&frame).cookies(), CookieScope::Nothing);
+        // With a top page, its cookies are those kept apart for the
+        // frames of that page's site; a page has the user's.
+        locked(&frame).top = Some("top.test".to_owned());
+        assert_eq!(
+            locked(&frame).cookies(),
+            CookieScope::Partition("top.test".to_owned())
+        );
+        assert_eq!(locked(&lock).cookies(), CookieScope::User);
         // A process that has not committed a document is nobody's yet.
         let empty = lock_on(None, Some("https://www.exemple.test/page"));
         assert!(!origin_of_site(&empty, "https://www.exemple.test"));
