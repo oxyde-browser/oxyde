@@ -1196,6 +1196,9 @@ pub struct Page {
     copied: Option<String>,
     /// Élément sous le pointeur au dernier déplacement connu.
     hovered: Option<NodeId>,
+    /// Element of a frame's document that the pointer is over, when it is
+    /// over a frame drawn by the page.
+    hovered_in_frame: Option<NodeId>,
     /// Nombre de nœuds vivants à partir duquel la page cherche des nœuds
     /// détachés à libérer (voir [`Page::free_detached_nodes`]).
     next_node_sweep: usize,
@@ -1747,6 +1750,7 @@ impl Page {
             selection: None,
             copied: None,
             hovered: None,
+            hovered_in_frame: None,
             next_node_sweep: NODE_SWEEP_MIN,
             link_events: Vec::new(),
             preloads_told: std::collections::HashSet::new(),
@@ -2928,6 +2932,7 @@ impl Page {
             .chain(self.svg_images.keys())
             .chain(self.script_nodes.iter())
             .chain(self.hovered.iter())
+            .chain(self.hovered_in_frame.iter())
             .copied()
             .chain(self.frames.iter().map(|frame| frame.element))
             .collect();
@@ -3251,37 +3256,74 @@ impl Page {
         };
         let before = self.dirty;
         let old = self.hovered;
-        if old != target {
-            let chain = |node: Option<NodeId>| -> Vec<NodeId> {
-                node.into_iter()
-                    .flat_map(|n| std::iter::once(n).chain(self.doc.ancestors(n)))
-                    .filter(|n| self.doc.element(*n).is_some())
-                    .collect()
-            };
-            let (left, entered) = (chain(old), chain(target));
-            if old.is_some() {
-                self.fire_mouse(&["pointerout", "mouseout"], old, target, &pointer);
+        self.hover(old, target, &pointer);
+        self.hovered = target;
+        // Over a frame drawn by the page, the pointer moves in the frame's
+        // document: its elements are entered and left there, at the point
+        // of the frame's own viewport, and the page hears no move.
+        let inner = self.frame_target(input.x, input.y);
+        let in_frame = inner.map_or(pointer, |(_, local)| MouseInput {
+            x: local.0,
+            y: local.1,
+            ..pointer
+        });
+        let (old, new) = (self.hovered_in_frame, inner.map(|(node, _)| node));
+        self.hover(old, new, &in_frame);
+        self.hovered_in_frame = new;
+        match new {
+            Some(node) => {
+                self.fire_mouse(&["pointermove", "mousemove"], Some(node), None, &in_frame)
             }
-            // Du plus profond au plus englobant.
-            for node in left.iter().filter(|n| !entered.contains(n)) {
-                self.fire_mouse(
-                    &["pointerleave", "mouseleave"],
-                    Some(*node),
-                    target,
-                    &pointer,
-                );
-            }
-            if target.is_some() {
-                self.fire_mouse(&["pointerover", "mouseover"], target, old, &pointer);
-            }
-            // Du plus englobant au plus profond.
-            for node in entered.iter().rev().filter(|n| !left.contains(n)) {
-                self.fire_mouse(&["pointerenter", "mouseenter"], Some(*node), old, &pointer);
-            }
-            self.hovered = target;
-        }
-        self.fire_mouse(&["pointermove", "mousemove"], target, None, &pointer);
+            None => self.fire_mouse(&["pointermove", "mousemove"], target, None, &pointer),
+        };
         self.dirty && !before
+    }
+
+    /// The pointer goes from the element `old` to the element `target` of
+    /// the same document, or of two documents that share no element:
+    /// `mouseout` and `mouseleave` on what is left, then `mouseover` and
+    /// `mouseenter` on what is entered, with their `pointer…` twins.
+    fn hover(&mut self, old: Option<NodeId>, target: Option<NodeId>, pointer: &MouseInput) {
+        if old == target {
+            return;
+        }
+        let chain = |node: Option<NodeId>| -> Vec<NodeId> {
+            node.into_iter()
+                .flat_map(|n| std::iter::once(n).chain(self.doc.ancestors(n)))
+                .filter(|n| self.doc.element(*n).is_some())
+                .collect()
+        };
+        let (left, entered) = (chain(old), chain(target));
+        if old.is_some() {
+            self.fire_mouse(&["pointerout", "mouseout"], old, target, pointer);
+        }
+        // Du plus profond au plus englobant.
+        for node in left.iter().filter(|n| !entered.contains(n)) {
+            self.fire_mouse(
+                &["pointerleave", "mouseleave"],
+                Some(*node),
+                target,
+                pointer,
+            );
+        }
+        if target.is_some() {
+            self.fire_mouse(&["pointerover", "mouseover"], target, old, pointer);
+        }
+        // Du plus englobant au plus profond.
+        for node in entered.iter().rev().filter(|n| !left.contains(n)) {
+            self.fire_mouse(&["pointerenter", "mouseenter"], Some(*node), old, pointer);
+        }
+    }
+
+    /// Element of the document of a frame under the point (`x`, `y`) of
+    /// the page, and that point in the frame's own viewport.
+    fn frame_target(&self, x: f32, y: f32) -> Option<(NodeId, (f32, f32))> {
+        let element = self.node_at(x, y)?;
+        let (inner, local) = self.frame_node_at(element, x, y)?;
+        let inner = std::iter::once(inner)
+            .chain(self.doc.ancestors(inner))
+            .find(|n| self.doc.element(*n).is_some())?;
+        Some((inner, local))
     }
 
     /// Bouton `input.button` enfoncé (`down`) ou relâché au point
@@ -3307,11 +3349,17 @@ impl Page {
         if self.engine.is_none() {
             return false;
         }
-        let target = self.mouse_target(input.x, input.y);
-        let pointer = MouseInput {
+        let mut target = self.mouse_target(input.x, input.y);
+        let mut pointer = MouseInput {
             buttons: self.buttons,
             ..self.client_input(input)
         };
+        // Over a frame drawn by the page, the button is pressed in the
+        // frame's document.
+        if let Some((inner, local)) = self.frame_target(input.x, input.y) {
+            target = Some(inner);
+            (pointer.x, pointer.y) = local;
+        }
         let before = self.dirty;
         let kinds: &[&str] = if down {
             &["pointerdown", "mousedown"]
@@ -3897,9 +3945,10 @@ impl Page {
     /// LIMITES : le document du cadre est recopié et remis en page à chaque
     /// peinture de la page ; ses
     /// animations ne sont pas dessinées. A
-    /// frame scrolls as a zone of the page, and a click reaches its
-    /// document ([`Page::click`]); the other pointer events, the keyboard
-    /// and the scroll position seen by the frame's scripts do not.
+    /// frame scrolls as a zone of the page, and the pointer and the
+    /// keyboard reach its document ([`Page::click`], [`Page::mouse_move`],
+    /// [`Page::mouse_button`]); the scroll position seen by the frame's
+    /// scripts does not follow.
     fn paint_frames(
         &mut self,
         tree: &rutilium_layout::LayoutTree,
@@ -8685,6 +8734,101 @@ mod tests {
         }
         asked.sort();
         assert_eq!(asked, ["/dossier/mid.html", "/dossier/other.html"]);
+    }
+
+    #[test]
+    fn the_pointer_moves_and_presses_in_the_document_of_a_frame() {
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<body style='margin:0'><div id=above style='height:20px'></div>
+             <iframe src='inner.html' style='border:0;margin-left:30px;width:200px;height:100px;display:block'></iframe>
+             <script>
+               var heard = [];
+               for (const kind of ['mousemove', 'mousedown', 'mouseup', 'mouseover', 'mouseout']) {
+                 addEventListener(kind, (e) => {
+                   heard.push(kind + ':' + (e.target.id || e.target.tagName));
+                   document.body.setAttribute('data-page', heard.join(' '));
+                 });
+               }
+             </script>",
+        );
+        let frame = Url::parse("https://exemple.test/dossier/inner.html").expect("url");
+        assert!(p.set_frame(
+            &frame,
+            Some(
+                "<body style='margin:0'>
+                 <div id=first style='height:40px'><span id=word>first</span></div>
+                 <div id=second style='height:40px'></div>
+                 <script>
+                   var seen = [];
+                   for (const kind of ['mousemove', 'mousedown', 'mouseup', 'mouseover', 'mouseout',
+                                       'mouseenter', 'mouseleave']) {
+                     document.addEventListener(kind, (e) => {
+                       seen.push(kind + ':' + e.target.id + '@' + e.clientX + ',' + e.clientY);
+                       parent.document.body.setAttribute('data-seen', seen.join(' '));
+                     }, true);
+                   }
+                 </script>"
+            )
+        ));
+        p.run_scripts();
+        p.load_ready_frames();
+        p.update(&mut text, VIEWPORT);
+        // What was heard since the last reading.
+        let mut read_to: HashMap<&str, usize> = HashMap::new();
+        let mut read = |p: &mut Page, name: &'static str| {
+            let doc = p.document();
+            let body = doc
+                .descendants(doc.root())
+                .find(|n| doc.element(*n).is_some_and(|e| e.is_html("body")))
+                .expect("body");
+            let value = doc
+                .element(body)
+                .and_then(|e| e.attr(name))
+                .unwrap_or_default()
+                .to_owned();
+            let from = read_to.insert(name, value.len()).unwrap_or(0);
+            value[from..].trim().to_owned()
+        };
+        let at = |x: f32, y: f32| MouseInput {
+            x,
+            y,
+            ..MouseInput::default()
+        };
+        // Into the frame, over its second block: the page sees its frame
+        // element entered and no move; the frame's document sees its own
+        // elements, at a point of its own viewport.
+        p.mouse_move(&at(40.0, 70.0));
+        assert_eq!(read(&mut p, "data-page"), "mouseover:IFRAME");
+        let seen = read(&mut p, "data-seen");
+        assert!(seen.contains("mouseover:second@10,50"), "{seen}");
+        assert!(seen.ends_with("mousemove:second@10,50"), "{seen}");
+        // From one element of the frame to another: the page hears nothing.
+        p.mouse_move(&at(40.0, 30.0));
+        assert_eq!(read(&mut p, "data-page"), "");
+        let seen = read(&mut p, "data-seen");
+        assert!(seen.starts_with("mouseout:second@10,10"), "{seen}");
+        assert!(seen.contains("mouseleave:second@10,10"), "{seen}");
+        assert!(seen.contains("mouseenter:first@10,10"), "{seen}");
+        assert!(seen.ends_with("mousemove:word@10,10"), "{seen}");
+        // The button, pressed and released in the frame.
+        p.mouse_button(true, &at(40.0, 30.0));
+        p.mouse_button(false, &at(40.0, 30.0));
+        assert_eq!(read(&mut p, "data-page"), "");
+        assert_eq!(
+            read(&mut p, "data-seen"),
+            "mousedown:word@10,10 mouseup:word@10,10"
+        );
+        // Out of the frame: its elements are left, and the page hears its
+        // own again.
+        p.mouse_move(&at(5.0, 5.0));
+        let seen = read(&mut p, "data-seen");
+        assert!(seen.starts_with("mouseout:word@"), "{seen}");
+        assert!(!seen.contains("mousemove"), "{seen}");
+        assert_eq!(
+            read(&mut p, "data-page"),
+            "mouseout:IFRAME mouseover:above mousemove:above"
+        );
     }
 
     #[test]
