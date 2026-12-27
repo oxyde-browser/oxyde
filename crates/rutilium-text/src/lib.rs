@@ -55,6 +55,67 @@ pub struct TextContext {
     pub layouts: LayoutContext<TextBrush>,
     /// Polices de pages déjà enregistrées : (famille, clé).
     web_fonts: std::collections::HashSet<(String, String)>,
+    /// Shaped paragraphs kept from one layout of the document to the next.
+    pub shaped: ShapedCache,
+}
+
+/// Shaped paragraphs of the current and of the previous layout pass.
+///
+/// Shaping is by far the most expensive part of laying out text, and a
+/// page that reads its geometry between two small changes has the whole
+/// document laid out again, with nearly all of its paragraphs unchanged.
+/// A paragraph is kept under a key that describes everything it was built
+/// from (styles, text, inline boxes); line breaking and alignment are not
+/// part of it and are redone on the copy handed out.
+///
+/// The cache holds two generations: [`ShapedCache::next_pass`] drops what
+/// the previous pass did not use, so its size follows the document.
+#[derive(Default)]
+pub struct ShapedCache {
+    current: std::collections::HashMap<String, (TextLayout, String)>,
+    previous: std::collections::HashMap<String, (TextLayout, String)>,
+}
+
+impl ShapedCache {
+    /// Starts a layout pass: what the last pass used stays available,
+    /// what it did not use is dropped.
+    pub fn next_pass(&mut self) {
+        self.previous = std::mem::take(&mut self.current);
+    }
+
+    /// The paragraph shaped under `key`, before line breaking.
+    pub fn get(&mut self, key: &str) -> Option<(TextLayout, String)> {
+        if let Some(hit) = self.current.get(key) {
+            return Some(hit.clone());
+        }
+        let (key, hit) = self.previous.remove_entry(key)?;
+        let copy = hit.clone();
+        self.current.insert(key, hit);
+        Some(copy)
+    }
+
+    /// Keeps a paragraph shaped under `key`, before line breaking.
+    pub fn put(&mut self, key: String, layout: &TextLayout, text: &str) {
+        self.current.insert(key, (layout.clone(), text.to_owned()));
+    }
+
+    /// Forgets everything: the set of fonts changed.
+    pub fn clear(&mut self) {
+        self.current.clear();
+        self.previous.clear();
+    }
+
+    /// Number of paragraphs kept.
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.current.len() + self.previous.len()
+    }
+
+    /// True when nothing is kept.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
 }
 
 impl Default for TextContext {
@@ -77,6 +138,7 @@ impl TextContext {
             fonts,
             layouts: LayoutContext::new(),
             web_fonts: std::collections::HashSet::new(),
+            shaped: ShapedCache::default(),
         }
     }
 
@@ -132,6 +194,8 @@ impl TextContext {
             return false;
         }
         self.web_fonts.insert(entry);
+        // A new font can change which face any text is shaped with.
+        self.shaped.clear();
         true
     }
 }
