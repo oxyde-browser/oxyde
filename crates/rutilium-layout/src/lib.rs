@@ -1545,25 +1545,37 @@ impl Engine<'_> {
     /// Largeur extérieure qu'occuperait `fragment` sans contrainte de largeur.
     fn max_content(&self, fragment: &Fragment, available: f32) -> f32 {
         match fragment {
-            Fragment::Text(t) => t
-                .layout
-                .calculate_content_widths()
-                .max
-                .min(available + 1.0e6),
+            Fragment::Text(t) => {
+                let mut max = t.layout.calculate_content_widths().max;
+                // An inline-level box whose width is a percentage was laid
+                // out against the width being measured: it asks for the
+                // room of its content only.
+                for inline in &t.boxes {
+                    if let Fragment::Box(b) = inline
+                        && matches!(b.style.width, Size::Percent(_))
+                    {
+                        let margins = px(b.style.margin.left, available)
+                            + px(b.style.margin.right, available);
+                        max += self.max_content(inline, available) - (b.border_box.w + margins);
+                    }
+                }
+                max.max(0.0).min(available + 1.0e6)
+            }
             Fragment::Box(b) => {
                 let margins =
                     px(b.style.margin.left, available) + px(b.style.margin.right, available);
-                // Une largeur en pourcentage ne dit rien de la place que
-                // le contenu demande.
-                if matches!(b.style.width, Size::Px(_))
-                    || b.node
-                        .is_some_and(|n| self.intrinsic_size(n, &b.style).is_some())
-                {
-                    return b.border_box.w + margins;
-                }
                 let pad = edges_px(b.style.padding, available);
                 let bw = b.style.border_widths();
                 let extras = pad.left + pad.right + bw.left + bw.right;
+                let intrinsic = b.node.and_then(|n| self.intrinsic_size(n, &b.style));
+                // Une largeur en pourcentage ne dit rien de la place que
+                // le contenu demande.
+                if let (Some((w, _)), Size::Percent(_)) = (intrinsic, b.style.width) {
+                    return bounded_width(&b.style, w, extras) + margins;
+                }
+                if matches!(b.style.width, Size::Px(_)) || intrinsic.is_some() {
+                    return b.border_box.w + margins;
+                }
                 let grid = b
                     .node
                     .filter(|_| b.style.grid_container)
@@ -2465,6 +2477,23 @@ mod tests {
             300.0,
         );
         assert_eq!(rect(&doc, &tree, "b").y, 10.0);
+    }
+
+    #[test]
+    fn a_percentage_wide_inline_block_does_not_widen_a_flex_item() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} #row{display:flex; width:400px}\
+             #col{display:flex; flex-direction:column}\
+             #wide{display:inline-block; width:100%}</style>\
+             <div id=row><div id=text>some text</div>\
+             <div id=col><div><span id=wide>ok</span></div></div></div>",
+            500.0,
+        );
+        let text = rect(&doc, &tree, "text");
+        let col = rect(&doc, &tree, "col");
+        assert!(text.x >= 0.0, "the text stays in the row: {text:?}");
+        assert!(col.w < 100.0, "as wide as its content: {col:?}");
+        assert!(col.x + col.w <= 400.0, "inside the row: {col:?}");
     }
 
     #[test]
