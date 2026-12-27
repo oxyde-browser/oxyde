@@ -70,6 +70,9 @@ of the version.
 
 ### Fixed
 
+- The margins, borders and padding of an inline element stay on the line of its text: a line
+  no longer breaks between a padded word and its padding, and a box sized to its content
+  with `white-space: nowrap` counts them.
 - A script that writes `location = address` navigates, as `location.href = address` does.
 - Horizontal margins, borders and padding of an inline element (a `<span>`, a link) take
   their room in the line: the text that follows no longer touches or overlaps it.

@@ -113,6 +113,12 @@ fn first_text(fragments: &[Fragment]) -> Option<&TextFragment> {
     None
 }
 
+/// Bytes taken at the start of the laid out text of a text area by the
+/// spacer of `text-indent`, which is not part of its content.
+fn indent_bytes(text: &str) -> usize {
+    text.len() - text.trim_start_matches(crate::SPACER).len()
+}
+
 /// Position, dans le contenu de la zone de texte `node`, du caractère le
 /// plus proche du point (`x`, `y`) ; 0 pour une zone vide, `None` si la
 /// zone n'est pas mise en page.
@@ -123,7 +129,9 @@ pub fn area_caret_at(tree: &crate::LayoutTree, node: NodeId, x: f32, y: f32) -> 
         match fragment {
             Fragment::Box(b) if b.node == Some(node) => {
                 return Some(first_text(&b.children).map_or(0, |text| {
-                    Cursor::from_point(&text.layout, x - text.x, y - text.y).index()
+                    Cursor::from_point(&text.layout, x - text.x, y - text.y)
+                        .index()
+                        .saturating_sub(indent_bytes(&text.text))
                 }));
             }
             Fragment::Box(b) => stack.extend(b.children.iter()),
@@ -246,7 +254,7 @@ impl Engine<'_> {
     fn area_caret(&self, style: &ComputedStyle, content: Rect, children: &[Fragment]) -> Fragment {
         let rect = match first_text(children).filter(|text| !text.text.is_empty()) {
             Some(text) => {
-                let mut caret = self.doc.caret().min(text.text.len());
+                let mut caret = (self.doc.caret() + indent_bytes(&text.text)).min(text.text.len());
                 while !text.text.is_char_boundary(caret) {
                     caret -= 1;
                 }
@@ -539,5 +547,37 @@ impl Engine<'_> {
             }
             _ => self.text_field(node, style, content, kind == "password"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Caret position found at the far right of the first line of a text
+    /// area holding "abc", with the given style.
+    fn caret_at_the_end(style: &str) -> Option<usize> {
+        let html = format!(
+            "<body style='margin:0'><textarea style='width:300px;height:60px;{style}'>abc</textarea></body>"
+        );
+        let doc = rutilium_html::parse_document(&html);
+        let viewport = brookite::Viewport {
+            width: 400.0,
+            height: 600.0,
+        };
+        let sheets = brookite::collect_style_elements(&doc);
+        let styles = brookite::compute_styles(&doc, &sheets, viewport);
+        let mut text = rutilium_text::TextContext::new();
+        let tree = crate::layout_document(&doc, &styles, &mut text, viewport, &|_| None);
+        let area = doc
+            .descendants(doc.root())
+            .find(|n| doc.element(*n).is_some_and(|e| e.is_html("textarea")))?;
+        area_caret_at(&tree, area, 290.0, 12.0)
+    }
+
+    #[test]
+    fn the_indent_of_a_text_area_does_not_shift_its_caret() {
+        assert_eq!(caret_at_the_end(""), Some(3));
+        assert_eq!(caret_at_the_end("text-indent:40px"), Some(3));
     }
 }

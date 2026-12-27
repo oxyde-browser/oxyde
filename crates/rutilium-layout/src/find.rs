@@ -31,6 +31,11 @@ fn fold(text: &str) -> Folded {
         ends: Vec::with_capacity(text.len()),
     };
     for (start, c) in text.char_indices() {
+        // The spacers that stand for the edges of inline elements are not
+        // text of the page: a match runs through them.
+        if c == crate::SPACER || c == crate::SPACER_START {
+            continue;
+        }
         let end = start + c.len_utf8();
         for lower in c.to_lowercase() {
             folded.text.push(lower);
@@ -194,6 +199,26 @@ mod tests {
         assert!(find_text(&tree, "rendu un").is_empty());
         assert!(find_text(&tree, "").is_empty());
         assert!(find_text(&tree, "absent").is_empty());
+    }
+
+    #[test]
+    fn a_match_runs_through_the_edges_of_an_inline_element() {
+        let tree = layout(
+            "<body style='margin:0'><p style='text-indent:20px'>ab<span style='padding:0 12px;\
+             margin:0 3px'>cd</span>ef</p></body>",
+            400.0,
+        );
+        for needle in ["abcdef", "ab", "bc", "cd", "de", "ef"] {
+            assert_eq!(find_text(&tree, needle).len(), 1, "{needle}");
+        }
+        // The rectangle of the whole match covers the letters and the edges.
+        let whole = &find_text(&tree, "abcdef")[0];
+        let letters: f32 = ["ab", "cd", "ef"]
+            .iter()
+            .map(|part| find_text(&tree, part)[0][0].w)
+            .sum();
+        let width: f32 = whole.iter().map(|rect| rect.w).sum();
+        assert!(width >= letters + 29.0, "{width} for {letters} of letters");
     }
 
     #[test]
