@@ -103,7 +103,9 @@ of the version.
 - A script that writes a `data-*` or `aria-*` attribute and then reads a position or a size
   (`getBoundingClientRect`, `offsetWidth`, `scrollTo`…) no longer makes the whole document
   be styled and laid out again when no style sheet reads that attribute: on a page of
-  18,000 elements each such read cost about 60 ms, and 200 of them now take 64 ms in all.
+  18,000 elements each such read cost about 60 ms, and 200 of them now take 64 ms in all. This
+  holds however many such attributes a page writes: only the 64 changed last are tracked, and
+  a cached geometry older than a forgotten change is computed again.
 - A read of a position or a size no longer parses and copies every style sheet of the page:
   the parsed sheets are kept from one read to the next while the document names the same
   `<style>` texts and style sheet links.
