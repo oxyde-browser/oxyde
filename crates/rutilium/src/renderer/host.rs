@@ -898,6 +898,16 @@ impl RemotePage {
             }
         }
         self.stale |= stale;
+        // A frame that is gone, or whose process stopped, does not keep
+        // the keyboard: it goes back to the page.
+        if let Some(frame) = self.focus
+            && self
+                .frames
+                .get(&frame)
+                .is_none_or(|frame| frame.page.crashed)
+        {
+            self.focus = None;
+        }
         for (number, message) in for_page {
             // The frame's process was already checked for the origin it
             // gives; the message must also be meant for this page's site.

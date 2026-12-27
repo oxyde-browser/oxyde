@@ -78,7 +78,7 @@ that kept the window of a frame from before its load keeps the old, empty one.
 | 4b | A process per site of frame: the page's process names its remote frames, the browser starts a process for each, locked to its site, and carries the messages between processes after checking the sender's origin and the target's site | large | done |
 | 5 | Picture of a remote frame: the page's picture keeps the place of the frame (`DisplayItem::Frame`), the browser gives the frame's process the size of that place and puts its picture there (`rutilium_paint::fill_frames`, `RemotePage::compose`) | medium | done |
 | 6 | Input routed to a remote frame: the browser finds the frame under the pointer in the page's picture (`rutilium_paint::frame_at`) and sends the click, the mouse events, the hover and the wheel to its process at the point of its own window; the keyboard follows the last click; the frame's scroll positions are written in its picture | medium to large | done, see below |
-| 7 | Find in page, selection, screenshots, accessibility, crashed frame, process limit, `--single-process` | medium | to do |
+| 7 | Find in page, selection, screenshots, accessibility, process limit, `--single-process`; a frame whose process stops (done: its place empties, the keyboard goes back to the page, the page goes on) | medium | started |
 
 What step 4a gives a remote window, and what it leaves out: `postMessage` both ways,
 `parent`, `top`, `length` (0), `closed`, a write-only `location`; `top` of an embedded page
@@ -113,6 +113,10 @@ site of the top page are to replace that.
 The picture of a remote frame alone (step 5 before step 4) was considered and set aside: the
 frames that sites wait for talk to their page with `postMessage`, so the process and the
 messages come first.
+
+To try a remote frame by hand in the real window, `cargo run --release -p rutilium --example
+two_sites` serves a page and its frame under two local names, which are two sites, and opens
+it in the browser built next to it.
 
 `--cross-site-frames` is to be removed once a remote frame takes input (step 6) and the
 measurements that use the option are done: until then it is the only way to see such a
