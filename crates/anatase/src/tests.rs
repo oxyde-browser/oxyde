@@ -4065,3 +4065,25 @@ fn a_function_with_many_variables_resolves_its_names() {
         "0,again,number,349,42"
     );
 }
+
+/// Code run by a direct `eval` inside a `with` statement resolves names
+/// like the code around the call: the object hides the bindings declared
+/// outside the statement, and yields to those declared inside it.
+#[test]
+fn direct_eval_inside_with_looks_in_the_object_first() {
+    let run = |body: &str| {
+        eval(&format!(
+            "(function () {{ var v = 1; var o = {{ v: 100 }}; {body} }})()"
+        ))
+    };
+    assert_eq!(run("with (o) { return eval('v'); }"), "100");
+    assert_eq!(
+        run("with (o) { eval('var v = 5'); } return [v, o.v].join();"),
+        "1,5"
+    );
+    assert_eq!(run("with (o) { let v = 7; return eval('v'); }"), "7");
+    assert_eq!(
+        run("with ({}) { eval('var fresh = 4'); return [eval('v'), fresh].join(); }"),
+        "1,4"
+    );
+}
