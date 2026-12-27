@@ -512,7 +512,7 @@ pub(crate) fn fetch_for_script(
     }
     // La page ne demande que du http(s) ; on le revérifie avant d'ouvrir une connexion.
     if !matches!(request.url.scheme(), "http" | "https") {
-        return Err(format!("protocole « {} » refusé", request.url.scheme()));
+        return Err(format!("protocol '{}' refused", request.url.scheme()));
     }
     let send = |method: &str, headers: Vec<(String, String)>, body: Vec<u8>| {
         network::send(&sagenite::HttpRequest {
@@ -705,7 +705,7 @@ pub(crate) fn settle_fetches(page: &mut Page) {
             active = true;
             page.complete_fetch(id, answer);
             if last_answer.elapsed() > SLOW {
-                journal("réponse livrée aux scripts (lente)", last_answer);
+                journal("answer delivered to the scripts (slow)", last_answer);
             }
         }
         // Les minuteurs suivent le temps virtuel tant qu'il devance l'horloge ;
@@ -724,7 +724,7 @@ pub(crate) fn settle_fetches(page: &mut Page) {
         let before = Instant::now();
         active |= load_late_resources(page);
         if before.elapsed() > SLOW {
-            journal("ressources ajoutées par les scripts (lentes)", before);
+            journal("resources added by the scripts (slow)", before);
         }
         quiet = if active { 0 } else { quiet + 1 };
         let waiting = outstanding > 0 && last_answer.elapsed() < STALLED;
@@ -735,7 +735,7 @@ pub(crate) fn settle_fetches(page: &mut Page) {
             break;
         }
     }
-    journal("stabilisation de la page", start);
+    journal("page settling", start);
     report_console(page);
 }
 
@@ -1113,7 +1113,7 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
             };
         }
     };
-    journal("document reçu", started);
+    journal("document received", started);
     let xml = xml_type_of(&url);
     let mut page = Page::from_source(url, &html, xml);
     // A worker's `importScripts` reads a computed address on the spot.
@@ -1194,10 +1194,10 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
     if let Some(viewport) = viewport_hint() {
         page.set_viewport(viewport);
     }
-    journal("ressources du document reçues", started);
+    journal("document resources received", started);
     let before = Instant::now();
     page.run_scripts();
-    journal("scripts du document exécutés", before);
+    journal("document scripts run", before);
     report_console(&mut page);
     Loaded { page, error: None }
 }

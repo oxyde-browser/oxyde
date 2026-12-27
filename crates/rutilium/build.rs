@@ -51,8 +51,7 @@ fn link_icon() {
     let ico = manifest.join("../../assets/icones/rutilium.ico");
     println!("cargo:rerun-if-changed={}", ico.display());
     let bytes = std::fs::read(&ico).unwrap_or_else(|e| panic!("{} : {e}", ico.display()));
-    let res =
-        ico_to_res(&bytes).unwrap_or_else(|| panic!("{} : fichier .ico invalide", ico.display()));
+    let res = ico_to_res(&bytes).unwrap_or_else(|| panic!("{}: invalid .ico file", ico.display()));
     let out = Path::new(&std::env::var("OUT_DIR").unwrap_or_default()).join("rutilium.res");
     std::fs::write(&out, res).unwrap_or_else(|e| panic!("{} : {e}", out.display()));
     println!("cargo:rustc-link-arg-bins={}", out.display());

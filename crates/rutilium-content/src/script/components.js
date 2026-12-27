@@ -63,7 +63,7 @@
   // ---- Interfaces que les pages nomment sans s'en servir --------------------------------------------------
   // Des bibliothèques lisent `Window.prototype`, `SVGElement.prototype`… dès
   // leur chargement : l'interface doit exister, même réduite.
-  const illegal = (name) => ({ [name]: function () { throw new TypeError("constructeur illégal"); } }[name]);
+  const illegal = (name) => ({ [name]: function () { throw new TypeError("illegal constructor"); } }[name]);
   // Interface d'un objet unique (`window`, `navigator`…) : son prototype
   // s'intercale devant celui de l'objet.
   const singleton = (name, instance) => {
@@ -161,7 +161,7 @@
     return list;
   };
   class FileList {
-    constructor() { throw new TypeError("constructeur illégal"); }
+    constructor() { throw new TypeError("illegal constructor"); }
     get length() { return fileLists.get(this).length; }
     item(rank) { return fileLists.get(this)[rank >>> 0] ?? null; }
     [Symbol.iterator]() { return fileLists.get(this)[Symbol.iterator](); }
@@ -188,7 +188,7 @@
   class DataTransferItem {
     #kind; #type; #data;
     constructor(kind, type, data) {
-      if (!creatingItem) throw new TypeError("constructeur illégal");
+      if (!creatingItem) throw new TypeError("illegal constructor");
       this.#kind = kind; this.#type = type; this.#data = data;
     }
     get kind() { return this.#kind; }
@@ -215,7 +215,7 @@
   class DataTransferItemList {
     #items;
     constructor(items) {
-      if (!Array.isArray(items) || !itemLists.has(items)) throw new TypeError("constructeur illégal");
+      if (!Array.isArray(items) || !itemLists.has(items)) throw new TypeError("illegal constructor");
       this.#items = items;
     }
     // Rangs lisibles (`items[0]`) : reposés après chaque changement.
@@ -231,10 +231,10 @@
         this.#renumber(this.#items.length - 1);
         return item;
       }
-      if (arguments.length < 2) throw new TypeError("add attend une donnée et un type");
+      if (arguments.length < 2) throw new TypeError("add expects a datum and a type");
       const format = String(type).toLowerCase();
       if (this.#items.some((item) => item.kind === "string" && item.type === format)) {
-        throw new DOMException("ce type est déjà présent", "NotSupportedError");
+        throw new DOMException("this type is already present", "NotSupportedError");
       }
       const item = newItem("string", format, String(data));
       this.#items.push(item);
@@ -326,7 +326,7 @@
   const TextTrackList = emptyList("TextTrackList", global.EventTarget, trackMembers);
   const AudioTrackList = emptyList("AudioTrackList", global.EventTarget, trackMembers);
   const VideoTrackList = emptyList("VideoTrackList", global.EventTarget, trackMembers);
-  const outOfRange = () => { throw new DOMException("rang hors de la plage", "IndexSizeError"); };
+  const outOfRange = () => { throw new DOMException("index out of range", "IndexSizeError"); };
   const TimeRanges = emptyList("TimeRanges", null, { start: outOfRange, end: outOfRange });
   const mediaLists = new WeakMap();
   const mediaList = (name, Interface) => ({
@@ -365,7 +365,7 @@
   function elementsAt(doc, x, y) {
     const [px, py] = [Number(x), Number(y)];
     if (!Number.isFinite(px) || !Number.isFinite(py)) {
-      throw new TypeError("elementFromPoint : deux coordonnées finies sont attendues");
+      throw new TypeError("elementFromPoint: two finite coordinates are expected");
     }
     if (px < 0 || py < 0 || px > global.innerWidth || py > global.innerHeight) return [];
     const found = [];
@@ -438,18 +438,18 @@
     const report = parseXmlDocument("<parsererror xmlns=\"" + PARSER_ERROR + "\"/>", type);
     // Comme un élément créé par `createElementNS` : sans attribut `xmlns`.
     report.documentElement.removeAttribute("xmlns");
-    report.documentElement.textContent = "Erreur d'analyse XML : " + doc;
+    report.documentElement.textContent = "XML parsing error: " + doc;
     return report;
   };
   class DOMParser {
     parseFromString(text, type) {
       if (arguments.length < 2) {
-        throw new TypeError("DOMParser.parseFromString : deux arguments sont requis");
+        throw new TypeError("DOMParser.parseFromString: two arguments are required");
       }
       const source = String(text);
       if (type === "text/html") return parseHtmlDocument(source);
       if (!XML_TYPES.includes(type)) {
-        throw new TypeError("DOMParser.parseFromString : type « " + type + " » non pris en charge");
+        throw new TypeError("DOMParser.parseFromString: type ' " + type + " ' is not supported");
       }
       return parseXml(source, type);
     }
@@ -470,10 +470,10 @@
   // `HTMLElement` devient constructible : une classe peut l'étendre.
   function HTMLElement() {
     if (new.target === undefined || new.target === HTMLElement) {
-      throw new TypeError("constructeur illégal");
+      throw new TypeError("illegal constructor");
     }
     const definition = byConstructor.get(new.target);
-    if (definition === undefined) throw new TypeError("constructeur illégal : élément non défini");
+    if (definition === undefined) throw new TypeError("illegal constructor: element not defined");
     let element = upgrading;
     upgrading = null;
     if (element === null) {
@@ -511,7 +511,7 @@
     upgrading = element;
     try {
       const made = new definition.constructor();
-      if (made !== element) throw new TypeError("le constructeur de <" + definition.name + "> a rendu un autre objet");
+      if (made !== element) throw new TypeError("the constructor of <" + definition.name + "> returned another object");
     } catch (error) {
       upgrading = null;
       report(error);
@@ -697,21 +697,21 @@
   define(global.Element.prototype, "attachShadow", {
     value: function attachShadow(init) {
       if (init === null || typeof init !== "object") {
-        throw new TypeError("attachShadow : un dictionnaire { mode } est attendu");
+        throw new TypeError("attachShadow: a { mode } dictionary is expected");
       }
       const mode = String(init.mode);
       if (mode !== "open" && mode !== "closed") {
-        throw new TypeError("attachShadow : mode « " + mode + " » inconnu (open ou closed)");
+        throw new TypeError("attachShadow: mode ' " + mode + " ' is unknown (open or closed)");
       }
       const name = this.localName;
       const allowed = this.namespaceURI === "http://www.w3.org/1999/xhtml"
         && (SHADOW_HOSTS.has(name) || (VALID.test(name) && !RESERVED.has(name)));
       if (!allowed) {
-        throw new DOMException("<" + name + "> ne peut pas porter d'arbre fantôme", "NotSupportedError");
+        throw new DOMException("<" + name + "> cannot host a shadow tree", "NotSupportedError");
       }
       const root = attachShadowRoot(this, mode === "open");
       if (root === null) {
-        throw new DOMException("cet élément porte déjà un arbre fantôme", "NotSupportedError");
+        throw new DOMException("this element already hosts a shadow tree", "NotSupportedError");
       }
       Object.setPrototypeOf(root, ShadowRoot.prototype);
       shadowInit.set(root, {
@@ -773,19 +773,19 @@
     define(name, constructor, options) {
       const text = String(name);
       if (typeof constructor !== "function" || constructor.prototype === undefined) {
-        throw new TypeError("customElements.define : un constructeur est attendu");
+        throw new TypeError("customElements.define: a constructor is expected");
       }
       if (!VALID.test(text) || RESERVED.has(text)) {
-        throw new DOMException("« " + text + " » n'est pas un nom d'élément personnalisé valide", "SyntaxError");
+        throw new DOMException("'" + text + " ' is not a valid custom element name", "SyntaxError");
       }
       if (definitions.has(text)) {
-        throw new DOMException("l'élément <" + text + "> est déjà défini", "NotSupportedError");
+        throw new DOMException("the element <" + text + "> is already defined", "NotSupportedError");
       }
       if (byConstructor.has(constructor)) {
-        throw new DOMException("ce constructeur définit déjà un autre élément", "NotSupportedError");
+        throw new DOMException("this constructor already defines another element", "NotSupportedError");
       }
       if (options?.extends !== undefined) {
-        throw new DOMException("les éléments natifs personnalisés ne sont pas pris en charge", "NotSupportedError");
+        throw new DOMException("customized built-in elements are not supported", "NotSupportedError");
       }
       const observed = new Set(Array.from(constructor.observedAttributes ?? [], String));
       const definition = { name: text, constructor, observed };
@@ -822,7 +822,7 @@
     whenDefined(name) {
       const text = String(name);
       if (!VALID.test(text) || RESERVED.has(text)) {
-        return Promise.reject(new DOMException("nom d'élément personnalisé invalide : " + text, "SyntaxError"));
+        return Promise.reject(new DOMException("invalid custom element name: " + text, "SyntaxError"));
       }
       const known = definitions.get(text);
       if (known !== undefined) return Promise.resolve(known.constructor);
@@ -991,7 +991,7 @@
   class CSSRule {
     #text;
     constructor(key, text) {
-      if (key !== splitRules) throw new TypeError("constructeur illégal");
+      if (key !== splitRules) throw new TypeError("illegal constructor");
       this.#text = text;
     }
     get cssText() { return this.#text; }
@@ -1053,7 +1053,7 @@
     // Les règles d'une feuille chargée par `<link>` ne sont pas tenues côté
     // scripts : elle répond comme une feuille d'une autre origine.
     #readable() {
-      if (this.#opaque) throw new DOMException("les règles de cette feuille ne sont pas lisibles", "SecurityError");
+      if (this.#opaque) throw new DOMException("the rules of this sheet cannot be read", "SecurityError");
     }
     get rules() { return this.cssRules; }
     get cssText() { return this.#disabled ? "" : this.#rules.join("\n"); }
@@ -1079,9 +1079,9 @@
     insertRule(rule, index = 0) {
       this.#readable();
       const at = Number(index) >>> 0;
-      if (at > this.#rules.length) throw new DOMException("insertRule : rang hors de la feuille", "IndexSizeError");
+      if (at > this.#rules.length) throw new DOMException("insertRule: index out of the sheet", "IndexSizeError");
       const parsed = splitRules(String(rule));
-      if (parsed.length !== 1) throw new DOMException("insertRule : une règle et une seule", "SyntaxError");
+      if (parsed.length !== 1) throw new DOMException("insertRule: one rule and only one", "SyntaxError");
       this.#rules.splice(at, 0, parsed[0]);
       this.#refresh();
       return at;
@@ -1089,7 +1089,7 @@
     deleteRule(index) {
       this.#readable();
       const at = Number(index) >>> 0;
-      if (at >= this.#rules.length) throw new DOMException("deleteRule : rang hors de la feuille", "IndexSizeError");
+      if (at >= this.#rules.length) throw new DOMException("deleteRule: index out of the sheet", "IndexSizeError");
       this.#rules.splice(at, 1);
       this.#refresh();
     }
@@ -1134,7 +1134,7 @@
   });
   class StyleSheetList {
     constructor(key, sheets) {
-      if (key !== splitRules) throw new TypeError("constructeur illégal");
+      if (key !== splitRules) throw new TypeError("illegal constructor");
       sheets.forEach((sheet, index) => { this[index] = sheet; });
       define(this, "length", { value: sheets.length });
     }
@@ -1182,7 +1182,7 @@
   const checkedSheets = (value) => {
     const sheets = Array.from(value);
     for (const sheet of sheets) {
-      if (!(sheet instanceof CSSStyleSheet)) throw new TypeError("adoptedStyleSheets : une CSSStyleSheet est attendue");
+      if (!(sheet instanceof CSSStyleSheet)) throw new TypeError("adoptedStyleSheets: a CSSStyleSheet is expected");
     }
     return sheets;
   };

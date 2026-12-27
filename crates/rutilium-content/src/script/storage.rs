@@ -21,7 +21,7 @@ const QUOTA: usize = 5 * 1024 * 1024;
 fn area(vm: &mut Vm, this: &Value) -> JsResult<usize> {
     match vm.host_data(this) {
         Some((CLASS_STORAGE, data)) => Ok(usize::from(data != 0)),
-        _ => Err(vm.error("TypeError", "cette méthode attend un objet Storage")),
+        _ => Err(vm.error("TypeError", "this method expects a Storage object")),
     }
 }
 
@@ -64,7 +64,7 @@ pub(super) fn store(vm: &mut Vm, area: usize, key: &str, value: &str) -> JsResul
         return Err(super::dom_exception(
             vm,
             "QuotaExceededError",
-            "la zone de stockage est pleine",
+            "the storage area is full",
         ));
     }
     let Some(entries) = entries(vm, area) else {

@@ -101,11 +101,11 @@ pub enum ExtensionError {
 impl std::fmt::Display for ExtensionError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Load(message) => write!(f, "module refusé : {message}"),
-            Self::NoSuchExport(name) => write!(f, "export introuvable : {name}"),
-            Self::OutOfFuel => f.write_str("carburant épuisé"),
-            Self::Trap(message) => write!(f, "arrêt de l'extension : {message}"),
-            Self::NotAllowed => f.write_str("aucun droit sur ce document"),
+            Self::Load(message) => write!(f, "module refused: {message}"),
+            Self::NoSuchExport(name) => write!(f, "export not found: {name}"),
+            Self::OutOfFuel => f.write_str("out of fuel"),
+            Self::Trap(message) => write!(f, "extension stopped: {message}"),
+            Self::NotAllowed => f.write_str("no rights on this document"),
         }
     }
 }
@@ -423,9 +423,9 @@ impl Extension {
             .data_mut()
             .handles
             .insert(node)
-            .map_err(|_| ExtensionError::Trap("table de handles pleine".to_owned()))?;
+            .map_err(|_| ExtensionError::Trap("handle table full".to_owned()))?;
         let bits = i64::try_from(handle.to_bits())
-            .map_err(|_| ExtensionError::Trap("handle hors bornes".to_owned()))?;
+            .map_err(|_| ExtensionError::Trap("handle out of bounds".to_owned()))?;
         self.store
             .set_fuel(self.limits.fuel_per_call)
             .map_err(|error| ExtensionError::Trap(error.to_string()))?;

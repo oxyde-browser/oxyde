@@ -278,7 +278,7 @@ fn require(vm: &mut Vm, args: &[Value], count: usize, name: &str) -> JsResult<()
     if args.len() < count {
         return Err(vm.error(
             "TypeError",
-            &format!("{name} : {count} argument(s) attendu(s)"),
+            &format!("{name}: {count} argument(s) expected"),
         ));
     }
     Ok(())

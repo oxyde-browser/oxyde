@@ -172,7 +172,7 @@ pub(crate) fn record(request: &HttpRequest, result: &Result<NetResponse, NetFail
             )
         }
         Err(failure) => format!(
-            "{number:04} {} {} : ÉCHEC {} — {}",
+            "{number:04} {} {}: FAILED {} — {}",
             request.method, request.url, failure.code, failure.text
         ),
     };

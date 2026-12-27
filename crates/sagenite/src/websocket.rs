@@ -249,9 +249,13 @@ impl Handshake {
         let secure = match self.url.scheme() {
             "wss" => true,
             "ws" => false,
-            other => return Err(format!("schéma « {other} » non pris en charge")),
+            other => return Err(format!("scheme '{other}' is not supported")),
         };
-        let host = self.url.host_str().ok_or("adresse sans hôte")?.to_owned();
+        let host = self
+            .url
+            .host_str()
+            .ok_or("address without a host")?
+            .to_owned();
         let port = self.url.port().unwrap_or(if secure { 443 } else { 80 });
         let connect_host = host
             .trim_start_matches('[')
@@ -318,12 +322,12 @@ impl Handshake {
                 break at;
             }
             if received.len() > MAX_HANDSHAKE_BYTES {
-                return Err("réponse à la poignée de main trop longue".to_owned());
+                return Err("answer to the handshake too long".to_owned());
             }
             let mut chunk = [0u8; 2048];
             let read = stream.read(&mut chunk).await.map_err(|e| e.to_string())?;
             if read == 0 {
-                return Err("connexion fermée pendant la poignée de main".to_owned());
+                return Err("connection closed during the handshake".to_owned());
             }
             received.extend_from_slice(chunk.get(..read).unwrap_or_default());
         };
@@ -348,7 +352,7 @@ fn check_response(head: &str, key: &str, protocols: &[String]) -> Result<String,
     let status = lines.next().unwrap_or_default();
     let mut parts = status.split(' ');
     if !parts.next().is_some_and(|v| v.starts_with("HTTP/1.1")) || parts.next() != Some("101") {
-        return Err(format!("le serveur a refusé la connexion : {status}"));
+        return Err(format!("the server refused the connection: {status}"));
     }
     let headers: Vec<(String, &str)> = lines
         .filter_map(|line| line.split_once(':'))
@@ -361,27 +365,27 @@ fn check_response(head: &str, key: &str, protocols: &[String]) -> Result<String,
             .map(|(_, value)| *value)
     };
     if !header("upgrade").is_some_and(|v| v.eq_ignore_ascii_case("websocket")) {
-        return Err("en-tête Upgrade absent ou invalide".to_owned());
+        return Err("Upgrade header missing or invalid".to_owned());
     }
     let upgrades = header("connection").is_some_and(|v| {
         v.split(',')
             .any(|token| token.trim().eq_ignore_ascii_case("upgrade"))
     });
     if !upgrades {
-        return Err("en-tête Connection absent ou invalide".to_owned());
+        return Err("Connection header missing or invalid".to_owned());
     }
     let expected = accept_for(key);
     if header("sec-websocket-accept") != Some(expected.as_str()) {
-        return Err("en-tête Sec-WebSocket-Accept absent ou invalide".to_owned());
+        return Err("Sec-WebSocket-Accept header missing or invalid".to_owned());
     }
     // Aucune extension n'a été proposée : le serveur n'en choisit pas.
     if header("sec-websocket-extensions").is_some_and(|v| !v.is_empty()) {
-        return Err("le serveur impose une extension non proposée".to_owned());
+        return Err("the server requires an extension that was not offered".to_owned());
     }
     match header("sec-websocket-protocol") {
         None | Some("") => Ok(String::new()),
         Some(chosen) if protocols.iter().any(|offered| offered == chosen) => Ok(chosen.to_owned()),
-        Some(chosen) => Err(format!("sous-protocole non proposé : {chosen}")),
+        Some(chosen) => Err(format!("subprotocol not offered: {chosen}")),
     }
 }
 

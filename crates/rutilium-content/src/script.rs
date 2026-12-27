@@ -354,7 +354,7 @@ fn this_node(vm: &mut Vm, this: &Value) -> JsResult<NodeId> {
         Some(node) => Ok(node),
         None => Err(vm.error(
             "TypeError",
-            "cette méthode attend un nœud du DOM comme receveur",
+            "this method expects a DOM node as the receiver",
         )),
     }
 }
@@ -707,7 +707,7 @@ fn selectors(vm: &mut Vm, source: &Value) -> JsResult<Vec<Selector>> {
         None => Err(dom_exception(
             vm,
             "SyntaxError",
-            &format!("sélecteur invalide : {text}"),
+            &format!("invalid selector: {text}"),
         )),
     }
 }
@@ -1428,7 +1428,10 @@ fn install_accessors(vm: &mut Vm) {
 fn attribute_receiver(vm: &mut Vm, receiver: &Value) -> JsResult<(u32, u64)> {
     match vm.host_data(receiver) {
         Some((CLASS_NODE, data)) => Ok((CLASS_NODE, data)),
-        _ => Err(vm.error("TypeError", "appel illégal : le receveur n'est pas un nœud")),
+        _ => Err(vm.error(
+            "TypeError",
+            "illegal invocation: the receiver is not a node",
+        )),
     }
 }
 
@@ -1789,7 +1792,7 @@ fn host_set_inner(
 fn node_arg(vm: &mut Vm, value: &Value) -> JsResult<NodeId> {
     match node_of(vm, value) {
         Some(node) => Ok(node),
-        None => Err(vm.error("TypeError", "un nœud du DOM est attendu en argument")),
+        None => Err(vm.error("TypeError", "a DOM node is expected as an argument")),
     }
 }
 
@@ -1893,7 +1896,7 @@ fn console_line(vm: &mut Vm, text: &str) {
 fn report(vm: &mut Vm, thrown: &Value) {
     let mut message = vm.display(thrown);
     if let Some(site) = vm.throw_site(thrown) {
-        message.push_str("\n    dans ");
+        message.push_str("\n    at ");
         message.push_str(&site);
     }
     // An exception is an object of the window whose code threw it: it is
@@ -1930,7 +1933,7 @@ fn report(vm: &mut Vm, thrown: &Value) {
         // La page a reçu l'exception (`window.onerror`) et peut l'avoir
         // tue : le diagnostic la montre quand même.
         if crate::diagnostics() {
-            console_line(vm, &format!("Exception signalée à la page : {message}"));
+            console_line(vm, &format!("Exception reported to the page: {message}"));
         }
         return;
     }
@@ -1941,9 +1944,7 @@ fn report(vm: &mut Vm, thrown: &Value) {
         let _ = vm.call(
             &error,
             &console,
-            &[Value::string(&format!(
-                "Exception non rattrapée : {message}"
-            ))],
+            &[Value::string(&format!("Uncaught exception: {message}"))],
         );
     }
 }
@@ -1964,7 +1965,7 @@ fn random_bytes(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     };
     let mut bytes = vec![0u8; count];
     if getrandom::fill(&mut bytes).is_err() {
-        return Err(vm.error("Error", "la source d'aléa du système est indisponible"));
+        return Err(vm.error("Error", "the system random source is unavailable"));
     }
     let items = bytes
         .into_iter()
@@ -2155,7 +2156,7 @@ fn add_timer(
         return Ok(Value::Number(0.0));
     };
     if h.timers.len() >= MAX_TIMERS {
-        return Err(vm.error("RangeError", "trop de minuteurs en attente"));
+        return Err(vm.error("RangeError", "too many pending timers"));
     }
     h.next_timer = h.next_timer.wrapping_add(1).max(1);
     let id = h.next_timer;
@@ -2607,7 +2608,7 @@ const CONSTRUCTORS: &[(&str, NativeFn)] = &[
 
 /// Les autres objets interface ne se construisent pas depuis un script.
 fn illegal_constructor(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
-    Err(vm.error("TypeError", "constructeur illégal"))
+    Err(vm.error("TypeError", "illegal constructor"))
 }
 
 /// Crée, pour chaque interface de la table générée, son prototype et son
@@ -2683,7 +2684,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     ) else {
         return Err(vm.error(
             "TypeError",
-            "interfaces du DOM absentes de la table générée",
+            "DOM interfaces missing from the generated table",
         ));
     };
     // Une `DOMTokenList` hérite de `Array.prototype`. `NodeList` n'en reçoit
@@ -3365,7 +3366,7 @@ impl ScriptEngine {
     pub(crate) fn eval_module(&mut self, doc: &mut Document, source: &str, id: &str) {
         self.run(doc, |vm| {
             if let Err(error) = vm.eval_module(source, id) {
-                let message = Value::string(&format!("Exception non rattrapée : {error}"));
+                let message = Value::string(&format!("Uncaught exception: {error}"));
                 let global = Value::Object(vm.global());
                 if let Ok(console) = vm.get(&global, "console")
                     && let Ok(log) = vm.get(&console, "error")
@@ -3836,11 +3837,11 @@ fn load_module(vm: &mut Vm, specifier: &str, referrer: &str) -> Result<(String, 
     let map = host(vm).map(|h| std::sync::Arc::clone(&h.import_map));
     let url = map
         .and_then(|map| map.resolve(&referrer, specifier))
-        .ok_or("ce spécificateur ne désigne ni un chemin ni une adresse")?;
+        .ok_or("this specifier names neither a path nor an address")?;
     let id = url.to_string();
     let source = host(vm)
         .and_then(|h| h.modules.get(&id))
-        .ok_or_else(|| format!("{id} n'a pas pu être chargé"))?
+        .ok_or_else(|| format!("{id} could not be loaded"))?
         .clone();
     Ok((id, source))
 }
@@ -3922,10 +3923,10 @@ fn request_headers(vm: &mut Vm, source: &Value) -> JsResult<Result<Vec<(String, 
         let name = vm.to_string(&name)?.to_string();
         let value = vm.to_string(&value)?.trim().to_owned();
         if !crate::cors::is_header_name(&name) {
-            return Ok(Err(format!("nom d'en-tête invalide : « {name} »")));
+            return Ok(Err(format!("invalid header name: '{name}'")));
         }
         if !crate::cors::is_header_value(&value) {
-            return Ok(Err(format!("valeur invalide pour l'en-tête « {name} »")));
+            return Ok(Err(format!("invalid value for header '{name}'")));
         }
         if !crate::cors::is_forbidden_header(&name) {
             headers.push((name, value));
@@ -3970,7 +3971,7 @@ fn outgoing(vm: &mut Vm, args: &[Value]) -> JsResult<Result<Outgoing, String>> {
         other => {
             let name = vm.to_string(&other)?;
             if !crate::cors::is_allowed_method(&name) {
-                return Ok(Err(format!("la méthode « {name} » n'est pas permise")));
+                return Ok(Err(format!("method '{name}' is not allowed")));
             }
             crate::cors::normalize_method(&name)
         }
@@ -3984,9 +3985,7 @@ fn outgoing(vm: &mut Vm, args: &[Value]) -> JsResult<Result<Outgoing, String>> {
         Value::Undefined | Value::Null => Vec::new(),
         other => {
             if matches!(method.as_str(), "GET" | "HEAD") {
-                return Ok(Err(format!(
-                    "une requête {method} ne peut pas avoir de corps"
-                )));
+                return Ok(Err(format!("a {method} request cannot have a body")));
             }
             // LIMITE : le corps est pris pour du texte ; des paramètres
             // d'URL partent comme un formulaire.
@@ -4019,9 +4018,7 @@ fn outgoing(vm: &mut Vm, args: &[Value]) -> JsResult<Result<Outgoing, String>> {
     let body = match member(vm, "binaryBody")? {
         Value::String(binary) => {
             if matches!(method.as_str(), "GET" | "HEAD") {
-                return Ok(Err(format!(
-                    "une requête {method} ne peut pas avoir de corps"
-                )));
+                return Ok(Err(format!("a {method} request cannot have a body")));
             }
             binary
                 .chars()
@@ -4051,13 +4048,13 @@ fn fetch(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         return Ok(promise);
     };
     let refusal = match h.url.join(&request.address) {
-        Err(error) => Some(format!("adresse invalide ({error})")),
+        Err(error) => Some(format!("invalid address ({error})")),
         Ok(url) if !matches!(url.scheme(), "http" | "https") => Some(format!(
-            "le protocole « {} » n'est pas accessible aux scripts",
+            "protocol '{}' is not available to scripts",
             url.scheme()
         )),
         Ok(_) if h.fetches.len() >= MAX_PENDING_FETCHES => {
-            Some("trop de requêtes en cours".to_owned())
+            Some("too many requests in progress".to_owned())
         }
         Ok(url) => {
             let id = NEXT_FETCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
@@ -4126,8 +4123,8 @@ fn check_same_origin(document: &Url, response: &crate::FetchResponse) -> Result<
         Ok(())
     } else {
         Err(format!(
-            "réponse de {} bloquée par la politique de même origine (pas d'en-tête Access-Control-Allow-Origin qui l'autorise)",
-            response.url.host_str().unwrap_or("l'hôte distant")
+            "response from {} blocked by the same-origin policy (no Access-Control-Allow-Origin header allows it)",
+            response.url.host_str().unwrap_or("the remote host")
         ))
     }
 }
@@ -4330,7 +4327,7 @@ fn navigate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                 return Ok(Value::Undefined);
             };
             let Ok(url) = h.url.join(&text) else {
-                return Err(vm.error("SyntaxError", &format!("adresse invalide : {text}")));
+                return Err(vm.error("SyntaxError", &format!("invalid address: {text}")));
             };
             match &*kind {
                 "pushState" | "replaceState" => {
@@ -4338,7 +4335,7 @@ fn navigate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                         return Err(dom_exception(
                             vm,
                             "SecurityError",
-                            "l'adresse doit rester dans l'origine du document",
+                            "the address must stay within the origin of the document",
                         ));
                     }
                     h.url = url.clone();

@@ -189,7 +189,7 @@ impl Profile {
             let metadata = fs::metadata(old.join(name))?;
             Ok((metadata.len(), metadata.modified().ok()))
         };
-        let changed = || io::Error::other("l'ancien profil a changé pendant la copie");
+        let changed = || io::Error::other("the old profile changed during the copy");
         let before = names
             .iter()
             .map(|name| stamp(name))

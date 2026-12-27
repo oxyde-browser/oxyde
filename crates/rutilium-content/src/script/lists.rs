@@ -117,7 +117,7 @@ fn new_list(vm: &mut Vm, root: NodeId, query: Query, named: bool) -> JsResult {
         return Ok(Value::Null);
     };
     if h.lists.len() >= MAX_LISTS {
-        return Err(vm.error("RangeError", "trop de collections créées par cette page"));
+        return Err(vm.error("RangeError", "too many collections created by this page"));
     }
     let Some(proto) = h.protos.get(interface).copied() else {
         return Ok(Value::Null);
@@ -261,7 +261,7 @@ pub(super) fn keys(vm: &mut Vm, data: u64) -> Vec<String> {
 pub(super) fn get_elements_by_tag_name(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let root = this_node(vm, this)?;
     if args.is_empty() {
-        return Err(vm.error("TypeError", "getElementsByTagName attend un argument"));
+        return Err(vm.error("TypeError", "getElementsByTagName expects an argument"));
     }
     let name = vm.to_string(&arg(args, 0))?.to_string();
     let document = document_of(vm, root);
@@ -294,7 +294,7 @@ pub(super) fn get_elements_by_tag_name_ns(vm: &mut Vm, this: &Value, args: &[Val
 pub(super) fn get_elements_by_class_name(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let root = this_node(vm, this)?;
     if args.is_empty() {
-        return Err(vm.error("TypeError", "getElementsByClassName attend un argument"));
+        return Err(vm.error("TypeError", "getElementsByClassName expects an argument"));
     }
     let names = vm.to_string(&arg(args, 0))?;
     let wanted = names.split_ascii_whitespace().map(str::to_owned).collect();

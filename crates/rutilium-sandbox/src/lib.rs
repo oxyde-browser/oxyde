@@ -126,7 +126,7 @@ pub fn spawn_unsandboxed(executable: &Path, arguments: &[&str]) -> io::Result<Sp
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else {
         let _ = child.kill();
         let _ = child.wait();
-        return Err(io::Error::other("tube du processus enfant indisponible"));
+        return Err(io::Error::other("pipe of the child process unavailable"));
     };
     Ok(Spawned {
         process: Process {

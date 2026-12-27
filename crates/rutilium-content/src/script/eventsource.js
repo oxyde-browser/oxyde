@@ -50,12 +50,12 @@
     #candidateId = "";
     constructor(url, init = undefined) {
       super();
-      if (arguments.length < 1) throw new TypeError("EventSource : l'adresse est requise");
+      if (arguments.length < 1) throw new TypeError("EventSource: the address is required");
       let target;
       try {
         target = new global.URL(String(url), global.document?.baseURI ?? global.location.href);
       } catch {
-        throw new global.DOMException("EventSource : adresse invalide", "SyntaxError");
+        throw new global.DOMException("EventSource: invalid address", "SyntaxError");
       }
       this.#url = target.href;
       this.#withCredentials = Boolean(init && init.withCredentials);

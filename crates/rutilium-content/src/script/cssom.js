@@ -61,11 +61,11 @@
             // Un seul argument : ce doit être un dictionnaire d'options valide.
             const options = args[0];
             if (options === null || typeof options !== "object") {
-              throw new TypeError(name + " : un seul argument doit être un dictionnaire");
+              throw new TypeError(name + ": a single argument must be a dictionary");
             }
             const behavior = options.behavior;
             if (behavior !== undefined && !behaviors.includes(String(behavior))) {
-              throw new TypeError(name + " : comportement de défilement inconnu");
+              throw new TypeError(name + ": unknown scroll behavior");
             }
           }
           native.apply(this, args);
@@ -159,7 +159,7 @@
       // Une police ajoutée par script n'est pas chargée (voir les limites).
       this.#status = "error";
       this.#loaded = Promise.reject(new global.DOMException(
-        "le chargement d'une police par script n'est pas pris en charge", "NetworkError"));
+        "loading a font from a script is not supported", "NetworkError"));
       this.#loaded.catch(() => {});
       return this.#loaded;
     }

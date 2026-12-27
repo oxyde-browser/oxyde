@@ -99,7 +99,7 @@ fn convert(vm: &mut Vm, context: NodeId, args: &[Value]) -> JsResult<NodeId> {
 /// Argument `Node?` obligatoire : absent, c'est une erreur de type.
 fn nullable_node(vm: &mut Vm, args: &[Value], index: usize) -> JsResult<Option<NodeId>> {
     match args.get(index) {
-        None => Err(vm.error("TypeError", "il manque un argument")),
+        None => Err(vm.error("TypeError", "an argument is missing")),
         Some(Value::Null | Value::Undefined) => Ok(None),
         Some(value) => node_arg(vm, value).map(Some),
     }

@@ -39,7 +39,7 @@
   // `{ offset, props }`.
   function normalize(input) {
     if (input === null || input === undefined) return [];
-    if (typeof input !== "object") throw new TypeError("images clés : un objet ou une liste est attendu");
+    if (typeof input !== "object") throw new TypeError("keyframes: an object or a list is expected");
     if (typeof input[Symbol.iterator] === "function") {
       const frames = [];
       let latest = 0;
@@ -48,11 +48,11 @@
           frames.push({ offset: null, props: {} });
           continue;
         }
-        if (typeof frame !== "object") throw new TypeError("image clé : un objet est attendu");
+        if (typeof frame !== "object") throw new TypeError("keyframe: an object is expected");
         const offset = frame.offset === undefined || frame.offset === null ? null : Number(frame.offset);
         if (offset !== null) {
-          if (!(offset >= 0 && offset <= 1)) throw new TypeError("image clé : position hors de [0, 1]");
-          if (offset < latest) throw new TypeError("images clés : positions en désordre");
+          if (!(offset >= 0 && offset <= 1)) throw new TypeError("keyframe: offset outside [0, 1]");
+          if (offset < latest) throw new TypeError("keyframes: offsets out of order");
           latest = offset;
         }
         const props = {};
@@ -114,14 +114,14 @@
     } else {
       out.duration = Number(options);
     }
-    if (!(out.duration >= 0)) throw new TypeError("animation : durée invalide");
-    if (!(out.iterations >= 0)) throw new TypeError("animation : nombre d'itérations invalide");
-    if (!Number.isFinite(out.delay)) throw new TypeError("animation : délai invalide");
+    if (!(out.duration >= 0)) throw new TypeError("animation: invalid duration");
+    if (!(out.iterations >= 0)) throw new TypeError("animation: invalid iteration count");
+    if (!Number.isFinite(out.delay)) throw new TypeError("animation: invalid delay");
     if (!["normal", "reverse", "alternate", "alternate-reverse"].includes(out.direction)) {
-      throw new TypeError("animation : direction invalide");
+      throw new TypeError("animation: invalid direction");
     }
     if (!["none", "forwards", "backwards", "both", "auto"].includes(out.fill)) {
-      throw new TypeError("animation : remplissage invalide");
+      throw new TypeError("animation: invalid fill");
     }
     return out;
   }
@@ -129,14 +129,14 @@
   // ---- KeyframeEffect ------------------------------------------------------------------------------------------
   const effectOf = (effect) => {
     const state = effects.get(effect);
-    if (state === undefined) throw new TypeError("un KeyframeEffect est attendu");
+    if (state === undefined) throw new TypeError("a KeyframeEffect is expected");
     return state;
   };
   class KeyframeEffect {
     constructor(target, keyframes, options) {
-      if (arguments.length < 2) throw new TypeError("KeyframeEffect : la cible et les images clés sont attendues");
+      if (arguments.length < 2) throw new TypeError("KeyframeEffect: the target and the keyframes are expected");
       if (target !== null && (typeof target !== "object" || target.nodeType !== 1)) {
-        throw new TypeError("KeyframeEffect : la cible est un élément ou null");
+        throw new TypeError("KeyframeEffect: the target is an element or null");
       }
       effects.set(this, { target, frames: normalize(keyframes), timing: timingOf(options) });
     }
@@ -196,7 +196,7 @@
   };
   const stateOf = (animation) => {
     const state = states.get(animation);
-    if (state === undefined) throw new TypeError("une Animation est attendue");
+    if (state === undefined) throw new TypeError("an Animation is expected");
     return state;
   };
   const RUNNING = 1;
@@ -248,7 +248,7 @@
   class Animation extends global.EventTarget {
     constructor(effect = null) {
       super();
-      if (effect !== null && !effects.has(effect)) throw new TypeError("Animation : un KeyframeEffect est attendu");
+      if (effect !== null && !effects.has(effect)) throw new TypeError("Animation: a KeyframeEffect is expected");
       states.set(this, {
         effect, native: null, finished: deferred(), settled: false, done: false,
         id: effect === null ? "" : effects.get(effect).timing.id,
@@ -281,7 +281,7 @@
       const state = stateOf(this);
       if (value === null) return;
       const time = Number(value);
-      if (!Number.isFinite(time)) throw new TypeError("currentTime : un nombre fini est attendu");
+      if (!Number.isFinite(time)) throw new TypeError("currentTime: a finite number is expected");
       if (nativeState(state) === 0) {
         if (!start(this, state)) return;
         control(state.native, "pause");
@@ -318,7 +318,7 @@
     finish() {
       const state = stateOf(this);
       if (state.effect !== null && !Number.isFinite(state.effect.getComputedTiming().endTime)) {
-        throw new DOMException("une animation sans fin ne se termine pas", "InvalidStateError");
+        throw new DOMException("an endless animation cannot finish", "InvalidStateError");
       }
       if (nativeState(state) === 0 && !start(this, state)) {
         settle(this, state);
@@ -339,7 +339,7 @@
       }
       state.done = false;
       if (idle) return;
-      if (!state.settled) state.finished.reject(new DOMException("l'animation est annulée", "AbortError"));
+      if (!state.settled) state.finished.reject(new DOMException("the animation is cancelled", "AbortError"));
       state.finished = deferred();
       state.settled = false;
       global.queueMicrotask(() => {

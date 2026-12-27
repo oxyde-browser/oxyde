@@ -352,7 +352,7 @@ fn set_flag(vm: &mut Vm, event: ObjId, name: &'static str, value: bool) {
 fn event_of(vm: &mut Vm, value: &Value) -> JsResult<ObjId> {
     match value.as_object().filter(|id| vm.slot(*id, TYPE).is_some()) {
         Some(id) => Ok(id),
-        None => Err(vm.error("TypeError", "un objet Event est attendu")),
+        None => Err(vm.error("TypeError", "an Event object is expected")),
     }
 }
 
@@ -406,13 +406,13 @@ fn construct_event(vm: &mut Vm, interface: &'static str, args: &[Value]) -> JsRe
     if !vm.is_constructing() {
         return Err(vm.error(
             "TypeError",
-            &format!("{interface} doit être appelé avec « new »"),
+            &format!("{interface} must be called with 'new'"),
         ));
     }
     if args.is_empty() {
         return Err(vm.error(
             "TypeError",
-            &format!("{interface} : le type de l'événement est requis"),
+            &format!("{interface}: the event type is required"),
         ));
     }
     let kind = vm.to_string(&arg(args, 0))?;
@@ -420,7 +420,7 @@ fn construct_event(vm: &mut Vm, interface: &'static str, args: &[Value]) -> JsRe
     if !init.is_nullish() && init.as_object().is_none() {
         return Err(vm.error(
             "TypeError",
-            &format!("{interface} : le second argument doit être un objet"),
+            &format!("{interface}: the second argument must be an object"),
         ));
     }
     let bubbles = init_flag(vm, &init, "bubbles")?;
@@ -453,7 +453,7 @@ pub(super) fn custom_event_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> J
 /// `new EventTarget()` : un objet ordinaire qui hérite de `EventTarget.prototype`.
 pub(super) fn event_target_ctor(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
     if !vm.is_constructing() {
-        return Err(vm.error("TypeError", "EventTarget doit être appelé avec « new »"));
+        return Err(vm.error("TypeError", "EventTarget must be called with 'new'"));
     }
     let object = vm.new_object();
     if let Some(proto) = host(vm).and_then(|h| h.protos.get("EventTarget").copied()) {
@@ -562,7 +562,7 @@ pub(super) fn composed_path(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsRes
 pub(super) fn init_event(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let event = event_of(vm, this)?;
     if args.is_empty() {
-        return Err(vm.error("TypeError", "initEvent : le type est requis"));
+        return Err(vm.error("TypeError", "initEvent: the type is required"));
     }
     let kind = vm.to_string(&arg(args, 0))?;
     if flag(vm, event, DISPATCHING) {
@@ -1002,7 +1002,7 @@ pub(super) fn dispatch_event(vm: &mut Vm, this: &Value, args: &[Value]) -> JsRes
         return Err(super::dom_exception(
             vm,
             "InvalidStateError",
-            "l'événement est déjà en cours de distribution",
+            "the event is already being dispatched",
         ));
     }
     set_flag(vm, event, TRUSTED, false);

@@ -93,7 +93,7 @@
     #terminated = false;
     constructor(scriptURL, options = undefined) {
       super();
-      if (arguments.length < 1) throw new TypeError("Worker : l'adresse du script est requise");
+      if (arguments.length < 1) throw new TypeError("Worker: the address of the script is required");
       this.onmessage = null;
       this.onmessageerror = null;
       this.onerror = null;
@@ -102,11 +102,11 @@
         const base = global.document?.baseURI ?? global.location.href;
         address = new global.URL(String(scriptURL), base);
       } catch {
-        throw new global.DOMException("Worker : adresse invalide", "SyntaxError");
+        throw new global.DOMException("Worker: invalid address", "SyntaxError");
       }
       const local = address.protocol === "blob:" || address.protocol === "data:";
       if (!local && address.origin !== global.location.origin) {
-        throw new global.DOMException("Worker : le script doit être de même origine", "SecurityError");
+        throw new global.DOMException("Worker: the script must be same-origin", "SecurityError");
       }
       const fail = () => later(() => {
         if (!this.#terminated) this.dispatchEvent(new global.Event("error", { cancelable: true }));
@@ -153,7 +153,7 @@
       });
     }
     postMessage(message, options = undefined) {
-      if (arguments.length < 1) throw new TypeError("postMessage : un message est requis");
+      if (arguments.length < 1) throw new TypeError("postMessage: a message is required");
       const ports = portsOf(options);
       // Cloné tout de suite : une valeur non clonable lève ici, et le
       // worker reçoit la valeur telle qu'elle était à l'envoi.

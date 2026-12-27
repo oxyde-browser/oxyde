@@ -64,12 +64,12 @@ pub(super) fn note_existing(vm: &mut Vm) {
 pub(super) fn run_classic(vm: &mut Vm, element: Option<NodeId>, source: &str) {
     let previous = host(vm).and_then(|h| std::mem::replace(&mut h.current_script, element));
     if let Err(error) = vm.eval(source) {
-        let mut text = format!("Exception non rattrapée : {error}");
+        let mut text = format!("Uncaught exception: {error}");
         // Où l'erreur est née, et dans quel script.
         if let anatase::EvalError::Thrown { value, .. } = &error
             && let Some(site) = vm.throw_site(value)
         {
-            text.push_str("\n    dans ");
+            text.push_str("\n    at ");
             text.push_str(&site);
         }
         let origin = element.and_then(|node| {

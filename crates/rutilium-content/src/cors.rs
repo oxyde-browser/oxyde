@@ -154,12 +154,12 @@ fn listed(response: &FetchResponse, name: &str) -> Vec<String> {
 pub fn preflight_allows(request: &FetchRequest, response: &FetchResponse) -> Result<(), String> {
     let refused = |what: &str| {
         Err(format!(
-            "requête vers {} refusée par la pré-vérification CORS : {what}",
-            request.url.host_str().unwrap_or("l'hôte distant")
+            "request to {} refused by the CORS preflight: {what}",
+            request.url.host_str().unwrap_or("the remote host")
         ))
     };
     if !(200..300).contains(&response.status) {
-        return refused("le serveur n'a pas répondu favorablement");
+        return refused("the server did not answer favourably");
     }
     let origin = request.origin.as_deref().unwrap_or("");
     let origins = listed(response, "access-control-allow-origin");
@@ -167,7 +167,7 @@ pub fn preflight_allows(request: &FetchRequest, response: &FetchResponse) -> Res
         .iter()
         .any(|allowed| allowed == "*" || allowed.eq_ignore_ascii_case(origin))
     {
-        return refused("l'origine n'est pas autorisée");
+        return refused("the origin is not allowed");
     }
     let methods = listed(response, "access-control-allow-methods");
     let method_allowed = matches!(request.method.as_str(), "GET" | "HEAD" | "POST")
@@ -175,7 +175,7 @@ pub fn preflight_allows(request: &FetchRequest, response: &FetchResponse) -> Res
             .iter()
             .any(|allowed| allowed == "*" || allowed.eq_ignore_ascii_case(&request.method));
     if !method_allowed {
-        return refused("la méthode n'est pas autorisée");
+        return refused("the method is not allowed");
     }
     let allowed_headers = listed(response, "access-control-allow-headers");
     let wildcard = allowed_headers.iter().any(|allowed| allowed == "*");
@@ -183,7 +183,7 @@ pub fn preflight_allows(request: &FetchRequest, response: &FetchResponse) -> Res
         // `Authorization` doit être nommé : le joker ne le couvre pas.
         let covered = allowed_headers.contains(&name) || (wildcard && name != "authorization");
         if !covered {
-            return refused(&format!("l'en-tête « {name} » n'est pas autorisé"));
+            return refused(&format!("header '{name}' is not allowed"));
         }
     }
     Ok(())

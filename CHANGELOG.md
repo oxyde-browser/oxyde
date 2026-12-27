@@ -56,6 +56,10 @@ of the version.
   opens in English until French is chosen.
 - JavaScript error messages are now in English (`TypeError: cannot read property 'x' of
   undefined`, `ReferenceError: x is not defined`…), in the console as in `error.message`.
+- The other messages read by pages and developers are in English too: DOM exceptions,
+  console lines, command-line errors and logs, the default labels of submit and reset
+  buttons. `--screen` takes `history`, `bookmarks`, `settings`, `palette` or `welcome`; the
+  French names are still accepted.
 
 ### Fixed
 

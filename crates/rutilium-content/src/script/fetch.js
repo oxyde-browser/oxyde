@@ -65,7 +65,7 @@
   const blobs = new WeakMap();
   const blobBytes = (blob) => {
     const bytes = blobs.get(blob);
-    if (!bytes) throw new TypeError("receveur attendu : un Blob");
+    if (!bytes) throw new TypeError("receiver expected: a Blob");
     return bytes;
   };
   const cleanType = (type) => {
@@ -76,7 +76,7 @@
     #type;
     constructor(parts = [], options = {}) {
       if (parts === null || typeof parts !== "object" || typeof parts[Symbol.iterator] !== "function") {
-        throw new TypeError("Blob : une séquence de parties est attendue");
+        throw new TypeError("Blob: a sequence of parts is expected");
       }
       const chunks = [];
       for (const part of parts) {
@@ -171,9 +171,9 @@
       this.dispatchEvent(event);
     }
     #read(blob, convert) {
-      if (!(blob instanceof Blob)) throw new TypeError("FileReader : un Blob est attendu");
+      if (!(blob instanceof Blob)) throw new TypeError("FileReader: a Blob is expected");
       if (this.#state === 1) {
-        throw new global.DOMException("une lecture est déjà en cours", "InvalidStateError");
+        throw new global.DOMException("a read is already in progress", "InvalidStateError");
       }
       this.#state = 1;
       this.#result = null;
@@ -253,12 +253,12 @@
   const bodies = new WeakMap();
   const bodyOf = (object) => {
     const body = bodies.get(object);
-    if (!body) throw new TypeError("receveur attendu : une requête ou une réponse");
+    if (!body) throw new TypeError("receiver expected: a request or a response");
     return body;
   };
   function consume(object) {
     const body = bodyOf(object);
-    if (body.used) return Promise.reject(new TypeError("le corps a déjà été lu"));
+    if (body.used) return Promise.reject(new TypeError("the body has already been read"));
     if (body.bytes !== null) body.used = true;
     return Promise.resolve(body.bytes ?? new Uint8Array(0));
   }
@@ -302,11 +302,11 @@
   const normalizeMethod = (method) => {
     const text = String(method);
     if (!/^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/.test(text)) {
-      throw new TypeError("méthode HTTP invalide : « " + text + " »");
+      throw new TypeError("invalid HTTP method: ' " + text + "'");
     }
     const upper = text.toUpperCase();
     if (upper === "CONNECT" || upper === "TRACE" || upper === "TRACK") {
-      throw new TypeError("la méthode « " + text + " » n'est pas permise");
+      throw new TypeError("method ' " + text + " ' is not allowed");
     }
     return METHODS.includes(upper) ? upper : text;
   };
@@ -314,7 +314,7 @@
     if (init[name] === undefined) return fallback;
     const value = String(init[name]);
     if (!allowed.includes(value)) {
-      throw new TypeError("valeur invalide pour « " + name + " » : « " + value + " »");
+      throw new TypeError("invalid value for ' " + name + "': '" + value + "'");
     }
     return value;
   };
@@ -322,7 +322,7 @@
     #url; #method; #headers; #signal; #mode; #credentials; #cache; #redirect; #referrer;
     #integrity; #keepalive;
     constructor(input, init = {}) {
-      if (arguments.length < 1) throw new TypeError("Request attend au moins un argument");
+      if (arguments.length < 1) throw new TypeError("Request expects at least one argument");
       if (init === null || init === undefined) init = {};
       const source = input instanceof Request ? input : null;
       let url;
@@ -333,10 +333,10 @@
         try {
           parsed = new global.URL(String(input), global.location ? global.location.href : undefined);
         } catch {
-          throw new TypeError("adresse de requête invalide : « " + String(input) + " »");
+          throw new TypeError("invalid request address: ' " + String(input) + "'");
         }
         if (parsed.username || parsed.password) {
-          throw new TypeError("une adresse de requête ne porte pas d'identifiants");
+          throw new TypeError("a request address cannot carry credentials");
         }
         url = parsed.href;
       }
@@ -344,7 +344,7 @@
       this.#method = init.method !== undefined ? normalizeMethod(init.method) : source ? source.method : "GET";
       this.#headers = new global.Headers(init.headers !== undefined ? init.headers : source ? source.headers : undefined);
       this.#mode = choice(init, "mode", ["same-origin", "no-cors", "cors", "navigate"], source ? source.mode : "cors");
-      if (this.#mode === "navigate") throw new TypeError("le mode « navigate » n'est pas permis");
+      if (this.#mode === "navigate") throw new TypeError("the 'navigate' mode is not allowed");
       this.#credentials = choice(init, "credentials", ["omit", "same-origin", "include"], source ? source.credentials : "same-origin");
       this.#cache = choice(init, "cache", ["default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"], source ? source.cache : "default");
       this.#redirect = choice(init, "redirect", ["follow", "error", "manual"], source ? source.redirect : "follow");
@@ -353,7 +353,7 @@
       this.#keepalive = init.keepalive !== undefined ? Boolean(init.keepalive) : source ? source.keepalive : false;
       const signal = init.signal !== undefined ? init.signal : source ? source.signal : null;
       if (signal !== null && !(signal instanceof global.AbortSignal)) {
-        throw new TypeError("« signal » doit être un AbortSignal");
+        throw new TypeError("'signal' must be an AbortSignal");
       }
       this.#signal = signal ?? new global.AbortController().signal;
       let body = { bytes: null, type: null };
@@ -361,12 +361,12 @@
         body = extractBody(init.body);
       } else if (source && init.body === undefined) {
         const inherited = bodyOf(source);
-        if (inherited.used) throw new TypeError("le corps de la requête a déjà été lu");
+        if (inherited.used) throw new TypeError("the body of the request has already been read");
         body = { bytes: inherited.bytes, type: null };
         if (inherited.bytes !== null) inherited.used = true;
       }
       if (body.bytes !== null && (this.#method === "GET" || this.#method === "HEAD")) {
-        throw new TypeError("une requête " + this.#method + " ne peut pas avoir de corps");
+        throw new TypeError("a " + this.#method + " request cannot have a body");
       }
       if (body.type !== null && !this.#headers.has("content-type")) {
         this.#headers.set("content-type", body.type);
@@ -389,7 +389,7 @@
     get duplex() { return "half"; }
     clone() {
       const body = bodyOf(this);
-      if (body.used) throw new TypeError("le corps de la requête a déjà été lu");
+      if (body.used) throw new TypeError("the body of the request has already been read");
       const copy = new Request(this.#url, {
         method: this.#method, headers: this.#headers, mode: this.#mode,
         credentials: this.#credentials, cache: this.#cache, redirect: this.#redirect,
@@ -410,7 +410,7 @@
   const responses = new WeakMap();
   const stateOf = (response) => {
     const state = responses.get(response);
-    if (!state) throw new TypeError("receveur attendu : un Response");
+    if (!state) throw new TypeError("receiver expected: a Response");
     return state;
   };
   class Response {
@@ -418,16 +418,16 @@
       if (init === null || init === undefined) init = {};
       const status = init.status !== undefined ? Number(init.status) : 200;
       if (!Number.isInteger(status) || status < 200 || status > 599) {
-        throw new RangeError("code d'état invalide : " + init.status);
+        throw new RangeError("invalid status code: " + init.status);
       }
       const statusText = init.statusText !== undefined ? String(init.statusText) : "";
       if (/[^\t -~\u0080-ÿ]/.test(statusText)) {
-        throw new TypeError("texte d'état invalide");
+        throw new TypeError("invalid status text");
       }
       const headers = new global.Headers(init.headers);
       const extracted = extractBody(body);
       if (extracted.bytes !== null && NULL_BODY.includes(status)) {
-        throw new TypeError("une réponse " + status + " n'a pas de corps");
+        throw new TypeError("a " + status + " response has no body");
       }
       if (extracted.type !== null && !headers.has("content-type")) {
         headers.set("content-type", extracted.type);
@@ -443,7 +443,7 @@
     static redirect(url, status = 302) {
       const target = new global.URL(String(url), global.location ? global.location.href : undefined);
       if (!REDIRECTS.includes(Number(status))) {
-        throw new RangeError("code de redirection invalide : " + status);
+        throw new RangeError("invalid redirect code: " + status);
       }
       const response = new Response(null, { status: Number(status) });
       response.headers.set("location", target.href);
@@ -451,7 +451,7 @@
     }
     static json(data, init = {}) {
       const text = JSON.stringify(data);
-      if (text === undefined) throw new TypeError("cette valeur ne se sérialise pas en JSON");
+      if (text === undefined) throw new TypeError("this value cannot be serialized as JSON");
       const headers = new global.Headers((init || {}).headers);
       if (!headers.has("content-type")) headers.set("content-type", "application/json");
       return new Response(text, { ...init, headers });
@@ -466,7 +466,7 @@
     clone() {
       const state = stateOf(this);
       const body = bodyOf(this);
-      if (body.used) throw new TypeError("le corps de la réponse a déjà été lu");
+      if (body.used) throw new TypeError("the body of the response has already been read");
       const copy = new Response(null, { status: 200 });
       responses.set(copy, { ...state, headers: new global.Headers(state.headers) });
       bodies.set(copy, { bytes: body.bytes, used: false });
@@ -481,18 +481,18 @@
   function fetch(input, init) {
     let request;
     try {
-      if (arguments.length < 1) throw new TypeError("fetch attend au moins un argument");
+      if (arguments.length < 1) throw new TypeError("fetch expects at least one argument");
       request = new Request(input, init);
     } catch (thrown) {
       return Promise.reject(thrown);
     }
     const signal = request.signal;
     if (signal.aborted) {
-      return Promise.reject(signal.reason ?? new global.DOMException("requête abandonnée", "AbortError"));
+      return Promise.reject(signal.reason ?? new global.DOMException("request aborted", "AbortError"));
     }
     if (request.url.startsWith("blob:")) {
       const found = request.method === "GET" ? blobUrlGet(request.url) : null;
-      if (found === null) return Promise.reject(new TypeError("adresse blob: inconnue ou révoquée"));
+      if (found === null) return Promise.reject(new TypeError("blob: address unknown or revoked"));
       const headers = new global.Headers();
       if (found[1] !== "") headers.append("content-type", found[1]);
       headers.append("content-length", String(found[0].length));
@@ -522,7 +522,7 @@
     });
     return new Promise((resolve, reject) => {
       const abort = () => {
-        reject(signal.reason ?? new global.DOMException("requête abandonnée", "AbortError"));
+        reject(signal.reason ?? new global.DOMException("request aborted", "AbortError"));
       };
       signal.addEventListener("abort", abort, { once: true });
       answered.then(resolve, reject);

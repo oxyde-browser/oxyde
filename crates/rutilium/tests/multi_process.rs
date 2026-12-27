@@ -91,7 +91,7 @@ fn capture_with(name: &str, multi_process: bool, extra: &[&str]) -> Option<(u32,
     if multi_process && cfg!(windows) {
         let log = String::from_utf8_lossy(&run.stderr);
         assert!(
-            !log.contains("bac à sable"),
+            !log.contains("sandbox"),
             "le processus de rendu n'était pas dans le bac à sable : {log}"
         );
     }
@@ -194,7 +194,7 @@ fn renderer_crash_is_reported_not_fatal() {
     assert_eq!(run.status.code(), Some(1));
     let message = String::from_utf8_lossy(&run.stderr);
     assert!(
-        message.contains("processus de rendu s'est arrêté"),
+        message.contains("renderer process stopped"),
         "message inattendu : {message}"
     );
     assert!(!output.exists(), "aucune capture ne doit être écrite");
@@ -226,7 +226,7 @@ fn web_page_cannot_read_local_files() {
         // seul un plantage du processus de rendu serait une faute ici.
         let message = String::from_utf8_lossy(&run.stderr);
         assert!(
-            !message.contains("processus de rendu s'est arrêté"),
+            !message.contains("renderer process stopped"),
             "le refus d'un fichier ne doit pas faire planter le rendu : {message}"
         );
     }

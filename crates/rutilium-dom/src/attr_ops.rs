@@ -69,11 +69,14 @@ pub struct QualifiedName {
 }
 
 fn invalid_name() -> DomError {
-    DomError::new(DomErrorKind::InvalidCharacter, "nom d'attribut invalide")
+    DomError::new(DomErrorKind::InvalidCharacter, "invalid attribute name")
 }
 
 fn no_such_attribute() -> DomError {
-    DomError::new(DomErrorKind::NotFound, "l'élément n'a pas cet attribut")
+    DomError::new(
+        DomErrorKind::NotFound,
+        "the element does not have this attribute",
+    )
 }
 
 /// Refuse un jeton vide (`SyntaxError`) ou contenant un blanc
@@ -82,7 +85,7 @@ fn validate_tokens(tokens: &[&str]) -> Result<(), DomError> {
     if tokens.iter().any(|t| t.is_empty()) {
         return Err(DomError::new(
             DomErrorKind::Syntax,
-            "un jeton ne peut pas être vide",
+            "a token cannot be empty",
         ));
     }
     if tokens
@@ -91,7 +94,7 @@ fn validate_tokens(tokens: &[&str]) -> Result<(), DomError> {
     {
         return Err(DomError::new(
             DomErrorKind::InvalidCharacter,
-            "un jeton ne contient pas d'espace",
+            "a token cannot contain white space",
         ));
     }
     Ok(())
@@ -179,7 +182,7 @@ impl Document {
         if !valid {
             return Err(DomError::new(
                 DomErrorKind::InvalidCharacter,
-                "nom qualifié invalide",
+                "invalid qualified name",
             ));
         }
         let misplaced = (prefix.is_some() && namespace.is_empty())
@@ -189,7 +192,7 @@ impl Document {
         if misplaced {
             return Err(DomError::new(
                 DomErrorKind::Namespace,
-                "le préfixe ne s'accorde pas avec l'espace de noms",
+                "the prefix does not agree with the namespace",
             ));
         }
         Ok(QualifiedName {
@@ -385,7 +388,7 @@ impl Document {
         if !is_valid_element_local_name(name) {
             return Err(DomError::new(
                 DomErrorKind::InvalidCharacter,
-                "nom d'élément invalide",
+                "invalid element name",
             ));
         }
         Ok(self.create_element(name, ns, Vec::new()))
@@ -423,7 +426,7 @@ impl Document {
         if data.element.is_some_and(|owner| owner != element) {
             return Err(DomError::new(
                 DomErrorKind::InUseAttribute,
-                "cet attribut appartient déjà à un autre élément",
+                "this attribute already belongs to another element",
             ));
         }
         let existing = self.attr_index_ns(element, data.ns, &data.local);
@@ -447,7 +450,7 @@ impl Document {
         let Some(index) = index else {
             return Err(DomError::new(
                 DomErrorKind::NotFound,
-                "cet attribut n'appartient pas à l'élément",
+                "this attribute does not belong to the element",
             ));
         };
         self.remove_attr_at(element, index);

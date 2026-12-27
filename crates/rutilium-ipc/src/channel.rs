@@ -35,9 +35,9 @@ pub enum ChannelError {
 impl std::fmt::Display for ChannelError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Closed => f.write_str("canal fermé"),
-            Self::Io(error) => write!(f, "erreur d'entrée-sortie : {error}"),
-            Self::Oversized(len) => write!(f, "trame trop grande ({len} octets)"),
+            Self::Closed => f.write_str("channel closed"),
+            Self::Io(error) => write!(f, "input/output error: {error}"),
+            Self::Oversized(len) => write!(f, "frame too large ({len} bytes)"),
             Self::Decode(error) => write!(f, "message illisible : {error}"),
         }
     }
@@ -298,7 +298,7 @@ pub fn spawn<S: Encode, R: Decode + Send + 'static>(
         .stdout(Stdio::piped())
         .stderr(Stdio::inherit())
         .spawn()?;
-    let missing = || io::Error::other("tube du processus enfant indisponible");
+    let missing = || io::Error::other("pipe of the child process unavailable");
     let (Some(stdin), Some(stdout)) = (process.stdin.take(), process.stdout.take()) else {
         // Sans ses tubes, l'enfant est inutilisable : on ne le laisse pas traîner.
         let _ = process.kill();

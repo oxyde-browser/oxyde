@@ -132,7 +132,7 @@ fn split_qualified(name: &str) -> Result<(Option<&str>, &str), Fault> {
         {
             Ok((Some(prefix), local))
         }
-        Some(_) => Err(format!("nom qualifié invalide : « {name} »")),
+        Some(_) => Err(format!("invalid qualified name: '{name}'")),
     }
 }
 
@@ -150,7 +150,7 @@ fn char_reference(body: &str) -> Result<char, Fault> {
     };
     code.and_then(char::from_u32)
         .filter(|c| is_xml_char(*c))
-        .ok_or_else(|| format!("référence de caractère invalide : « &{body}; »"))
+        .ok_or_else(|| format!("invalid character reference: '&{body};'"))
 }
 
 /// Entité prédéfinie de XML.
@@ -290,7 +290,7 @@ impl Parser {
         if self.eat(prefix) {
             Ok(())
         } else {
-            Err(format!("« {prefix} » attendu"))
+            Err(format!("'{prefix}' expected"))
         }
     }
 
@@ -309,7 +309,7 @@ impl Parser {
         let rest = text.get(pos..).unwrap_or_default();
         let len = name_len(rest);
         if len == 0 {
-            return Err("nom attendu".to_owned());
+            return Err("name expected".to_owned());
         }
         self.advance(len);
         Ok(rest.get(..len).unwrap_or_default().to_owned())
@@ -320,12 +320,12 @@ impl Parser {
         let (text, pos) = self.cursor();
         let rest = text.get(pos..).unwrap_or_default();
         let Some(stop) = rest.find(end) else {
-            return Err(format!("{what} non terminé"));
+            return Err(format!("unterminated {what}"));
         };
         let inner = rest.get(..stop).unwrap_or_default();
         if let Some(bad) = inner.chars().find(|c| !is_xml_char(*c)) {
             return Err(format!(
-                "caractère interdit en XML : U+{:04X}",
+                "character not allowed in XML: U+{:04X}",
                 u32::from(bad)
             ));
         }
@@ -340,7 +340,7 @@ impl Parser {
         } else if self.eat("'") {
             "'"
         } else {
-            return Err(format!("{what} entre guillemets attendu"));
+            return Err(format!("quoted {what} expected"));
         };
         self.until(quote, what)
     }
@@ -393,16 +393,16 @@ impl Parser {
                 self.processing_instruction()?;
             } else if self.at("<!DOCTYPE") {
                 if doctype_seen {
-                    return Err("un seul DOCTYPE est permis".to_owned());
+                    return Err("only one DOCTYPE is allowed".to_owned());
                 }
                 doctype_seen = true;
                 self.doctype()?;
             } else if self.at("<") {
                 break;
             } else if self.cursor().0.len() == self.cursor().1 {
-                return Err("aucun élément racine".to_owned());
+                return Err("no root element".to_owned());
             } else {
-                return Err("texte hors de l'élément racine".to_owned());
+                return Err("text outside the root element".to_owned());
             }
         }
         self.start_tag()?;
@@ -417,9 +417,9 @@ impl Parser {
             } else if self.cursor().0.len() == self.cursor().1 {
                 return Ok(());
             } else if self.at("<") {
-                return Err("un seul élément racine est permis".to_owned());
+                return Err("only one root element is allowed".to_owned());
             } else {
-                return Err("texte hors de l'élément racine".to_owned());
+                return Err("text outside the root element".to_owned());
             }
         }
     }
@@ -443,13 +443,13 @@ impl Parser {
                 break;
             }
             if !spaced {
-                return Err("déclaration XML mal formée".to_owned());
+                return Err("malformed XML declaration".to_owned());
             }
             let key = self.name()?;
             self.skip_space();
             self.expect("=")?;
             self.skip_space();
-            let value = self.quoted("valeur de la déclaration XML")?;
+            let value = self.quoted("value of the XML declaration")?;
             let valid = match (key.as_str(), seen.len()) {
                 ("version", 0) => value.strip_prefix("1.").is_some_and(|minor| {
                     !minor.is_empty() && minor.bytes().all(|b| b.is_ascii_digit())
@@ -470,12 +470,12 @@ impl Parser {
                 _ => false,
             };
             if !valid {
-                return Err(format!("déclaration XML : « {key} » inattendu ou invalide"));
+                return Err(format!("XML declaration: '{key}' unexpected or invalid"));
             }
             seen.push(key);
         }
         if seen.is_empty() {
-            return Err("déclaration XML sans version".to_owned());
+            return Err("XML declaration without a version".to_owned());
         }
         Ok(())
     }
@@ -484,7 +484,7 @@ impl Parser {
         self.expect("<!--")?;
         let inner = self.until("-->", "commentaire")?;
         if inner.contains("--") || inner.ends_with('-') {
-            return Err("« -- » est interdit dans un commentaire".to_owned());
+            return Err("'--' is not allowed in a comment".to_owned());
         }
         let node = self.doc.create_comment(&inner);
         self.append(node);
@@ -495,18 +495,20 @@ impl Parser {
         self.expect("<?")?;
         let target = self.name()?;
         if target.eq_ignore_ascii_case("xml") {
-            return Err("la déclaration XML n'est permise qu'en tout début de document".to_owned());
+            return Err(
+                "the XML declaration is only allowed at the very start of the document".to_owned(),
+            );
         }
         if target.contains(':') {
-            return Err(format!("cible d'instruction invalide : « {target} »"));
+            return Err(format!("invalid instruction target: '{target}'"));
         }
         let data = if self.eat("?>") {
             String::new()
         } else {
             if !self.skip_space() {
-                return Err("blanc attendu après la cible de l'instruction".to_owned());
+                return Err("white space expected after the instruction target".to_owned());
             }
-            self.until("?>", "instruction de traitement")?
+            self.until("?>", "processing instruction")?
         };
         let node = self.doc.create_processing_instruction(&target, &data);
         self.append(node);
@@ -518,13 +520,13 @@ impl Parser {
     fn doctype(&mut self) -> Result<(), Fault> {
         self.expect("<!DOCTYPE")?;
         if !self.skip_space() {
-            return Err("blanc attendu après « <!DOCTYPE »".to_owned());
+            return Err("white space expected after '<!DOCTYPE'".to_owned());
         }
         let name = self.name()?;
         let spaced = self.skip_space();
         let (public_id, system_id) = if self.at("SYSTEM") || self.at("PUBLIC") {
             if !spaced {
-                return Err("blanc attendu avant l'identifiant du DOCTYPE".to_owned());
+                return Err("white space expected before the DOCTYPE identifier".to_owned());
             }
             self.external_id()?
         } else {
@@ -547,23 +549,23 @@ impl Parser {
     fn external_id(&mut self) -> Result<(String, String), Fault> {
         if self.eat("SYSTEM") {
             if !self.skip_space() {
-                return Err("blanc attendu après « SYSTEM »".to_owned());
+                return Err("white space expected after 'SYSTEM'".to_owned());
             }
-            return Ok((String::new(), self.quoted("identifiant système")?));
+            return Ok((String::new(), self.quoted("system identifier")?));
         }
         self.expect("PUBLIC")?;
         if !self.skip_space() {
-            return Err("blanc attendu après « PUBLIC »".to_owned());
+            return Err("white space expected after 'PUBLIC'".to_owned());
         }
         let public_id = self.quoted("identifiant public")?;
         let allowed = |c: char| c.is_ascii_alphanumeric() || " \n-'()+,./:=?;!*#@$_%".contains(c);
         if !public_id.chars().all(allowed) {
-            return Err("identifiant public invalide".to_owned());
+            return Err("invalid public identifier".to_owned());
         }
         if !self.skip_space() {
-            return Err("blanc attendu après l'identifiant public".to_owned());
+            return Err("white space expected after the public identifier".to_owned());
         }
-        Ok((public_id, self.quoted("identifiant système")?))
+        Ok((public_id, self.quoted("system identifier")?))
     }
 
     /// Sous-ensemble interne du DOCTYPE, jusqu'à son `]` : seules les entités
@@ -578,11 +580,11 @@ impl Parser {
                 self.expect("<!--")?;
                 let inner = self.until("-->", "commentaire")?;
                 if inner.contains("--") || inner.ends_with('-') {
-                    return Err("« -- » est interdit dans un commentaire".to_owned());
+                    return Err("'--' is not allowed in a comment".to_owned());
                 }
             } else if self.eat("<?") {
                 self.name()?;
-                self.until("?>", "instruction de traitement")?;
+                self.until("?>", "processing instruction")?;
             } else if self.eat("%") {
                 // Référence à une entité paramètre : non développée.
                 self.name()?;
@@ -592,9 +594,9 @@ impl Parser {
             } else if self.eat("<!ELEMENT") || self.eat("<!ATTLIST") || self.eat("<!NOTATION") {
                 self.skip_declaration()?;
             } else if self.cursor().0.len() == self.cursor().1 {
-                return Err("DOCTYPE non terminé".to_owned());
+                return Err("unterminated DOCTYPE".to_owned());
             } else {
-                return Err("déclaration inattendue dans le DOCTYPE".to_owned());
+                return Err("unexpected declaration in the DOCTYPE".to_owned());
             }
         }
     }
@@ -605,44 +607,44 @@ impl Parser {
             let (text, pos) = self.cursor();
             let rest = text.get(pos..).unwrap_or_default();
             let Some(stop) = rest.find(['>', '"', '\'']) else {
-                return Err("déclaration non terminée".to_owned());
+                return Err("unterminated declaration".to_owned());
             };
             self.advance(stop);
             if self.eat(">") {
                 return Ok(());
             }
-            self.quoted("valeur")?;
+            self.quoted("value")?;
         }
     }
 
     /// `<!ENTITY nom "valeur">`, après `<!ENTITY`.
     fn entity_declaration(&mut self) -> Result<(), Fault> {
         if !self.skip_space() {
-            return Err("blanc attendu après « <!ENTITY »".to_owned());
+            return Err("white space expected after '<!ENTITY'".to_owned());
         }
         // Entité paramètre : lue pour sa forme, puis oubliée.
         let parameter = self.eat("%");
         if parameter && !self.skip_space() {
-            return Err("blanc attendu après « % »".to_owned());
+            return Err("white space expected after '%'".to_owned());
         }
         let name = self.name()?;
         if name.contains(':') {
-            return Err(format!("nom d'entité invalide : « {name} »"));
+            return Err(format!("invalid entity name: '{name}'"));
         }
         if !self.skip_space() {
-            return Err("blanc attendu après le nom de l'entité".to_owned());
+            return Err("white space expected after the entity name".to_owned());
         }
         let value = if self.at("SYSTEM") || self.at("PUBLIC") {
             self.external_id()?;
             if self.skip_space() && self.eat("NDATA") {
                 if !self.skip_space() {
-                    return Err("blanc attendu après « NDATA »".to_owned());
+                    return Err("white space expected after 'NDATA'".to_owned());
                 }
                 self.name()?;
             }
             None
         } else {
-            let literal = self.quoted("valeur d'entité")?;
+            let literal = self.quoted("entity value")?;
             Some(Rc::from(Self::entity_value(&literal)?))
         };
         self.skip_space();
@@ -664,18 +666,18 @@ impl Parser {
             out.push_str(rest.get(..at).unwrap_or_default());
             let tail = rest.get(at..).unwrap_or_default();
             let Some(end) = tail.find(';') else {
-                return Err("référence non terminée dans une valeur d'entité".to_owned());
+                return Err("unterminated reference in an entity value".to_owned());
             };
             let body = tail.get(1..end).unwrap_or_default();
             if tail.starts_with('%') {
-                return Err("entité paramètre citée dans une valeur d'entité".to_owned());
+                return Err("parameter entity referenced in an entity value".to_owned());
             }
             if body.starts_with('#') {
                 out.push(char_reference(body)?);
             } else if name_len(body) == body.len() && !body.is_empty() {
                 out.push_str(tail.get(..=end).unwrap_or_default());
             } else {
-                return Err("référence mal formée dans une valeur d'entité".to_owned());
+                return Err("malformed reference in an entity value".to_owned());
             }
             rest = tail.get(end + 1..).unwrap_or_default();
         }
@@ -699,10 +701,10 @@ impl Parser {
                     .is_some_and(|input| input.depth == self.open.len());
                 if self.inputs.len() <= 1 {
                     let name = self.open.last().map_or("", |open| open.qualified.as_str());
-                    return Err(format!("élément non fermé : « {name} »"));
+                    return Err(format!("unclosed element: '{name}'"));
                 }
                 if !balanced {
-                    return Err("entité dont les balises ne sont pas appariées".to_owned());
+                    return Err("entity whose tags are not balanced".to_owned());
                 }
                 self.inputs.pop();
             } else if rest.starts_with("<!--") {
@@ -724,11 +726,11 @@ impl Parser {
                 let len = rest.find(['<', '&']).unwrap_or(rest.len());
                 let chunk = rest.get(..len).unwrap_or_default();
                 if chunk.contains("]]>") {
-                    return Err("« ]]> » est interdit dans le texte".to_owned());
+                    return Err("']]>' is not allowed in text".to_owned());
                 }
                 if let Some(bad) = chunk.chars().find(|c| !is_xml_char(*c)) {
                     return Err(format!(
-                        "caractère interdit en XML : U+{:04X}",
+                        "character not allowed in XML: U+{:04X}",
                         u32::from(bad)
                     ));
                 }
@@ -744,7 +746,7 @@ impl Parser {
         let (text, pos) = self.cursor();
         let rest = text.get(pos..).unwrap_or_default();
         let Some(end) = rest.find(';') else {
-            return Err("référence non terminée".to_owned());
+            return Err("unterminated reference".to_owned());
         };
         let body = rest.get(1..end).unwrap_or_default();
         if body.starts_with('#') {
@@ -753,7 +755,7 @@ impl Parser {
             return Ok(());
         }
         if body.is_empty() || name_len(body) != body.len() {
-            return Err("référence mal formée".to_owned());
+            return Err("malformed reference".to_owned());
         }
         self.advance(end + 1);
         if let Some(value) = predefined(body) {
@@ -766,7 +768,7 @@ impl Parser {
             Some(Some(value)) => {
                 self.expanded = self.expanded.saturating_add(value.len());
                 if self.expanded > MAX_EXPANSION {
-                    return Err("entités trop volumineuses une fois développées".to_owned());
+                    return Err("entities too large once expanded".to_owned());
                 }
                 if !value.contains(['<', '&']) {
                     self.text.push_str(&value);
@@ -777,7 +779,7 @@ impl Parser {
                     .iter()
                     .any(|input| input.entity.as_deref() == Some(body));
                 if recursive || self.inputs.len() > MAX_ENTITY_DEPTH {
-                    return Err(format!("l'entité « {body} » se cite elle-même"));
+                    return Err(format!("entity '{body}' references itself"));
                 }
                 self.inputs.push(Input {
                     text: value,
@@ -792,7 +794,7 @@ impl Parser {
                     self.text.push_str(value);
                     Ok(())
                 }
-                None => Err(format!("entité non déclarée : « &{body}; »")),
+                None => Err(format!("undeclared entity: '&{body};'")),
             },
         }
     }
@@ -810,16 +812,16 @@ impl Parser {
                 return Ok(out);
             };
             match first {
-                '<' => return Err("« < » est interdit dans une valeur d'attribut".to_owned()),
+                '<' => return Err("'<' is not allowed in an attribute value".to_owned()),
                 '&' => {
                     let Some(end) = tail.find(';') else {
-                        return Err("référence non terminée".to_owned());
+                        return Err("unterminated reference".to_owned());
                     };
                     let body = tail.get(1..end).unwrap_or_default();
                     if body.starts_with('#') {
                         out.push(char_reference(body)?);
                     } else if body.is_empty() || name_len(body) != body.len() {
-                        return Err("référence mal formée".to_owned());
+                        return Err("malformed reference".to_owned());
                     } else if let Some(value) = predefined(body) {
                         out.push_str(value);
                     } else {
@@ -827,21 +829,19 @@ impl Parser {
                             Some(Some(value)) => {
                                 self.expanded = self.expanded.saturating_add(value.len());
                                 if self.expanded > MAX_EXPANSION || depth >= MAX_ENTITY_DEPTH {
-                                    return Err(format!(
-                                        "l'entité « {body} » se développe sans fin"
-                                    ));
+                                    return Err(format!("entity '{body}' expands without end"));
                                 }
                                 out.push_str(&self.attribute_value(&value, depth + 1)?);
                             }
                             Some(None) => {
                                 return Err(format!(
-                                    "entité externe citée dans un attribut : « &{body}; »"
+                                    "external entity referenced in an attribute: '&{body};'"
                                 ));
                             }
                             None => match entities::lookup(body).filter(|_| self.html_entities) {
                                 Some(value) => out.push_str(value),
                                 None => {
-                                    return Err(format!("entité non déclarée : « &{body}; »"));
+                                    return Err(format!("undeclared entity: '&{body};'"));
                                 }
                             },
                         }
@@ -871,16 +871,16 @@ impl Parser {
                 break false;
             }
             if !spaced {
-                return Err(format!("balise « {qualified} » mal formée"));
+                return Err(format!("malformed tag '{qualified}'"));
             }
             let name = self.name()?;
             self.skip_space();
             self.expect("=")?;
             self.skip_space();
-            let literal = self.quoted("valeur d'attribut")?;
+            let literal = self.quoted("attribute value")?;
             let value = self.attribute_value(&literal, 0)?;
             if raw.iter().any(|other| other.name == name) {
-                return Err(format!("attribut répété : « {name} »"));
+                return Err(format!("repeated attribute: '{name}'"));
             }
             raw.push(RawAttr { name, value });
         };
@@ -903,10 +903,7 @@ impl Parser {
                 _ => !reserved && !attr.value.is_empty() && !prefix.contains(':'),
             };
             if !valid {
-                return Err(format!(
-                    "déclaration d'espace de noms invalide : « {} »",
-                    attr.name
-                ));
+                return Err(format!("invalid namespace declaration: '{}'", attr.name));
             }
             self.bindings.push((prefix.to_owned(), attr.value.clone()));
         }
@@ -915,7 +912,7 @@ impl Parser {
         let uri = match prefix {
             Some(prefix) => self
                 .lookup(prefix)
-                .ok_or_else(|| format!("préfixe non déclaré : « {prefix} »"))?
+                .ok_or_else(|| format!("undeclared prefix: '{prefix}'"))?
                 .to_owned(),
             None => self.lookup("").unwrap_or_default().to_owned(),
         };
@@ -929,7 +926,7 @@ impl Parser {
                 (Some(attr_prefix), _) => {
                     let uri = self
                         .lookup(attr_prefix)
-                        .ok_or_else(|| format!("préfixe non déclaré : « {attr_prefix} »"))?
+                        .ok_or_else(|| format!("undeclared prefix: '{attr_prefix}'"))?
                         .to_owned();
                     self.doc.namespace(&uri)
                 }
@@ -941,7 +938,7 @@ impl Parser {
                     .iter()
                     .any(|other| other.ns == attr_ns && other.local() == attr_local);
             if repeated {
-                return Err(format!("attribut répété : « {} »", attr.name));
+                return Err(format!("repeated attribute: '{}'", attr.name));
             }
             attrs.push(Attribute {
                 prefix: attr_prefix.map(str::to_owned),
@@ -980,11 +977,11 @@ impl Parser {
             Some(open) if open.qualified == name && self.open.len() > floor => {}
             Some(open) => {
                 return Err(format!(
-                    "balise fermante « {name} » inattendue : « {} » est ouvert",
+                    "unexpected closing tag '{name}': '{}' is open",
                     open.qualified
                 ));
             }
-            None => return Err(format!("balise fermante « {name} » inattendue")),
+            None => return Err(format!("unexpected closing tag '{name}'")),
         }
         self.flush_text();
         if let Some(open) = self.open.pop() {
@@ -1082,7 +1079,11 @@ mod tests {
         let html = root(&xhtml);
         assert_eq!(xhtml.element(html).map(|e| e.ns), Some(Namespace::Html));
         assert_eq!(xhtml.text_content(html), "a\u{a0}b");
-        assert!(fails("<p>a&nbsp;b</p>").message.contains("non déclarée"));
+        assert!(
+            fails("<p>a&nbsp;b</p>")
+                .message
+                .contains("undeclared entity")
+        );
     }
 
     #[test]
@@ -1137,7 +1138,7 @@ mod tests {
             source.push_str(&format!("<!ENTITY e{level} '{previous}'>"));
         }
         source.push_str("]><a>&e11;</a>");
-        assert!(fails(&source).message.contains("volumineuses"));
+        assert!(fails(&source).message.contains("too large"));
     }
 
     #[test]

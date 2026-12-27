@@ -38,7 +38,7 @@ fn this_element(vm: &mut Vm, this: &Value) -> JsResult<NodeId> {
     if host(vm).is_some_and(|h| h.doc.element(node).is_some()) {
         Ok(node)
     } else {
-        Err(vm.error("TypeError", "receveur attendu : un élément"))
+        Err(vm.error("TypeError", "receiver expected: an element"))
     }
 }
 
@@ -195,7 +195,7 @@ fn attr_arg(vm: &mut Vm, value: &Value) -> JsResult<NodeId> {
     if host(vm).is_some_and(|h| h.doc.attr_data(node).is_some()) {
         Ok(node)
     } else {
-        Err(vm.error("TypeError", "un nœud Attr est attendu en argument"))
+        Err(vm.error("TypeError", "an Attr node is expected as an argument"))
     }
 }
 
@@ -300,7 +300,7 @@ fn map_element(vm: &mut Vm, this: &Value) -> JsResult<NodeId> {
         .and_then(|(_, data)| host(vm)?.doc.id_from_index(usize::try_from(data).ok()?));
     match element {
         Some(element) => Ok(element),
-        None => Err(vm.error("TypeError", "receveur attendu : un NamedNodeMap")),
+        None => Err(vm.error("TypeError", "receiver expected: a NamedNodeMap")),
     }
 }
 

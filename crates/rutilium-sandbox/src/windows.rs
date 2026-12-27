@@ -86,7 +86,7 @@ impl Sid {
             CreateWellKnownSid(kind, null_mut(), sid.0.as_mut_ptr().cast(), &raw mut size)
         };
         if ok == 0 {
-            return Err(last_error("identifiant de sécurité indisponible"));
+            return Err(last_error("security identifier unavailable"));
         }
         Ok(sid)
     }
@@ -103,7 +103,7 @@ fn process_token() -> io::Result<OwnedHandle> {
     // prenons en charge juste après.
     let ok = unsafe { OpenProcessToken(current, access, &raw mut token) };
     if ok == 0 {
-        return Err(last_error("jeton du processus inaccessible"));
+        return Err(last_error("process token inaccessible"));
     }
     // SAFETY: l'appel a réussi : `token` est une poignée neuve, à nous.
     Ok(unsafe { own(token) })
@@ -126,7 +126,7 @@ fn logon_sid(token: &OwnedHandle) -> io::Result<Option<Sid>> {
     }
     // SAFETY: lecture du code d'erreur du fil courant.
     if needed == 0 || unsafe { GetLastError() } != ERROR_INSUFFICIENT_BUFFER {
-        return Err(last_error("groupes du jeton illisibles"));
+        return Err(last_error("token groups unreadable"));
     }
     let bytes = needed as usize;
     // Tampon de `u64` : aligné pour `TOKEN_GROUPS`, qui contient des pointeurs.
@@ -142,7 +142,7 @@ fn logon_sid(token: &OwnedHandle) -> io::Result<Option<Sid>> {
         )
     };
     if ok == 0 {
-        return Err(last_error("groupes du jeton illisibles"));
+        return Err(last_error("token groups unreadable"));
     }
     let groups = buffer.as_ptr().cast::<TOKEN_GROUPS>();
     // SAFETY: l'appel a réussi : le tampon commence par un `TOKEN_GROUPS`
@@ -155,7 +155,7 @@ fn logon_sid(token: &OwnedHandle) -> io::Result<Option<Sid>> {
         .and_then(|array| array.checked_add(first))
         .is_some_and(|end| end <= buffer.len() * size_of::<u64>());
     if !fits {
-        return Err(io::Error::other("groupes du jeton incohérents"));
+        return Err(io::Error::other("token groups inconsistent"));
     }
     // SAFETY: le tampon commence par un `TOKEN_GROUPS` valide : l'adresse de
     // son champ `Groups` se calcule sans rien lire.
@@ -238,7 +238,7 @@ fn restricted_token(policy: Policy) -> io::Result<OwnedHandle> {
         )
     };
     if ok == 0 {
-        return Err(last_error("jeton restreint impossible à créer"));
+        return Err(last_error("restricted token cannot be created"));
     }
     // SAFETY: l'appel a réussi : `restricted` est une poignée neuve, à nous.
     let restricted = unsafe { own(restricted) };
@@ -267,7 +267,7 @@ fn restricted_token(policy: Policy) -> io::Result<OwnedHandle> {
         )
     };
     if ok == 0 {
-        return Err(last_error("niveau d'intégrité impossible à abaisser"));
+        return Err(last_error("integrity level cannot be lowered"));
     }
     Ok(restricted)
 }
@@ -279,7 +279,7 @@ fn job() -> io::Result<OwnedHandle> {
     // SAFETY: objet anonyme, attributs de sécurité par défaut.
     let job = unsafe { CreateJobObjectW(null(), null()) };
     if job.is_null() {
-        return Err(last_error("objet de travail impossible à créer"));
+        return Err(last_error("job object cannot be created"));
     }
     // SAFETY: l'appel a réussi : `job` est une poignée neuve, à nous.
     let job = unsafe { own(job) };
@@ -303,7 +303,7 @@ fn job() -> io::Result<OwnedHandle> {
         )
     };
     if ok == 0 {
-        return Err(last_error("limites de l'objet de travail refusées"));
+        return Err(last_error("job object limits refused"));
     }
 
     let ui = JOBOBJECT_BASIC_UI_RESTRICTIONS {
@@ -328,7 +328,7 @@ fn job() -> io::Result<OwnedHandle> {
         )
     };
     if ok == 0 {
-        return Err(last_error("restrictions d'interface refusées"));
+        return Err(last_error("user interface restrictions refused"));
     }
     Ok(job)
 }
@@ -339,7 +339,7 @@ fn make_inheritable(handle: &impl AsHandle) -> io::Result<()> {
     // SAFETY: `raw` est une poignée ouverte, empruntée pour la durée de l'appel.
     let ok = unsafe { SetHandleInformation(raw, HANDLE_FLAG_INHERIT, HANDLE_FLAG_INHERIT) };
     if ok == 0 {
-        return Err(last_error("poignée impossible à transmettre"));
+        return Err(last_error("handle cannot be passed on"));
     }
     Ok(())
 }
@@ -362,7 +362,7 @@ impl AttributeList {
         // nécessaire dans `size`.
         unsafe { InitializeProcThreadAttributeList(null_mut(), 1, 0, &raw mut size) };
         if size == 0 {
-            return Err(last_error("liste d'attributs impossible à dimensionner"));
+            return Err(last_error("attribute list cannot be sized"));
         }
         let mut storage = vec![0u64; size.div_ceil(size_of::<u64>())];
         // SAFETY: `storage` fait au moins `size` octets, accessibles en écriture.
@@ -370,7 +370,7 @@ impl AttributeList {
             InitializeProcThreadAttributeList(storage.as_mut_ptr().cast(), 1, 0, &raw mut size)
         };
         if ok == 0 {
-            return Err(last_error("liste d'attributs impossible à créer"));
+            return Err(last_error("attribute list cannot be created"));
         }
         let list = Self {
             storage,
@@ -390,7 +390,7 @@ impl AttributeList {
             )
         };
         if ok == 0 {
-            return Err(last_error("poignées de l'enfant refusées"));
+            return Err(last_error("handles of the child refused"));
         }
         Ok(list)
     }
@@ -435,7 +435,7 @@ fn command_line(executable: &Path, arguments: &[&str]) -> io::Result<Vec<u16>> {
     let mut line: Vec<u16> = Vec::new();
     let mut push = |argument: &[u16]| -> io::Result<()> {
         if argument.contains(&0) {
-            return Err(io::Error::other("argument contenant un caractère nul"));
+            return Err(io::Error::other("argument containing a null character"));
         }
         if !line.is_empty() {
             line.push(u16::from(b' '));
@@ -502,7 +502,7 @@ pub(crate) fn spawn(
         .chain(std::iter::once(0))
         .collect();
     if application[..application.len() - 1].contains(&0) {
-        return Err(io::Error::other("chemin contenant un caractère nul"));
+        return Err(io::Error::other("path containing a null character"));
     }
     let mut line = command_line(executable, arguments)?;
 
@@ -543,7 +543,7 @@ pub(crate) fn spawn(
         )
     };
     if ok == 0 {
-        return Err(last_error("lancement dans le bac à sable impossible"));
+        return Err(last_error("cannot launch in the sandbox"));
     }
     // SAFETY: l'appel a réussi : la poignée du processus est neuve, à nous.
     let process = unsafe { own(information.hProcess) };
@@ -558,13 +558,13 @@ pub(crate) fn spawn(
         AssignProcessToJobObject(child._job.as_raw_handle(), child.process.as_raw_handle())
     };
     if assigned == 0 {
-        let error = last_error("objet de travail refusé par le processus");
+        let error = last_error("job object refused by the process");
         child.kill();
         return Err(error);
     }
     // SAFETY: `thread` est le fil principal, suspendu, du processus enfant.
     if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
-        let error = last_error("démarrage du processus impossible");
+        let error = last_error("cannot start the process");
         child.kill();
         return Err(error);
     }
@@ -586,10 +586,10 @@ pub(crate) fn spawn(
 /// Renvoie le nom des politiques que le système a refusées.
 pub(crate) fn harden() -> Vec<&'static str> {
     let policies = [
-        (ProcessDynamicCodePolicy, 1u32, "code dynamique"),
-        (ProcessExtensionPointDisablePolicy, 1, "points d'extension"),
-        (ProcessImageLoadPolicy, 1, "images distantes"),
-        (ProcessChildProcessPolicy, 1, "processus enfants"),
+        (ProcessDynamicCodePolicy, 1u32, "dynamic code"),
+        (ProcessExtensionPointDisablePolicy, 1, "extension points"),
+        (ProcessImageLoadPolicy, 1, "remote images"),
+        (ProcessChildProcessPolicy, 1, "child processes"),
     ];
     let mut refused = Vec::new();
     for (policy, flags, name) in policies {

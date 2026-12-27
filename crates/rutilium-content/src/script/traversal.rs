@@ -27,7 +27,7 @@ pub(super) fn iter_new(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     match host(vm).and_then(|h| h.doc.add_iterator(root)) {
         #[expect(clippy::cast_precision_loss, reason = "petit entier")]
         Some(id) => Ok(Value::Number(id as f64)),
-        None => Err(vm.error("RangeError", "trop d'itérateurs créés par cette page")),
+        None => Err(vm.error("RangeError", "too many iterators created by this page")),
     }
 }
 
@@ -35,7 +35,7 @@ pub(super) fn iter_new(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 pub(super) fn iter_get(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let id = iterator_id(vm, &arg(args, 0))?;
     let Some(state) = host(vm).and_then(|h| h.doc.iterator(id)) else {
-        return Err(vm.error("TypeError", "itérateur inconnu"));
+        return Err(vm.error("TypeError", "unknown iterator"));
     };
     let reference = wrap(vm, state.reference);
     Ok(vm.new_array(vec![reference, Value::Bool(state.before)]))

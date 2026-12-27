@@ -63,7 +63,7 @@
     enqueue(chunk) {
       const state = this.#state;
       if (state.status !== "readable" || state.closing) {
-        throw new TypeError("ReadableStream : le flux est fermé");
+        throw new TypeError("ReadableStream: the stream is closed");
       }
       const request = state.waiting.shift();
       if (request !== undefined) request.resolve({ value: chunk, done: false });
@@ -72,7 +72,7 @@
     close() {
       const state = this.#state;
       if (state.status !== "readable" || state.closing) {
-        throw new TypeError("ReadableStream : le flux est déjà fermé");
+        throw new TypeError("ReadableStream: the stream is already closed");
       }
       state.closing = true;
       if (state.queue.length === 0) finish(state);
@@ -85,17 +85,17 @@
     #state;
     constructor(stream) {
       const state = readable.get(stream);
-      if (state === undefined) throw new TypeError("ReadableStreamDefaultReader : un flux est attendu");
-      if (state.locked) throw new TypeError("ReadableStream : le flux a déjà un lecteur");
+      if (state === undefined) throw new TypeError("ReadableStreamDefaultReader: a stream is expected");
+      if (state.locked) throw new TypeError("ReadableStream: the stream already has a reader");
       state.locked = true;
       this.#state = state;
     }
     get closed() {
-      return this.#state === null ? Promise.reject(new TypeError("lecteur libéré")) : this.#state.closed.promise;
+      return this.#state === null ? Promise.reject(new TypeError("reader released")) : this.#state.closed.promise;
     }
     read() {
       const state = this.#state;
-      if (state === null) return Promise.reject(new TypeError("ReadableStream : lecteur libéré"));
+      if (state === null) return Promise.reject(new TypeError("ReadableStream: reader released"));
       if (state.queue.length > 0) {
         const value = state.queue.shift();
         if (state.closing && state.queue.length === 0) finish(state);
@@ -111,7 +111,7 @@
     }
     cancel(reason) {
       const state = this.#state;
-      if (state === null) return Promise.reject(new TypeError("ReadableStream : lecteur libéré"));
+      if (state === null) return Promise.reject(new TypeError("ReadableStream: reader released"));
       return cancel(state, reason);
     }
     releaseLock() {
@@ -129,8 +129,8 @@
   }
   class ReadableStream {
     constructor(source = {}, strategy = {}) {
-      if (source === null || typeof source !== "object") throw new TypeError("ReadableStream : une source est attendue");
-      if (source.type !== undefined) throw new RangeError("ReadableStream : les flux d'octets ne sont pas pris en charge");
+      if (source === null || typeof source !== "object") throw new TypeError("ReadableStream: a source is expected");
+      if (source.type !== undefined) throw new RangeError("ReadableStream: byte streams are not supported");
       const state = {
         source, queue: [], waiting: [], status: "readable", closing: false, locked: false,
         pulling: false, reason: undefined, closed: deferred(), controller: null,
@@ -164,12 +164,12 @@
       return readable.get(this).locked;
     }
     getReader(options) {
-      if (options?.mode !== undefined) throw new TypeError("ReadableStream : les lecteurs BYOB ne sont pas pris en charge");
+      if (options?.mode !== undefined) throw new TypeError("ReadableStream: BYOB readers are not supported");
       return new ReadableStreamDefaultReader(this);
     }
     cancel(reason) {
       const state = readable.get(this);
-      if (state.locked) return Promise.reject(new TypeError("ReadableStream : le flux a un lecteur"));
+      if (state.locked) return Promise.reject(new TypeError("ReadableStream: the stream has a reader"));
       return cancel(state, reason);
     }
     tee() {
@@ -243,8 +243,8 @@
     #state;
     constructor(stream) {
       const state = writable.get(stream);
-      if (state === undefined) throw new TypeError("WritableStreamDefaultWriter : un flux est attendu");
-      if (state.locked) throw new TypeError("WritableStream : le flux a déjà un rédacteur");
+      if (state === undefined) throw new TypeError("WritableStreamDefaultWriter: a stream is expected");
+      if (state.locked) throw new TypeError("WritableStream: the stream already has a writer");
       state.locked = true;
       this.#state = state;
     }
@@ -254,7 +254,7 @@
     // Les écritures se suivent : chacune attend la précédente.
     write(chunk) {
       const state = this.#state;
-      if (state.status !== "writable") return Promise.reject(state.reason ?? new TypeError("WritableStream : le flux est fermé"));
+      if (state.status !== "writable") return Promise.reject(state.reason ?? new TypeError("WritableStream: the stream is closed"));
       const done = state.tail.then(() => state.sink.write?.(chunk, state.controller));
       state.tail = done.catch((reason) => {
         state.status = "errored";
@@ -265,7 +265,7 @@
     }
     close() {
       const state = this.#state;
-      if (state.status !== "writable") return Promise.reject(new TypeError("WritableStream : le flux est déjà fermé"));
+      if (state.status !== "writable") return Promise.reject(new TypeError("WritableStream: the stream is already closed"));
       state.status = "closing";
       return state.tail.then(() => state.sink.close?.()).then(() => {
         state.status = "closed";

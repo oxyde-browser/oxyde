@@ -38,7 +38,7 @@ fn index_size(message: &'static str) -> DomError {
     DomError::new(DomErrorKind::IndexSize, message)
 }
 
-const PAST_THE_DATA: &str = "la position dépasse la longueur des données";
+const PAST_THE_DATA: &str = "the offset is past the length of the data";
 
 /// Vrai si `name` suit la production `Name` de XML.
 #[must_use]
@@ -235,7 +235,7 @@ impl Document {
             _ => {
                 return Err(DomError::new(
                     DomErrorKind::Syntax,
-                    "position attendue : beforebegin, afterbegin, beforeend ou afterend",
+                    "position expected: beforebegin, afterbegin, beforeend or afterend",
                 ));
             }
         })
@@ -303,7 +303,7 @@ impl Document {
     /// `IndexSizeError` si `offset` dépasse la longueur du texte.
     pub fn split_text_at(&mut self, node: NodeId, offset: u32) -> Result<NodeId, DomError> {
         self.split_text(node, offset)
-            .ok_or_else(|| index_size("la position dépasse la longueur du texte"))
+            .ok_or_else(|| index_size("the offset is past the length of the text"))
     }
 
     /// `wholeText` : le texte de ce nœud et de ses voisins texte contigus.
@@ -335,7 +335,7 @@ impl Document {
         if self.is_document(node) {
             return Err(DomError::new(
                 DomErrorKind::NotSupported,
-                "un document ne peut pas être adopté",
+                "a document cannot be adopted",
             ));
         }
         self.detach(node);
@@ -358,7 +358,7 @@ impl Document {
         if self.is_document(node) {
             return Err(DomError::new(
                 DomErrorKind::NotSupported,
-                "un document ne s'importe pas",
+                "a document cannot be imported",
             ));
         }
         Ok(self.clone_subtree(node, deep, document))
@@ -378,13 +378,13 @@ impl Document {
         if self.is_html_document(document) {
             return Err(DomError::new(
                 DomErrorKind::NotSupported,
-                "un document HTML n'a pas de section CDATA",
+                "an HTML document has no CDATA section",
             ));
         }
         if text.contains("]]>") {
             return Err(DomError::new(
                 DomErrorKind::InvalidCharacter,
-                "une section CDATA ne contient pas « ]]> »",
+                "a CDATA section cannot contain ']]>'",
             ));
         }
         Ok(self.create_cdata(text))
@@ -404,7 +404,7 @@ impl Document {
         if !is_xml_name(target) || data.contains("?>") {
             return Err(DomError::new(
                 DomErrorKind::InvalidCharacter,
-                "cible ou contenu invalide pour une instruction de traitement",
+                "invalid target or content for a processing instruction",
             ));
         }
         Ok(self.create_processing_instruction(target, data))
@@ -431,7 +431,7 @@ impl Document {
         {
             return Err(DomError::new(
                 DomErrorKind::InvalidCharacter,
-                "nom de type de document invalide",
+                "invalid document type name",
             ));
         }
         let node = self.create_doctype(name, public_id, system_id);
