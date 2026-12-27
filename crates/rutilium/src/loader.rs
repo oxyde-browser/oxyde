@@ -767,9 +767,7 @@ pub(crate) fn settle(loaded: &mut Loaded) {
     for _ in 0..MAX_HOPS {
         settle_fetches(&mut loaded.page);
         // The last request wins, as it would in a window.
-        let next = loaded
-            .page
-            .take_navigations()
+        let next = take_navigations(&mut loaded.page)
             .into_iter()
             .filter_map(|navigation| match navigation {
                 rutilium_content::Navigation::Load { url, post, .. } => Some((url, post)),
@@ -784,6 +782,27 @@ pub(crate) fn settle(loaded: &mut Loaded) {
         *loaded = load_with(url, post);
     }
     settle_fetches(&mut loaded.page);
+}
+
+/// Whether the document at `document` may send its tab to `target`: a
+/// document from the network does not open a local file, by a script
+/// (`location`), a form or a link. The browser holds the same rule for its
+/// renderer processes.
+pub(crate) fn may_navigate(document: &Url, target: &Url) -> bool {
+    target.scheme() != "file" || document.scheme() == "file"
+}
+
+/// The navigations that the scripts of `page` asked for, without those it
+/// may not ask for ([`may_navigate`]).
+pub(crate) fn take_navigations(page: &mut Page) -> Vec<rutilium_content::Navigation> {
+    let document = page.url().clone();
+    page.take_navigations()
+        .into_iter()
+        .filter(|navigation| match navigation {
+            rutilium_content::Navigation::Load { url, .. } => may_navigate(&document, url),
+            _ => true,
+        })
+        .collect()
 }
 
 /// Nombre de ressources d'une page demandées en même temps.
@@ -1321,6 +1340,23 @@ pub(crate) fn blank_page() -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_of_the_web_does_not_send_its_tab_to_a_local_file() {
+        let navigate = |address: &str| {
+            let mut page = Page::from_html(
+                Url::parse(address).expect("url"),
+                "<script>location = 'file:///C:/secret.html'</script>",
+            );
+            page.run_scripts();
+            take_navigations(&mut page).len()
+        };
+        assert_eq!(navigate("https://exemple.test/page.html"), 0);
+        assert_eq!(navigate("file:///C:/page.html"), 1);
+        let web = Url::parse("https://exemple.test/").expect("url");
+        let other = Url::parse("https://autre.test/").expect("url");
+        assert!(may_navigate(&web, &other));
+    }
 
     #[test]
     fn a_document_of_the_web_reads_no_local_file() {
