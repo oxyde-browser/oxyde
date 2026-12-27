@@ -14,6 +14,10 @@ of the version.
 
 - Rutilium logo: icon of the executable and of the window on Windows, symbol in the title bar
   and on the welcome screen, replacing the temporary symbol.
+- Images and scripts: an `<img>` element receives `load` or `error`, `naturalWidth`,
+  `naturalHeight` and `complete` report the real state of the image, and an image created
+  with `new Image()` is loaded. A script that waits for these events to show an image gets
+  them.
 - Certificate revocation: the revocation list (CRL) named by the server certificate is
   consulted before anything is sent, and a revoked certificate is refused
   (`NET::ERR_CERT_REVOKED`). It soft-fails; intermediates are not checked.

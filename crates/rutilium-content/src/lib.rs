@@ -371,6 +371,8 @@ pub(crate) struct LayoutEnv {
     /// Images décodées de la page, par élément : un canevas peut les
     /// dessiner (`drawImage`, `createPattern`).
     pub(crate) pictures: HashMap<NodeId, Image>,
+    /// Images dont le chargement n'est pas terminé, par élément.
+    pub(crate) loading: std::collections::HashSet<NodeId>,
     fonts: Vec<FontSlot>,
     pub(crate) animations: std::sync::Arc<Animations>,
     pub(crate) scrolling: std::sync::Arc<Scrolling>,
@@ -679,6 +681,7 @@ impl Backgrounds {
                             image: None,
                             density: 1.0,
                             responsive: false,
+                            announced: true,
                         },
                     );
                 }
@@ -709,6 +712,9 @@ struct ImageSlot {
     density: f32,
     /// Vrai si la source dépend de la fenêtre (`srcset`, `<picture>`).
     responsive: bool,
+    /// Vrai une fois `load` ou `error` annoncé aux scripts pour cette
+    /// adresse.
+    announced: bool,
 }
 
 /// Script classique du document, dans l'ordre du source.
@@ -975,6 +981,8 @@ enum Task {
     Socket { id: u64, event: SocketEvent },
     /// Les minuteurs échus à cet instant.
     Timers(Instant),
+    /// L'image de l'élément `node` est arrivée (`loaded`) ou a échoué.
+    Image { node: NodeId, loaded: bool },
 }
 
 impl std::fmt::Debug for Task {
@@ -984,6 +992,7 @@ impl std::fmt::Debug for Task {
             Self::Fetch { .. } => "Task::Fetch",
             Self::Socket { .. } => "Task::Socket",
             Self::Timers(_) => "Task::Timers",
+            Self::Image { .. } => "Task::Image",
         })
     }
 }
@@ -1310,6 +1319,13 @@ fn image_target(
 /// Images du document. Celles de `previous` dont l'adresse n'a pas changé
 /// sont conservées ; une image déjà reçue sert à tous les éléments qui la
 /// montrent.
+/// Whether `node` is an image with `loading=lazy`.
+fn is_lazy(doc: &Document, node: NodeId) -> bool {
+    doc.element(node)
+        .and_then(|el| el.attr("loading"))
+        .is_some_and(|value| value.eq_ignore_ascii_case("lazy"))
+}
+
 fn collect_images(
     doc: &Document,
     base: &Url,
@@ -1317,7 +1333,16 @@ fn collect_images(
     mut previous: HashMap<NodeId, ImageSlot>,
 ) -> HashMap<NodeId, ImageSlot> {
     let mut images = HashMap::new();
-    for node in doc.descendants(doc.root()) {
+    // Les images du document, puis celles qu'un script garde hors de l'arbre
+    // (`new Image()`, préchargement) : elles se chargent aussi.
+    let detached = (0..doc.len())
+        .filter_map(|index| doc.id_from_index(index))
+        .filter(|node| {
+            doc.element(*node).is_some_and(|el| el.is_html("img"))
+                && doc.owner(*node) == doc.root()
+                && !doc.is_connected(*node)
+        });
+    for node in doc.descendants(doc.root()).chain(detached) {
         if images.len() >= MAX_IMAGES {
             break;
         }
@@ -1348,6 +1373,7 @@ fn collect_images(
                     url: target,
                     density,
                     responsive,
+                    announced: false,
                 }
             }
         };
@@ -1792,7 +1818,33 @@ impl Page {
             found = true;
         }
         self.dirty |= found && image.is_some();
+        if found {
+            self.announce_images();
+        }
         found
+    }
+
+    /// Met en file les événements `load` et `error` des images dont le sort
+    /// vient d'être connu : les scripts les reçoivent à la prochaine tâche.
+    fn announce_images(&mut self) {
+        let mut ready: Vec<(NodeId, bool)> = self
+            .images
+            .iter_mut()
+            .filter(|(_, slot)| slot.resolved && !slot.announced)
+            .map(|(node, slot)| {
+                slot.announced = true;
+                (*node, slot.image.is_some())
+            })
+            .collect();
+        if ready.is_empty() {
+            return;
+        }
+        ready.sort_by_key(|(node, _)| *node);
+        for (node, loaded) in ready {
+            self.tasks.push_back(Task::Image { node, loaded });
+        }
+        // Les scripts lisent la taille propre et `complete` dès l'événement.
+        self.sync_layout_env();
     }
 
     /// Adresses des fichiers de police (`@font-face`) qu'il reste à fournir
@@ -2121,6 +2173,20 @@ impl Page {
                 frame.xml,
             );
         }
+        // Images already received tell their element before the window
+        // fires `load`, as the page waits for them. Lazy images do not hold
+        // the window back: theirs come after.
+        let mut later = std::collections::VecDeque::new();
+        for task in std::mem::take(&mut self.tasks) {
+            match task {
+                Task::Image { node, loaded } if !is_lazy(&self.doc, node) => {
+                    let kind = if loaded { "load" } else { "error" };
+                    engine.dispatch_from_host(&mut self.doc, node, kind, false, false);
+                }
+                other => later.push_back(other),
+            }
+        }
+        self.tasks = later;
         engine.dispatch(&mut self.doc, None, "load");
         engine.take_dirty();
         self.engine = Some(engine);
@@ -2177,6 +2243,8 @@ impl Page {
         // Les images qu'un script a ajoutées, ou dont il a changé l'adresse.
         let previous = std::mem::take(&mut self.images);
         self.images = collect_images(&self.doc, &self.base, self.viewport, previous);
+        // Une image déjà reçue pour un autre élément est prête aussitôt.
+        self.announce_images();
         self.dirty = true;
     }
 
@@ -2263,6 +2331,12 @@ impl Page {
                 .images
                 .iter()
                 .filter_map(|(node, slot)| Some((*node, slot.image.clone()?)))
+                .collect(),
+            loading: self
+                .images
+                .iter()
+                .filter(|(_, slot)| !slot.resolved)
+                .map(|(node, _)| *node)
                 .collect(),
             fonts: self.fonts.clone(),
             animations: std::sync::Arc::clone(&self.animations),
@@ -2667,8 +2741,16 @@ impl Page {
                     engine.run_timers(&mut self.doc, now);
                     engine.take_dirty()
                 }
+                (Task::Image { node, loaded }, Some(engine)) => {
+                    let kind = if loaded { "load" } else { "error" };
+                    engine.dispatch_from_host(&mut self.doc, node, kind, false, false);
+                    engine.take_dirty()
+                }
                 // Sans moteur de scripts, personne n'attend ces tâches.
-                (Task::Fetch { .. } | Task::Socket { .. } | Task::Timers(_), None) => false,
+                (
+                    Task::Fetch { .. } | Task::Socket { .. } | Task::Timers(_) | Task::Image { .. },
+                    None,
+                ) => false,
             };
             if changed {
                 self.dom_changed();
@@ -5260,6 +5342,64 @@ mod tests {
              error absent;"
         );
         assert!(p.take_fetches().is_empty());
+    }
+
+    #[test]
+    fn images_tell_scripts_when_they_load() {
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<img id=a src=a.png><img id=b src=absent.png><img id=c data-src=a.png>
+             <p id=p></p>
+             <script>
+               const sortie = document.getElementById('p');
+               const noter = texte => { sortie.textContent += texte + ';'; };
+               for (const img of document.images) {
+                 img.addEventListener('load', () => noter('load ' + img.id + ' ' + img.naturalWidth + 'x' + img.naturalHeight + ' ' + img.complete));
+                 img.onerror = () => noter('error ' + img.id + ' ' + img.naturalWidth + ' ' + img.complete);
+               }
+               const a = document.getElementById('a');
+               noter('avant ' + a.complete + ' ' + a.naturalWidth + ' ' + document.getElementById('c').complete);
+               // Chargement à la demande : l'adresse n'est posée qu'ensuite.
+               const c = document.getElementById('c');
+               c.src = c.dataset.src;
+               // Préchargement hors du document.
+               const loin = new Image();
+               loin.onload = () => noter('loin ' + loin.naturalWidth);
+               loin.src = 'loin.png';
+               loin.addEventListener('load', () => {
+                 const encore = new Image();
+                 encore.onload = () => noter('encore ' + encore.complete + ' ' + encore.naturalWidth);
+                 encore.src = 'a.png';
+               });
+             </script>",
+        );
+        p.run_scripts();
+        assert_eq!(body_text(&p), "avant false 0 true;");
+        let pending: Vec<String> = p
+            .pending_images()
+            .iter()
+            .map(|url| url.path().to_owned())
+            .collect();
+        assert_eq!(
+            pending,
+            ["/dossier/a.png", "/dossier/absent.png", "/dossier/loin.png"]
+        );
+        for url in p.pending_images() {
+            let image = (!url.path().contains("absent")).then(|| decode_image(&tiny_png()));
+            assert!(p.set_image(&url, image.flatten()));
+        }
+        // Les événements arrivent dans une tâche, pas pendant la livraison.
+        assert_eq!(body_text(&p), "avant false 0 true;");
+        assert!(p.tick(Instant::now()));
+        p.update(&mut text, VIEWPORT);
+        // La dernière image, créée par un script à l'arrivée de `loin`, montre
+        // une adresse déjà reçue : elle est prête sans nouvelle requête.
+        assert_eq!(
+            body_text(&p),
+            "avant false 0 true;load a 2x1 true;load c 2x1 true;error b 0 true;loin 2;\
+             encore true 2;"
+        );
+        assert!(p.pending_images().is_empty());
     }
 
     #[test]
