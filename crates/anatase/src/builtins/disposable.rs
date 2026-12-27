@@ -18,7 +18,7 @@ impl Vm {
     pub(crate) fn using_operation(&mut self, name: &str) -> JsResult {
         match self.slot(self.global, USING_SLOT) {
             Some(parts) => self.get(&parts, name),
-            None => Err(self.type_error("« using » n'est pas disponible dans ce royaume")),
+            None => Err(self.type_error("'using' is not available in this realm")),
         }
     }
 }

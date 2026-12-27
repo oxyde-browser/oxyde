@@ -1212,9 +1212,9 @@ fn modules() {
                 ("main", "import { absent } from './m';"),
                 ("m", "export const x = 1;"),
             ][..],
-            "n'exporte pas",
+            "does not export",
         ),
-        (&[("main", "import './nulle-part';")][..], "introuvable"),
+        (&[("main", "import './nulle-part';")][..], "not found"),
         (
             &[("main", "import './m';"), ("m", "export const = 1;")][..],
             "SyntaxError",
@@ -1225,21 +1225,21 @@ fn modules() {
         ),
         (
             &[("main", "export const a = 1; export { a };")][..],
-            "exporté deux fois",
+            "exported twice",
         ),
         (
             &[
                 ("main", "import { a } from './m'; import { a } from './m';"),
                 ("m", "export const a = 1;"),
             ][..],
-            "importé deux fois",
+            "imported twice",
         ),
         (
             &[
                 ("main", "export { inconnu } from './m';"),
                 ("m", "export const a = 1;"),
             ][..],
-            "réexporte",
+            "re-exports",
         ),
         (&[("main", "function f() { await 1; }")][..], "SyntaxError"),
         (&[("main", "var await;")][..], "SyntaxError"),

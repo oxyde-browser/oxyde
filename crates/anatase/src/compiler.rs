@@ -457,7 +457,7 @@ pub(crate) fn compile_direct_eval(
         }
         if let Some(name) = vars.iter().find(|name| site.params.contains(name)) {
             return error(&format!(
-                "« {name} » ne peut pas être déclaré par eval dans des paramètres"
+                "'{name}' cannot be declared by eval in parameters"
             ));
         }
     }
@@ -472,7 +472,7 @@ pub(crate) fn compile_direct_eval(
             }
         }
         if let Some(name) = vars.iter().find(|name| site.lexical.contains(name)) {
-            return error(&format!("« {name} » est déjà déclaré"));
+            return error(&format!("'{name}' is already declared"));
         }
     }
     // Au premier niveau d'un script, hors mode strict, les `var` du code
@@ -541,7 +541,7 @@ fn check_declarations(body: &[Stmt], top: bool, outer: &[JsStr], strict: bool) -
                         && let Some(previous) = functions.iter().position(|f| f == name)
                         && (strict || !ordinary || !plain[previous])
                     {
-                        return error(&format!("« {name} » est déjà déclaré"));
+                        return error(&format!("'{name}' is already declared"));
                     }
                     functions.push(Arc::clone(name));
                     plain.push(ordinary);
@@ -561,13 +561,13 @@ fn check_declarations(body: &[Stmt], top: bool, outer: &[JsStr], strict: bool) -
             || functions.contains(name)
             || vars.contains(name)
         {
-            return error(&format!("« {name} » est déjà déclaré"));
+            return error(&format!("'{name}' is already declared"));
         }
     }
     if !top {
         for name in &functions {
             if vars.contains(name) || outer.contains(name) {
-                return error(&format!("« {name} » est déjà déclaré"));
+                return error(&format!("'{name}' is already declared"));
             }
         }
     }
@@ -825,7 +825,7 @@ impl Compiler {
 
     fn pop_function(&mut self) -> CResult<FunctionProto> {
         let Some(state) = self.funcs.pop() else {
-            return error("pile de fonctions vide");
+            return error("empty function stack");
         };
         let needs_args = !state.eval_sites.is_empty()
             || state
@@ -923,7 +923,7 @@ impl Compiler {
         let reg = f.next_reg;
         f.next_reg = match f.next_reg.checked_add(1) {
             Some(next) if next < Reg::MAX => next,
-            _ => return error("fonction trop complexe : trop de registres"),
+            _ => return error("function too complex: too many registers"),
         };
         f.max_reg = f.max_reg.max(f.next_reg);
         Ok(reg)
@@ -1030,13 +1030,13 @@ impl Compiler {
 
     fn add_upvalue(&mut self, func: usize, desc: UpvalueDesc, kind: BindKind) -> CResult<u16> {
         let Some(state) = self.funcs.get_mut(func) else {
-            return error("portée introuvable");
+            return error("scope not found");
         };
         if let Some(i) = state.upvalues.iter().position(|(d, _)| *d == desc) {
             return Ok(u16::try_from(i).unwrap_or(u16::MAX));
         }
         if state.upvalues.len() >= usize::from(u16::MAX) {
-            return error("fonction trop complexe : trop de variables capturées");
+            return error("function too complex: too many captured variables");
         }
         state.upvalues.push((desc, kind));
         Ok(u16::try_from(state.upvalues.len() - 1).unwrap_or(u16::MAX))
@@ -1213,7 +1213,7 @@ impl Compiler {
                 src: flag,
                 target: 0,
             });
-            let message = self.string(&Arc::from(format!("{name} n'est pas défini")));
+            let message = self.string(&Arc::from(format!("{name} is not defined")));
             self.emit(Op::ThrowReference { message });
             self.patch(present);
             self.free_to(mark);
@@ -2417,9 +2417,9 @@ impl Compiler {
         });
         let Some(index) = found else {
             return error(if is_continue {
-                "« continue » sans boucle correspondante"
+                "'continue' without a matching loop"
             } else {
-                "« break » sans cible correspondante"
+                "'break' without a matching target"
             });
         };
         let (exit_len, scope_reg) = {
@@ -2474,7 +2474,7 @@ impl Compiler {
                 (Pattern::Ident(name), Some(value)) if kind.is_using() => {
                     let reg = self.expr_named(value, name, None)?;
                     let Some(stack) = self.dispose_stack() else {
-                        return error("déclaration « using » hors d'une portée de ressources");
+                        return error("'using' declaration outside a resource scope");
                     };
                     self.emit(Op::UsingAdd {
                         stack,
@@ -2512,7 +2512,7 @@ impl Compiler {
                     let reg = self.expr(value, None)?;
                     self.assign_pattern(pattern, reg, init)?;
                 }
-                (_, None) => return error("un motif de déstructuration doit être initialisé"),
+                (_, None) => return error("a destructuring pattern must be initialized"),
             }
             self.free_to(mark);
         }
@@ -2635,7 +2635,7 @@ impl Compiler {
             }
             Stmt::Return(value) => {
                 if self.f().is_script {
-                    return error("« return » en dehors d'une fonction");
+                    return error("'return' outside a function");
                 }
                 let reg = self.alloc()?;
                 match value {
@@ -3419,7 +3419,7 @@ impl Compiler {
             Pattern::Expr(invalid @ Expr::InvalidTarget(_)) => {
                 self.expr(invalid, None)?;
             }
-            Pattern::Expr(_) => return error("cible d'affectation invalide"),
+            Pattern::Expr(_) => return error("invalid assignment target"),
             Pattern::Object { props, rest } => {
                 // Déstructurer `null` ou `undefined` est une erreur, même sans
                 // aucune propriété à lire.
@@ -4213,7 +4213,7 @@ impl Compiler {
                 let dst = self.dst_or_alloc(dst)?;
                 let mark = self.mark();
                 self.expr(call, None)?;
-                let message = self.string(&Arc::from("cible d'affectation invalide"));
+                let message = self.string(&Arc::from("invalid assignment target"));
                 self.emit(Op::ThrowReference { message });
                 self.free_to(mark);
                 Ok(dst)
@@ -4482,7 +4482,7 @@ impl Compiler {
                 self.free_to(mark);
                 Ok(dst)
             }
-            Expr::Spread(_) => error("« ... » inattendu"),
+            Expr::Spread(_) => error("unexpected '...'"),
         }
     }
 
@@ -4627,8 +4627,7 @@ impl Compiler {
                     if let PropKey::Computed(expr) = key {
                         self.expr(expr, None)?;
                     }
-                    let message =
-                        self.string(&Arc::from("« delete super.propriété » est interdit"));
+                    let message = self.string(&Arc::from("'delete super.property' is not allowed"));
                     self.emit(Op::ThrowReference { message });
                 }
                 other => {
@@ -4791,7 +4790,7 @@ impl Compiler {
                     src: new,
                 });
             }
-            _ => return error("cible d'incrémentation invalide"),
+            _ => return error("invalid increment target"),
         }
         if !discard {
             self.emit(Op::Move {
@@ -4885,7 +4884,7 @@ impl Compiler {
                 if discard && self.plain_local(name)?.is_some() =>
             {
                 let Some(reg) = self.plain_local(name)? else {
-                    return error("variable locale attendue");
+                    return error("local variable expected");
                 };
                 let left = if is_pure(value) {
                     reg
@@ -4963,7 +4962,7 @@ impl Compiler {
                     self.emit(Op::Move { dst, src: current });
                 }
             }
-            _ => return error("cible d'affectation invalide"),
+            _ => return error("invalid assignment target"),
         }
         self.free_to(mark);
         Ok(dst)

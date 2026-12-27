@@ -10,7 +10,7 @@ use crate::vm::{CoOutcome, JsResult, NativeFn, Resume, Vm};
 
 fn resume(vm: &mut Vm, this: &Value, mode: Resume) -> JsResult {
     let Some(generator) = vm.generator_id(this) else {
-        return Err(vm.type_error("le receveur n'est pas un générateur"));
+        return Err(vm.type_error("the receiver is not a generator"));
     };
     Ok(match vm.resume(generator, mode)? {
         CoOutcome::Yield(value) | CoOutcome::Await(value) => vm.iter_result(value, false),

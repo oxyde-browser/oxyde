@@ -247,7 +247,7 @@ pub(super) fn to_index(vm: &mut Vm, value: &Value) -> JsResult<usize> {
     let n = vm.to_number(value)?;
     let n = if n.is_nan() { 0.0 } else { n.trunc() };
     if !(0.0..=9_007_199_254_740_991.0).contains(&n) {
-        return Err(vm.error("RangeError", "index ou longueur invalide"));
+        return Err(vm.error("RangeError", "invalid index or length"));
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -277,7 +277,7 @@ impl Vm {
     /// Nouveau tampon de `len` octets nuls.
     fn new_buffer(&mut self, len: usize, max_len: Option<usize>) -> JsResult<ObjId> {
         if len > MAX_BUFFER || max_len.is_some_and(|max| max > MAX_BUFFER) {
-            return Err(vm_range(self, "tampon trop grand"));
+            return Err(vm_range(self, "buffer too large"));
         }
         Ok(self.heap.alloc(Object::new(
             Some(self.intrinsics.array_buffer_proto),
@@ -301,7 +301,7 @@ impl Vm {
     /// Nouveau tampon partagé de `len` octets nuls.
     fn new_shared_buffer(&mut self, len: usize, max_len: Option<usize>) -> JsResult<ObjId> {
         if len > MAX_BUFFER || max_len.is_some_and(|max| max > MAX_BUFFER) {
-            return Err(vm_range(self, "tampon trop grand"));
+            return Err(vm_range(self, "buffer too large"));
         }
         Ok(self.heap.alloc(Object::new(
             self.shared_buffer_proto(),
@@ -337,16 +337,16 @@ impl Vm {
         match value.as_object().and_then(|id| self.buffer_mut(id)) {
             Some(data) => {
                 if data.shared.is_some() {
-                    return Err(self.type_error("un SharedArrayBuffer ne se détache pas"));
+                    return Err(self.type_error("a SharedArrayBuffer cannot be detached"));
                 }
                 if data.immutable {
-                    return Err(self.type_error("un ArrayBuffer immuable ne se détache pas"));
+                    return Err(self.type_error("an immutable ArrayBuffer cannot be detached"));
                 }
                 data.take_bytes();
                 data.detached = true;
                 Ok(())
             }
-            None => Err(self.type_error("un ArrayBuffer est attendu")),
+            None => Err(self.type_error("an ArrayBuffer is expected")),
         }
     }
 
@@ -429,7 +429,7 @@ impl Vm {
     /// Nouveau tableau typé de type `kind` et de `len` éléments nuls.
     fn new_typed(&mut self, kind: ElementKind, len: usize) -> JsResult<ObjId> {
         let Some(bytes) = len.checked_mul(kind.size()) else {
-            return Err(vm_range(self, "tableau typé trop grand"));
+            return Err(vm_range(self, "typed array too large"));
         };
         let buffer = self.new_buffer(bytes, None)?;
         Ok(self.typed_view(kind, buffer, 0, Some(len)))
@@ -463,11 +463,13 @@ fn vm_range(vm: &mut Vm, message: &str) -> Value {
 /// est pas un ou s'il est hors des bornes de son tampon.
 pub(super) fn validate(vm: &mut Vm, this: &Value) -> JsResult<(ObjId, usize)> {
     let Some(id) = this.as_object().filter(|id| vm.typed_array(*id).is_some()) else {
-        return Err(vm.type_error("le receveur n'est pas un tableau typé"));
+        return Err(vm.type_error("the receiver is not a typed array"));
     };
     match vm.typed_length(id) {
         Some(len) => Ok((id, len)),
-        None => Err(vm.type_error("le tableau typé est détaché ou hors des bornes de son tampon")),
+        None => {
+            Err(vm.type_error("the typed array is detached or out of the bounds of its buffer"))
+        }
     }
 }
 
@@ -475,7 +477,7 @@ pub(super) fn validate(vm: &mut Vm, this: &Value) -> JsResult<(ObjId, usize)> {
 /// tableau est immuable.
 pub(super) fn validate_write(vm: &mut Vm, this: &Value) -> JsResult<(ObjId, usize)> {
     if this.as_object().is_some_and(|id| vm.typed_immutable(id)) {
-        return Err(vm.type_error("le tampon du tableau typé est immuable"));
+        return Err(vm.type_error("the buffer of the typed array is immutable"));
     }
     validate(vm, this)
 }
@@ -484,12 +486,12 @@ pub(super) fn validate_write(vm: &mut Vm, this: &Value) -> JsResult<(ObjId, usiz
 
 fn array_buffer_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     if !vm.constructing {
-        return Err(vm.type_error("ArrayBuffer doit être appelé avec « new »"));
+        return Err(vm.type_error("ArrayBuffer must be called with 'new'"));
     }
     let len = to_index(vm, &arg(args, 0))?;
     let max_len = max_byte_length(vm, &arg(args, 1))?;
     if max_len.is_some_and(|max| len > max) {
-        return Err(vm_range(vm, "byteLength dépasse maxByteLength"));
+        return Err(vm_range(vm, "byteLength exceeds maxByteLength"));
     }
     // Le prototype est lu avant l'allocation, qui peut échouer.
     let proto = vm.intrinsics.array_buffer_proto;
@@ -512,7 +514,7 @@ fn this_buffer(vm: &mut Vm, this: &Value) -> JsResult<ObjId> {
         .filter(|id| vm.buffer(*id).is_some_and(|b| b.shared.is_none()))
     {
         Some(id) => Ok(id),
-        None => Err(vm.type_error("le receveur n'est pas un ArrayBuffer")),
+        None => Err(vm.type_error("the receiver is not an ArrayBuffer")),
     }
 }
 
@@ -523,7 +525,7 @@ fn this_shared(vm: &mut Vm, this: &Value) -> JsResult<ObjId> {
         .filter(|id| vm.buffer(*id).is_some_and(|b| b.shared.is_some()))
     {
         Some(id) => Ok(id),
-        None => Err(vm.type_error("le receveur n'est pas un SharedArrayBuffer")),
+        None => Err(vm.type_error("the receiver is not a SharedArrayBuffer")),
     }
 }
 
@@ -540,12 +542,12 @@ fn max_byte_length(vm: &mut Vm, options: &Value) -> JsResult<Option<usize>> {
 
 fn shared_buffer_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     if !vm.constructing {
-        return Err(vm.type_error("SharedArrayBuffer doit être appelé avec « new »"));
+        return Err(vm.type_error("SharedArrayBuffer must be called with 'new'"));
     }
     let len = to_index(vm, &arg(args, 0))?;
     let max_len = max_byte_length(vm, &arg(args, 1))?;
     if max_len.is_some_and(|max| len > max) {
-        return Err(vm_range(vm, "byteLength dépasse maxByteLength"));
+        return Err(vm_range(vm, "byteLength exceeds maxByteLength"));
     }
     if let Some(proto) = vm.shared_buffer_proto() {
         vm.fetch_new_target_proto(proto)?;
@@ -575,18 +577,18 @@ fn shared_growable(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
 fn shared_grow(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let id = this_shared(vm, this)?;
     let Some(max) = vm.buffer(id).and_then(|b| b.max_len) else {
-        return Err(vm.type_error("ce SharedArrayBuffer n'est pas extensible"));
+        return Err(vm.type_error("this SharedArrayBuffer is not growable"));
     };
     let len = to_index(vm, &arg(args, 0))?;
     if len > max {
-        return Err(vm_range(vm, "taille au-delà de maxByteLength"));
+        return Err(vm_range(vm, "size beyond maxByteLength"));
     }
     let grown = vm
         .buffer(id)
         .and_then(|b| b.shared.as_ref())
         .is_some_and(|shared| shared.grow(len));
     if !grown {
-        return Err(vm_range(vm, "un SharedArrayBuffer ne rétrécit pas"));
+        return Err(vm_range(vm, "a SharedArrayBuffer cannot shrink"));
     }
     Ok(Value::Undefined)
 }
@@ -599,7 +601,7 @@ fn species_constructor(vm: &mut Vm, object: &Value, default: Value) -> JsResult 
         return Ok(default);
     }
     if constructor.as_object().is_none() {
-        return Err(vm.type_error("« constructor » doit être un objet"));
+        return Err(vm.type_error("'constructor' must be an object"));
     }
     let key = PropertyKey::Symbol(vm.well_known.species.clone());
     let species = vm.get_key(&constructor, &key)?;
@@ -607,7 +609,7 @@ fn species_constructor(vm: &mut Vm, object: &Value, default: Value) -> JsResult 
         return Ok(default);
     }
     if !vm.is_constructor(&species) {
-        return Err(vm.type_error("« Symbol.species » doit être un constructeur"));
+        return Err(vm.type_error("'Symbol.species' must be a constructor"));
     }
     Ok(species)
 }
@@ -643,7 +645,7 @@ fn create_from_constructor(
     if let [Value::Number(wanted)] = args
         && (length as f64) < *wanted
     {
-        return Err(vm.type_error("le tableau typé construit est trop court"));
+        return Err(vm.type_error("the constructed typed array is too short"));
     }
     Ok(id)
 }
@@ -660,7 +662,9 @@ fn species_create(vm: &mut Vm, exemplar: ObjId, args: &[Value], write: bool) -> 
     let constructor = species_constructor(vm, &Value::Object(exemplar), default)?;
     let created = create_from_constructor(vm, &constructor, args, write)?;
     if is_bigint_kind(kind_of(vm, created)) != is_bigint_kind(kind) {
-        return Err(vm.type_error("le tableau typé construit n'a pas le même type de contenu"));
+        return Err(
+            vm.type_error("the constructed typed array does not have the same content type")
+        );
     }
     Ok(created)
 }
@@ -694,17 +698,17 @@ fn slice_buffer(vm: &mut Vm, this: &Value, args: &[Value], shared: bool) -> JsRe
         vm.buffer(*copy)
             .is_some_and(|b| b.shared.is_some() == shared)
     }) else {
-        return Err(vm.type_error("le constructeur n'a pas rendu un tampon de la bonne sorte"));
+        return Err(vm.type_error("the constructor did not return a buffer of the right kind"));
     };
     if !shared {
         live_buffer(vm, copy)?;
         mutable_buffer(vm, copy)?;
     }
     if copy == id {
-        return Err(vm.type_error("le constructeur a rendu le tampon lui-même"));
+        return Err(vm.type_error("the constructor returned the buffer itself"));
     }
     if vm.buffer(copy).map_or(0, BufferData::len) < count {
-        return Err(vm.type_error("le tampon rendu par le constructeur est trop petit"));
+        return Err(vm.type_error("the buffer returned by the constructor is too small"));
     }
     // Les conversions et le constructeur ont pu détacher ou rétrécir le tampon.
     if !shared {
@@ -768,7 +772,7 @@ fn buffer_detached(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
 /// Tampon non détaché désigné par `id`, sinon `TypeError`.
 fn live_buffer(vm: &mut Vm, id: ObjId) -> JsResult<()> {
     if vm.buffer(id).is_none_or(|b| b.detached) {
-        return Err(vm.type_error("l'ArrayBuffer est détaché"));
+        return Err(vm.type_error("the ArrayBuffer is detached"));
     }
     Ok(())
 }
@@ -776,7 +780,7 @@ fn live_buffer(vm: &mut Vm, id: ObjId) -> JsResult<()> {
 /// Tampon modifiable désigné par `id`, sinon `TypeError`.
 fn mutable_buffer(vm: &mut Vm, id: ObjId) -> JsResult<()> {
     if vm.buffer(id).is_some_and(|b| b.immutable) {
-        return Err(vm.type_error("l'ArrayBuffer est immuable"));
+        return Err(vm.type_error("the ArrayBuffer is immutable"));
     }
     Ok(())
 }
@@ -808,7 +812,7 @@ fn buffer_transfer_immutable(vm: &mut Vm, this: &Value, args: &[Value]) -> JsRes
     mutable_buffer(vm, id)?;
     // La taille est vérifiée avant que le receveur ne perde ses octets.
     if u32::try_from(len).is_err() {
-        return Err(vm_range(vm, "tampon trop grand"));
+        return Err(vm_range(vm, "buffer too large"));
     }
     let mut bytes = vm
         .buffer_mut(id)
@@ -833,10 +837,7 @@ fn buffer_slice_immutable(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult
     live_buffer(vm, id)?;
     let current = vm.buffer(id).map_or(0, BufferData::len);
     if count > 0 && current < end {
-        return Err(vm_range(
-            vm,
-            "le tampon a rétréci en deçà de la tranche demandée",
-        ));
+        return Err(vm_range(vm, "the buffer shrank below the requested slice"));
     }
     let bytes = vm
         .buffer(id)
@@ -853,12 +854,12 @@ fn buffer_resize(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let id = this_buffer(vm, this)?;
     mutable_buffer(vm, id)?;
     let Some(max) = vm.buffer(id).and_then(|b| b.max_len) else {
-        return Err(vm.type_error("cet ArrayBuffer n'est pas redimensionnable"));
+        return Err(vm.type_error("this ArrayBuffer is not resizable"));
     };
     let len = to_index(vm, &arg(args, 0))?;
     live_buffer(vm, id)?;
     if len > max {
-        return Err(vm_range(vm, "taille au-delà de maxByteLength"));
+        return Err(vm_range(vm, "size beyond maxByteLength"));
     }
     if let Some(buffer) = vm.buffer_mut(id) {
         buffer.resize(len);
@@ -879,7 +880,7 @@ fn transfer(vm: &mut Vm, this: &Value, args: &[Value], keep_resizable: bool) -> 
         .and_then(|b| b.max_len)
         .filter(|_| keep_resizable);
     if max_len.is_some_and(|max| len > max) {
-        return Err(vm_range(vm, "taille au-delà de maxByteLength"));
+        return Err(vm_range(vm, "size beyond maxByteLength"));
     }
     let copy = vm.new_buffer(len, max_len)?;
     let mut bytes = vm
@@ -906,7 +907,7 @@ fn buffer_transfer_fixed(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult 
 
 fn construct(vm: &mut Vm, kind: ElementKind, args: &[Value]) -> JsResult {
     if !vm.constructing {
-        return Err(vm.type_error(&format!("{} doit être appelé avec « new »", kind.name())));
+        return Err(vm.type_error(&format!("{} must be called with 'new'", kind.name())));
     }
     let source = arg(args, 0);
     let Some(source_id) = source.as_object() else {
@@ -917,10 +918,7 @@ fn construct(vm: &mut Vm, kind: ElementKind, args: &[Value]) -> JsResult {
     if vm.buffer(source_id).is_some() {
         let offset = to_index(vm, &arg(args, 1))?;
         if offset % size != 0 {
-            return Err(vm_range(
-                vm,
-                "décalage non multiple de la taille des éléments",
-            ));
+            return Err(vm_range(vm, "offset is not a multiple of the element size"));
         }
         let length = match arg(args, 2) {
             Value::Undefined => None,
@@ -937,20 +935,20 @@ fn construct(vm: &mut Vm, kind: ElementKind, args: &[Value]) -> JsResult {
                     .and_then(|bytes| bytes.checked_add(offset))
                     .is_none_or(|end| end > buffer_len)
                 {
-                    return Err(vm_range(vm, "la vue dépasse la fin du tampon"));
+                    return Err(vm_range(vm, "the view extends past the end of the buffer"));
                 }
                 Some(length)
             }
             // Sur un tampon redimensionnable, la vue suit sa longueur.
             None if resizable => {
                 if offset > buffer_len {
-                    return Err(vm_range(vm, "décalage au-delà de la fin du tampon"));
+                    return Err(vm_range(vm, "offset past the end of the buffer"));
                 }
                 None
             }
             None => {
                 if buffer_len % size != 0 || offset > buffer_len {
-                    return Err(vm_range(vm, "taille du tampon incompatible avec ce type"));
+                    return Err(vm_range(vm, "buffer size incompatible with this type"));
                 }
                 Some((buffer_len - offset) / size)
             }
@@ -1006,17 +1004,17 @@ typed_constructors! {
 }
 
 fn typed_array_abstract(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
-    Err(vm.type_error("TypedArray est abstrait : utiliser Int8Array, Float64Array…"))
+    Err(vm.type_error("TypedArray is abstract: use Int8Array, Float64Array…"))
 }
 
 /// `%TypedArray%.from(source, transformation, receveur)`.
 fn typed_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     if !vm.is_constructor(this) {
-        return Err(vm.type_error("le receveur n'est pas un constructeur"));
+        return Err(vm.type_error("the receiver is not a constructor"));
     }
     let (source, map, this_arg) = (arg(args, 0), arg(args, 1), arg(args, 2));
     if map != Value::Undefined && !is_callable(vm, &map) {
-        return Err(vm.type_error("la fonction de transformation n'est pas appelable"));
+        return Err(vm.type_error("the mapping function is not callable"));
     }
     let key = PropertyKey::Symbol(vm.well_known.iterator.clone());
     // Un itérable est parcouru en entier avant la création du tableau ; un
@@ -1061,7 +1059,7 @@ fn typed_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 
 fn typed_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     if !vm.is_constructor(this) {
-        return Err(vm.type_error("le receveur n'est pas un constructeur"));
+        return Err(vm.type_error("the receiver is not a constructor"));
     }
     let target = create_from_constructor(vm, this, &[number(args.len())], true)?;
     for (index, value) in args.iter().enumerate() {
@@ -1075,13 +1073,13 @@ fn typed_of(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 fn typed_buffer(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     match this.as_object().and_then(|id| vm.typed_array(id)) {
         Some(view) => Ok(Value::Object(view.buffer)),
-        None => Err(vm.type_error("le receveur n'est pas un tableau typé")),
+        None => Err(vm.type_error("the receiver is not a typed array")),
     }
 }
 
 fn typed_byte_offset(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let Some(id) = this.as_object().filter(|id| vm.typed_array(*id).is_some()) else {
-        return Err(vm.type_error("le receveur n'est pas un tableau typé"));
+        return Err(vm.type_error("the receiver is not a typed array"));
     };
     let offset = vm.typed_array(id).map_or(0, |v| v.offset);
     Ok(number(if vm.typed_length(id).is_some() {
@@ -1093,14 +1091,14 @@ fn typed_byte_offset(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
 
 fn typed_length_getter(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let Some(id) = this.as_object().filter(|id| vm.typed_array(*id).is_some()) else {
-        return Err(vm.type_error("le receveur n'est pas un tableau typé"));
+        return Err(vm.type_error("the receiver is not a typed array"));
     };
     Ok(number(vm.typed_length(id).unwrap_or(0)))
 }
 
 fn typed_byte_length(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let Some(id) = this.as_object().filter(|id| vm.typed_array(*id).is_some()) else {
-        return Err(vm.type_error("le receveur n'est pas un tableau typé"));
+        return Err(vm.type_error("the receiver is not a typed array"));
     };
     let size = vm.typed_array(id).map_or(1, |v| v.kind.size());
     Ok(number(vm.typed_length(id).unwrap_or(0) * size))
@@ -1219,7 +1217,7 @@ fn reduce_elements(vm: &mut Vm, this: &Value, args: &[Value], backwards: bool) -
     } else {
         match indices.next() {
             Some(first) => vm.typed_get(id, first).unwrap_or(Value::Undefined),
-            None => return Err(vm.type_error("reduce d'un tableau vide sans valeur initiale")),
+            None => return Err(vm.type_error("reduce of an empty array with no initial value")),
         }
     };
     for index in indices {
@@ -1397,11 +1395,11 @@ fn typed_slice(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 
 fn typed_subarray(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let Some(id) = this.as_object().filter(|id| vm.typed_array(*id).is_some()) else {
-        return Err(vm.type_error("le receveur n'est pas un tableau typé"));
+        return Err(vm.type_error("the receiver is not a typed array"));
     };
     let view = vm
         .typed_array(id)
-        .ok_or_else(|| vm.type_error("le receveur n'est pas un tableau typé"))?;
+        .ok_or_else(|| vm.type_error("the receiver is not a typed array"))?;
     let len = vm.typed_length(id).unwrap_or(0);
     let start = super::relative_index(vm, &arg(args, 0), len, 0)?;
     let end = super::relative_index(vm, &arg(args, 1), len, len)?;
@@ -1416,15 +1414,15 @@ fn typed_subarray(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 
 fn typed_set_method(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let Some(id) = this.as_object().filter(|id| vm.typed_array(*id).is_some()) else {
-        return Err(vm.type_error("le receveur n'est pas un tableau typé"));
+        return Err(vm.type_error("the receiver is not a typed array"));
     };
     if vm.typed_immutable(id) {
-        return Err(vm.type_error("le tampon du tableau typé est immuable"));
+        return Err(vm.type_error("the buffer of the typed array is immutable"));
     }
     let offset = vm.to_number(&arg(args, 1))?;
     let offset = if offset.is_nan() { 0.0 } else { offset.trunc() };
     if offset < 0.0 {
-        return Err(vm_range(vm, "décalage négatif"));
+        return Err(vm_range(vm, "negative offset"));
     }
     let (_, len) = validate(vm, this)?;
     let source = arg(args, 0);
@@ -1434,7 +1432,10 @@ fn typed_set_method(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         let count = super::array::length_of(vm, &object)?;
         #[expect(clippy::cast_precision_loss, reason = "longueurs petites devant 2^53")]
         if offset + count as f64 > len as f64 {
-            return Err(vm_range(vm, "la source dépasse la fin du tableau typé"));
+            return Err(vm_range(
+                vm,
+                "the source extends past the end of the typed array",
+            ));
         }
         #[expect(
             clippy::cast_possible_truncation,
@@ -1453,7 +1454,10 @@ fn typed_set_method(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let values = elements(vm, source_id);
     #[expect(clippy::cast_precision_loss, reason = "longueurs petites devant 2^53")]
     if offset + values.len() as f64 > len as f64 {
-        return Err(vm_range(vm, "la source dépasse la fin du tableau typé"));
+        return Err(vm_range(
+            vm,
+            "the source extends past the end of the typed array",
+        ));
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -1506,7 +1510,7 @@ fn sort_elements(vm: &mut Vm, mut values: Vec<Value>, comparator: &Value) -> JsR
 fn comparator_arg(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
     let comparator = arg(args, 0);
     if comparator != Value::Undefined && !is_callable(vm, &comparator) {
-        return Err(vm.type_error("le comparateur de tri doit être une fonction"));
+        return Err(vm.type_error("the sort comparator must be a function"));
     }
     Ok(comparator)
 }
@@ -1560,7 +1564,7 @@ fn typed_with(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let current = vm.typed_length(id).unwrap_or(0);
     #[expect(clippy::cast_precision_loss, reason = "longueur petite devant 2^53")]
     if index < 0.0 || index >= current as f64 {
-        return Err(vm_range(vm, "index hors du tableau typé"));
+        return Err(vm_range(vm, "index out of the typed array"));
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -1586,13 +1590,13 @@ fn typed_with(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 
 fn data_view_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     if !vm.constructing {
-        return Err(vm.type_error("DataView doit être appelé avec « new »"));
+        return Err(vm.type_error("DataView must be called with 'new'"));
     }
     let Some(buffer) = arg(args, 0)
         .as_object()
         .filter(|id| vm.buffer(*id).is_some())
     else {
-        return Err(vm.type_error("DataView : un ArrayBuffer est attendu"));
+        return Err(vm.type_error("DataView: an ArrayBuffer is expected"));
     };
     let offset = to_index(vm, &arg(args, 1))?;
     live_buffer(vm, buffer)?;
@@ -1600,7 +1604,7 @@ fn data_view_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         .buffer(buffer)
         .map_or((0, false), |b| (b.len(), b.max_len.is_some()));
     if offset > buffer_len {
-        return Err(vm_range(vm, "décalage au-delà de la fin du tampon"));
+        return Err(vm_range(vm, "offset past the end of the buffer"));
     }
     let length = match arg(args, 2) {
         Value::Undefined if resizable => None,
@@ -1611,7 +1615,7 @@ fn data_view_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                 .checked_add(length)
                 .is_none_or(|end| end > buffer_len)
             {
-                return Err(vm_range(vm, "la vue dépasse la fin du tampon"));
+                return Err(vm_range(vm, "the view extends past the end of the buffer"));
             }
             Some(length)
         }
@@ -1623,7 +1627,7 @@ fn data_view_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     live_buffer(vm, buffer)?;
     let current = vm.buffer(buffer).map_or(0, BufferData::len);
     if offset > current || length.is_some_and(|l| offset + l > current) {
-        return Err(vm_range(vm, "la vue dépasse la fin du tampon"));
+        return Err(vm_range(vm, "the view extends past the end of the buffer"));
     }
     Ok(Value::Object(vm.heap.alloc(Object::new(
         Some(vm.intrinsics.data_view_proto),
@@ -1647,7 +1651,7 @@ fn data_view(vm: &mut Vm, this: &Value) -> JsResult<(ObjId, usize, Option<usize>
         _ => None,
     });
     let Some((buffer, offset, length)) = found else {
-        return Err(vm.type_error("le receveur n'est pas un DataView"));
+        return Err(vm.type_error("the receiver is not a DataView"));
     };
     let current = vm
         .buffer(buffer)
@@ -1680,11 +1684,11 @@ fn view_get(vm: &mut Vm, this: &Value, args: &[Value], kind: ElementKind) -> JsR
     let index = to_index(vm, &arg(args, 0))?;
     let little_endian = arg(args, 1).truthy();
     let (buffer, offset, Some(length)) = data_view(vm, this)? else {
-        return Err(vm.type_error("le DataView est détaché ou hors des bornes de son tampon"));
+        return Err(vm.type_error("the DataView is detached or out of the bounds of its buffer"));
     };
     let size = kind.size();
     if index.checked_add(size).is_none_or(|end| end > length) {
-        return Err(vm_range(vm, "lecture au-delà de la fin de la vue"));
+        return Err(vm_range(vm, "read past the end of the view"));
     }
     let start = offset + index;
     let mut bytes: Vec<u8> = vm
@@ -1704,11 +1708,11 @@ fn view_set(vm: &mut Vm, this: &Value, args: &[Value], kind: ElementKind) -> JsR
     let value = convert(vm, kind, &arg(args, 1))?;
     let little_endian = arg(args, 2).truthy();
     let (buffer, offset, Some(length)) = data_view(vm, this)? else {
-        return Err(vm.type_error("le DataView est détaché ou hors des bornes de son tampon"));
+        return Err(vm.type_error("the DataView is detached or out of the bounds of its buffer"));
     };
     let (mut bytes, size) = encode_value(kind, &value);
     if index.checked_add(size).is_none_or(|end| end > length) {
-        return Err(vm_range(vm, "écriture au-delà de la fin de la vue"));
+        return Err(vm_range(vm, "write past the end of the view"));
     }
     if !little_endian {
         bytes[..size].reverse();

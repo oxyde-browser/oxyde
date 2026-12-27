@@ -22,7 +22,7 @@
   function getMethod(value, key) {
     const method = value[key];
     if (method === undefined || method === null) return undefined;
-    if (typeof method !== "function") throw new TypeErr("la méthode de libération n'est pas une fonction");
+    if (typeof method !== "function") throw new TypeErr("the dispose method is not a function");
     return method;
   }
 
@@ -44,7 +44,7 @@
       return;
     }
     if (typeof value !== "object" && typeof value !== "function") {
-      throw new TypeErr("une ressource doit être un objet, null ou undefined");
+      throw new TypeErr("a resource must be an object, null or undefined");
     }
     let method;
     if (isAsync) {
@@ -66,7 +66,7 @@
     } else {
       method = getMethod(value, disposeSymbol);
     }
-    if (method === undefined) throw new TypeErr("la ressource n'a pas de méthode de libération");
+    if (method === undefined) throw new TypeErr("the resource has no dispose method");
     push(stack, value, isAsync, method);
   }
 
@@ -142,14 +142,14 @@
     }
 
     use(value) {
-      if (this.#disposed) throw new RefErr("la pile est déjà libérée");
+      if (this.#disposed) throw new RefErr("the stack is already disposed");
       addResource(this.#stack, value, false);
       return value;
     }
 
     adopt(value, onDispose) {
-      if (this.#disposed) throw new RefErr("la pile est déjà libérée");
-      if (typeof onDispose !== "function") throw new TypeErr("une fonction de libération est attendue");
+      if (this.#disposed) throw new RefErr("the stack is already disposed");
+      if (typeof onDispose !== "function") throw new TypeErr("a dispose function is expected");
       push(this.#stack, undefined, false, function () {
         return apply(onDispose, undefined, [value]);
       });
@@ -157,13 +157,13 @@
     }
 
     defer(onDispose) {
-      if (this.#disposed) throw new RefErr("la pile est déjà libérée");
-      if (typeof onDispose !== "function") throw new TypeErr("une fonction de libération est attendue");
+      if (this.#disposed) throw new RefErr("the stack is already disposed");
+      if (typeof onDispose !== "function") throw new TypeErr("a dispose function is expected");
       push(this.#stack, undefined, false, onDispose);
     }
 
     move() {
-      if (this.#disposed) throw new RefErr("la pile est déjà libérée");
+      if (this.#disposed) throw new RefErr("the stack is already disposed");
       const moved = new DisposableStack();
       moved.#stack = this.#stack;
       this.#stack = newStack();
@@ -200,14 +200,14 @@
     }
 
     use(value) {
-      if (this.#disposed) throw new RefErr("la pile est déjà libérée");
+      if (this.#disposed) throw new RefErr("the stack is already disposed");
       addResource(this.#stack, value, true);
       return value;
     }
 
     adopt(value, onDisposeAsync) {
-      if (this.#disposed) throw new RefErr("la pile est déjà libérée");
-      if (typeof onDisposeAsync !== "function") throw new TypeErr("une fonction de libération est attendue");
+      if (this.#disposed) throw new RefErr("the stack is already disposed");
+      if (typeof onDisposeAsync !== "function") throw new TypeErr("a dispose function is expected");
       push(this.#stack, undefined, true, function () {
         return apply(onDisposeAsync, undefined, [value]);
       });
@@ -215,13 +215,13 @@
     }
 
     defer(onDisposeAsync) {
-      if (this.#disposed) throw new RefErr("la pile est déjà libérée");
-      if (typeof onDisposeAsync !== "function") throw new TypeErr("une fonction de libération est attendue");
+      if (this.#disposed) throw new RefErr("the stack is already disposed");
+      if (typeof onDisposeAsync !== "function") throw new TypeErr("a dispose function is expected");
       push(this.#stack, undefined, true, onDisposeAsync);
     }
 
     move() {
-      if (this.#disposed) throw new RefErr("la pile est déjà libérée");
+      if (this.#disposed) throw new RefErr("the stack is already disposed");
       const moved = new AsyncDisposableStack();
       moved.#stack = this.#stack;
       this.#stack = newStack();

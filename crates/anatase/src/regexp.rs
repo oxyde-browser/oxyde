@@ -63,14 +63,14 @@ impl Flags {
                 'u' => &mut flags.unicode,
                 'v' => &mut flags.unicode_sets,
                 'y' => &mut flags.sticky,
-                _ => return Err(format!("drapeau « {c} » invalide ou non pris en charge")),
+                _ => return Err(format!("flag '{c}' is invalid or not supported")),
             };
             if std::mem::replace(slot, true) {
-                return Err(format!("drapeau « {c} » répété"));
+                return Err(format!("flag '{c}' repeated"));
             }
         }
         if flags.unicode && flags.unicode_sets {
-            return Err("les drapeaux « u » et « v » s'excluent".to_owned());
+            return Err("the 'u' and 'v' flags are mutually exclusive".to_owned());
         }
         Ok(flags)
     }
@@ -664,7 +664,7 @@ fn hex4(chars: &[char], pos: usize) -> Option<u32> {
 /// `_`, et échappements `\uXXXX` ou `\u{X}`, quel que soit le drapeau `u`.
 /// Renvoie le nom et la position qui suit `>`.
 fn read_group_name(chars: &[char], mut pos: usize) -> PResult<(String, usize)> {
-    let invalid = || "nom de groupe invalide".to_owned();
+    let invalid = || "invalid group name".to_owned();
     let mut name = String::new();
     loop {
         let c = match chars.get(pos).copied() {
@@ -785,7 +785,7 @@ impl Parser {
     fn disjunction(&mut self) -> PResult<Node> {
         self.depth += 1;
         if self.depth > DEPTH_LIMIT {
-            return Err("groupes trop imbriqués".to_owned());
+            return Err("groups nested too deeply".to_owned());
         }
         let id = self.disjunctions;
         self.disjunctions += 1;
@@ -829,7 +829,7 @@ impl Parser {
             return Ok(node);
         };
         if !quantifiable {
-            return Err("rien à répéter".to_owned());
+            return Err("nothing to repeat".to_owned());
         }
         let greedy = !self.eat('?');
         Ok(Node::Repeat {
@@ -863,7 +863,7 @@ impl Parser {
         if let (min, Some(max)) = bounds
             && min > max
         {
-            return Err("quantificateur dans le désordre".to_owned());
+            return Err("quantifier out of order".to_owned());
         }
         Ok(Some(bounds))
     }
@@ -910,17 +910,17 @@ impl Parser {
             '[' if self.unicode_sets => (self.class_v()?.into_node(), true),
             '[' => (Node::Class(self.class()?), true),
             '\\' => return self.atom_escape(),
-            '*' | '+' | '?' => return Err("rien à répéter".to_owned()),
+            '*' | '+' | '?' => return Err("nothing to repeat".to_owned()),
             '{' => {
                 self.pos -= 1;
                 let is_quantifier = self.braces().is_some();
                 self.pos += 1;
                 if self.unicode || is_quantifier {
-                    return Err("rien à répéter".to_owned());
+                    return Err("nothing to repeat".to_owned());
                 }
                 (Node::Char('{'), true)
             }
-            '}' | ']' if self.unicode => return Err(format!("« {c} » isolé")),
+            '}' | ']' if self.unicode => return Err(format!("lone '{c}'")),
             _ => (Node::Char(c), true),
         })
     }
@@ -978,13 +978,13 @@ impl Parser {
                         .any(|(a, b)| a.1 != b.1)
             });
             if clash {
-                return Err(format!("nom de groupe « {name} » répété"));
+                return Err(format!("group name '{name}' repeated"));
             }
             self.defined.push((name, self.path.clone()));
             self.next_group += 1;
             Some(self.next_group)
         } else if self.peek() == Some('?') {
-            return Err("groupe invalide".to_owned());
+            return Err("invalid group".to_owned());
         } else {
             self.next_group += 1;
             Some(self.next_group)
@@ -997,7 +997,7 @@ impl Parser {
     /// Lit `?ims-ims:` : les drapeaux à allumer, puis ceux à éteindre. Aucun
     /// ne se répète, et `(?-:` ne modifie rien : c'est une erreur.
     fn modifiers(&mut self) -> PResult<(Modifiers, Modifiers)> {
-        let invalid = || "modificateurs de groupe invalides".to_owned();
+        let invalid = || "invalid group modifiers".to_owned();
         self.pos += 1;
         let (mut on, mut off) = (Modifiers::default(), Modifiers::default());
         let mut removing = false;
@@ -1029,7 +1029,7 @@ impl Parser {
         if self.eat(')') {
             Ok(())
         } else {
-            Err("parenthèse non fermée".to_owned())
+            Err("unterminated parenthesis".to_owned())
         }
     }
 
@@ -1052,16 +1052,16 @@ impl Parser {
                 i += 1;
             }
             if i == 1 || self.peek_at(i) != Some('}') {
-                return Err("échappement Unicode invalide".to_owned());
+                return Err("invalid Unicode escape".to_owned());
             }
             self.pos += i + 1;
             return char::from_u32(value)
                 .map(Some)
-                .ok_or_else(|| "point de code hors limites".to_owned());
+                .ok_or_else(|| "code point out of range".to_owned());
         }
         let Some(unit) = self.hex(4) else {
             if self.unicode {
-                return Err("échappement Unicode invalide".to_owned());
+                return Err("invalid Unicode escape".to_owned());
             }
             return Ok(None);
         };
@@ -1083,7 +1083,7 @@ impl Parser {
     /// Lit `{Nom}` ou `{Nom=Valeur}` après `\p`.
     fn property_name(&mut self) -> PResult<String> {
         if !self.eat('{') {
-            return Err("propriété Unicode invalide".to_owned());
+            return Err("invalid Unicode property".to_owned());
         }
         let mut name = String::new();
         loop {
@@ -1096,7 +1096,7 @@ impl Parser {
                     name.push(c);
                     self.pos += 1;
                 }
-                None => return Err("propriété Unicode invalide".to_owned()),
+                None => return Err("invalid Unicode property".to_owned()),
             }
         }
     }
@@ -1113,12 +1113,14 @@ impl Parser {
                 let name = self.property_name()?;
                 if let Some(strings) = string_property(&name) {
                     if c == 'P' {
-                        return Err(format!("la propriété de chaînes « {name} » ne se nie pas"));
+                        return Err(format!(
+                            "the property of strings '{name}' cannot be negated"
+                        ));
                     }
                     return Ok(strings);
                 }
                 let Some(property) = Property::parse(&name) else {
-                    return Err(format!("propriété Unicode « {name} » inconnue"));
+                    return Err(format!("unknown Unicode property '{name}'"));
                 };
                 Operand::builtin(Builtin::Property(property), c == 'P')
             }
@@ -1131,14 +1133,14 @@ impl Parser {
     fn class_operand_v(&mut self) -> PResult<(Operand, Option<char>)> {
         let single = |c: char| Ok((Operand::range(c, c), Some(c)));
         let Some(c) = self.peek() else {
-            return Err("classe de caractères non fermée".to_owned());
+            return Err("unterminated character class".to_owned());
         };
         self.pos += 1;
         match c {
             '[' => Ok((self.class_v()?, None)),
             '\\' => {
                 let Some(escaped) = self.peek() else {
-                    return Err("« \\ » en fin de motif".to_owned());
+                    return Err("'\\' at the end of the pattern".to_owned());
                 };
                 self.pos += 1;
                 match escaped {
@@ -1156,12 +1158,12 @@ impl Parser {
                 }
             }
             '(' | ')' | '{' | '}' | '/' | '-' | '|' | ']' => {
-                Err(format!("« {c} » doit être échappé dans une classe"))
+                Err(format!("'{c}' must be escaped in a class"))
             }
             _ => {
                 // Ponctuation doublée : réservée à de futurs opérateurs.
                 if "&!#$%*+,.:;<=>?@^`~".contains(c) && self.peek() == Some(c) {
-                    return Err(format!("« {c}{c} » est réservé dans une classe"));
+                    return Err(format!("'{c}{c}' is reserved in a class"));
                 }
                 single(c)
             }
@@ -1181,12 +1183,12 @@ impl Parser {
                 Some('|') => false,
                 Some(_) => {
                     let (_, Some(c)) = self.class_operand_v()? else {
-                        return Err("« \\q{…} » ne contient que des caractères".to_owned());
+                        return Err("'\\q{…}' only contains characters".to_owned());
                     };
                     current.push(c);
                     continue;
                 }
-                None => return Err("« \\q{ » non fermé".to_owned()),
+                None => return Err("unterminated '\\q{'".to_owned()),
             };
             self.pos += 1;
             let string = std::mem::take(&mut current);
@@ -1215,7 +1217,7 @@ impl Parser {
         }
         self.depth += 1;
         if self.depth > DEPTH_LIMIT {
-            return Err("classes trop imbriquées".to_owned());
+            return Err("classes nested too deeply".to_owned());
         }
         let negated = self.eat('^');
         let mut items: Vec<Operand> = Vec::new();
@@ -1240,11 +1242,11 @@ impl Parser {
                     }
                     (Some(current), Some(found)) if current == found => self.pos += 2,
                     (_, Some(_)) => {
-                        return Err("opérateurs de classe mélangés".to_owned());
+                        return Err("mixed class operators".to_owned());
                     }
                     (None | Some(Op::Union), None) => op = Some(Op::Union),
                     (Some(_), None) => {
-                        return Err("opérateur de classe attendu".to_owned());
+                        return Err("class operator expected".to_owned());
                     }
                 }
             }
@@ -1255,14 +1257,14 @@ impl Parser {
                 && self.peek_at(1) != Some('-')
             {
                 if matches!(op, Some(Op::Intersection | Op::Difference)) {
-                    return Err("intervalle parmi des opérandes".to_owned());
+                    return Err("range among operands".to_owned());
                 }
                 self.pos += 1;
                 let (_, Some(high)) = self.class_operand_v()? else {
-                    return Err("intervalle de classe invalide".to_owned());
+                    return Err("invalid class range".to_owned());
                 };
                 if low > high {
-                    return Err("intervalle de classe dans le désordre".to_owned());
+                    return Err("class range out of order".to_owned());
                 }
                 first_is_range |= items.is_empty();
                 items.push(Operand::range(low, high));
@@ -1278,7 +1280,7 @@ impl Parser {
         };
         if negated {
             if class.may_contain_strings {
-                return Err("une classe niée ne contient pas de chaînes".to_owned());
+                return Err("a negated class cannot contain strings".to_owned());
             }
             class.chars = SetExpr::Complement(Box::new(class.chars));
         }
@@ -1288,7 +1290,7 @@ impl Parser {
     fn property(&mut self, negated: bool) -> PResult<ClassSet> {
         let name = self.property_name()?;
         let Some(property) = Property::parse(&name) else {
-            return Err(format!("propriété Unicode « {name} » inconnue"));
+            return Err(format!("unknown Unicode property '{name}'"));
         };
         Ok(ClassSet::single(Builtin::Property(property), negated))
     }
@@ -1306,7 +1308,7 @@ impl Parser {
                     self.pos += 1;
                     char::from_u32(u32::from(letter) % 32).unwrap_or('\0')
                 }
-                _ if self.unicode => return Err("échappement de contrôle invalide".to_owned()),
+                _ if self.unicode => return Err("invalid control escape".to_owned()),
                 _ => {
                     // Annexe B : `\c` suivi d'autre chose est une barre oblique littérale.
                     self.pos -= 1;
@@ -1315,7 +1317,7 @@ impl Parser {
             },
             'x' => match self.hex(2) {
                 Some(value) => char::from_u32(value).unwrap_or('\0'),
-                None if self.unicode => return Err("échappement invalide".to_owned()),
+                None if self.unicode => return Err("invalid escape".to_owned()),
                 None => 'x',
             },
             'u' => self.unicode_escape()?.unwrap_or('u'),
@@ -1336,7 +1338,7 @@ impl Parser {
             '0' if !self.peek().is_some_and(|d| d.is_ascii_digit()) => '\0',
             // Avec `u`, seuls les caractères de syntaxe peuvent être échappés.
             _ if self.unicode && !r"^$\.*+?()[]{}|/".contains(c) => {
-                return Err(format!("échappement « \\{c} » invalide"));
+                return Err(format!("invalid escape '\\{c}'"));
             }
             _ => c,
         })
@@ -1344,7 +1346,7 @@ impl Parser {
 
     fn atom_escape(&mut self) -> PResult<(Node, bool)> {
         let Some(c) = self.peek() else {
-            return Err("« \\ » en fin de motif".to_owned());
+            return Err("'\\' at the end of the pattern".to_owned());
         };
         self.pos += 1;
         if self.unicode_sets && matches!(c, 'd' | 'D' | 'w' | 'W' | 's' | 'S' | 'p' | 'P') {
@@ -1365,7 +1367,7 @@ impl Parser {
             }
             'k' if self.unicode || !self.names.is_empty() => {
                 if !self.eat('<') {
-                    return Err("référence nommée invalide".to_owned());
+                    return Err("invalid named reference".to_owned());
                 }
                 let (name, next) = read_group_name(&self.chars, self.pos)?;
                 self.pos = next;
@@ -1376,7 +1378,7 @@ impl Parser {
                     .map(|(_, index)| *index)
                     .collect();
                 if groups.is_empty() {
-                    return Err(format!("groupe « {name} » inconnu"));
+                    return Err(format!("unknown group '{name}'"));
                 }
                 return Ok((Node::BackRef(groups), true));
             }
@@ -1393,7 +1395,7 @@ impl Parser {
                     return Ok((Node::BackRef(vec![value]), true));
                 }
                 if self.unicode {
-                    return Err("référence à un groupe inexistant".to_owned());
+                    return Err("reference to a group that does not exist".to_owned());
                 }
                 self.pos = start + 1;
             }
@@ -1405,14 +1407,14 @@ impl Parser {
     /// Élément d'une classe : caractère seul ou classe prédéfinie.
     fn class_atom(&mut self) -> PResult<Result<char, ClassSet>> {
         let Some(c) = self.peek() else {
-            return Err("classe de caractères non fermée".to_owned());
+            return Err("unterminated character class".to_owned());
         };
         self.pos += 1;
         if c != '\\' {
             return Ok(Ok(c));
         }
         let Some(escaped) = self.peek() else {
-            return Err("« \\ » en fin de motif".to_owned());
+            return Err("'\\' at the end of the pattern".to_owned());
         };
         self.pos += 1;
         let class = |builtin, negated| Ok(Err(ClassSet::single(builtin, negated)));
@@ -1447,7 +1449,7 @@ impl Parser {
                         && self.peek() == Some('-')
                         && !matches!(self.peek_at(1), Some(']') | None)
                     {
-                        return Err("intervalle de classe invalide".to_owned());
+                        return Err("invalid class range".to_owned());
                     }
                     set.builtins.extend(inner.builtins);
                     continue;
@@ -1460,13 +1462,13 @@ impl Parser {
                 match self.class_atom()? {
                     Ok(high) => {
                         if low > high {
-                            return Err("intervalle de classe dans le désordre".to_owned());
+                            return Err("class range out of order".to_owned());
                         }
                         set.ranges.push((low, high));
                         continue;
                     }
                     Err(_) if self.unicode => {
-                        return Err("intervalle de classe invalide".to_owned());
+                        return Err("invalid class range".to_owned());
                     }
                     // Annexe B : `[a-\d]` contient `a`, `-` et les chiffres.
                     Err(_) => self.pos = saved,
@@ -1596,7 +1598,7 @@ struct Compiler {
 impl Compiler {
     fn emit(&mut self, inst: Inst) -> PResult<usize> {
         if self.insts.len() >= PROGRAM_LIMIT {
-            return Err("expression rationnelle trop grande".to_owned());
+            return Err("regular expression too large".to_owned());
         }
         self.insts.push(inst);
         Ok(self.insts.len() - 1)
@@ -1814,7 +1816,7 @@ pub(crate) fn compile(pattern: &str, flags: &str) -> Result<Regex, String> {
     };
     let node = parser.disjunction()?;
     if parser.pos < parser.chars.len() {
-        return Err("parenthèse fermante en trop".to_owned());
+        return Err("unmatched closing parenthesis".to_owned());
     }
     let mut compiler = Compiler {
         insts: Vec::new(),

@@ -69,7 +69,7 @@ impl Vm {
             // Appeler une valeur non appelable lève la `TypeError` attendue.
             let result = self.call(&exotic, value, &[Value::string(name)])?;
             if result.as_object().is_some() {
-                return Err(self.type_error("Symbol.toPrimitive a rendu un objet"));
+                return Err(self.type_error("Symbol.toPrimitive returned an object"));
             }
             return Ok(result);
         }
@@ -100,7 +100,7 @@ impl Vm {
                 }
             }
         }
-        Err(self.type_error("impossible de convertir l'objet en valeur primitive"))
+        Err(self.type_error("cannot convert the object to a primitive value"))
     }
 
     /// `ToNumber`.
@@ -116,12 +116,12 @@ impl Vm {
             Value::String(s) => string_to_number(s),
             Value::Concat(c) => string_to_number(&c.flat()),
             Value::Symbol(_) => {
-                return Err(self.type_error("impossible de convertir un symbole en nombre"));
+                return Err(self.type_error("cannot convert a symbol to a number"));
             }
             Value::BigInt(_) => {
-                return Err(self.type_error(
-                    "impossible de convertir un BigInt en nombre ; utiliser Number(valeur)",
-                ));
+                return Err(
+                    self.type_error("cannot convert a BigInt to a number; use Number(value)")
+                );
             }
             Value::Object(_) => {
                 let primitive = self.to_primitive(value, false)?;
@@ -143,7 +143,7 @@ impl Vm {
             Value::String(s) => Arc::clone(s),
             Value::Concat(c) => c.flat(),
             Value::Symbol(_) => {
-                return Err(self.type_error("impossible de convertir un symbole en chaîne"));
+                return Err(self.type_error("cannot convert a symbol to a string"));
             }
             Value::BigInt(b) => Arc::from(b.to_string()),
             Value::Object(_) => {
@@ -205,7 +205,7 @@ impl Vm {
             Value::Object(_) => return Ok(value.clone()),
             Value::Concat(c) => return self.to_object(&Value::String(c.flat())),
             Value::Undefined | Value::Null | Value::Hole => {
-                return Err(self.type_error("impossible de convertir undefined ou null en objet"));
+                return Err(self.type_error("cannot convert undefined or null to an object"));
             }
             Value::Bool(_) => self.intrinsics.boolean_proto,
             Value::Number(_) => self.intrinsics.number_proto,
@@ -323,20 +323,20 @@ impl Vm {
     /// `value instanceof constructor`.
     pub(crate) fn instance_of(&mut self, value: &Value, constructor: &Value) -> JsResult<bool> {
         if constructor.as_object().is_none() {
-            return Err(self.type_error("l'opérande droit de instanceof n'est pas un objet"));
+            return Err(self.type_error("the right-hand side of instanceof is not an object"));
         }
         let key = PropertyKey::Symbol(self.well_known.has_instance.clone());
         let method = self.get_key(constructor, &key)?;
         if !method.is_nullish() && method.as_object() != self.has_instance_function {
             if !crate::builtins::is_callable(self, &method) {
-                return Err(self.type_error("Symbol.hasInstance n'est pas une fonction"));
+                return Err(self.type_error("Symbol.hasInstance is not a function"));
             }
             return Ok(self
                 .call(&method, constructor, std::slice::from_ref(value))?
                 .truthy());
         }
         if !crate::builtins::is_callable(self, constructor) {
-            return Err(self.type_error("l'opérande droit de instanceof n'est pas une fonction"));
+            return Err(self.type_error("the right-hand side of instanceof is not a function"));
         }
         self.ordinary_has_instance(value, constructor)
     }
@@ -362,7 +362,7 @@ impl Vm {
             return Ok(false);
         };
         let Some(proto) = self.get(constructor, "prototype")?.as_object() else {
-            return Err(self.type_error("le prototype du constructeur n'est pas un objet"));
+            return Err(self.type_error("the prototype of the constructor is not an object"));
         };
         for _ in 0..10_000 {
             match self.get_prototype_of(current)? {
@@ -429,11 +429,11 @@ impl Vm {
             BinaryOp::Div | BinaryOp::Rem => match x.div_rem(y) {
                 Some((quotient, _)) if op == BinaryOp::Div => Ok(quotient),
                 Some((_, remainder)) => Ok(remainder),
-                None => return Err(self.error("RangeError", "division d'un BigInt par zéro")),
+                None => return Err(self.error("RangeError", "BigInt division by zero")),
             },
             BinaryOp::Exp => {
                 if y.is_negative() {
-                    return Err(self.error("RangeError", "exposant BigInt négatif"));
+                    return Err(self.error("RangeError", "negative BigInt exponent"));
                 }
                 match y.to_i64() {
                     Some(exponent) => x.pow(exponent.unsigned_abs()),
@@ -452,16 +452,16 @@ impl Vm {
             BinaryOp::Shl => shift(y, true),
             BinaryOp::Shr => shift(y, false),
             BinaryOp::UShr => {
-                return Err(self.type_error("un BigInt n'a pas de décalage non signé (>>>)"));
+                return Err(self.type_error("a BigInt has no unsigned shift (>>>)"));
             }
             BinaryOp::BitAnd => Ok(x.bit_and(y)),
             BinaryOp::BitOr => Ok(x.bit_or(y)),
             BinaryOp::BitXor => Ok(x.bit_xor(y)),
-            _ => return Err(self.type_error("opération invalide sur un BigInt")),
+            _ => return Err(self.type_error("invalid operation on a BigInt")),
         };
         match result {
             Ok(big) => Ok(Value::BigInt(Arc::new(big))),
-            Err(_) => Err(self.error("RangeError", "BigInt trop grand")),
+            Err(_) => Err(self.error("RangeError", "BigInt too large")),
         }
     }
 
@@ -495,9 +495,8 @@ impl Vm {
                 let y = self.to_numeric(b)?;
                 return match (&x, &y) {
                     (Value::BigInt(p), Value::BigInt(q)) => self.bigint_binary(op, p, q),
-                    (Value::BigInt(_), _) | (_, Value::BigInt(_)) => Err(self.type_error(
-                        "impossible de mêler BigInt et autres types ; utiliser des conversions explicites",
-                    )),
+                    (Value::BigInt(_), _) | (_, Value::BigInt(_)) => Err(self
+                        .type_error("cannot mix BigInt and other types; use explicit conversions")),
                     _ => self.binary(op, &x, &y),
                 };
             }
@@ -519,9 +518,10 @@ impl Vm {
             let (x, y) = (self.to_numeric(&x)?, self.to_numeric(&y)?);
             return match (&x, &y) {
                 (Value::BigInt(p), Value::BigInt(q)) => self.bigint_binary(op, p, q),
-                (Value::BigInt(_), _) | (_, Value::BigInt(_)) => Err(self.type_error(
-                    "impossible de mêler BigInt et autres types ; utiliser des conversions explicites",
-                )),
+                (Value::BigInt(_), _) | (_, Value::BigInt(_)) => {
+                    Err(self
+                        .type_error("cannot mix BigInt and other types; use explicit conversions"))
+                }
                 _ => self.binary(op, &x, &y),
             };
         }
@@ -570,7 +570,7 @@ impl Vm {
             BinaryOp::Ge => Ok(Value::Bool(self.less_than(a, b, true)? == Some(false))),
             BinaryOp::In => {
                 let Some(id) = b.as_object() else {
-                    return Err(self.type_error("l'opérande droit de « in » n'est pas un objet"));
+                    return Err(self.type_error("the right-hand side of 'in' is not an object"));
                 };
                 let key = self.to_key(a)?;
                 Ok(Value::Bool(self.has_property_op(id, &key)?))

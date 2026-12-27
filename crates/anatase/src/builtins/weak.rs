@@ -38,7 +38,7 @@ pub(super) fn require_new(vm: &mut Vm, name: &str) -> JsResult<()> {
     if vm.constructing {
         Ok(())
     } else {
-        Err(vm.type_error(&format!("{name} doit être appelé avec « new »")))
+        Err(vm.type_error(&format!("{name} must be called with 'new'")))
     }
 }
 
@@ -64,7 +64,7 @@ pub(super) fn fill(
                 return vm.call(&method, collection, std::slice::from_ref(&entry));
             }
             if entry.as_object().is_none() {
-                return Err(vm.type_error("chaque entrée doit être une paire [clé, valeur]"));
+                return Err(vm.type_error("each entry must be a [key, value] pair"));
             }
             let (key, value) = (vm.get(&entry, "0")?, vm.get(&entry, "1")?);
             vm.call(&method, collection, &[key, value])
@@ -91,7 +91,7 @@ fn weak_map<'a>(
             Kind::WeakMap(map) => Ok(map),
             _ => unreachable_kind(),
         },
-        None => Err(vm.type_error("cette méthode attend une WeakMap comme receveur")),
+        None => Err(vm.type_error("this method expects a WeakMap as the receiver")),
     }
 }
 
@@ -134,7 +134,7 @@ fn weak_key(vm: &mut Vm, key: &Value) -> JsResult<()> {
     if held_weakly(vm, key) {
         Ok(())
     } else {
-        Err(vm.type_error("clé invalide : un objet ou un symbole non enregistré est attendu"))
+        Err(vm.type_error("invalid key: an object or a non-registered symbol is expected"))
     }
 }
 
@@ -181,7 +181,7 @@ fn weak_set<'a>(vm: &'a mut Vm, this: &Value) -> JsResult<&'a mut IndexMap<MapKe
             Kind::WeakSet(set) => Ok(set),
             _ => unreachable_kind(),
         },
-        None => Err(vm.type_error("cette méthode attend un WeakSet comme receveur")),
+        None => Err(vm.type_error("this method expects a WeakSet as the receiver")),
     }
 }
 
@@ -223,7 +223,7 @@ fn weak_ref_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let target = arg(args, 0);
     if !held_weakly(vm, &target) {
         return Err(
-            vm.type_error("WeakRef : la cible doit être un objet ou un symbole non enregistré")
+            vm.type_error("WeakRef: the target must be an object or a non-registered symbol")
         );
     }
     let proto = proto_of(vm, "WeakRef")?;
@@ -235,7 +235,7 @@ fn weak_ref_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 fn weak_ref_deref(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     match this.as_object().map(|id| &vm.heap.get(id).kind) {
         Some(Kind::WeakRef(target)) => Ok(target.clone()),
-        _ => Err(vm.type_error("deref attend un WeakRef comme receveur")),
+        _ => Err(vm.type_error("deref expects a WeakRef as the receiver")),
     }
 }
 
@@ -250,7 +250,7 @@ fn registry<'a>(vm: &'a mut Vm, this: &Value) -> JsResult<&'a mut Registry> {
             Kind::FinalizationRegistry(registry) => Ok(registry),
             _ => unreachable_kind(),
         },
-        None => Err(vm.type_error("cette méthode attend un FinalizationRegistry comme receveur")),
+        None => Err(vm.type_error("this method expects a FinalizationRegistry as the receiver")),
     }
 }
 
@@ -258,7 +258,7 @@ fn registry_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     require_new(vm, "FinalizationRegistry")?;
     let cleanup = arg(args, 0);
     if !is_callable(vm, &cleanup) {
-        return Err(vm.type_error("FinalizationRegistry : une fonction de nettoyage est attendue"));
+        return Err(vm.type_error("FinalizationRegistry: a cleanup function is expected"));
     }
     let proto = proto_of(vm, "FinalizationRegistry")?;
     let data = Registry {
@@ -276,14 +276,14 @@ fn registry_register(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let (target, held, token) = (arg(args, 0), arg(args, 1), arg(args, 2));
     if !held_weakly(vm, &target) {
         return Err(
-            vm.type_error("register : la cible doit être un objet ou un symbole non enregistré")
+            vm.type_error("register: the target must be an object or a non-registered symbol")
         );
     }
     if same_value(&target, &held) {
-        return Err(vm.type_error("register : la valeur retenue ne peut pas être la cible"));
+        return Err(vm.type_error("register: the held value cannot be the target"));
     }
     if token != Value::Undefined && !held_weakly(vm, &token) {
-        return Err(vm.type_error("register : jeton de désinscription invalide"));
+        return Err(vm.type_error("register: invalid unregister token"));
     }
     registry(vm, this)?.cells.push((target, held, token));
     Ok(Value::Undefined)
@@ -293,7 +293,7 @@ fn registry_unregister(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     registry(vm, this)?;
     let token = arg(args, 0);
     if !held_weakly(vm, &token) {
-        return Err(vm.type_error("unregister : jeton de désinscription invalide"));
+        return Err(vm.type_error("unregister: invalid unregister token"));
     }
     let cells = &mut registry(vm, this)?.cells;
     let before = cells.len();

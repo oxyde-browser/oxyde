@@ -44,7 +44,7 @@ fn group_by(
     property: bool,
 ) -> JsResult<Vec<(Value, Vec<Value>)>> {
     if items.is_nullish() {
-        return Err(vm.type_error("groupBy : la source est null ou undefined"));
+        return Err(vm.type_error("groupBy: the source is null or undefined"));
     }
     let callback = callable(vm, callback)?;
     let iterator = vm.iterator_for(items)?;
@@ -125,7 +125,7 @@ fn finish_error(vm: &mut Vm, class: &str, message: &Value, options: &Value) -> J
     };
     let error = vm.error(class, text.as_deref().unwrap_or(""));
     let Some(id) = error.as_object() else {
-        return Err(vm.type_error("erreur interne : objet d'erreur attendu"));
+        return Err(vm.type_error("internal error: error object expected"));
     };
     if text.is_none() {
         vm.heap.get_mut(id).props.shift_remove("message");

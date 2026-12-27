@@ -217,7 +217,7 @@ impl Lexer {
                     self.pos += 2;
                     loop {
                         match self.peek(0) {
-                            None => return Err(self.error_at(start, "commentaire non terminé")),
+                            None => return Err(self.error_at(start, "unterminated comment")),
                             Some('*') if self.peek(1) == Some('/') => {
                                 self.pos += 2;
                                 break;
@@ -278,9 +278,8 @@ impl Lexer {
             let c = match self.peek(0) {
                 Some('\\') => {
                     let start = self.pos;
-                    let bad = |lexer: &Self| {
-                        lexer.error_at(start, "échappement invalide dans un identifiant")
-                    };
+                    let bad =
+                        |lexer: &Self| lexer.error_at(start, "invalid escape in an identifier");
                     if self.peek(1) != Some('u') {
                         return Err(bad(self));
                     }
@@ -351,10 +350,7 @@ impl Lexer {
             self.pos += p.chars().count();
             return Ok(Tok::Punct(p));
         }
-        Err(self.error_at(
-            start,
-            format!("caractère inattendu « {} »", self.src[start]),
-        ))
+        Err(self.error_at(start, format!("unexpected character '{}'", self.src[start])))
     }
 
     /// Chiffres en base `radix`. Un séparateur `_` n'est permis qu'entre
@@ -370,14 +366,14 @@ impl Lexer {
                 }
                 Some('_') if !after_separator => after_separator = true,
                 Some('_') => {
-                    return Err(self.error_at(self.pos, "séparateur numérique mal placé"));
+                    return Err(self.error_at(self.pos, "misplaced numeric separator"));
                 }
                 _ => break,
             }
             self.pos += 1;
         }
         if after_separator && !out.is_empty() {
-            return Err(self.error_at(self.pos, "séparateur numérique mal placé"));
+            return Err(self.error_at(self.pos, "misplaced numeric separator"));
         }
         Ok(out)
     }
@@ -397,7 +393,7 @@ impl Lexer {
             self.pos += 2;
             let digits = self.digits(radix)?;
             if digits.is_empty() {
-                return Err(self.error_at(start, "littéral numérique invalide"));
+                return Err(self.error_at(start, "invalid numeric literal"));
             }
             integer = Some((digits.clone(), radix));
             // Accumulation en flottant : exacte jusqu'à 2^53, arrondie au-delà comme en JS.
@@ -415,7 +411,7 @@ impl Lexer {
             let legacy = text.len() > 1 && text.starts_with('0');
             if legacy {
                 if self.pos - start != text.len() {
-                    return Err(self.error_at(start, "séparateur numérique mal placé"));
+                    return Err(self.error_at(start, "misplaced numeric separator"));
                 }
                 self.octal = true;
             }
@@ -452,7 +448,7 @@ impl Lexer {
                 text.push('0');
             }
             text.parse::<f64>()
-                .map_err(|_| self.error_at(start, "littéral numérique invalide"))?
+                .map_err(|_| self.error_at(start, "invalid numeric literal"))?
         };
         match self.peek(0) {
             Some('n') => {
@@ -460,19 +456,19 @@ impl Lexer {
                     crate::bigint::BigInt::parse_digits(&digits, radix)
                 });
                 let Some(big) = parsed else {
-                    return Err(self.error_at(start, "littéral BigInt invalide"));
+                    return Err(self.error_at(start, "invalid BigInt literal"));
                 };
                 self.pos += 1;
                 if self
                     .peek(0)
                     .is_some_and(|c| is_id_start(c) || c.is_ascii_digit())
                 {
-                    return Err(self.error_at(self.pos, "identifiant collé à un nombre"));
+                    return Err(self.error_at(self.pos, "identifier directly after a number"));
                 }
                 Ok(Tok::BigInt(std::sync::Arc::new(big)))
             }
             Some(c) if is_id_start(c) || c.is_ascii_digit() => {
-                Err(self.error_at(self.pos, "identifiant collé à un nombre"))
+                Err(self.error_at(self.pos, "identifier directly after a number"))
             }
             _ => Ok(Tok::Num(value)),
         }
@@ -489,7 +485,7 @@ impl Lexer {
 
     /// Lit une séquence d'échappement (le `\` est consommé) et l'ajoute à `out`.
     fn escape(&mut self, out: &mut String, start: usize) -> Result<(), SyntaxError> {
-        let bad = |lexer: &Self| lexer.error_at(start, "séquence d'échappement invalide");
+        let bad = |lexer: &Self| lexer.error_at(start, "invalid escape sequence");
         let Some(c) = self.peek(0) else {
             return Err(bad(self));
         };
@@ -580,12 +576,12 @@ impl Lexer {
         let mut out = String::new();
         loop {
             match self.peek(0) {
-                None => return Err(self.error_at(start, "chaîne non terminée")),
+                None => return Err(self.error_at(start, "unterminated string")),
                 Some(c) if c == quote => {
                     self.pos += 1;
                     return Ok(out);
                 }
-                Some('\n' | '\r') => return Err(self.error_at(start, "chaîne non terminée")),
+                Some('\n' | '\r') => return Err(self.error_at(start, "unterminated string")),
                 Some('\\') => {
                     self.pos += 1;
                     self.escape(&mut out, start)?;
@@ -611,7 +607,7 @@ impl Lexer {
         };
         loop {
             match self.peek(0) {
-                None => return Err(self.error_at(start, "gabarit non terminé")),
+                None => return Err(self.error_at(start, "unterminated template")),
                 Some('`') => {
                     let raw = raw(self, self.pos);
                     self.pos += 1;
@@ -677,9 +673,9 @@ impl Lexer {
         let mut in_class = false;
         loop {
             match self.peek(0) {
-                None => return Err(self.error_at(start, "expression rationnelle non terminée")),
+                None => return Err(self.error_at(start, "unterminated regular expression")),
                 Some(c) if is_line_terminator(c) => {
-                    return Err(self.error_at(start, "expression rationnelle non terminée"));
+                    return Err(self.error_at(start, "unterminated regular expression"));
                 }
                 Some('\\') => {
                     pattern.push('\\');

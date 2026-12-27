@@ -9,6 +9,9 @@ publish.workspace = true
 
 [dependencies]
 parley = "0.12"
+# Polices WOFF (zlib) et WOFF2 (Brotli) ; moteurs en Rust pur.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
+brotli-decompressor = "6.3.1"
 
 [lints]
 workspace = true

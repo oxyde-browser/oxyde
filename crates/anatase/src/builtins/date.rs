@@ -452,7 +452,7 @@ fn date_utc(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 fn this_time(vm: &mut Vm, this: &Value) -> JsResult<f64> {
     match this.as_object().map(|id| &vm.heap.get(id).kind) {
         Some(Kind::Date(time)) => Ok(*time),
-        _ => Err(vm.type_error("le receveur n'est pas une date")),
+        _ => Err(vm.type_error("the receiver is not a date")),
     }
 }
 
@@ -616,7 +616,7 @@ fn to_utc_string(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
 fn to_iso_string(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let time = this_time(vm, this)?;
     if time.is_nan() {
-        return Err(vm.error("RangeError", "date invalide"));
+        return Err(vm.error("RangeError", "invalid date"));
     }
     Ok(Value::string(&iso_text(time)))
 }
@@ -636,12 +636,12 @@ fn to_json(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
 /// `Date.prototype[Symbol.toPrimitive]` : une date préfère la chaîne.
 fn to_primitive(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     if this.as_object().is_none() {
-        return Err(vm.type_error("Symbol.toPrimitive : le receveur doit être un objet"));
+        return Err(vm.type_error("Symbol.toPrimitive: the receiver must be an object"));
     }
     let prefer_string = match arg(args, 0) {
         Value::String(hint) if &*hint == "string" || &*hint == "default" => true,
         Value::String(hint) if &*hint == "number" => false,
-        _ => return Err(vm.type_error("Symbol.toPrimitive : indication invalide")),
+        _ => return Err(vm.type_error("Symbol.toPrimitive: invalid hint")),
     };
     vm.ordinary_to_primitive(this, prefer_string)
 }
