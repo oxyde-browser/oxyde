@@ -104,6 +104,9 @@ of the version.
   (`getBoundingClientRect`, `offsetWidth`, `scrollTo`…) no longer makes the whole document
   be styled and laid out again when no style sheet reads that attribute: on a page of
   18,000 elements each such read cost about 60 ms, and 200 of them now take 64 ms in all.
+- A read of a position or a size no longer parses and copies every style sheet of the page:
+  the parsed sheets are kept from one read to the next while the document names the same
+  `<style>` texts and style sheet links.
 - Find in page marked occurrences under a box that hides its overflow, over the rest of the
   page. They are still found and counted, and only what the box shows is marked.
 - A document that held a frame at its own address, or at that of a document around it, was
