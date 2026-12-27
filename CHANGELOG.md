@@ -83,6 +83,10 @@ of the version.
 
 ### Fixed
 
+- A `position: fixed` element inside an absolutely positioned or fixed box is drawn: it was
+  dropped at layout, so a fixed menu or dialog declared in such a box never showed.
+- Only the root element and `<body>` give their background to the whole page: the first
+  absolutely positioned or fixed box with a background no longer colours it.
 - Find in page marked occurrences under a box that hides its overflow, over the rest of the
   page. They are still found and counted, and only what the box shows is marked.
 - A document that held a frame at its own address, or at that of a document around it, was
