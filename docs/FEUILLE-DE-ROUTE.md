@@ -227,10 +227,17 @@ Remaining:
 - **Frames (`<iframe>`)**: each frame has its own JavaScript realm (global object and DOM
   interfaces of its own) and its document, in the same arena as the page; `contentWindow`,
   `contentDocument`, `parent`, `top`, `frameElement`, loading of `src` and `srcdoc`,
-  attribute handlers (`onload="…"`). Limitations: a frame is not painted (milestone 6); for
-  lack of isolation between processes (milestone 5), only a frame of the same origin as the
-  page is loaded; in the browser, only the frames present in the received HTML are loaded,
-  not those a script creates afterwards.
+  attribute handlers (`onload="…"`). A frame of another origin but of the page's site
+  (`consent.example.com` in `www.example.com`) is loaded in the page's process; each window
+  then only holds an opaque object in place of the other (`postMessage`, the tree of frames,
+  `closed`, a write-only `location`), and messages cross as text, so that no object of one
+  origin reaches the scripts of the other. Limitations: a frame is painted without its
+  linked style sheets and images, and cannot be clicked or scrolled; for lack of a process
+  of its own (milestone 5), a frame of another site stays empty unless
+  `--cross-site-frames` is given (measurements only: the engine alone then stands between
+  the two sites); a frame of another origin has its own storage areas but no cookies yet;
+  `sandbox` gives no opaque origin; transferable objects do not cross
+  origins; `X-Frame-Options` and `frame-ancestors` are not enforced.
 - **Tied to layout (milestone 6)**: painting of and typing into form controls and focus
   (done, step H), `getComputedStyle`, dimensions (`clientWidth`, `scrollTop`…),
   `IntersectionObserver`, `ResizeObserver`.
@@ -298,9 +305,10 @@ Done:
   the displayed address and address changes without a load stay on that site; a web page does
   not open a local file.
 
-Limitations at this stage: frames live in the process of their page, whatever their site; two
-tabs of the same site each have their process; the site is approximated without the public
-suffix list; a redirect to another site is requested twice from the server; accessibility
+Limitations at this stage: frames of the page's site live in its process, and frames of
+another site are not loaded (see "Frames" in milestone 4; plan in
+`docs/architecture/cross-site-frames.md`); two tabs of the same site each have their
+process; a redirect to another site is requested twice from the server; accessibility
 does not see the content of a remote page. The sandbox is not an `AppContainer`: the renderer
 process can still read what is readable by everyone on the machine and open network
 connections; the network process can read what the user can read; `win32k` is not locked

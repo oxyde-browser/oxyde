@@ -112,8 +112,8 @@ struct DomHost {
     /// Prototype des objets `dataset`.
     dataset_proto: ObjId,
     /// Entrées de `localStorage` (0) et `sessionStorage` (1), dans l'ordre
-    /// de leur création.
-    storage: [Vec<(String, String)>; 2],
+    /// de leur création, for each origin that has windows in the page.
+    storage: HashMap<String, [Vec<(String, String)>; 2]>,
     /// Prototype de chaque interface décrite par l'IDL, par nom.
     protos: HashMap<&'static str, ObjId>,
     listeners: Vec<Listener>,
@@ -1153,13 +1153,27 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
                 .map_or("text/html", |kind| kind.content_type),
         ),
         "referrer" | "dir" if is_document => string(""),
-        "cookie" if is_document => string(&h.cookies),
+        "cookie" if is_document => {
+            // The embedder keeps one cookie string, that of the page: a
+            // document of another origin sees none.
+            if frames::shares_page_origin(vm, node) {
+                string(host(vm).map_or("", |h| h.cookies.as_str()))
+            } else {
+                string("")
+            }
+        }
         "designMode" if is_document => string("off"),
         "visibilityState" if is_document => string("visible"),
         "hidden" if is_document => Ok(Value::Bool(false)),
         "domain" if is_document => string(h.url.host_str().unwrap_or("")),
         "currentScript" if is_document => {
-            let current = h.current_script;
+            // Only a script of this very document: the page and its frames
+            // share the tree of nodes.
+            let current = h.current_script.filter(|script| {
+                let root = doc.ancestors(*script).last().unwrap_or(*script);
+                root == node
+                    || (root != doc.root() && !h.frames.values().any(|f| f.document == root))
+            });
             return Some(Ok(match current {
                 Some(script) => wrap(vm, script),
                 None => Value::Null,
@@ -1286,6 +1300,11 @@ fn set_node_property(vm: &mut Vm, data: u64, key: &str, value: &Value) -> Option
             Ok(text) => text.to_string(),
             Err(thrown) => return Some(Err(thrown)),
         };
+        // A document of another origin than the page has no cookies yet:
+        // its writes would land in the page's.
+        if !frames::shares_page_origin(vm, node) {
+            return Some(Ok(()));
+        }
         let h = host(vm)?;
         note_cookie_write(&mut h.cookies, &text);
         if h.cookie_writes.len() < MAX_COOKIE_WRITES {
@@ -1877,19 +1896,37 @@ fn report(vm: &mut Vm, thrown: &Value) {
         message.push_str("\n    dans ");
         message.push_str(&site);
     }
+    // An exception is an object of the window whose code threw it: it is
+    // reported there, never to a window of another origin, which would
+    // receive one of that window's objects.
+    let current = vm.realm();
+    let home = match thrown {
+        Value::Object(_) => vm.realm_of(thrown),
+        _ => current,
+    };
+    let foreign = home != current && !frames::same_origin_realms(vm, current, home);
+    if foreign {
+        vm.set_realm(home);
+    }
     // Une interruption (script trop long) n'est pas une exception de la page.
     let hooks = if vm.was_interrupted() {
         None
     } else {
         host(vm).and_then(|h| h.hooks.clone())
     };
-    if let Some(hooks) = hooks
+    let reported = if let Some(hooks) = hooks
         && let Ok(report) = vm.get(&hooks, "report")
         && report.as_object().is_some()
-        && vm
-            .call(&report, &hooks, &[thrown.clone(), Value::string(&message)])
-            .is_ok()
     {
+        vm.call(&report, &hooks, &[thrown.clone(), Value::string(&message)])
+            .is_ok()
+    } else {
+        false
+    };
+    if foreign {
+        vm.set_realm(current);
+    }
+    if reported {
         // La page a reçu l'exception (`window.onerror`) et peut l'avoir
         // tue : le diagnostic la montre quand même.
         if crate::diagnostics() {
@@ -2715,7 +2752,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             style_proto: fresh.style_proto,
             class_list_proto: fresh.class_list_proto,
             dataset_proto: fresh.dataset_proto,
-            storage: [Vec::new(), Vec::new()],
+            storage: HashMap::new(),
             protos: fresh.protos,
             listeners: Vec::new(),
             window_event: None,
@@ -2874,6 +2911,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("encodingName", 1, encoding_name)),
         Value::Object(vm.new_function("decodeBytes", 4, decode_bytes)),
         Value::Object(vm.new_function("callerWindow", 0, caller_window)),
+        Value::Object(vm.new_function("foreign", 4, frames::foreign)),
     ];
     let hooks = vm.call(&prelude, &Value::Undefined, &helpers)?;
     vm.add_root(hooks.clone());
@@ -3834,6 +3872,9 @@ struct PendingFetch {
     script: Option<NodeId>,
     /// Chargement de modules auquel la réponse est destinée.
     module: Option<usize>,
+    /// Realm of the window that asked: the response is checked against its
+    /// origin and handed to it, whichever window is current when it comes.
+    realm: usize,
 }
 
 /// Rejette la promesse d'un `fetch` avec une `TypeError`.
@@ -4046,6 +4087,7 @@ fn fetch(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                     reject: reject.clone(),
                     script: None,
                     module: None,
+                    realm: h.realm,
                 },
             );
             None
@@ -4104,7 +4146,15 @@ fn settle_fetch(vm: &mut Vm, id: u64, result: Result<crate::FetchResponse, Strin
         modules::loaded(vm, load, &pending.url, result);
         return;
     }
-    let document = h.url.clone();
+    // The same-origin policy is that of the window that asked, and the
+    // response is built there: in a page with frames of several origins,
+    // the current window may be another one.
+    let previous = vm.realm();
+    vm.set_realm(pending.realm);
+    let Some(document) = host(vm).map(|h| h.url.clone()) else {
+        vm.set_realm(previous);
+        return;
+    };
     vm.remove_root(&pending.resolve);
     vm.remove_root(&pending.reject);
     let checked = result.and_then(|response| {
@@ -4119,6 +4169,7 @@ fn settle_fetch(vm: &mut Vm, id: u64, result: Result<crate::FetchResponse, Strin
     if let Err(thrown) = outcome {
         report(vm, &thrown);
     }
+    vm.set_realm(previous);
 }
 
 /// Objet `Response` remis au script.

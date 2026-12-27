@@ -139,8 +139,9 @@ crate ("LIMITES CONNUES", its known limitations).
 ## Warnings
 
 - **Incomplete sandbox**: renderer processes run with a restricted token, low integrity and a
-  job object, but not yet inside an `AppContainer`; frames from another site live in the
-  process of their page; there is no GPU process.
+  job object, but not yet inside an `AppContainer`; frames of the page's site share its
+  process, where only the script engine keeps their origins apart, and frames from another
+  site are not loaded yet; there is no GPU process.
 - **TLS**: the `rustls-rustcrypto` cryptography provider is an unaudited pre-release, chosen to
   stay in pure Rust. Revocation is checked through the certificate revocation list (CRL) for
   the server certificate only, not for its intermediates, and it soft-fails: if the list is

@@ -1,0 +1,86 @@
+# Frames of another origin
+
+Status: steps 1 and 2 done; the rest is planned. Decided on 2026-12-26.
+
+## The problem
+
+A page and its frames used to share one rule: a frame was loaded only if it had the same
+origin as the page. Real sites put their consent window, their video player or their
+anti-bot check in a frame of another origin, wait for it, and stay blank without it. In a
+diagnostic of 17 sites that did not start, 10 were waiting for such a frame: 3 for a frame of
+their own site (another sub-domain), 7 for a frame of another site.
+
+## What decides: origin or site
+
+A renderer process is locked to a *site* (the registrable domain, from the public suffix
+list): the browser only serves it documents, resources and cookies of that site
+(`crates/rutilium/src/renderer/host.rs`). `www.example.com` and `consent.example.com` are
+two *origins* of one site, so a process may already hold both. Loading a same-site frame in
+the page's process does not weaken that rule; loading a frame of another site does.
+
+| Frame | Where it runs | What keeps it apart from the page |
+| --- | --- | --- |
+| Same origin | Page's process, ordinary window | Nothing: they may script each other |
+| Same site, other origin | Page's process | The script engine: opaque windows, messages as text |
+| Other site | Not loaded (target: a process of its own) | The operating system and the browser's site lock |
+| Other site, with `--cross-site-frames` | Page's process | The script engine only; for measurements |
+
+## The boundary between origins in one process
+
+Realms of the script engine share a heap, and one object of another realm is enough to reach
+its global (`object.constructor.constructor("return this")()`). The DOM is also largely
+written in JavaScript that a page can tamper with in its own realm. So the rule is that **no
+object of one origin is ever handed to code of another**, trusted or not:
+
+- A window of another origin is known by the *number of its browsing context* (0 for the
+  page, the rank of the `<iframe>` element plus one for a frame). The prelude builds, in the
+  realm that looks, an opaque object from that number: `postMessage`, `parent`, `top`,
+  `frames`, `length`, `closed`, indexed frames, a `location` that can only be written.
+  Everything else throws a `SecurityError`.
+- Every operation on such a window goes through one native function
+  (`frames::foreign`), which answers with strings, numbers and windows as the calling realm
+  may see them.
+- A message is packed as text by the realm that sends it and rebuilt by the realm that
+  receives it. The origin and the source of the message are filled in by the engine, not
+  read from the sender.
+- When a frame loads a document of another origin than the one its window held, it gets a
+  new realm and a new document: references kept to the old ones lead to an empty window.
+- `contentDocument` and `frameElement` are `null` across origins.
+
+State that used to be kept once per page is kept per window or per origin:
+
+| State | Rule |
+| --- | --- |
+| `fetch`, `XMLHttpRequest` | The response is checked against the origin of the window that asked, and built in its realm |
+| `document.cookie` | The embedder keeps the cookies of the page only: a document of another origin reads an empty string and its writes are ignored |
+| `localStorage`, `sessionStorage` | One pair of areas per origin |
+| `document.activeElement` | The focused node only if it is in the asking document; the `<iframe>` that leads to it from above; nothing from elsewhere |
+| `document.currentScript` | Only a script of the asking document |
+| `BroadcastChannel`, selection, `elementFromPoint` | Already per window |
+| Uncaught errors | Reported to the window whose code threw |
+| Navigation | A window may navigate the page and its own descendant frames |
+
+Which frames are loaded at all is the embedder's choice
+(`rutilium_content::set_frame_filter`); the browser accepts those of the page's site.
+
+Known gaps: a frame of another origin has no cookies of its own; `sandbox` gives no opaque origin; transferable objects (ports, buffers) are
+refused across origins; `X-Frame-Options` and `frame-ancestors` are not enforced; a script
+that kept the window of a frame from before its load keeps the old, empty one.
+
+## Steps
+
+| Step | Content | Size | State |
+| --- | --- | --- | --- |
+| 1 | Boundary between origins in scripts | medium | done |
+| 2 | Frames of the page's site are loaded; `--cross-site-frames` for the others, off by default | small | done |
+| 3 | Complete the painting of frames: linked style sheets, images, scrolling, clicks, typing | medium | to do |
+| 4 | A process per site of frame: frame tree in the browser, site lock, remote windows, `postMessage` between processes | large | to do |
+| 5 | Picture of a remote frame: a placeholder in the display list, composited by the browser | medium | to do |
+| 6 | Input routed to a remote frame: clicks, keyboard, focus, wheel, scrolling | medium to large | to do |
+| 7 | Find in page, selection, screenshots, accessibility, crashed frame, process limit, `--single-process` | medium | to do |
+
+The picture of a remote frame alone (step 5 before step 4) was considered and set aside: the
+frames that sites wait for talk to their page with `postMessage`, so the process and the
+messages come first.
+
+`--cross-site-frames` is to be removed once step 5 is done.

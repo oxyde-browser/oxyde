@@ -11,6 +11,8 @@
 //   fireTrusted(cible, événement) -> distribue un événement du navigateur (`isTrusted`) ;
 //   encodingName(étiquette)      -> nom de l'encodage désigné, ou null ;
 //   callerWindow()               -> fenêtre d'où est appelée la fonction en cours ;
+//   foreign(op, context, …)      -> what may be done with a window of another origin, named by the
+//                                   number of its browsing context (see `frames.rs`) ;
 //   decodeBytes(nom, octets, strict) -> texte décodé (`octets` : une chaîne, un
 //                                   caractère par octet), ou null si `strict` et invalide.
 // Elle rend les fonctions que le moteur appelle en retour (`traverse`, `key`).
@@ -21,7 +23,7 @@
 // les `MessagePort`, et rend un `Blob` tel quel au lieu de le copier ; `matchMedia` ne comprend
 // que les largeurs, les hauteurs et `prefers-color-scheme`.
 (function (parseUrl, changeUrl, observe, disconnect, takeRecords, locationHref, navigate, focusedElement, randomBytes,
-  fireTrusted, encodingName, decodeBytes, callerWindow) {
+  fireTrusted, encodingName, decodeBytes, callerWindow, foreign) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -1575,6 +1577,260 @@
     const ports = moved.filter((item) => Object.prototype.toString.call(item) === "[object MessagePort]");
     later(() => global.dispatchEvent(new global.MessageEvent("message", { data, origin, source, ports })));
   });
+  // ---- Windows of another origin (HTML Standard §7.2.3) ------------------------------------------------------------------
+  // A window of another origin lives in the same machine, but its objects
+  // must never reach this realm, nor ours reach it: one object is enough to
+  // climb to its global (`object.constructor.constructor("return this")()`).
+  // So such a window is known here by the number of its browsing context
+  // only, every operation on it goes through `foreign`, and a message
+  // crosses as text: packed in the realm that sends it, rebuilt in the one
+  // that receives it.
+  const dataCloneError = (what) => new DOMException(what + " cannot be cloned", "DataCloneError");
+  const bytesToText = (bytes) => {
+    let text = "";
+    for (let i = 0; i < bytes.length; i += 4096) {
+      text += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 4096)));
+    }
+    return text;
+  };
+  const textToBuffer = (text) => {
+    const bytes = new Uint8Array(text.length);
+    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
+    return bytes.buffer;
+  };
+  // The message as JSON text: `[root, table]`. A value is itself (null,
+  // boolean, string, finite number) or a tagged array: ["u"] undefined,
+  // ["n", text] a number JSON cannot write, ["b", text] a BigInt, ["r", id]
+  // the object `table[id]`, ["h"] a hole of an array. An object is written
+  // once, so shared and circular references survive.
+  function packMessage(value) {
+    const ids = new Map();
+    const table = [];
+    const pack = (item) => {
+      if (item === undefined) return ["u"];
+      if (item === null || typeof item === "boolean" || typeof item === "string") return item;
+      if (typeof item === "number") {
+        if (Number.isFinite(item) && !Object.is(item, -0)) return item;
+        return ["n", Object.is(item, -0) ? "-0" : String(item)];
+      }
+      if (typeof item === "bigint") return ["b", String(item)];
+      if (typeof item === "symbol") throw dataCloneError("a symbol");
+      if (typeof item === "function") throw dataCloneError("a function");
+      if (ids.has(item)) return ["r", ids.get(item)];
+      const id = table.length;
+      ids.set(item, id);
+      table.push(null);
+      const brand = brandOf(item);
+      let node;
+      if (brand === "Date") {
+        node = ["d", pack(Date.prototype.getTime.call(item))];
+      } else if (brand === "RegExp") {
+        node = ["x", String(item.source), String(item.flags)];
+      } else if (brand === "Map") {
+        const entries = [];
+        Map.prototype.forEach.call(item, (entry, key) => { entries.push([pack(key), pack(entry)]); });
+        node = ["m", entries];
+      } else if (brand === "Set") {
+        const entries = [];
+        Set.prototype.forEach.call(item, (entry) => { entries.push(pack(entry)); });
+        node = ["s", entries];
+      } else if (brand === "ArrayBuffer") {
+        node = ["B", bytesToText(new Uint8Array(item))];
+      } else if (ArrayBuffer.isView(item)) {
+        node = ["v", brand, pack(item.buffer), item.byteOffset,
+          brand === "DataView" ? item.byteLength : item.length];
+      } else if (brand === "Error" || brand === "DOMException") {
+        node = ["e", brand, String(item.name), String(item.message)];
+      } else if (brand === "Boolean" || brand === "Number" || brand === "String" || brand === "BigInt") {
+        node = ["w", pack(item.valueOf())];
+      } else if (Array.isArray(item)) {
+        const entries = [];
+        for (let i = 0; i < item.length; i++) entries.push(i in item ? pack(item[i]) : ["h"]);
+        node = ["a", entries];
+      } else if (brand === "Object" && typeof item.nodeType !== "number") {
+        node = ["o", Object.keys(item).map((key) => [key, pack(item[key])])];
+      } else {
+        throw dataCloneError("this object (" + brand + ")");
+      }
+      table[id] = node;
+      return ["r", id];
+    };
+    const root = pack(value);
+    return JSON.stringify([root, table]);
+  }
+  function unpackMessage(text) {
+    const [root, table] = JSON.parse(text);
+    const made = new Map();
+    const unpack = (item) => {
+      if (item === null || typeof item !== "object") return item;
+      if (item[0] === "u") return undefined;
+      if (item[0] === "n") return item[1] === "-0" ? -0 : Number(item[1]);
+      if (item[0] === "b") return BigInt(item[1]);
+      if (item[0] === "r") return build(item[1]);
+      throw dataCloneError("this message");
+    };
+    const build = (id) => {
+      if (made.has(id)) return made.get(id);
+      const node = table[id];
+      const keep = (object) => { made.set(id, object); return object; };
+      switch (node[0]) {
+        case "d": return keep(new Date(unpack(node[1])));
+        case "x": return keep(new RegExp(node[1], node[2]));
+        case "m": {
+          const map = keep(new Map());
+          for (const [key, entry] of node[1]) map.set(unpack(key), unpack(entry));
+          return map;
+        }
+        case "s": {
+          const set = keep(new Set());
+          for (const entry of node[1]) set.add(unpack(entry));
+          return set;
+        }
+        case "B": return keep(textToBuffer(node[1]));
+        case "v": {
+          const buffer = unpack(node[2]);
+          const View = node[1] === "DataView" ? DataView : VIEWS.has(node[1]) ? global[node[1]] : Uint8Array;
+          return keep(new View(buffer, node[3], node[4]));
+        }
+        case "e":
+          return keep(node[1] === "DOMException"
+            ? new DOMException(node[3], node[2])
+            : new (ERRORS.has(node[2]) ? global[node[2]] : Error)(node[3]));
+        case "w": return keep(Object(unpack(node[1])));
+        case "a": {
+          const array = keep([]);
+          node[1].forEach((entry, i) => {
+            if (entry === null || typeof entry !== "object" || entry[0] !== "h") array[i] = unpack(entry);
+          });
+          array.length = node[1].length;
+          return array;
+        }
+        case "o": {
+          const object = keep({});
+          for (const [key, entry] of node[1]) {
+            define(object, key, { value: unpack(entry), writable: true, enumerable: true, configurable: true });
+          }
+          return object;
+        }
+        default: throw dataCloneError("this message");
+      }
+    };
+    return unpack(root);
+  }
+  const opaqueWindows = new Map();
+  const OPAQUE_NAMES = ["window", "self", "location", "close", "closed", "focus", "blur", "frames", "length",
+    "top", "opener", "parent", "postMessage"];
+  const frameRank = (key) => (typeof key === "string" && /^(0|[1-9][0-9]{0,8})$/.test(key) ? Number(key) : -1);
+  // The window of the browsing context `context`, of another origin, as
+  // scripts of this realm may hold it: `postMessage`, the tree of frames,
+  // `closed`, a `location` that can only be written. Everything else throws
+  // a `SecurityError`. The same object stands for the context whatever
+  // document it shows.
+  function opaqueWindow(context) {
+    let proxy = opaqueWindows.get(context);
+    if (proxy !== undefined) return proxy;
+    const denied = () => new DOMException("this window belongs to another origin", "SecurityError");
+    const goTo = (url) => {
+      const parts = parseUrl(String(url), locationHref());
+      if (parts === null) throw new DOMException("invalid address: " + url, "SyntaxError");
+      foreign("navigate", context, parts[HREF]);
+    };
+    const location = Object.create(null);
+    define(location, "href", { get() { throw denied(); }, set: goTo, enumerable: false, configurable: false });
+    define(location, "replace", { value: function replace(url) { goTo(url); } });
+    Object.freeze(location);
+    const methods = {
+      postMessage(message, target = "*", transfer = undefined) {
+        if (arguments.length < 1) throw new TypeError("postMessage: a message is required");
+        const options = typeof target === "object" && target !== null;
+        let wanted = String(options ? target.targetOrigin ?? "*" : target);
+        const list = options ? target.transfer : transfer;
+        if (list !== undefined && list !== null && Array.from(list).length > 0) {
+          throw new DOMException("an object cannot be transferred to a window of another origin yet",
+            "DataCloneError");
+        }
+        if (wanted === "/") {
+          wanted = foreign("origin");
+        } else if (wanted !== "*") {
+          try {
+            wanted = new global.URL(wanted).origin;
+          } catch {
+            throw new DOMException("postMessage: invalid target origin", "SyntaxError");
+          }
+        }
+        const failure = foreign("post", context, packMessage(message), wanted);
+        if (typeof failure === "string") {
+          const cut = failure.indexOf("\n");
+          throw new DOMException(failure.slice(cut + 1), failure.slice(0, cut));
+        }
+      },
+      close() {},
+      focus() {},
+      blur() {},
+    };
+    const read = (key) => {
+      switch (key) {
+        case "window": case "self": case "frames": return proxy;
+        case "location": return location;
+        case "closed": return false;
+        case "opener": return null;
+        case "parent": return foreign("parent", context);
+        case "top": return foreign("top", context);
+        case "length": return foreign("count", context);
+        case "postMessage": case "close": case "focus": case "blur": return methods[key];
+        // A thenable test (`await`, `Promise.resolve`) and the usual probes get no answer rather than an error.
+        case "then": case Symbol.toStringTag: case Symbol.hasInstance: case Symbol.isConcatSpreadable:
+          return undefined;
+        default: {
+          const rank = frameRank(key);
+          if (rank >= 0) return foreign("child", context, rank);
+          throw denied();
+        }
+      }
+    };
+    const known = (key) => OPAQUE_NAMES.includes(key) || (frameRank(key) >= 0 && read(key) !== undefined);
+    proxy = new Proxy(Object.create(null), {
+      get: (_target, key) => read(key),
+      set(_target, key, value) {
+        if (key !== "location") throw denied();
+        goTo(value);
+        return true;
+      },
+      has: (_target, key) => known(key),
+      ownKeys: () => OPAQUE_NAMES.slice(),
+      getOwnPropertyDescriptor(_target, key) {
+        if (!known(key)) {
+          if (key === "then" || typeof key === "symbol") return undefined;
+          throw denied();
+        }
+        return { value: read(key), writable: false, enumerable: false, configurable: true };
+      },
+      defineProperty() { throw denied(); },
+      deleteProperty() { throw denied(); },
+      getPrototypeOf: () => null,
+      setPrototypeOf: (_target, proto) => proto === null,
+      isExtensible: () => true,
+      preventExtensions: () => false,
+    });
+    opaqueWindows.set(context, proxy);
+    return proxy;
+  }
+  // A message from a window of another origin (`foreign("post")`): `text`
+  // was packed by its realm, `wanted` is the origin it aims at, `context`
+  // names its browsing context and `origin` is its own, as the engine knows
+  // it. Returns the failure to report to the sender, as "Name\nmessage".
+  function receiveText(text, wanted, context, origin) {
+    if (wanted !== "*" && wanted !== foreign("origin")) return undefined;
+    let data;
+    try {
+      data = unpackMessage(text);
+    } catch {
+      return "DataCloneError\nthe message could not be rebuilt";
+    }
+    const source = foreign("view", context);
+    later(() => global.dispatchEvent(new global.MessageEvent("message", { data, origin, source, ports: [] })));
+    return undefined;
+  }
   class MessagePort extends EventTargetBase {
     #other = null;
     #started = false;
@@ -1984,6 +2240,10 @@
     report: reportException,
     // Algorithmes d'abandon d'un signal, pour les autres scripts du socle.
     abort: { add: addAbortAlgorithm, remove: removeAbortAlgorithm },
+    // Windows of another origin: the opaque object that stands for one, and
+    // the delivery of a message one of them sends here.
+    opaque: opaqueWindow,
+    receiveText,
     // Fabrique des exceptions du DOM levées par le moteur.
     domException(name, message) {
       return new DOMException(message, name);

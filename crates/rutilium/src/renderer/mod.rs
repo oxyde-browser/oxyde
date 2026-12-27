@@ -11,11 +11,42 @@
 //! site passe par un processus neuf, et le navigateur ne sert à un
 //! processus que les cookies et les ressources de son site.
 //!
-//! LIMITES CONNUES : les cadres vivent dans le processus de leur page, quel
-//! que soit leur site ; deux onglets du même site ont chacun leur
-//! processus ; le site est approché sans liste des suffixes publics ; la
+//! Frames follow the same rule: a frame of the page's site is loaded in
+//! the page's process, where the script engine keeps the origins apart; a
+//! frame of another site is not loaded at all until it can have a process
+//! of its own. `--cross-site-frames` loads those too, in the page's
+//! process, to measure what real sites need: the process then asks for
+//! resources on behalf of other sites, without their cookies.
+//!
+//! LIMITES CONNUES : un cadre d'un autre site reste vide ; deux onglets du
+//! même site ont chacun leur processus ; la
 //! lecture de l'arbre d'accessibilité d'une page distante n'est pas faite.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+
+use url::Url;
 
 pub(crate) mod child;
 pub(crate) mod host;
 pub(crate) mod protocol;
+
+/// True once `--cross-site-frames` was given.
+static CROSS_SITE_FRAMES: AtomicBool = AtomicBool::new(false);
+
+/// Also loads the frames of another site than their page
+/// (`--cross-site-frames`), in the process of the page. Off by default:
+/// between such a frame and its page, only the script engine stands.
+pub(crate) fn allow_cross_site_frames() {
+    CROSS_SITE_FRAMES.store(true, Ordering::Relaxed);
+}
+
+/// True if frames of another site than their page are loaded.
+pub(crate) fn cross_site_frames() -> bool {
+    CROSS_SITE_FRAMES.load(Ordering::Relaxed)
+}
+
+/// Which frames of another origin a page may load: those of its site, the
+/// unit a renderer process is locked to.
+pub(crate) fn frame_allowed(frame: &Url, page: &Url) -> bool {
+    sagenite::same_site(frame, page) || cross_site_frames()
+}

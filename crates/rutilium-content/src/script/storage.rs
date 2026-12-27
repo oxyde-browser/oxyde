@@ -1,6 +1,9 @@
 //! `localStorage` et `sessionStorage` (HTML Standard §12.2), ainsi que
 //! `dataset` et les méthodes des collections de nœuds.
 //!
+//! Each origin that has a window in the page (the page, a frame of another
+//! origin) has its own areas.
+//!
 //! LIMITES CONNUES : les données de `localStorage` vivent avec la page et ne
 //! sont pas encore conservées d'une navigation à l'autre ; `delete` et `in`
 //! ne voient pas les entrées ; les collections sont des tableaux figés au
@@ -22,32 +25,41 @@ fn area(vm: &mut Vm, this: &Value) -> JsResult<usize> {
     }
 }
 
+/// Entries of the area `area` for the origin of the current window. Each
+/// origin of a page has its own areas; an opaque origin shares them with
+/// nobody, not even another window of the same kind.
+fn entries(vm: &mut Vm, area: usize) -> Option<&mut Vec<(String, String)>> {
+    let realm = vm.realm();
+    let mut origin = super::frames::origin_text(vm, realm);
+    if origin == "null" {
+        origin = format!("null#{realm}");
+    }
+    host(vm)?.storage.entry(origin).or_default().get_mut(area)
+}
+
 /// Valeur de `key` dans la zone `area`.
 pub(super) fn stored(vm: &mut Vm, area: usize, key: &str) -> Option<String> {
-    host(vm)?
-        .storage
-        .get(area)?
+    entries(vm, area)?
         .iter()
         .find(|(name, _)| name == key)
         .map(|(_, value)| value.clone())
 }
 
 pub(super) fn stored_count(vm: &mut Vm, area: usize) -> usize {
-    host(vm)
-        .and_then(|h| h.storage.get(area))
-        .map_or(0, Vec::len)
+    entries(vm, area).map_or(0, |entries| entries.len())
 }
 
 /// Écrit `key` dans la zone `area` ; `QuotaExceededError` si elle déborde.
 pub(super) fn store(vm: &mut Vm, area: usize, key: &str, value: &str) -> JsResult<()> {
-    let Some(entries) = host(vm).and_then(|h| h.storage.get_mut(area)) else {
+    let Some(used) = entries(vm, area).map(|entries| {
+        entries
+            .iter()
+            .filter(|(name, _)| name != key)
+            .map(|(name, value)| name.len() + value.len())
+            .sum::<usize>()
+    }) else {
         return Ok(());
     };
-    let used: usize = entries
-        .iter()
-        .filter(|(name, _)| name != key)
-        .map(|(name, value)| name.len() + value.len())
-        .sum();
     if used.saturating_add(key.len()).saturating_add(value.len()) > QUOTA {
         return Err(super::dom_exception(
             vm,
@@ -55,6 +67,9 @@ pub(super) fn store(vm: &mut Vm, area: usize, key: &str, value: &str) -> JsResul
             "la zone de stockage est pleine",
         ));
     }
+    let Some(entries) = entries(vm, area) else {
+        return Ok(());
+    };
     match entries.iter_mut().find(|(name, _)| name == key) {
         Some(entry) => value.clone_into(&mut entry.1),
         None => entries.push((key.to_owned(), value.to_owned())),
@@ -79,7 +94,7 @@ pub(super) fn set_item(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 pub(super) fn remove_item(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let area = area(vm, this)?;
     let key = vm.to_string(&arg(args, 0))?;
-    if let Some(entries) = host(vm).and_then(|h| h.storage.get_mut(area)) {
+    if let Some(entries) = entries(vm, area) {
         entries.retain(|(name, _)| **name != *key);
     }
     Ok(Value::Undefined)
@@ -87,7 +102,7 @@ pub(super) fn remove_item(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult
 
 pub(super) fn clear(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let area = area(vm, this)?;
-    if let Some(entries) = host(vm).and_then(|h| h.storage.get_mut(area)) {
+    if let Some(entries) = entries(vm, area) {
         entries.clear();
     }
     Ok(Value::Undefined)
@@ -105,8 +120,7 @@ pub(super) fn key(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         reason = "positif vérifié ; un index démesuré ne désigne rien"
     )]
     let index = index.trunc() as usize;
-    let name = host(vm)
-        .and_then(|h| h.storage.get(area))
+    let name = entries(vm, area)
         .and_then(|entries| entries.get(index))
         .map(|(name, _)| name.clone());
     Ok(name.map_or(Value::Null, |n| Value::string(&n)))

@@ -71,6 +71,7 @@ fn request(vm: &mut Vm, load: usize, url: Url) {
             reject: Value::Undefined,
             script: None,
             module: Some(load),
+            realm: h.realm,
         },
     );
 }

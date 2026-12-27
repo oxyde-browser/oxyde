@@ -34,6 +34,10 @@
 //!         garde toutes les pages dans le processus du navigateur
 //! rutilium --no-sandbox …
 //!         lance les processus de rendu hors du bac à sable (diagnostic)
+//! rutilium --cross-site-frames …
+//!         also loads the frames of another site than their page, inside
+//!         the page's process (off by default: gives up site isolation for
+//!         those frames; for measurements only)
 //! rutilium --screenshot SORTIE.png --page-only --multi-process ADRESSE
 //!         rend la page dans un processus de rendu, comme le fait la fenêtre
 //! ```
@@ -170,6 +174,7 @@ fn parse_args() -> Result<Args> {
             "--single-process" => args.single_process = true,
             "--multi-process" => args.multi_process = true,
             "--no-sandbox" => renderer::host::disable_sandbox(),
+            "--cross-site-frames" => renderer::allow_cross_site_frames(),
             "--settle-time" => {
                 let value = it.next().context("--settle-time expects SECONDS")?;
                 let seconds: u64 = value.parse().context("--settle-time: invalid SECONDS")?;
@@ -506,8 +511,12 @@ fn open_profile(args: &Args) -> Option<Profile> {
 fn main() -> Result<ExitCode> {
     // Processus de rendu ou processus réseau : lancé par le navigateur, il
     // ne lit rien d'autre de sa ligne de commande.
+    rutilium_content::set_frame_filter(renderer::frame_allowed);
     match std::env::args().nth(1).as_deref() {
         Some("--type=renderer") => {
+            if std::env::args().any(|arg| arg == "--cross-site-frames") {
+                renderer::allow_cross_site_frames();
+            }
             // The browser hands over the language of the error pages.
             if let Some(code) = std::env::args()
                 .nth(2)
