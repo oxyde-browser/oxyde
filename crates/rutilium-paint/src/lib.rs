@@ -537,13 +537,25 @@ pub fn paint_with(
 /// pas dessinés.
 #[must_use]
 pub fn paint_frame(tree: &LayoutTree, viewport: Viewport, images: ImageSource<'_>) -> DisplayList {
+    paint_frame_with(tree, viewport, images, &BackgroundImages::new())
+}
+
+/// As [`paint_frame`], with the background images of the frame's
+/// document that are loaded.
+#[must_use]
+pub fn paint_frame_with(
+    tree: &LayoutTree,
+    viewport: Viewport,
+    images: ImageSource<'_>,
+    backgrounds: &BackgroundImages,
+) -> DisplayList {
     paint_canvas(
         tree,
         viewport,
         canvas_background(tree),
         images,
         &|_| None,
-        &BackgroundImages::new(),
+        backgrounds,
     )
 }
 

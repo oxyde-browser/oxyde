@@ -73,7 +73,7 @@ that kept the window of a frame from before its load keeps the old, empty one.
 | --- | --- | --- | --- |
 | 1 | Boundary between origins in scripts | medium | done |
 | 2 | Frames of the page's site are loaded; `--cross-site-frames` for the others, off by default | small | done |
-| 3 | Complete the painting of frames: linked style sheets and images (done), scrolling and clicks (done), background images, web fonts, other pointer events, typing | medium | started |
+| 3 | Complete the painting of frames: linked style sheets and images (done), scrolling and clicks (done), background images (done), web fonts (done for a frame of the page's origin; the page and its frames share one set of font families, so a frame of another origin brings none), nested frames, other pointer events, typing | medium | started |
 | 4a | Remote windows in the engine: a frame the page may not hold, and the window that embeds a page, are opaque windows whose messages are queued for the embedder (`Page::remote_frames`, `set_embedded`, `take_remote_messages`, `deliver_remote_message`) | medium | done |
 | 4b | A process per site of frame: the page's process names its remote frames, the browser starts a process for each, locked to its site, and carries the messages between processes after checking the sender's origin and the target's site | large | done |
 | 5 | Picture of a remote frame: the page's picture keeps the place of the frame (`DisplayItem::Frame`), the browser gives the frame's process the size of that place and puts its picture there (`rutilium_paint::fill_frames`, `RemotePage::compose`) | medium | done |

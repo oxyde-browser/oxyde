@@ -598,18 +598,14 @@ fn load_late_frames(page: &mut Page, document: &Url) -> bool {
     true
 }
 
-/// Charge les feuilles de style et les images apparues dans `page` après
+/// Charge les feuilles de style, les polices et les images apparues dans `page` après
 /// son chargement (ajoutées par ses scripts). Renvoie `true` s'il y en avait.
 ///
 /// LIMITE : la page attend pendant que ses ressources arrivent.
 pub(crate) fn load_late_resources(page: &mut Page) -> bool {
     let document = page.url().clone();
     let sheets = page.pending_stylesheets();
-    let images = page.pending_images();
     let framed = load_late_frames(page, &document);
-    if sheets.is_empty() && images.is_empty() {
-        return framed;
-    }
     for (sheet_url, fetched) in sheets
         .iter()
         .zip(fetch_many(&sheets, &document, Resource::Style))
@@ -618,6 +614,21 @@ pub(crate) fn load_late_resources(page: &mut Page) -> bool {
             Ok((_, bytes)) => page.set_stylesheet(sheet_url, &decode(&bytes)),
             Err(_) => page.fail_stylesheet(sheet_url),
         };
+    }
+    // Asked after the style sheets are in: a sheet that has just arrived
+    // may declare fonts or name background images, and nothing else would
+    // bring the page back here to ask for them.
+    let fonts = page.pending_fonts();
+    for (font_url, fetched) in fonts
+        .iter()
+        .zip(fetch_many(&fonts, &document, Resource::Font))
+    {
+        // A font that cannot be had leaves its place to the system's.
+        page.set_font(font_url, fetched.ok().map(|(_, bytes)| bytes));
+    }
+    let images = page.pending_images();
+    if sheets.is_empty() && fonts.is_empty() && images.is_empty() {
+        return framed;
     }
     for (image_url, fetched) in images
         .iter()
