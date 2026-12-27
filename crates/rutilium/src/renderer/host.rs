@@ -159,10 +159,9 @@ impl SiteLock {
     /// Whether the documents of this process take part in the user's
     /// cookies. A frame of another site than its page does not: no cookie
     /// goes with its requests, none of their answers is kept, and what its
-    /// scripts write to `document.cookie` never leaves its process (it is
-    /// gone at the page's next exchange of cookies with the browser), so
-    /// it cannot follow the user from one embedding site to the next. This
-    /// is the one place that decides it.
+    /// scripts write to `document.cookie` never leaves its process, so it
+    /// cannot follow the user from one embedding site to the next. This is
+    /// the one place that decides it.
     ///
     /// LIMIT: to be replaced by cookies kept apart for each site of the
     /// top page. The cookies sent when a frame opens a WebSocket do not
