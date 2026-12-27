@@ -76,7 +76,7 @@ that kept the window of a frame from before its load keeps the old, empty one.
 | 3 | Complete the painting of frames: linked style sheets and images (done), scrolling and clicks (done), background images, web fonts, other pointer events, typing | medium | started |
 | 4a | Remote windows in the engine: a frame the page may not hold, and the window that embeds a page, are opaque windows whose messages are queued for the embedder (`Page::remote_frames`, `set_embedded`, `take_remote_messages`, `deliver_remote_message`) | medium | done |
 | 4b | A process per site of frame: the page's process names its remote frames, the browser starts a process for each, locked to its site, and carries the messages between processes after checking the sender's origin and the target's site | large | done |
-| 5 | Picture of a remote frame: a placeholder in the display list, composited by the browser | medium | to do |
+| 5 | Picture of a remote frame: the page's picture keeps the place of the frame (`DisplayItem::Frame`), the browser gives the frame's process the size of that place and puts its picture there (`rutilium_paint::fill_frames`, `RemotePage::compose`) | medium | done |
 | 6 | Input routed to a remote frame: clicks, keyboard, focus, wheel, scrolling | medium to large | to do |
 | 7 | Find in page, selection, screenshots, accessibility, crashed frame, process limit, `--single-process` | medium | to do |
 
@@ -88,8 +88,9 @@ document can be remote, not those of the documents of its frames. The page that 
 message gives its own origin: in step 4b the browser must check it against the site the
 sending process is locked to before it carries the message.
 
-What step 4b leaves out: a remote frame is not drawn and takes no input (steps 5 and 6);
-its window has a fixed size of 300 by 150; the frames of its own document stay empty (one
+What steps 4b and 5 leave out: a remote frame takes no input (step 6), so it neither
+scrolls nor takes clicks, and what it draws fixed or in a scroll zone stays where it
+starts; the frames of its own document stay empty (one
 level of remote frames); without a renderer process (`--single-process`) it stays empty;
 its process has no cookies at all (none sent, none kept, and what its scripts write never leaves the process:
 `SiteLock::keeps_cookies` in `renderer/host.rs` is the one place that decides), so that a
@@ -100,4 +101,6 @@ The picture of a remote frame alone (step 5 before step 4) was considered and se
 frames that sites wait for talk to their page with `postMessage`, so the process and the
 messages come first.
 
-`--cross-site-frames` is to be removed once step 5 is done.
+`--cross-site-frames` is to be removed once a remote frame takes input (step 6) and the
+measurements that use the option are done: until then it is the only way to see such a
+frame without a renderer process.

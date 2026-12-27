@@ -138,6 +138,15 @@ pub enum DisplayItem {
     /// Début d'un groupe fixe (`position: fixed`) : son contenu ne suit pas
     /// le défilement de la fenêtre.
     PushFixed,
+    /// Place of a frame whose document another process draws: the
+    /// embedder puts the picture of that document here ([`fill_frames`]).
+    /// Nothing is drawn while it has none.
+    Frame {
+        /// The frame, as the page names it to its embedder.
+        id: u32,
+        /// Box of the frame's content, in the coordinates of the item.
+        rect: Rect,
+    },
     /// Barre de défilement de la zone `id`, dessinée à la composition.
     Scrollbar {
         /// Identifiant de la zone.
@@ -691,6 +700,101 @@ fn embed_frame(list: &mut DisplayList, frame: &DisplayList, rect: Rect, id: u32)
         }
     }
     list.items.push(DisplayItem::PopClip);
+}
+
+/// The display list to give as the document of a frame that another
+/// process draws: the place of the frame `id`, `width` by `height`.
+#[must_use]
+pub fn frame_placeholder(id: u32, width: f32, height: f32) -> DisplayList {
+    DisplayList {
+        items: vec![DisplayItem::Frame {
+            id,
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: width,
+                h: height,
+            },
+        }],
+        ..DisplayList::default()
+    }
+}
+
+/// The frames that `list` leaves to other processes, with the width and
+/// height of each.
+#[must_use]
+pub fn frame_places(list: &DisplayList) -> Vec<(u32, f32, f32)> {
+    list.items
+        .iter()
+        .filter_map(|item| match item {
+            DisplayItem::Frame { id, rect } => Some((*id, rect.w, rect.h)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A copy of `list` where the place of each frame holds the picture that
+/// `pictures` gives for it: a background colour and the display list of
+/// the frame's document, clipped to the place. A place without a picture
+/// stays empty.
+///
+/// LIMIT: as for a frame drawn by the page itself, the scroll zones of
+/// the frame's document and its fixed elements are drawn where they
+/// start, and the frame itself does not scroll.
+#[must_use]
+pub fn fill_frames<'a>(
+    list: &DisplayList,
+    pictures: &dyn Fn(u32) -> Option<(Color, &'a DisplayList)>,
+) -> DisplayList {
+    const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut filled = DisplayList {
+        items: Vec::with_capacity(list.items.len()),
+        scrollers: list.scrollers.clone(),
+        extent: list.extent,
+        ..DisplayList::default()
+    };
+    for item in &list.items {
+        let DisplayItem::Frame { id, rect } = item else {
+            filled.items.push(item.clone());
+            continue;
+        };
+        let Some((background, picture)) = pictures(*id) else {
+            continue;
+        };
+        filled.items.push(DisplayItem::PushClip {
+            rect: *rect,
+            radius: 0.0,
+        });
+        if background.a > 0 {
+            filled.items.push(DisplayItem::Rect {
+                rect: *rect,
+                color: background,
+                radius: 0.0,
+            });
+        }
+        filled.items.push(DisplayItem::PushTransform {
+            matrix: [1.0, 0.0, 0.0, 1.0, rect.x, rect.y],
+        });
+        for inner in &picture.items {
+            match inner {
+                // Their end is a `PopTransform`, which stays.
+                DisplayItem::PushScroll { .. }
+                | DisplayItem::PushFixed
+                | DisplayItem::PushSticky(_) => {
+                    filled
+                        .items
+                        .push(DisplayItem::PushTransform { matrix: IDENTITY });
+                }
+                // A frame within the frame is not drawn yet, and must not
+                // be taken for a frame of the page.
+                DisplayItem::Scrollbar { .. } | DisplayItem::Frame { .. } => {}
+                other => filled.items.push(other.clone()),
+            }
+        }
+        filled.items.push(DisplayItem::PopTransform);
+        filled.items.push(DisplayItem::PopClip);
+    }
+    filled
 }
 
 fn paint_fragment(

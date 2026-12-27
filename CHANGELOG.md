@@ -23,8 +23,8 @@ of the version.
 - Frames: the document of an `<iframe>` is drawn with its linked style sheets and its
   images.
 - Frames: a frame of another site than its page now runs, in a renderer process of its own
-  locked to its site, and exchanges messages with its page (`postMessage`). It is not drawn
-  yet.
+  locked to its site, and exchanges messages with its page (`postMessage`). The browser
+  draws it in the page at the size of the frame; it does not scroll or take clicks yet.
 - Frames: a frame whose document is larger than its box scrolls with the wheel, and a click
   in a frame reaches its document; a link followed there navigates the frame.
 - Certificate revocation: the revocation list (CRL) named by the server certificate is

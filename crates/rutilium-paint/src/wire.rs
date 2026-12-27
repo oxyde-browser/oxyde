@@ -142,6 +142,10 @@ enum WireItem {
         bottom: Option<f32>,
         left: Option<f32>,
     },
+    Frame {
+        id: u32,
+        rect: [f32; 4],
+    },
     Scrollbar {
         id: u32,
         track: [f32; 4],
@@ -197,6 +201,7 @@ ipc_enum!(WireItem {
     15 => Shadow { rect, radius, blur, color, hole, hole_radius },
     16 => Pattern { rect, radius, image, origin, size },
     17 => PushMask { rect },
+    18 => Frame { id, rect },
 });
 
 /// Liste d'affichage sur le fil, avec les ressources que le destinataire ne
@@ -422,6 +427,10 @@ impl ResourceSender {
                     right: sticky.right,
                     bottom: sticky.bottom,
                     left: sticky.left,
+                },
+                DisplayItem::Frame { id, rect } => WireItem::Frame {
+                    id: *id,
+                    rect: rect_out(*rect),
                 },
                 DisplayItem::Scrollbar {
                     id,
@@ -685,6 +694,10 @@ impl ResourceStore {
                     bottom,
                     left,
                 }),
+                WireItem::Frame { id, rect } => DisplayItem::Frame {
+                    id,
+                    rect: rect_in(rect),
+                },
                 WireItem::Scrollbar {
                     id,
                     track,

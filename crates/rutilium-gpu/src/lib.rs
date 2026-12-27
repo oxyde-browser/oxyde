@@ -418,6 +418,8 @@ pub fn append_scrolled(
                 outer_transforms.push(transform);
                 transform *= Affine::translate((f64::from(x), f64::from(y)));
             }
+            // The place of a frame that nobody filled stays empty.
+            DisplayItem::Frame { .. } => {}
             DisplayItem::Scrollbar {
                 id,
                 track,

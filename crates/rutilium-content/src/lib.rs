@@ -3784,11 +3784,42 @@ impl Page {
         let mut lists = HashMap::new();
         self.frame_views.clear();
         self.discover_frame_resources();
+        // A frame that another process shows only keeps its place: the
+        // embedder puts the picture of its document there.
+        let remote: HashMap<NodeId, u32> = self
+            .doc
+            .descendants(self.doc.root())
+            .filter(|node| {
+                script::remote_frame_address(&self.doc, *node, &self.base, &self.url).is_some()
+            })
+            .take(MAX_FRAMES)
+            .filter_map(|node| Some((node, u32::try_from(node.index()).ok()?.checked_add(1)?)))
+            .collect();
+        if !remote.is_empty() {
+            for (element, rect) in
+                rutilium_paint::content_boxes(tree, &|node| remote.contains_key(&node))
+            {
+                if let Some(frame) = remote.get(&element)
+                    && rect.w > 0.0
+                    && rect.h > 0.0
+                {
+                    lists.insert(
+                        element,
+                        rutilium_paint::frame_placeholder(*frame, rect.w, rect.h),
+                    );
+                }
+            }
+        }
         let Some(engine) = self.engine.as_mut() else {
             return lists;
         };
-        let documents: HashMap<NodeId, NodeId> =
-            engine.frame_documents(&self.doc).into_iter().collect();
+        // The window that stands in the page for a remote frame has an
+        // empty document of its own, which is not the frame's.
+        let documents: HashMap<NodeId, NodeId> = engine
+            .frame_documents(&self.doc)
+            .into_iter()
+            .filter(|(element, _)| !remote.contains_key(element))
+            .collect();
         if documents.is_empty() {
             return lists;
         }

@@ -44,6 +44,12 @@ pub(crate) struct RemotePage {
     sockets: loader::PageSockets,
     store: ResourceStore,
     list: DisplayList,
+    /// The picture as the process sent it, when it leaves the place of
+    /// frames to other processes: `list` is then this picture with the
+    /// pictures of those frames in their places. Empty otherwise.
+    own: DisplayList,
+    /// True when `list` must be put together again from `own`.
+    stale: bool,
     /// Défilement tenu par le compositeur, de ce côté-ci : la molette
     /// n'attend pas le processus de rendu.
     scroll: ScrollTree,
@@ -282,6 +288,8 @@ impl RemotePage {
             sockets: loader::PageSockets::default(),
             store: ResourceStore::new(),
             list: DisplayList::default(),
+            own: DisplayList::default(),
+            stale: false,
             scroll: ScrollTree::new(),
             content: (0.0, 0.0),
             background: Color::WHITE,
@@ -518,7 +526,15 @@ impl RemotePage {
                     let frame = *frame;
                     match self.store.decode(frame.list) {
                         Ok(list) => {
-                            self.list = list;
+                            if rutilium_paint::frame_places(&list).is_empty() {
+                                self.list = list;
+                                self.own = DisplayList::default();
+                            } else {
+                                // Put together below, once the frames
+                                // have spoken.
+                                self.own = list;
+                                self.compose();
+                            }
                             self.content = (frame.content[0], frame.content[1]);
                             self.scroll
                                 .update(&self.list.scrollers, self.viewport, self.content);
@@ -626,7 +642,55 @@ impl RemotePage {
             }
         }
         self.pump_frames();
+        if self.stale {
+            self.compose();
+            self.dirty = true;
+            redraw = true;
+        }
         redraw
+    }
+
+    /// Puts the pictures of the frames that other processes draw in the
+    /// places this page's picture leaves for them, and tells each of
+    /// those processes the size of its place.
+    fn compose(&mut self) {
+        self.stale = false;
+        if self.own.items.is_empty() {
+            return;
+        }
+        for (frame, width, height) in rutilium_paint::frame_places(&self.own) {
+            if let Some(frame) = self.frames.get_mut(&frame) {
+                frame.page.resize((width, height));
+            }
+        }
+        let frames = &self.frames;
+        self.list = rutilium_paint::fill_frames(&self.own, &|frame| {
+            let page = &frames.get(&frame)?.page;
+            // Until the frame's document has a picture, its place is empty.
+            (page.shown && !page.crashed).then_some((page.background, &page.list))
+        });
+        self.scroll
+            .update(&self.list.scrollers, self.viewport, self.content);
+    }
+
+    /// Tells the process the size of its window, when it changes.
+    fn resize(&mut self, size: (f32, f32)) {
+        const MAX_SIDE: f32 = 16_384.0;
+        let usable = |side: f32| side.is_finite() && side >= 1.0;
+        if !usable(size.0) || !usable(size.1) {
+            return;
+        }
+        let size = (size.0.min(MAX_SIDE), size.1.min(MAX_SIDE));
+        if size == self.viewport {
+            return;
+        }
+        self.viewport = size;
+        self.scroll
+            .update(&self.list.scrollers, self.viewport, self.content);
+        self.send(&ToRenderer::Resize {
+            width: size.0,
+            height: size.1,
+        });
     }
 
     /// The page says which of its frames belong to another process: each
@@ -676,6 +740,7 @@ impl RemotePage {
                 Err(error) => eprintln!("renderer process unavailable for a frame: {error}"),
             }
         }
+        self.stale = true;
     }
 
     /// A message of this process's page for the window `window` of another
@@ -710,9 +775,17 @@ impl RemotePage {
     /// are carried to it, and a frame that navigates stays a frame.
     fn pump_frames(&mut self) {
         let mut for_page = Vec::new();
+        let mut stale = false;
         for (number, frame) in &mut self.frames {
             frame.page.pump();
-            frame.page.take_commits();
+            // A new picture of the frame, or a new document that has none
+            // yet: the page's picture is put together again.
+            stale |= std::mem::take(&mut frame.page.dirty);
+            stale |= !frame.page.take_commits().is_empty();
+            stale |= frame.page.crashed && frame.page.shown;
+            if frame.page.crashed {
+                frame.page.shown = false;
+            }
             if locked(&frame.page.lock).site.is_some() {
                 for message in std::mem::take(&mut frame.waiting) {
                     frame.deliver(message);
@@ -737,9 +810,11 @@ impl RemotePage {
                 {
                     *frame.page = page;
                     frame.waiting.clear();
+                    stale = true;
                 }
             }
         }
+        self.stale |= stale;
         for (number, message) in for_page {
             // The frame's process was already checked for the origin it
             // gives; the message must also be meant for this page's site.
@@ -1005,15 +1080,7 @@ impl PageHost {
             Self::Local(page) => page.update(text, viewport),
             Self::Remote(page) => {
                 let size = (viewport.width, viewport.height);
-                if size != page.viewport {
-                    page.viewport = size;
-                    page.scroll
-                        .update(&page.list.scrollers, page.viewport, page.content);
-                    page.send(&ToRenderer::Resize {
-                        width: size.0,
-                        height: size.1,
-                    });
-                }
+                page.resize(size);
                 std::mem::take(&mut page.dirty)
             }
         }
