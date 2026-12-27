@@ -4027,3 +4027,18 @@ fn host_weak_references_and_conditional_roots() {
         assert_eq!(vm.upgrade(weak), Some(wrapper), "{change}");
     }
 }
+
+/// A scope large enough to be searched through its name table resolves
+/// names like a small one: the last declaration of a name wins.
+#[test]
+fn a_function_with_many_variables_resolves_its_names() {
+    let declarations: String = (0..200).map(|i| format!("var v{i} = {i};")).collect();
+    assert_eq!(
+        eval(&format!(
+            "(function () {{ {declarations} var v7 = 'again'; \
+             function v9() {{}} var inner = () => v150 + v199; \
+             return [v0, v7, typeof v9, inner(), eval('v42')].join(); }})()"
+        )),
+        "0,again,number,349,42"
+    );
+}
