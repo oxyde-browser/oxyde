@@ -60,7 +60,8 @@ pub(crate) enum CoOutcome {
 
 /// Profondeur maximale de la pile d'appels JavaScript.
 const MAX_FRAMES: usize = 10_000;
-/// Profondeur maximale de réentrance native → JavaScript.
+/// Profondeur maximale de réentrance native → JavaScript, on a thread
+/// whose stack size is unknown (see `Vm::enter_native`).
 const MAX_NATIVE_DEPTH: usize = 120;
 /// Taille maximale de la pile de registres.
 const MAX_STACK: usize = 4_000_000;
@@ -2064,7 +2065,16 @@ impl Vm {
     }
 
     fn enter_native(&mut self) -> JsResult<()> {
-        if self.native_depth >= MAX_NATIVE_DEPTH {
+        // On a script thread the bound is the stack really used: pages nest
+        // native calls by the hundred (custom element constructors that
+        // create custom elements), far beyond the fixed bound, while the
+        // stack is hardly touched. Elsewhere the stack size is unknown and
+        // the fixed bound stands.
+        let exhausted = match crate::native_stack_left() {
+            Some(left) => !left,
+            None => self.native_depth >= MAX_NATIVE_DEPTH,
+        };
+        if exhausted {
             return Err(self.error("RangeError", "call stack exceeded"));
         }
         self.native_depth += 1;

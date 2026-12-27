@@ -126,6 +126,27 @@ impl Vm {
 /// engagés seulement à l'usage).
 const SCRIPT_STACK_BYTES: usize = 64 * 1024 * 1024;
 
+/// Stack that nested native calls may use on a thread started by
+/// [`with_large_stack`]; what remains is left to the deepest call itself.
+const NATIVE_STACK_BUDGET: usize = SCRIPT_STACK_BYTES - 16 * 1024 * 1024;
+
+thread_local! {
+    /// Address near the bottom of the stack of a thread started by
+    /// [`with_large_stack`]; `None` on any other thread.
+    static STACK_BASE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Whether the current thread, started by [`with_large_stack`], still has
+/// stack for one more nested native call; `None` on any other thread, whose
+/// stack size is unknown.
+pub(crate) fn native_stack_left() -> Option<bool> {
+    let base = STACK_BASE.with(std::cell::Cell::get)?;
+    let marker = 0u8;
+    let here = std::ptr::from_ref(&marker).addr();
+    // The stack grows downwards on every supported target.
+    Some(base.saturating_sub(here) < NATIVE_STACK_BUDGET)
+}
+
 /// Exécute `work` sur un fil dédié doté d'une grande pile, et attend son résultat.
 ///
 /// L'analyseur, le compilateur et les appels natifs → JavaScript sont
@@ -135,6 +156,13 @@ const SCRIPT_STACK_BYTES: usize = 64 * 1024 * 1024;
 /// # Panics
 /// Propage une panique survenue dans `work`.
 pub fn with_large_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
+    let work = || {
+        // The stack of this thread starts about here: remember it, so that
+        // nested native calls are bounded by the stack they really use.
+        let marker = 0u8;
+        STACK_BASE.with(|base| base.set(Some(std::ptr::from_ref(&marker).addr())));
+        work()
+    };
     std::thread::scope(|scope| {
         let spawned = std::thread::Builder::new()
             .name("anatase".to_owned())
