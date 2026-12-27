@@ -73,6 +73,8 @@ of the version.
   open tab left: Ctrl Shift T still reopens them.
 - Background and mask images of `::before` and `::after` are loaded: an icon or an
   illustration drawn this way no longer leaves an empty box.
+- Borders without `border-radius` have square outer corners again: they were drawn rounded,
+  which showed on any border more than a few pixels thick.
 
 ## 0.1.0-alpha.1 — unreleased
 
