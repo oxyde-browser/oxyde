@@ -234,6 +234,11 @@ pub(super) fn same_origin_realms(vm: &mut Vm, a: usize, b: usize) -> bool {
     if a == b {
         return true;
     }
+    // The document of a remote frame lives in another process: the empty
+    // window that stands for it here is nobody's.
+    if remote_realm(vm, a) || remote_realm(vm, b) {
+        return false;
+    }
     match (origin_url(vm, a), origin_url(vm, b)) {
         (Some(a), Some(b)) => crate::same_origin(&a, &b),
         _ => false,
@@ -247,6 +252,158 @@ pub(super) fn origin_text(vm: &mut Vm, realm: usize) -> String {
         || "null".to_owned(),
         |url| url.origin().ascii_serialization(),
     )
+}
+
+/// Number that names, in an embedded page, the window that embeds it:
+/// a window of another process, known by this number only.
+pub(crate) const REMOTE_PARENT: u32 = u32::MAX;
+
+/// Address of the document that the frame `element` shows in another
+/// process, if it does: an address that the embedder does not let this
+/// page hold ([`crate::frame_allowed`]).
+pub(crate) fn remote_address(
+    doc: &rutilium_dom::Document,
+    element: NodeId,
+    base: &Url,
+    page: &Url,
+) -> Option<Url> {
+    let el = doc.element(element).filter(|el| el.is_html("iframe"))?;
+    if el.has_attr("srcdoc") {
+        return None;
+    }
+    let url = base.join(el.attr("src")?.trim()).ok()?;
+    (matches!(url.scheme(), "http" | "https") && !crate::frame_allowed(&url, page)).then_some(url)
+}
+
+/// True if the browsing context whose window is the global of `realm` is a
+/// frame whose document is shown by another process.
+fn remote_realm(vm: &mut Vm, realm: usize) -> bool {
+    if realm == 0 {
+        return false;
+    }
+    let Some((key, parent)) = host(vm).and_then(|h| {
+        h.frames
+            .iter()
+            .find(|(_, frame)| frame.realm == realm)
+            .map(|(key, frame)| (*key, frame.parent_realm))
+    }) else {
+        return false;
+    };
+    let Some(base) = realm_url(vm, parent) else {
+        return false;
+    };
+    let Some(h) = host(vm) else { return false };
+    let page = h.parked.get(&0).map_or(&h.url, |parked| &parked.url);
+    h.doc
+        .id_from_index(key as usize)
+        .is_some_and(|element| remote_address(&h.doc, element, &base, page).is_some())
+}
+
+/// The opaque object that stands, in the realm `viewer`, for the window of
+/// the browsing context `context`.
+fn opaque_for(vm: &mut Vm, viewer: usize, context: u32) -> Value {
+    let Some(hooks) = hooks_of(vm, viewer) else {
+        return Value::Null;
+    };
+    let Ok(opaque) = vm.get(&hooks, "opaque") else {
+        return Value::Null;
+    };
+    vm.call(
+        &opaque,
+        &Value::Undefined,
+        &[Value::Number(f64::from(context))],
+    )
+    .unwrap_or(Value::Null)
+}
+
+/// Makes the page an embedded one: its `parent` and `top` are the window
+/// of another process, which it can only send messages to.
+pub(super) fn embed(vm: &mut Vm) {
+    if let Some(h) = host(vm) {
+        h.embedded = true;
+    }
+    let Some(global) = vm.realm_global(0) else {
+        return;
+    };
+    let previous = vm.realm();
+    vm.set_realm(0);
+    let parent = opaque_for(vm, 0, REMOTE_PARENT);
+    vm.define_hidden(global, "parent", parent.clone());
+    vm.define_hidden(global, "top", parent);
+    vm.set_realm(previous);
+}
+
+/// A message sent to a window of another process is queued for the
+/// embedder, which carries it there.
+fn post_remote(vm: &mut Vm, window: crate::RemoteWindow, args: &[Value]) -> JsResult {
+    let (Value::String(text), Value::String(wanted)) = (super::arg(args, 2), super::arg(args, 3))
+    else {
+        return Ok(Value::Undefined);
+    };
+    let viewer = vm.realm();
+    let origin = origin_text(vm, viewer);
+    if let Some(h) = host(vm)
+        && h.remote_messages.len() < MAX_REMOTE_MESSAGES
+    {
+        h.remote_messages.push(crate::RemoteMessage {
+            window,
+            text: text.to_string(),
+            target_origin: wanted.to_string(),
+            origin,
+        });
+    }
+    Ok(Value::Undefined)
+}
+
+/// Messages kept for the embedder at most: past that, they are dropped.
+const MAX_REMOTE_MESSAGES: usize = 1024;
+
+/// Delivers, to this page, a message that a window of another process
+/// sent: `source` is that window, as this page knows it. The message goes
+/// to the window that embeds the frame (the page for a message of the
+/// embedder), which sees its source as an opaque window.
+pub(super) fn deliver_remote(
+    vm: &mut Vm,
+    source: crate::RemoteWindow,
+    text: &str,
+    target_origin: &str,
+    origin: &str,
+) {
+    let (context, target) = match source {
+        crate::RemoteWindow::Parent => {
+            if !host(vm).is_some_and(|h| h.embedded) {
+                return;
+            }
+            (REMOTE_PARENT, 0)
+        }
+        crate::RemoteWindow::Frame(context) => {
+            let Some(realm) = realm_of_context(vm, context).filter(|_| context != 0) else {
+                return;
+            };
+            if !remote_realm(vm, realm) {
+                return;
+            }
+            let parent = host(vm)
+                .and_then(|h| h.frames.values().find(|frame| frame.realm == realm))
+                .map_or(0, |frame| frame.parent_realm);
+            (context, parent)
+        }
+    };
+    let receive = hooks_of(vm, target).and_then(|hooks| vm.get(&hooks, "receiveText").ok());
+    let Some(receive) = receive else { return };
+    let previous = vm.realm();
+    vm.set_realm(target);
+    let _ = vm.call(
+        &receive,
+        &Value::Undefined,
+        &[
+            Value::string(text),
+            Value::string(target_origin),
+            Value::Number(f64::from(context)),
+            Value::string(origin),
+        ],
+    );
+    vm.set_realm(previous);
 }
 
 /// True if the document `document` has the origin of the page: what the
@@ -327,18 +484,7 @@ pub(super) fn window_for(vm: &mut Vm, viewer: usize, target: usize) -> Value {
     let Some(context) = context_of_realm(vm, target) else {
         return Value::Null;
     };
-    let Some(hooks) = hooks_of(vm, viewer) else {
-        return Value::Null;
-    };
-    let Ok(opaque) = vm.get(&hooks, "opaque") else {
-        return Value::Null;
-    };
-    vm.call(
-        &opaque,
-        &Value::Undefined,
-        &[Value::Number(f64::from(context))],
-    )
-    .unwrap_or(Value::Null)
+    opaque_for(vm, viewer, context)
 }
 
 /// `foreign(op, …)`: what the prelude may do with a window of another
@@ -372,9 +518,32 @@ pub(super) fn foreign(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     } else {
         return Ok(Value::Undefined);
     };
+    // The window that embeds this page, in another process: it takes
+    // messages, and is its own parent and top as far as this page knows.
+    if context == REMOTE_PARENT {
+        if !host(vm).is_some_and(|h| h.embedded) {
+            return Ok(Value::Undefined);
+        }
+        return match &*op {
+            "view" | "top" | "parent" => Ok(opaque_for(vm, viewer, REMOTE_PARENT)),
+            "count" => Ok(Value::Number(0.0)),
+            "post" => post_remote(vm, crate::RemoteWindow::Parent, args),
+            _ => Ok(Value::Undefined),
+        };
+    }
     let Some(target) = realm_of_context(vm, context) else {
         return Ok(Value::Undefined);
     };
+    // A frame whose document is in another process: nothing of it is here
+    // but its place in the tree.
+    if remote_realm(vm, target) {
+        match &*op {
+            "count" => return Ok(Value::Number(0.0)),
+            "child" => return Ok(Value::Undefined),
+            "post" => return post_remote(vm, crate::RemoteWindow::Frame(context), args),
+            _ => {}
+        }
+    }
     match &*op {
         "view" => Ok(window_for(vm, viewer, target)),
         "top" => Ok(window_for(vm, viewer, 0)),
@@ -417,6 +586,12 @@ pub(super) fn foreign(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
             let Some(source) = context_of_realm(vm, viewer) else {
                 return Ok(Value::Undefined);
             };
+            // The number of a frame that has become remote names the
+            // document of the other process: a document left behind here
+            // must not speak under it.
+            if remote_realm(vm, viewer) {
+                return Ok(Value::Undefined);
+            }
             let origin = Value::string(&origin_text(vm, viewer));
             let receive = hooks_of(vm, target).and_then(|hooks| vm.get(&hooks, "receiveText").ok());
             let Some(receive) = receive else {
@@ -555,6 +730,22 @@ pub(super) fn scan(vm: &mut Vm) -> bool {
                 .filter(|url| matches!(url.scheme(), "http" | "https" | "file"))
                 .filter(|url| crate::frame_allowed(url, page))
         });
+        // A frame whose address has become remote loses the window it had
+        // here: the document it held, if any, is no longer the frame's, and
+        // an empty window stands in until the other process shows its own.
+        if target.is_none() && !first {
+            let stale = host(vm)
+                .and_then(|h| h.frames.get(&key).copied())
+                .filter(|context| remote_realm(vm, context.realm));
+            if let Some(old) = stale {
+                if let Some(h) = host(vm) {
+                    h.frames.remove(&key);
+                }
+                if let Some(fresh) = create(vm, element, old.parent_realm, old.position) {
+                    link(vm, element, fresh);
+                }
+            }
+        }
         match target {
             Some(url) => {
                 if let Some(h) = host(vm) {

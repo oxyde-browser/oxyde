@@ -176,6 +176,11 @@ struct DomHost {
     frame_sources: HashMap<u32, String>,
     /// Documents de cadres à charger par l'embarqueur : élément et adresse.
     frame_requests: Vec<(NodeId, Url)>,
+    /// True if this page is the document of a frame of another process.
+    embedded: bool,
+    /// Messages for windows of other processes, to be carried by the
+    /// embedder.
+    remote_messages: Vec<crate::RemoteMessage>,
     /// Version du document au dernier relevé des cadres.
     frames_scanned: Option<u64>,
     /// Surfaces de dessin des canevas, par index de leur nœud.
@@ -2774,6 +2779,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             frames: HashMap::new(),
             frame_sources: HashMap::new(),
             frame_requests: Vec::new(),
+            embedded: false,
+            remote_messages: Vec::new(),
             frames_scanned: None,
             canvases: HashMap::new(),
             sockets: HashMap::new(),
@@ -3072,6 +3079,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
 }
 
 pub(crate) use frames::fingerprint as frame_fingerprint;
+pub(crate) use frames::remote_address as remote_frame_address;
 
 /// Moteur de script d'une page : la machine JavaScript et ses liaisons au DOM.
 pub(crate) struct ScriptEngine {
@@ -3139,6 +3147,34 @@ impl ScriptEngine {
                 h.frame_sources.insert(key, print.clone());
             }
         }
+    }
+
+    /// Makes the page the document of a frame of another process.
+    pub(crate) fn embed(&mut self) {
+        frames::embed(&mut self.vm);
+    }
+
+    /// Messages that scripts sent to windows of other processes since the
+    /// last call.
+    pub(crate) fn take_remote_messages(&mut self) -> Vec<crate::RemoteMessage> {
+        host(&mut self.vm)
+            .map(|h| std::mem::take(&mut h.remote_messages))
+            .unwrap_or_default()
+    }
+
+    /// Delivers a message sent by a window of another process.
+    pub(crate) fn deliver_remote_message(
+        &mut self,
+        doc: &mut Document,
+        source: crate::RemoteWindow,
+        text: &str,
+        target_origin: &str,
+        origin: &str,
+    ) {
+        self.run(doc, |vm| {
+            frames::deliver_remote(vm, source, text, target_origin, origin);
+            tasks::checkpoint(vm);
+        });
     }
 
     /// Documents de cadres demandés par les scripts depuis le dernier appel.
