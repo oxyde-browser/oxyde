@@ -53,6 +53,8 @@ of the version.
 
 - Recently closed tabs are no longer forgotten at startup when the previous session had no
   open tab left: Ctrl Shift T still reopens them.
+- Background and mask images of `::before` and `::after` are loaded: an icon or an
+  illustration drawn this way no longer leaves an empty box.
 
 ## 0.1.0-alpha.1 — unreleased
 
