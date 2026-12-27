@@ -2274,6 +2274,22 @@ fn coarsen(milliseconds: f64) -> f64 {
     (milliseconds * 10.0).floor() / 10.0
 }
 
+/// Time source of `Date`: the system clock, plus the lead of the page's
+/// clock over real time. An off-screen capture advances the page's clock
+/// faster than real time; `Date.now()` must follow it like
+/// `performance.now()` and the timers do, or an animation timed with `Date`
+/// never moves. In a window the lead is zero and `Date` is the system
+/// clock, corrections of the time and sleep included.
+fn date_clock(vm: &mut Vm) -> f64 {
+    let lead = host(vm).map_or(0.0, |h| {
+        h.now()
+            .saturating_duration_since(Instant::now())
+            .as_secs_f64()
+            * 1000.0
+    });
+    anatase::system_ms() + lead
+}
+
 fn performance_now(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
     let elapsed = host(vm).map_or(0.0, |h| h.elapsed_ms());
     Ok(Value::Number(coarsen(elapsed)))
@@ -2934,6 +2950,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         h.observers_notify = Some(notify);
     }
     vm.set_microtask_hook(mutation::pending);
+    vm.set_clock(date_clock);
     // Promesses rejetées sans gestionnaire : événement `unhandledrejection`.
     let rejection = vm.get(&hooks, "rejection")?;
     vm.set_rejection_handler(rejection);
