@@ -76,10 +76,15 @@ fn small_element_interfaces_exist() {
                document.createElement('del') instanceof HTMLModElement,
                document.createElement('datalist') instanceof HTMLDataListElement,
                document.createElement('progress').position);
-             d.value = 'x'; seen.push(d.getAttribute('value'));"
+             d.value = 'x'; seen.push(d.getAttribute('value'));
+             seen.push(typeof p.value, typeof m.value, typeof p.max);
+             p.value = 4; m.value = '1.5'; seen.push(p.value + 1, m.value + 1, p.getAttribute('value'));
+             const o = document.createElement('output'); o.value = 'sum'; seen.push(o.textContent, o.value);
+             try { HTMLMediaElement.prototype.volume; } catch (e) { seen.push(e.name); }
+             try { HTMLMediaElement.prototype.volume = 1; } catch (e) { seen.push(e.name); }"
         ),
         "true 7 true 2 8 0.25 true 3 4 0.5 true https://exemple.test/b.webm video/webm \
-         true true true true true true true -1 x"
+         true true true true true true true -1 x number number number 5 2.5 4 sum sum TypeError TypeError"
     );
 }
 
