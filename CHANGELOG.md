@@ -77,6 +77,8 @@ of the version.
 
 ### Fixed
 
+- Find in page marked occurrences under a box that hides its overflow, over the rest of the
+  page. They are still found and counted, and only what the box shows is marked.
 - A document that held a frame at its own address, or at that of a document around it, was
   loaded again and again. Such a frame now stays empty.
 - A page loaded from the network could show a local file (`file:///…`) as an image, a
