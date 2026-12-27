@@ -63,7 +63,7 @@ State that used to be kept once per page is kept per window or per origin:
 Which frames are loaded at all is the embedder's choice
 (`rutilium_content::set_frame_filter`); the browser accepts those of the page's site.
 
-Known gaps: a frame of another origin has no cookies of its own; `sandbox` gives no opaque origin; transferable objects (ports, buffers) are
+Known gaps: the style sheets and images of a frame are requested in the name of the page, not of the frame's document (the same site as long as only same-site frames are loaded; to be given their own initiator with step 4); a frame of another origin has no cookies of its own; `sandbox` gives no opaque origin; transferable objects (ports, buffers) are
 refused across origins; `X-Frame-Options` and `frame-ancestors` are not enforced; a script
 that kept the window of a frame from before its load keeps the old, empty one.
 

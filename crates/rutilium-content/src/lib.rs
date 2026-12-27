@@ -2080,6 +2080,11 @@ impl Page {
         if any && engine.take_dirty() {
             self.dom_changed();
         }
+        if any {
+            // What the new documents ask for is known at once, so that the
+            // embedder's next round of requests carries it.
+            self.discover_frame_resources();
+        }
         any
     }
 
@@ -2289,6 +2294,7 @@ impl Page {
         self.dom_changed();
         self.autofocus();
         self.note_preloads();
+        self.discover_frame_resources();
     }
 
     /// La page est chargée : le premier élément `autofocus` prend le focus,
@@ -7977,8 +7983,8 @@ mod tests {
         ));
         p.run_scripts();
         p.load_ready_frames();
-        p.update(&mut text, VIEWPORT);
-        // Both are asked for, at addresses relative to the frame's document.
+        // Both are asked for as soon as the frame is loaded, before any
+        // paint, at addresses relative to the frame's document.
         let sheet = Url::parse("https://exemple.test/dossier/cadre/look.css").expect("url");
         let dot = Url::parse("https://exemple.test/dossier/cadre/dot.png").expect("url");
         assert_eq!(p.pending_stylesheets(), vec![sheet.clone()]);
