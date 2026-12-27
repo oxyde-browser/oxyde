@@ -640,22 +640,18 @@ enum InlineItem {
 /// ce sont les boîtes en ligne-bloc.
 const ANCHOR_BASE: u64 = 1 << 40;
 
-/// Identifiant Parley des cales qui tiennent la place des marges, bordures
-/// et marges intérieures horizontales d'un élément en ligne.
-const SPACER: u64 = u64::MAX;
-
-/// Cale de `width` pixels de large, sans hauteur.
-fn spacer(width: f32) -> InlineBox {
-    InlineBox {
-        id: SPACER,
-        kind: InlineBoxKind::InFlow,
-        index: 0,
-        width,
-        height: 0.0,
-        baseline: None,
-        vertical_align: VerticalAlign::BASELINE,
-    }
-}
+/// Characters that carry a spacer: the room taken in a line by the
+/// horizontal margins, borders and padding of an inline element, or by
+/// `text-indent`. They have no size of their own and are followed by
+/// `letter-spacing` of the wanted width. Their line breaking classes keep the
+/// room with the text it belongs to, which an inline box would not.
+///
+/// At the end of an element or for an indent, a word joiner: no break before
+/// or after it.
+pub(crate) const SPACER: char = '\u{2060}';
+/// At the start of an element, an opening punctuation: a line may break
+/// before it after a space, never between it and what follows.
+pub(crate) const SPACER_START: char = '\u{2045}';
 
 /// Retrait de la première ligne d'un bloc de style `style` (`text-indent`).
 /// Un retrait négatif n'est pas rendu.
@@ -1991,51 +1987,83 @@ impl Engine<'_> {
             .tree_builder(&mut self.text.fonts, 1.0, true, &root);
         let mut source = String::new();
         // Cale de fin de chaque élément en ligne ouvert.
-        let mut closing: Vec<(f32, bool)> = Vec::new();
+        let mut closing: Vec<(f32, bool, bool)> = Vec::new();
         // `text-indent` : une cale de `indent` pixels en tête de la première
         // ligne et, avec `each-line`, après chaque `<br>`. Un retrait négatif
         // n'est pas rendu.
-        // A spacer hides the start of the line from the white space
-        // collapsing, so the spaces that open the first line are dropped
-        // here, until the first text or box.
-        let mut trim_start = style.white_space.collapses();
+        const COLLAPSIBLE: [char; 4] = [' ', '\t', '\n', '\r'];
+        // True at the start of the line and after a collapsible space.
+        let mut after_space = true;
+        let spacer_style = |width: f32, wraps: bool| TextStyle {
+            font_size: 0.0,
+            line_height: ParleyLineHeight::Absolute(0.0),
+            letter_spacing: width,
+            word_spacing: 0.0,
+            has_underline: false,
+            has_strikethrough: false,
+            text_wrap_mode: if wraps {
+                TextWrapMode::Wrap
+            } else {
+                TextWrapMode::NoWrap
+            },
+            ..root.clone()
+        };
+        macro_rules! spacer {
+            ($width:expr, $wraps:expr) => {
+                spacer!($width, $wraps, SPACER)
+            };
+            ($width:expr, $wraps:expr, $mark:expr) => {{
+                builder.push_style_span(spacer_style($width, $wraps));
+                builder.push_text($mark.encode_utf8(&mut [0; 4]));
+                builder.pop_style_span();
+                source.push($mark);
+            }};
+        }
+        let root_wraps = style.white_space.wraps();
         if indent > 0.0 && !items.is_empty() {
-            builder.push_inline_box(spacer(indent));
+            spacer!(indent, root_wraps);
         }
         for (item, family) in items.iter().zip(&families) {
             match item {
                 InlineItem::Start { style, node } => {
                     let (before, after) = inline_edges(style, width);
+                    let wraps = style.white_space.wraps();
                     builder.push_style_span(text_style(style, family, brush(style, *node, true)));
                     if before > 0.0 {
-                        builder.push_inline_box(spacer(before));
+                        spacer!(before, wraps, SPACER_START);
                     }
-                    closing.push((after, style.white_space.collapses()));
+                    closing.push((after, style.white_space.collapses(), wraps));
                 }
                 InlineItem::End => {
-                    if let Some((after, _)) = closing.pop()
+                    if let Some((after, _, wraps)) = closing.pop()
                         && after > 0.0
                     {
-                        builder.push_inline_box(spacer(after));
+                        spacer!(after, wraps);
                     }
                     builder.pop_style_span();
                 }
                 InlineItem::Text(text) => {
                     let collapses = closing
                         .last()
-                        .map_or(style.white_space.collapses(), |(_, collapses)| *collapses);
-                    trim_start &= collapses;
-                    let text = if trim_start {
-                        let rest = text.trim_start_matches([' ', '\t', '\n', '\r']);
-                        trim_start = rest.is_empty();
-                        rest
+                        .map_or(style.white_space.collapses(), |(_, collapses, _)| {
+                            *collapses
+                        });
+                    // A spacer hides the neighbouring text from the white
+                    // space collapsing: a space that follows another space,
+                    // or that opens the line, is dropped here.
+                    let text = if collapses && after_space {
+                        text.trim_start_matches(COLLAPSIBLE)
                     } else {
                         text.as_str()
                     };
+                    if !text.is_empty() {
+                        after_space = text.ends_with('\u{2028}')
+                            || (collapses && text.ends_with(COLLAPSIBLE));
+                    }
                     source.push_str(text);
                     builder.push_text(text);
                     if indent > 0.0 && style.text_indent_each_line && text == "\u{2028}" {
-                        builder.push_inline_box(spacer(indent));
+                        spacer!(indent, root_wraps);
                     }
                 }
                 InlineItem::Anchor(index) => builder.push_inline_box(InlineBox {
@@ -2051,7 +2079,7 @@ impl Engine<'_> {
                     let Some(Fragment::Box(b)) = boxes.get(*index) else {
                         continue;
                     };
-                    trim_start = false;
+                    after_space = false;
                     let margin = edges_px(b.style.margin, width);
                     // Ligne de base d'une boîte en ligne-bloc : celle de sa dernière
                     // ligne de texte (CSS 2 §10.8.1) ; à défaut, son bord inférieur.
@@ -2091,9 +2119,6 @@ impl Engine<'_> {
                 let PositionedLayoutItem::InlineBox(placed) = item else {
                     continue;
                 };
-                if placed.id == SPACER {
-                    continue;
-                }
                 if placed.id >= ANCHOR_BASE {
                     // Position statique : ce point de la ligne, en haut de sa boîte.
                     if let Some(waiting) = usize::try_from(placed.id - ANCHOR_BASE)
@@ -2723,6 +2748,22 @@ mod tests {
         assert_eq!(rect(&doc, &tree, "a").x, 0.0);
         assert_eq!(rect(&doc, &tree, "c").x, 47.0);
         assert_eq!(rect(&doc, &tree, "d").x, 62.0);
+    }
+
+    #[test]
+    fn inline_edges_do_not_break_away_from_their_text() {
+        // Without wrapping, the narrowest box is the widest one: no line
+        // may break between the padding and the text.
+        let (doc, tree) = layout(
+            "<style>body{margin:0} div{white-space:nowrap} span{padding:0 20px;margin:0 3px}</style>\
+             <div id=wide style='width:max-content'><span>aaa</span> bb</div>\
+             <div id=narrow style='width:min-content'><span>aaa</span> bb</div>",
+            400.0,
+        );
+        let (wide, narrow) = (rect(&doc, &tree, "wide"), rect(&doc, &tree, "narrow"));
+        assert!(wide.w > 46.0, "{wide:?}");
+        assert_eq!(narrow.w, wide.w);
+        assert_eq!(narrow.h, wide.h);
     }
 
     #[test]

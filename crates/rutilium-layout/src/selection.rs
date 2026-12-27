@@ -94,8 +94,10 @@ fn between(
         };
         // Le texte copié est celui qu'on lit : hors `white-space: pre`, les
         // blancs du source sont fusionnés et ceux des bords retirés.
+        // Spacers of inline elements are not text.
+        let piece = piece.replace([crate::SPACER, crate::SPACER_START], "");
         let piece = if fragment.preserves_space {
-            piece.to_owned()
+            piece
         } else {
             piece.split_whitespace().collect::<Vec<_>>().join(" ")
         };
@@ -187,6 +189,15 @@ mod tests {
         <p style='margin:0'>Premier <b>paragraphe</b> ici</p>\
         <p style='margin:0'>Second paragraphe</p>\
         <p style='margin:0'>Troisième</p></body>";
+
+    #[test]
+    fn copied_text_leaves_out_the_spacers_of_inline_elements() {
+        let tree = layout(
+            "<body><p style='text-indent:20px'>a<span style='padding:0 5px;margin:0 2px'>b</span>c</p></body>",
+            400.0,
+        );
+        assert_eq!(select_all(&tree).text, "abc");
+    }
 
     #[test]
     fn a_selection_spans_inline_elements_and_blocks() {
