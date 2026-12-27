@@ -138,6 +138,15 @@ pub enum DisplayItem {
     /// Début d'un groupe fixe (`position: fixed`) : son contenu ne suit pas
     /// le défilement de la fenêtre.
     PushFixed,
+    /// Place of a frame whose document another process draws: the
+    /// embedder puts the picture of that document here ([`fill_frames`]).
+    /// Nothing is drawn while it has none.
+    Frame {
+        /// The frame, as the page names it to its embedder.
+        id: u32,
+        /// Box of the frame's content, in the coordinates of the item.
+        rect: Rect,
+    },
     /// Barre de défilement de la zone `id`, dessinée à la composition.
     Scrollbar {
         /// Identifiant de la zone.
@@ -693,6 +702,145 @@ fn embed_frame(list: &mut DisplayList, frame: &DisplayList, rect: Rect, id: u32)
     list.items.push(DisplayItem::PopClip);
 }
 
+/// The display list to give as the document of a frame that another
+/// process draws: the place of the frame `id`, `width` by `height`.
+#[must_use]
+pub fn frame_placeholder(id: u32, width: f32, height: f32) -> DisplayList {
+    DisplayList {
+        items: vec![DisplayItem::Frame {
+            id,
+            rect: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: width,
+                h: height,
+            },
+        }],
+        ..DisplayList::default()
+    }
+}
+
+/// The frames that `list` leaves to other processes, with the width and
+/// height of each: the first place of each frame, the only one that
+/// [`fill_frames`] fills.
+#[must_use]
+pub fn frame_places(list: &DisplayList) -> Vec<(u32, f32, f32)> {
+    let mut places: Vec<(u32, f32, f32)> = Vec::new();
+    for item in &list.items {
+        if let DisplayItem::Frame { id, rect } = item
+            && !places.iter().any(|(placed, ..)| placed == id)
+        {
+            places.push((*id, rect.w, rect.h));
+        }
+    }
+    places
+}
+
+/// A copy of `list` where the place of each frame holds the picture that
+/// `pictures` gives for it: a background colour and the display list of
+/// the frame's document, clipped to the place. A place without a picture
+/// stays empty.
+///
+/// LIMIT: as for a frame drawn by the page itself, the scroll zones of
+/// the frame's document and its fixed elements are drawn where they
+/// start, and the frame itself does not scroll.
+#[must_use]
+pub fn fill_frames<'a>(
+    list: &DisplayList,
+    pictures: &dyn Fn(u32) -> Option<(Color, &'a DisplayList)>,
+) -> DisplayList {
+    const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let mut filled = DisplayList {
+        items: Vec::with_capacity(list.items.len()),
+        scrollers: list.scrollers.clone(),
+        extent: list.extent,
+        ..DisplayList::default()
+    };
+    // A frame has one place: a page that names it again gets nothing
+    // more, so that it cannot have the picture copied many times.
+    let mut placed: Vec<u32> = Vec::new();
+    for item in &list.items {
+        let DisplayItem::Frame { id, rect } = item else {
+            filled.items.push(item.clone());
+            continue;
+        };
+        if placed.contains(id) {
+            continue;
+        }
+        placed.push(*id);
+        let Some((background, picture)) = pictures(*id) else {
+            continue;
+        };
+        filled.items.push(DisplayItem::PushClip {
+            rect: *rect,
+            radius: 0.0,
+        });
+        if background.a > 0 {
+            filled.items.push(DisplayItem::Rect {
+                rect: *rect,
+                color: background,
+                radius: 0.0,
+            });
+        }
+        filled.items.push(DisplayItem::PushTransform {
+            matrix: [1.0, 0.0, 0.0, 1.0, rect.x, rect.y],
+        });
+        // The picture comes from another process, of another site: it is
+        // not trusted to close what it opens, nor to close only that. A
+        // closing item that does not match the last group the picture
+        // itself opened is dropped, and what the picture leaves open is
+        // closed here, so that nothing of it leaves the clip of its place
+        // or closes a group of the page.
+        let mut open: Vec<DisplayItem> = Vec::new();
+        for inner in &picture.items {
+            match inner {
+                DisplayItem::PushClip { .. }
+                | DisplayItem::PushOpacity { .. }
+                | DisplayItem::PushMask { .. } => {
+                    open.push(DisplayItem::PopClip);
+                    filled.items.push(inner.clone());
+                }
+                DisplayItem::PushTransform { .. } => {
+                    open.push(DisplayItem::PopTransform);
+                    filled.items.push(inner.clone());
+                }
+                // Groups that follow a scroll position the browser does
+                // not have for this frame: drawn where they start.
+                DisplayItem::PushScroll { .. }
+                | DisplayItem::PushFixed
+                | DisplayItem::PushSticky(_) => {
+                    open.push(DisplayItem::PopTransform);
+                    filled
+                        .items
+                        .push(DisplayItem::PushTransform { matrix: IDENTITY });
+                }
+                DisplayItem::PopClip => {
+                    if matches!(open.last(), Some(DisplayItem::PopClip)) {
+                        open.pop();
+                        filled.items.push(DisplayItem::PopClip);
+                    }
+                }
+                DisplayItem::PopTransform => {
+                    if matches!(open.last(), Some(DisplayItem::PopTransform)) {
+                        open.pop();
+                        filled.items.push(DisplayItem::PopTransform);
+                    }
+                }
+                // A frame within the frame is not drawn yet, and must not
+                // be taken for a frame of the page.
+                DisplayItem::Scrollbar { .. } | DisplayItem::Frame { .. } => {}
+                other => filled.items.push(other.clone()),
+            }
+        }
+        while let Some(end) = open.pop() {
+            filled.items.push(end);
+        }
+        filled.items.push(DisplayItem::PopTransform);
+        filled.items.push(DisplayItem::PopClip);
+    }
+    filled
+}
+
 fn paint_fragment(
     list: &mut DisplayList,
     fragment: &Fragment,
@@ -1164,6 +1312,143 @@ fn paint_text(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Depth of clips and of transforms after each item of `list`, as
+    /// the compositor counts them; `None` if an item closes a group that
+    /// is not open, or the wrong kind of group.
+    fn depths(list: &DisplayList) -> Option<Vec<usize>> {
+        let mut open = Vec::new();
+        let mut depths = Vec::new();
+        for item in &list.items {
+            match item {
+                DisplayItem::PushClip { .. }
+                | DisplayItem::PushOpacity { .. }
+                | DisplayItem::PushMask { .. } => open.push(true),
+                DisplayItem::PushTransform { .. }
+                | DisplayItem::PushScroll { .. }
+                | DisplayItem::PushFixed
+                | DisplayItem::PushSticky(_) => open.push(false),
+                DisplayItem::PopClip if open.pop() != Some(true) => return None,
+                DisplayItem::PopTransform if open.pop() != Some(false) => return None,
+                _ => {}
+            }
+            depths.push(open.len());
+        }
+        open.is_empty().then_some(depths)
+    }
+
+    #[test]
+    fn the_picture_of_a_frame_cannot_leave_its_place() {
+        let place = Rect {
+            x: 10.0,
+            y: 20.0,
+            w: 300.0,
+            h: 150.0,
+        };
+        let huge = Rect {
+            x: -5_000.0,
+            y: -5_000.0,
+            w: 10_000.0,
+            h: 10_000.0,
+        };
+        let red = Color::rgb(255, 0, 0);
+        let paint = DisplayItem::Rect {
+            rect: huge,
+            color: red,
+            radius: 0.0,
+        };
+        // The page: a scroll zone, the frame, then something of its own.
+        let page = DisplayList {
+            items: vec![
+                DisplayItem::PushScroll { id: 3 },
+                DisplayItem::Frame { id: 7, rect: place },
+                DisplayItem::Frame { id: 7, rect: huge },
+                DisplayItem::PopTransform,
+            ],
+            ..DisplayList::default()
+        };
+        // Pictures a hostile frame process may send: they close groups
+        // they did not open, the wrong kind of group, or leave some open.
+        let hostile: [Vec<DisplayItem>; 4] = [
+            vec![
+                DisplayItem::PopTransform,
+                DisplayItem::PopClip,
+                paint.clone(),
+            ],
+            vec![
+                DisplayItem::PushTransform {
+                    matrix: [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+                },
+                DisplayItem::PopClip,
+                DisplayItem::PopClip,
+                paint.clone(),
+            ],
+            vec![
+                DisplayItem::PushClip {
+                    rect: huge,
+                    radius: 0.0,
+                },
+                DisplayItem::PushOpacity {
+                    rect: huge,
+                    alpha: 0.5,
+                },
+                DisplayItem::PushFixed,
+                DisplayItem::PushMask { rect: huge },
+                paint.clone(),
+            ],
+            vec![
+                DisplayItem::PushScroll { id: 3 },
+                DisplayItem::PopTransform,
+                DisplayItem::PopTransform,
+                DisplayItem::PopClip,
+                DisplayItem::Frame { id: 9, rect: huge },
+                paint.clone(),
+                DisplayItem::PopTransform,
+            ],
+        ];
+        for items in hostile {
+            let picture = DisplayList {
+                items,
+                ..DisplayList::default()
+            };
+            let filled = fill_frames(&page, &|frame| {
+                (frame == 7).then_some((Color::WHITE, &picture))
+            });
+            let depths = depths(&filled).unwrap_or_else(|| panic!("{:?}", filled.items));
+            // The frame is placed once, whatever the page repeats.
+            let clips = filled
+                .items
+                .iter()
+                .filter(|item| matches!(item, DisplayItem::PushClip { rect, .. } if *rect == place))
+                .count();
+            assert_eq!(clips, 1, "{:?}", filled.items);
+            // What the frame paints is under the page's scroll zone, the
+            // clip of the place and the move to the place at least.
+            let painted = filled
+                .items
+                .iter()
+                .position(|item| matches!(item, DisplayItem::Rect { color, .. } if *color == red))
+                .expect("the frame's rectangle");
+            assert!(depths[painted] >= 3, "{:?}", filled.items);
+            let clip = filled
+                .items
+                .iter()
+                .position(
+                    |item| matches!(item, DisplayItem::PushClip { rect, .. } if *rect == place),
+                )
+                .expect("clip");
+            assert!(
+                depths[clip..painted].iter().all(|depth| *depth >= 2),
+                "{:?}",
+                filled.items
+            );
+            // The page's own scroll zone is closed by the page's item, the
+            // last one, and by nothing of the frame.
+            assert_eq!(depths[filled.items.len() - 2], 1, "{:?}", filled.items);
+            // No place of a frame is left, not even one the frame named.
+            assert!(frame_places(&filled).is_empty());
+        }
+    }
 
     fn paint_html(html: &str) -> DisplayList {
         let doc = rutilium_html::parse_document(html);

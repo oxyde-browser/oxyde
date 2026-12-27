@@ -191,3 +191,61 @@ fn an_embedded_page_navigates_itself() {
         "{navigations:?}"
     );
 }
+
+#[test]
+fn the_page_keeps_the_place_of_a_frame_of_another_process() {
+    let mut outer = Page::from_html(
+        Url::parse("https://www.exemple.test/page.html").expect("url"),
+        "<body style='margin:0'><div style='height:40px'></div>
+         <iframe src='https://autre.test/cadre.html'
+                 style='border:0;width:120px;height:80px;display:block'></iframe>
+         <script>document.title = 'with a script engine';</script>",
+    );
+    outer.run_scripts();
+    let frames = outer.remote_frames();
+    assert_eq!(frames.len(), 1);
+    let mut text = rutilium_text::TextContext::new();
+    let viewport = brookite::Viewport {
+        width: 400.0,
+        height: 300.0,
+    };
+    outer.update(&mut text, viewport);
+    let list = outer.display_list();
+    // The page names the frame as it does in `remote_frames`, and gives
+    // the size its document is to be laid out at.
+    assert_eq!(
+        rutilium_paint::frame_places(list),
+        vec![(frames[0].0, 120.0, 80.0)]
+    );
+    // The embedder puts the picture of the frame's document there.
+    let mut inner = Page::from_html(
+        frames[0].1.clone(),
+        "<body style='margin:0'><div style='width:30px;height:20px;background:rgb(0,200,0)'></div>",
+    );
+    inner.update(
+        &mut text,
+        brookite::Viewport {
+            width: 120.0,
+            height: 80.0,
+        },
+    );
+    let picture = inner.display_list().clone();
+    let white = brookite::Color::rgb(255, 255, 255);
+    let filled = rutilium_paint::fill_frames(list, &|frame| {
+        (frame == frames[0].0).then_some((white, &picture))
+    });
+    assert!(rutilium_paint::frame_places(&filled).is_empty());
+    let green = filled.items.iter().any(|item| {
+        matches!(item, rutilium_paint::DisplayItem::Rect { color, rect, .. }
+            if *color == brookite::Color::rgb(0, 200, 0) && rect.w == 30.0)
+    });
+    assert!(green, "{:?}", filled.items);
+    // The frame's picture is moved to the frame's place and clipped to it.
+    assert!(filled.items.iter().any(|item| {
+        matches!(item, rutilium_paint::DisplayItem::PushTransform { matrix }
+            if matrix[4] == 0.0 && matrix[5] == 40.0)
+    }));
+    // Without a picture, the place stays empty.
+    let empty = rutilium_paint::fill_frames(list, &|_| None);
+    assert!(rutilium_paint::frame_places(&empty).is_empty());
+}
