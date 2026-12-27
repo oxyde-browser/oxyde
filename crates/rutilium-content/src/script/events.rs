@@ -777,7 +777,11 @@ fn invoke(vm: &mut Vm, event: ObjId, item: Target, kind: &str, phase: f64, captu
         && let Ok(handler) = vm.get(&current, &format!("on{kind}"))
         && handler.as_object().is_some()
     {
-        calls.push((None, handler, false, false));
+        // An event handler is a function: any other object is kept by the
+        // property and never called, `handleEvent` or not.
+        if vm.type_of(&handler) == "function" {
+            calls.push((None, handler, false, false));
+        }
     } else if !capture && let Some(handler) = attribute_handler(vm, item, kind) {
         calls.push((None, handler, false, false));
     }
@@ -1088,6 +1092,14 @@ pub(super) fn dispatch_from_host(
     let event = new_event(vm, "Event", kind, bubbles, cancelable, false);
     let target = Target::Node(u32::try_from(node.index()).unwrap_or(u32::MAX));
     fire(vm, target, event)
+}
+
+/// Tells the listeners of `node` that the document moved on in its
+/// loading: a browser event that neither bubbles nor can be cancelled.
+pub(super) fn dispatch_progress(vm: &mut Vm, node: NodeId, kind: &str) {
+    let event = new_event(vm, "Event", kind, false, false, true);
+    let target = Target::Node(u32::try_from(node.index()).unwrap_or(u32::MAX));
+    fire(vm, target, event);
 }
 
 /// Distribue un événement du navigateur, de type `kind`, sur `target` (la

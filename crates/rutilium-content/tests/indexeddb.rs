@@ -166,3 +166,26 @@ fn versions_and_keys_follow_the_standard() {
         "1 versionchange upgrade 1 3 VersionError 0 -1 -1 1 1 1 1 DataError DataError false true object true TypeError"
     );
 }
+
+#[test]
+fn a_transaction_is_inactive_in_a_later_task() {
+    assert_eq!(
+        out(&format!(
+            "{OPEN}
+             const tx = db.transaction('items', 'readwrite');
+             const store = tx.objectStore('items');
+             const request = store.get(1);
+             await new Promise((resolve) => {{
+               request.onsuccess = () => {{
+                 store.count();
+                 Promise.resolve().then(() => {{ store.count(); seen.push('microtask'); }});
+                 setTimeout(() => {{
+                   try {{ store.count(); seen.push('wrong'); }} catch (e) {{ seen.push(e.name); }}
+                   resolve();
+                 }}, 0);
+               }};
+             }});"
+        )),
+        "upgrade 0 2 microtask TransactionInactiveError"
+    );
+}
