@@ -1785,25 +1785,40 @@ impl Engine<'_> {
     /// Largeur extérieure qu'occuperait `fragment` sans contrainte de largeur.
     fn max_content(&self, fragment: &Fragment, available: f32) -> f32 {
         match fragment {
-            Fragment::Text(t) => t
-                .layout
-                .calculate_content_widths()
-                .max
-                .min(available + 1.0e6),
+            Fragment::Text(t) => {
+                let mut max = t.layout.calculate_content_widths().max;
+                // An inline-level box whose width is a percentage was laid
+                // out against the width being measured: it asks for the
+                // room of its content only.
+                for inline in &t.boxes {
+                    if let Fragment::Box(b) = inline
+                        && matches!(b.style.width, Size::Percent(_))
+                    {
+                        let margins = px(b.style.margin.left, available)
+                            + px(b.style.margin.right, available);
+                        max += self.max_content(inline, available) - (b.border_box.w + margins);
+                    }
+                }
+                max.max(0.0).min(available + 1.0e6)
+            }
             Fragment::Box(b) => {
                 let margins =
                     px(b.style.margin.left, available) + px(b.style.margin.right, available);
-                // Une largeur en pourcentage ne dit rien de la place que
-                // le contenu demande.
-                if matches!(b.style.width, Size::Px(_))
-                    || b.node
-                        .is_some_and(|n| self.intrinsic_size(n, &b.style).is_some())
-                {
-                    return b.border_box.w + margins;
-                }
                 let pad = edges_px(b.style.padding, available);
                 let bw = b.style.border_widths();
                 let extras = pad.left + pad.right + bw.left + bw.right;
+                let intrinsic = b.node.and_then(|n| self.intrinsic_size(n, &b.style));
+                // Une largeur en pourcentage ne dit rien de la place que
+                // le contenu demande : measured against an unbounded
+                // width, the box asks for its intrinsic width. Against a
+                // width that was known (a container sized by its height
+                // and `aspect-ratio`, say), the percentage stands.
+                if let (Some((w, _)), Size::Percent(_)) = (intrinsic, b.style.width) {
+                    return bounded_width(&b.style, w, extras).min(b.border_box.w) + margins;
+                }
+                if matches!(b.style.width, Size::Px(_)) || intrinsic.is_some() {
+                    return b.border_box.w + margins;
+                }
                 let grid = b
                     .node
                     .filter(|_| b.style.grid_container)
@@ -2751,6 +2766,55 @@ mod tests {
             300.0,
         );
         assert_eq!(rect(&doc, &tree, "b").y, 10.0);
+    }
+
+    #[test]
+    fn a_percentage_wide_icon_follows_its_aspect_ratio_box() {
+        // The icon of a button: an `<svg>` without `viewBox`, as wide as a
+        // box whose width comes from its height. The flex item is 20 px
+        // wide, not the 300 px an `<svg>` has by default.
+        let doc = rutilium_html::parse_document(
+            "<style>body{margin:0} #btn{display:flex; justify-content:center; width:300px}\
+             #icons{display:inline-flex}\
+             #box{display:inline-flex; aspect-ratio:1/1; height:20px}</style>\
+             <div id=btn><span id=icons><span id=box>\
+             <svg style='width:100%;height:100%'></svg></span></span>\
+             <span id=label>Label</span></div>",
+        );
+        let viewport = Viewport {
+            width: 500.0,
+            height: 600.0,
+        };
+        let sheets = brookite::collect_style_elements(&doc);
+        let styles = brookite::compute_styles(&doc, &sheets, viewport);
+        let svg = |node: NodeId| {
+            doc.element(node)
+                .is_some_and(|e| e.name == "svg")
+                .then_some((300.0, 150.0))
+        };
+        let tree = layout_document(&doc, &styles, &mut TextContext::new(), viewport, &svg);
+        let icons = rect(&doc, &tree, "icons");
+        let label = rect(&doc, &tree, "label");
+        assert_eq!(icons.w, 20.0, "{icons:?}");
+        assert!(icons.x > 100.0, "centred with the label: {icons:?}");
+        assert_eq!(label.x, icons.x + 20.0, "{label:?}");
+    }
+
+    #[test]
+    fn a_percentage_wide_inline_block_does_not_widen_a_flex_item() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} #row{display:flex; width:400px}\
+             #col{display:flex; flex-direction:column}\
+             #wide{display:inline-block; width:100%}</style>\
+             <div id=row><div id=text>some text</div>\
+             <div id=col><div><span id=wide>ok</span></div></div></div>",
+            500.0,
+        );
+        let text = rect(&doc, &tree, "text");
+        let col = rect(&doc, &tree, "col");
+        assert!(text.x >= 0.0, "the text stays in the row: {text:?}");
+        assert!(col.w < 100.0, "as wide as its content: {col:?}");
+        assert!(col.x + col.w <= 400.0, "inside the row: {col:?}");
     }
 
     #[test]

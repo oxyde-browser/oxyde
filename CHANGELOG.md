@@ -12,6 +12,11 @@ of the version.
 
 ### Added
 
+- Logical shorthands and sizes: `margin-inline`, `margin-block`, `padding-inline`,
+  `padding-block`, `inset-inline`, `inset-block` and their `inset-*-start`/`-end` longhands,
+  `border-inline`, `border-block` with their `-width`, `-style` and `-color` forms, and
+  `inline-size`, `block-size` with their `min-` and `max-` forms. They map to the physical
+  properties of horizontal, left-to-right text.
 - `text-indent`: indent of the first line of a block, as a length or a percentage, with
   `each-line`.
 - Rutilium logo: icon of the executable and of the window on Windows, symbol in the title bar
@@ -103,6 +108,9 @@ of the version.
   line.
 - A `position: fixed` element inside an absolutely positioned or fixed box is drawn: it was
   dropped at layout, so a fixed menu or dialog declared in such a box never showed.
+- An inline-block or a form control whose width is a percentage no longer stretches the box
+  that is sized to its content: a flex item holding a `width: 100%` button took a million
+  pixels and pushed its neighbours off the page.
 - Only the root element and `<body>` give their background to the whole page: the first
   absolutely positioned or fixed box with a background no longer colours it.
 - A script that writes a `data-*` or `aria-*` attribute and then reads a position or a size
