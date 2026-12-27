@@ -115,6 +115,11 @@ pub(crate) struct RemotePage {
     /// True if this process shows the document of a frame of another
     /// process's page.
     embedded: bool,
+    /// How many pages embed this one, one in the other: none for a page.
+    depth: u8,
+    /// Held by a page and by every frame under it that has a process:
+    /// their number is what the page's processes are counted by.
+    tree: Arc<()>,
     /// The frames of the page that another process shows, by the number
     /// the page gives them.
     frames: HashMap<u32, RemoteFrame>,
@@ -136,6 +141,24 @@ struct RemoteFrame {
     /// until it is committed, the browser does not know whose it is.
     waiting: Vec<WindowMessage>,
 }
+
+/// What the process of a frame is told of the pages around it.
+struct Embedding {
+    /// Name of the site of the page at the top (`sagenite::site_key`),
+    /// under which the frame's cookies are kept apart.
+    top: Option<String>,
+    /// How many pages embed the frame, one in the other.
+    depth: u8,
+    /// The count of the processes of the page at the top.
+    tree: Arc<()>,
+}
+
+/// Frames in processes of their own, one in the other, at most: a frame
+/// deeper than that stays empty.
+const MAX_FRAME_DEPTH: u8 = 3;
+/// Frames of one page, at all depths, that get a process of their own at
+/// most.
+const MAX_TREE_FRAMES: usize = 32;
 
 /// A message between two windows of different processes (`postMessage`).
 struct WindowMessage {
@@ -333,20 +356,23 @@ impl RemotePage {
         wake: impl Fn() + Send + 'static,
     ) -> std::io::Result<Self> {
         let wake: Wake = Arc::new(Mutex::new(Box::new(wake)));
-        Self::spawn_with(url, post, viewport, wake, false, None)
+        Self::spawn_with(url, post, viewport, wake, None)
     }
 
     /// Launches the process of a page, or of the document of a frame
-    /// (`embedded`, with the name of the site of the page at the `top`),
-    /// and has it load `url`.
+    /// (`embedding` says what is around it), and has it load `url`.
     fn spawn_with(
         url: Url,
         post: Option<FormPost>,
         viewport: (f32, f32),
         wake: Wake,
-        embedded: bool,
-        top: Option<String>,
+        embedding: Option<Embedding>,
     ) -> std::io::Result<Self> {
+        let embedded = embedding.is_some();
+        let (top, depth, tree) = match embedding {
+            Some(Embedding { top, depth, tree }) => (top, depth, tree),
+            None => (None, 0, Arc::new(())),
+        };
         let child = launch()?;
         let waker = Arc::clone(&wake);
         let mut page = Self {
@@ -390,6 +416,8 @@ impl RemotePage {
             lock: Arc::default(),
             wake,
             embedded,
+            depth,
+            tree,
             frames: HashMap::new(),
             outbox: Vec::new(),
         };
@@ -1003,20 +1031,7 @@ impl RemotePage {
             let under = self.frame_under(x, y);
             let target = under.map(|(frame, ..)| frame);
             if self.selecting != target {
-                // An empty selection, started nowhere, clears the old one.
-                let clear = ToRenderer::Select {
-                    gesture: SelectGesture::Start.code(),
-                    x: -1.0,
-                    y: -1.0,
-                };
-                match self.selecting {
-                    Some(old) => {
-                        if let Some(frame) = self.frames.get_mut(&old) {
-                            frame.page.send(&clear);
-                        }
-                    }
-                    None => self.send(&clear),
-                }
+                self.drop_selection();
             }
             self.selecting = target;
             // The keyboard follows the selection as it follows a click,
@@ -1029,7 +1044,9 @@ impl RemotePage {
         }
         let (shift_x, shift_y) = self.select_shift;
         match self.selecting.and_then(|frame| self.frames.get_mut(&frame)) {
-            Some(frame) => frame.page.send(&message(x - shift_x, y - shift_y)),
+            // The frame's own page decides in turn: the gesture may be
+            // for a frame that it holds.
+            Some(frame) => frame.page.select(gesture, x - shift_x, y - shift_y),
             None => {
                 // The frame is gone: the gesture is the page's again.
                 self.selecting = None;
@@ -1039,45 +1056,142 @@ impl RemotePage {
         }
     }
 
+    /// Clears the text selection of this page, in whichever of its
+    /// documents it is: its own, or that of a frame of another process,
+    /// however deep.
+    fn drop_selection(&mut self) {
+        match self.selecting.take() {
+            Some(old) => {
+                if let Some(frame) = self.frames.get_mut(&old) {
+                    frame.page.drop_selection();
+                }
+            }
+            // An empty selection, started nowhere, clears the old one.
+            None => self.send(&ToRenderer::Select {
+                gesture: SelectGesture::Start.code(),
+                x: -1.0,
+                y: -1.0,
+            }),
+        }
+        self.select_shift = (0.0, 0.0);
+    }
+
+    /// No answer about a context menu is awaited any more, from this
+    /// page's process or from those of its frames.
+    fn forget_context(&mut self) {
+        self.context = None;
+        self.context_expected = false;
+        self.context_frame = None;
+        for frame in self.frames.values_mut() {
+            frame.page.forget_context();
+        }
+    }
+
+    /// The frames to go through, from this page down, to reach the
+    /// document that `next` names at each level: the one the keyboard is
+    /// in, or the one the last context menu was asked of.
+    fn path_by(&self, next: fn(&Self) -> Option<u32>) -> Vec<u32> {
+        let mut path = Vec::new();
+        let mut page = self;
+        while let Some(frame) = next(page)
+            && let Some(held) = page.frames.get(&frame)
+        {
+            path.push(frame);
+            page = &held.page;
+        }
+        path
+    }
+
+    /// The page at the end of `path`, a list of frames from this page
+    /// down.
+    fn page_by(&mut self, path: &[u32]) -> Option<&mut Self> {
+        let mut page = self;
+        for frame in path {
+            page = &mut *page.frames.get_mut(frame)?.page;
+        }
+        Some(page)
+    }
+
+    /// A click at a point of this page's window: it goes to the frame of
+    /// another process under the point, however deep, which then has the
+    /// keyboard; to this page's process otherwise.
+    fn click(&mut self, x: f32, y: f32) {
+        match self.frame_under(x, y) {
+            Some((frame, x, y)) => {
+                self.focus = Some(frame);
+                if let Some(frame) = self.frames.get_mut(&frame) {
+                    frame.page.click(x, y);
+                }
+            }
+            None => {
+                self.focus = None;
+                self.send(&ToRenderer::Click { x, y });
+            }
+        }
+    }
+
+    /// A mouse event at a point of this page's window, for the document
+    /// under it: that of a frame of another process, however deep, at the
+    /// point of its own window, or this page's.
+    fn mouse(&mut self, kind: MouseKind, input: &MouseInput) {
+        if let Some((frame, x, y)) = self.frame_under(input.x, input.y) {
+            if let Some(frame) = self.frames.get_mut(&frame) {
+                frame.page.mouse(kind, &MouseInput { x, y, ..*input });
+            }
+            return;
+        }
+        self.send(&ToRenderer::Mouse {
+            kind: kind.code(),
+            x: input.x,
+            y: input.y,
+            button: input.button,
+            detail: input.detail,
+            modifiers: pack_modifiers(input),
+        });
+    }
+
+    /// What the user copied in this page or in one of its frames since
+    /// the last call. A process is believed only when the user has just
+    /// copied in its document.
+    fn take_copied(&mut self) -> Option<String> {
+        self.copied.take().or_else(|| {
+            self.frames
+                .values_mut()
+                .find_map(|frame| frame.page.take_copied())
+        })
+    }
+
     /// Asks what a context menu opened at a point of this page's window
     /// must offer: the frame of another process under the point answers
     /// for its own document, the page otherwise. An answer still awaited
     /// from another document is no longer.
     fn ask_context(&mut self, x: f32, y: f32) {
-        self.context = None;
-        self.context_expected = false;
-        for frame in self.frames.values_mut() {
-            frame.page.context = None;
-            frame.page.context_expected = false;
-        }
+        self.forget_context();
         let under = self.frame_under(x, y);
         self.context_frame = under.map(|(frame, ..)| frame);
-        let (page, x, y) = match under.and_then(|(frame, x, y)| {
-            self.frames
-                .get_mut(&frame)
-                .map(|frame| (&mut *frame.page, x, y))
-        }) {
-            Some(target) => target,
-            None => (self, x, y),
-        };
-        page.context_expected = true;
-        page.send(&ToRenderer::Context { x, y });
+        if let Some((frame, x, y)) = under {
+            // The frame's own page decides in turn.
+            if let Some(frame) = self.frames.get_mut(&frame) {
+                frame.page.ask_context(x, y);
+            }
+            return;
+        }
+        self.context_expected = true;
+        self.send(&ToRenderer::Context { x, y });
     }
 
     /// The process the last context menu was asked of: its entries act
     /// on that document.
     fn context_page(&mut self) -> Option<&mut Self> {
-        let frame = self
-            .context_frame
-            .filter(|frame| self.frames.contains_key(frame));
-        self.find_part(frame)
+        let path = self.path_by(|page| page.context_frame);
+        self.page_by(&path)
     }
 
     /// The process that has the keyboard: a frame of another process
     /// that took it by a click, the page otherwise.
     fn keyboard_page(&mut self) -> Option<&mut Self> {
-        let frame = self.focus.filter(|frame| self.frames.contains_key(frame));
-        self.find_part(frame)
+        let path = self.path_by(|page| page.focus);
+        self.page_by(&path)
     }
 
     /// The wheel at a point of this page's window; `true` if what is
@@ -1154,16 +1268,33 @@ impl RemotePage {
         });
     }
 
+    /// What a frame of this page is told of the pages around it. Its
+    /// cookies are kept under the site of the page at the top, whatever
+    /// frames are in between: a frame in between does not name it.
+    fn embedding(&self) -> Embedding {
+        let lock = locked(&self.lock);
+        Embedding {
+            top: if self.embedded {
+                lock.top.clone()
+            } else {
+                lock.site.as_ref().map(sagenite::site_key)
+            },
+            depth: self.depth.saturating_add(1),
+            tree: Arc::clone(&self.tree),
+        }
+    }
+
     /// The page says which of its frames belong to another process: each
     /// gets a process of its own, locked to its site by what the network
     /// answers; those the page no longer has lose theirs.
     ///
-    /// LIMIT: the frames of a frame's document stay empty.
+    /// The document of a frame has frames of its own: they get processes
+    /// too, down to [`MAX_FRAME_DEPTH`], and [`MAX_TREE_FRAMES`] for the
+    /// whole page. Past either bound a frame stays empty.
     fn set_remote_frames(&mut self, frames: Vec<(u32, String)>) {
-        if self.embedded {
+        if self.depth >= MAX_FRAME_DEPTH {
             return;
         }
-        let top = locked(&self.lock).site.as_ref().map(sagenite::site_key);
         let wanted: HashMap<u32, Url> = frames
             .into_iter()
             .filter_map(|(frame, url)| Some((frame, Url::parse(&url).ok()?)))
@@ -1182,13 +1313,17 @@ impl RemotePage {
             if self.frames.contains_key(&frame) {
                 continue;
             }
+            // The page and the frames that have a process each hold the
+            // count once.
+            if Arc::strong_count(&self.tree) > MAX_TREE_FRAMES {
+                break;
+            }
             match Self::spawn_with(
                 url.clone(),
                 None,
                 FRAME_VIEWPORT,
                 Arc::clone(&self.wake),
-                true,
-                top.clone(),
+                Some(self.embedding()),
             ) {
                 Ok(page) => {
                     self.frames.insert(
@@ -1214,12 +1349,15 @@ impl RemotePage {
             return;
         }
         if self.embedded {
-            // The document of a frame only knows the window that embeds
-            // it; that window's process takes the message from here.
-            if window == 0 && self.outbox.len() < MAX_WAITING_MESSAGES {
-                self.outbox.push(message);
+            // For the document of a frame, the window 0 is the one that
+            // embeds it; that window's process takes the message from
+            // here. The other windows are its own frames.
+            if window == 0 {
+                if self.outbox.len() < MAX_WAITING_MESSAGES {
+                    self.outbox.push(message);
+                }
+                return;
             }
-            return;
         }
         // A frame that is no longer remote, or never was, gets nothing.
         let Some(frame) = self.frames.get_mut(&window) else {
@@ -1239,7 +1377,7 @@ impl RemotePage {
     fn pump_frames(&mut self) {
         let mut for_page = Vec::new();
         let mut stale = false;
-        let top = locked(&self.lock).site.as_ref().map(sagenite::site_key);
+        let Embedding { top, depth, tree } = self.embedding();
         for (number, frame) in &mut self.frames {
             frame.page.pump();
             // A new picture of the frame, or a new document that has none
@@ -1280,8 +1418,11 @@ impl RemotePage {
                     post,
                     FRAME_VIEWPORT,
                     Arc::clone(&self.wake),
-                    true,
-                    top.clone(),
+                    Some(Embedding {
+                        top: top.clone(),
+                        depth,
+                        tree: Arc::clone(&tree),
+                    }),
                 ) {
                     *frame.page = page;
                     frame.waiting.clear();
@@ -1620,24 +1761,7 @@ impl PageHost {
                 redraw
             }
             Self::Remote(page) => {
-                // A frame of another process under the pointer takes the
-                // event, at the point of its own window.
-                let page: &mut RemotePage = page;
-                let (page, x, y) = match page.frame_under(input.x, input.y) {
-                    Some((frame, x, y)) => match page.frames.get_mut(&frame) {
-                        Some(frame) => (&mut *frame.page, x, y),
-                        None => return false,
-                    },
-                    None => (page, input.x, input.y),
-                };
-                page.send(&ToRenderer::Mouse {
-                    kind: kind.code(),
-                    x,
-                    y,
-                    button: input.button,
-                    detail: input.detail,
-                    modifiers: pack_modifiers(input),
-                });
+                page.mouse(kind, input);
                 false
             }
         }
@@ -1655,20 +1779,7 @@ impl PageHost {
                 link.filter(|target| loader::may_navigate(page.url(), target))
             }
             Self::Remote(page) => {
-                // A click in a frame of another process goes to that
-                // process, which then takes the keyboard.
-                match page.frame_under(x, y) {
-                    Some((frame, x, y)) => {
-                        page.focus = Some(frame);
-                        if let Some(frame) = page.frames.get_mut(&frame) {
-                            frame.page.send(&ToRenderer::Click { x, y });
-                        }
-                    }
-                    None => {
-                        page.focus = None;
-                        page.send(&ToRenderer::Click { x, y });
-                    }
-                }
+                page.click(x, y);
                 None
             }
         }
@@ -1812,13 +1923,7 @@ impl PageHost {
     pub(crate) fn take_copied(&mut self) -> Option<String> {
         match self {
             Self::Local(page) => page.take_copied(),
-            // A frame's process is believed like the page's: only when
-            // the user has just copied in its document.
-            Self::Remote(page) => page.copied.take().or_else(|| {
-                page.frames
-                    .values_mut()
-                    .find_map(|frame| frame.page.copied.take())
-            }),
+            Self::Remote(page) => page.take_copied(),
         }
     }
 

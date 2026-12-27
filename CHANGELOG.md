@@ -29,6 +29,9 @@ of the version.
   site, shown by a process of its own, is searched too: the browser adds up what each
   process finds and steps from the page's occurrences to those of each frame and back,
   and the page scrolls to the frame that holds the current one.
+- A frame of another site held by a frame of another site is loaded and drawn too, in a
+  process of its own, three deep at most and thirty-two for a page; it takes the pointer
+  and the keyboard, and speaks with the frame that holds it. Before, it stayed empty.
 - A frame of another site than its page has cookies again, kept apart for each site of the
   top page: it finds them under that site only, and does not see the cookies its own site
   has when visited as a page. Before, such a frame had no cookies at all.
