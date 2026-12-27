@@ -721,6 +721,31 @@ fn is_decorated(style: &ComputedStyle) -> bool {
             || bw.left > 0.0)
 }
 
+/// Advance of the collapsible white space that ends `line`, whose text is
+/// in `text`: spaces, tabs and line feeds, which CSS removes there. Other
+/// spaces that hang at the end of a line, such as the ideographic space,
+/// keep their place and their background.
+fn trailing_collapsible(line: &rutilium_text::parley::Line<'_, TextBrush>, text: &str) -> f32 {
+    let Some(PositionedLayoutItem::GlyphRun(last)) = line.items().last() else {
+        return 0.0;
+    };
+    let run = last.run();
+    if run.is_rtl() {
+        return 0.0;
+    }
+    let clusters: Vec<_> = run.clusters().collect();
+    clusters
+        .iter()
+        .rev()
+        .take_while(|cluster| {
+            text.get(cluster.text_range())
+                .is_some_and(|piece| piece.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r')))
+        })
+        .map(|cluster| cluster.advance())
+        .sum::<f32>()
+        .min(line.metrics().hanging_advance)
+}
+
 /// What an inline element has on one line: its extent along the line, and
 /// the ascent and descent of its text.
 #[derive(Clone, Copy)]
@@ -754,11 +779,11 @@ struct LinePiece {
 /// from the leftmost to the rightmost piece of the line.
 fn decoration_boxes(
     layout: &TextLayout,
+    text: &str,
     element: &Decorated,
     inside: &dyn Fn(u32) -> Option<bool>,
     boxes: &[Fragment],
-    x: f32,
-    y: f32,
+    (x, y): (f32, f32),
     cb_w: f32,
 ) -> Vec<BoxFragment> {
     let style = &element.style;
@@ -846,7 +871,7 @@ fn decoration_boxes(
                         PositionedLayoutItem::InlineBox(placed) => placed.x + placed.width,
                     })
                     .fold(f32::MIN, f32::max);
-                let end = line_end - line.metrics().hanging_advance;
+                let end = line_end - trailing_collapsible(&line, text);
                 piece.right = piece.right.min(end.max(piece.left));
             }
             if piece.own.is_none() && piece.inner.is_none() {
@@ -2358,7 +2383,7 @@ impl Engine<'_> {
                 }
             }
         }
-        let (mut layout, _) = builder.build();
+        let (mut layout, built) = builder.build();
         if self.floats.is_empty() {
             layout.break_all_lines(Some(width));
         } else {
@@ -2415,7 +2440,7 @@ impl Engine<'_> {
                         .any(|ancestor| ancestor == element.node)
                         .then_some(false)
                 };
-                decoration_boxes(&layout, element, &inside, &boxes, x, y, width)
+                decoration_boxes(&layout, &built, element, &inside, &boxes, (x, y), width)
             })
             .collect();
         TextFragment {
