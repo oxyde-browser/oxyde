@@ -1088,6 +1088,21 @@ struct Find {
     /// Index de l'occurrence courante. INVARIANT : nul, ou inférieur à
     /// `matches.len()`.
     current: usize,
+    /// True while the current occurrence is elsewhere: in a document that
+    /// another process shows. Nothing is then marked as current here.
+    idle: bool,
+}
+
+/// Which occurrence of a page is the current one, for a search that
+/// spans the documents of several processes (see [`Page::find_hold`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FindHold {
+    /// None: the current occurrence is in another document.
+    Nothing,
+    /// The first occurrence of the page.
+    First,
+    /// The last one.
+    Last,
 }
 
 /// One occurrence of the text searched for.
@@ -4175,9 +4190,24 @@ impl Page {
     /// elle si elle n'est pas visible. Une recherche vide efface le
     /// surlignage. La page doit avoir été mise en page ([`Page::update`]).
     pub fn find(&mut self, query: &str) -> FindStatus {
+        self.start_find(query, false)
+    }
+
+    /// Like [`Page::find`], for a document that is one of several a search
+    /// spans: its occurrences are found and marked, none as the current
+    /// one, and the document does not scroll (see [`Page::find_hold`]).
+    pub fn find_idle(&mut self, query: &str) -> FindStatus {
+        self.start_find(query, true)
+    }
+
+    fn start_find(&mut self, query: &str, idle: bool) -> FindStatus {
         if query.is_empty() {
             self.find = None;
-        } else if !self.find.as_ref().is_some_and(|find| find.query == query) {
+        } else if !self
+            .find
+            .as_ref()
+            .is_some_and(|find| find.query == query && find.idle == idle)
+        {
             let matches = self.find_matches(query);
             let (_, top) = self.scroll_offset();
             let current = matches
@@ -4192,6 +4222,7 @@ impl Page {
                 query: query.to_owned(),
                 matches,
                 current,
+                idle,
             });
             self.reveal_find();
         }
@@ -4202,8 +4233,9 @@ impl Page {
     /// The occurrences of `query` in the page, then in the documents of
     /// the frames it draws, frame after frame in the order of the page.
     ///
-    /// LIMIT: a frame held by a frame, and a frame that another process
-    /// shows, are not searched.
+    /// LIMIT: a frame held by a frame is not searched. A frame that
+    /// another process shows is searched by that process, which the
+    /// browser asks (see [`Page::find_idle`]).
     fn find_matches(&self, query: &str) -> Vec<FindMatch> {
         let mut matches: Vec<FindMatch> = self
             .tree
@@ -4290,8 +4322,38 @@ impl Page {
             && !find.matches.is_empty()
         {
             let count = find.matches.len();
-            let step = if forward { 1 } else { count - 1 };
-            find.current = (find.current + step) % count;
+            if std::mem::take(&mut find.idle) {
+                // The current occurrence was elsewhere: it comes in by the
+                // end the step enters from.
+                find.current = if forward { 0 } else { count - 1 };
+            } else {
+                let step = if forward { 1 } else { count - 1 };
+                find.current = (find.current + step) % count;
+            }
+        }
+        self.reveal_find();
+        self.paint_find();
+        self.find_status()
+    }
+
+    /// Says which occurrence of this page is the current one of a search
+    /// that spans several documents: its first, its last, or none while
+    /// the current occurrence is in the document of another process. The
+    /// occurrences stay marked and counted either way; with none,
+    /// [`FindStatus::current`] is zero.
+    pub fn find_hold(&mut self, hold: FindHold) -> FindStatus {
+        if let Some(find) = &mut self.find {
+            match hold {
+                FindHold::Nothing => find.idle = true,
+                FindHold::First => {
+                    find.idle = false;
+                    find.current = 0;
+                }
+                FindHold::Last => {
+                    find.idle = false;
+                    find.current = find.matches.len().saturating_sub(1);
+                }
+            }
         }
         self.reveal_find();
         self.paint_find();
@@ -4304,7 +4366,7 @@ impl Page {
         match &self.find {
             Some(find) if !find.matches.is_empty() => FindStatus {
                 count: find.matches.len(),
-                current: find.current + 1,
+                current: if find.idle { 0 } else { find.current + 1 },
             },
             _ => FindStatus::default(),
         }
@@ -4315,6 +4377,7 @@ impl Page {
         let Some(found) = self
             .find
             .as_ref()
+            .filter(|find| !find.idle)
             .and_then(|find| find.matches.get(find.current))
         else {
             return;
@@ -4467,7 +4530,7 @@ impl Page {
         };
         let mut marks = Vec::new();
         for (index, found) in find.matches.iter().enumerate() {
-            let color = if index == find.current {
+            let color = if index == find.current && !find.idle {
                 FIND_CURRENT
             } else {
                 FIND_HIGHLIGHT
@@ -8971,6 +9034,57 @@ mod tests {
             read(&mut p, "data-page"),
             "mouseout:IFRAME mouseover:above mousemove:above"
         );
+    }
+
+    #[test]
+    fn a_page_may_hold_no_current_occurrence_of_a_search() {
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<body style='margin:0'><p style='margin:0;height:20px'>needle</p>
+             <div style='height:3000px'></div>
+             <p style='margin:0;height:20px'>needle</p>",
+        );
+        p.update(&mut text, VIEWPORT);
+        let colors = |p: &Page| -> Vec<bool> {
+            p.display_list()
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    rutilium_paint::DisplayItem::Rect { color, .. } if *color == FIND_CURRENT => {
+                        Some(true)
+                    }
+                    rutilium_paint::DisplayItem::Rect { color, .. } if *color == FIND_HIGHLIGHT => {
+                        Some(false)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        // Searched for a search that spans other documents: both are
+        // found and marked, none is the current one, nothing scrolls.
+        let status = p.find_idle("needle");
+        assert_eq!((status.count, status.current), (2, 0));
+        assert_eq!(colors(&p), [false, false]);
+        // The current occurrence comes in by the last one: the page
+        // scrolls to it.
+        let status = p.find_hold(FindHold::Last);
+        assert_eq!((status.count, status.current), (2, 2));
+        assert_eq!(colors(&p), [false, true]);
+        assert!(p.scroll_offset().1 > 1000.0);
+        // It leaves again, and a step forward brings it back by the first.
+        let status = p.find_hold(FindHold::Nothing);
+        assert_eq!((status.count, status.current), (2, 0));
+        assert_eq!(colors(&p), [false, false]);
+        let status = p.find_step(true);
+        assert_eq!((status.count, status.current), (2, 1));
+        assert_eq!(colors(&p), [true, false]);
+        let status = p.find_hold(FindHold::Nothing);
+        assert_eq!(status.current, 0);
+        assert_eq!(p.find_step(false).current, 2);
+        // Held with nothing found: nothing is current, nothing breaks.
+        p.find_idle("absent");
+        assert_eq!(p.find_hold(FindHold::Last), FindStatus::default());
+        assert_eq!(p.find_step(true), FindStatus::default());
     }
 
     #[test]

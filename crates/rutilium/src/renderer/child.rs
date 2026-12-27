@@ -462,10 +462,30 @@ impl Renderer {
                     self.known_scroll.insert(id, actual);
                 }
             }
-            ToRenderer::Find { query } => {
+            ToRenderer::Find { query, idle } => {
+                // The browser waits for an answer to every search, even
+                // one that finds what the last one found.
+                self.sent_found = rutilium_content::FindStatus {
+                    count: usize::MAX,
+                    current: usize::MAX,
+                };
                 if let Some(page) = self.page.as_mut() {
-                    page.find(&query);
+                    if idle {
+                        page.find_idle(&query);
+                    } else {
+                        page.find(&query);
+                    }
                     // Le surlignage change sans nouvelle mise en page.
+                    self.force_frame = true;
+                }
+            }
+            ToRenderer::FindHold { hold } => {
+                if let Some(page) = self.page.as_mut() {
+                    page.find_hold(match hold {
+                        1 => rutilium_content::FindHold::First,
+                        2 => rutilium_content::FindHold::Last,
+                        _ => rutilium_content::FindHold::Nothing,
+                    });
                     self.force_frame = true;
                 }
             }

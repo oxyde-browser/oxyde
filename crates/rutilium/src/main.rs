@@ -27,6 +27,10 @@
 //!         ouvre l'historique, les favoris, les paramètres ou la palette
 //! rutilium --find TEXTE …
 //!         ouvre la barre de recherche dans la page sur TEXTE
+//! rutilium --find-step N …
+//!         with --screenshot --page-only --multi-process and --find: steps N
+//!         times to the next occurrence (to the previous one if N is
+//!         negative) before the capture, and prints the progress
 //! rutilium --settle-time SECONDES …
 //!         with --screenshot --page-only, --dump-dom or --diagnostic: virtual
 //!         time granted to the page's timers before the rendering (default 2)
@@ -109,6 +113,8 @@ struct Args {
     private: bool,
     /// Texte à chercher dans la page au lancement.
     find: Option<String>,
+    /// Steps to play after the search, for a capture: forward if positive.
+    find_steps: i32,
     /// Afficher le premier lancement.
     welcome: bool,
     /// Gestures to play on the page before a capture.
@@ -227,6 +233,7 @@ fn parse_args() -> Result<Args> {
         palette: false,
         private: false,
         find: None,
+        find_steps: 0,
         welcome: false,
         inputs: Vec::new(),
     };
@@ -248,6 +255,13 @@ fn parse_args() -> Result<Args> {
             "--no-profile" => args.no_profile = true,
             "--private" => args.private = true,
             "--find" => args.find = Some(it.next().context("--find expects a text")?),
+            "--find-step" => {
+                args.find_steps = it
+                    .next()
+                    .and_then(|value| value.parse().ok())
+                    .filter(|steps: &i32| steps.unsigned_abs() <= 64)
+                    .context("--find-step expects a number of steps, 64 at most")?;
+            }
             "--screen" => match it.next().as_deref() {
                 Some("history" | "historique") => args.screen = Some(LibrarySection::History),
                 Some("bookmarks" | "favoris") => args.screen = Some(LibrarySection::Bookmarks),
@@ -357,7 +371,18 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
         let input = args.target.as_deref().unwrap_or("about:newtab");
         let url = loader::resolve_input(input)
             .map_err(|error| anyhow::anyhow!("{} : {}", error.title, error.detail))?;
-        let page = remote_page(url, &mut text, (w, h), args.find.as_deref(), &args.inputs)?;
+        let page = remote_page(
+            url,
+            &mut text,
+            (w, h),
+            args.find.as_deref(),
+            args.find_steps,
+            &args.inputs,
+        )?;
+        if args.find_steps != 0 {
+            let found = page.find_status();
+            eprintln!("find: {} of {}", found.current, found.count);
+        }
         let (scroll_x, scroll_y) = page.scroll_offset();
         append_scrolled(
             &mut scene,
@@ -459,6 +484,7 @@ fn remote_page(
     text: &mut TextContext,
     viewport: (f32, f32),
     mut find: Option<&str>,
+    mut find_steps: i32,
     inputs: &[Gesture],
 ) -> Result<PageHost> {
     /// Time the page is given after a gesture before the next one, or
@@ -553,6 +579,13 @@ fn remote_page(
             if let Some(query) = find.take() {
                 page.find(query);
                 painted = false;
+                continue;
+            }
+            // Then the steps asked for, one by one.
+            if find_steps != 0 {
+                page.find_step(find_steps > 0);
+                find_steps -= find_steps.signum();
+                resume = Some(Instant::now() + AFTER_GESTURE);
                 continue;
             }
             return Ok(page);

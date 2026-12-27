@@ -88,8 +88,18 @@ document can be remote, not those of the documents of its frames. The page that 
 message gives its own origin: in step 4b the browser must check it against the site the
 sending process is locked to before it carries the message.
 
-What step 6 leaves out: text selection, the context menu, copy and paste, and find in
-page still go to the page's process only; the page's `<iframe>` element gets no focus and
+Find in page spans the processes: the browser asks the page's process and that of each
+frame for the text, adds up what they find, and keeps one current occurrence among them.
+A process is told whether it holds the current occurrence (`ToRenderer::FindHold`: none,
+its first, its last); stepping past the last occurrence of a document hands it to the
+next document that has some, the page first, then the frames by their numbers. What a
+frame's process says it found is bounded by the browser and only moves the counter: a
+process marks nothing outside its own picture. Left out: the page does not scroll to a
+frame that holds the current occurrence, and the order is the page then the frames, not
+the order of the text on the screen.
+
+What step 6 leaves out: text selection, the context menu, and copy and paste still go to
+the page's process only; the page's `<iframe>` element gets no focus and
 the page's `document.activeElement` does not change when the frame takes the keyboard; a
 mouse button pressed in a frame and released outside is seen as released by the page only;
 the scroll bars of a frame's document are not drawn.
