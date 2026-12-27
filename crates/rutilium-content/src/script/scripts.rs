@@ -158,11 +158,33 @@ pub(super) fn run_inserted(vm: &mut Vm, nodes: &[NodeId]) {
         let Some(started) = h.scripts_started.as_mut() else {
             return;
         };
-        if h.doc.composed_root(*node) != h.doc.root() || !started.insert(node.index()) {
+        // A script inserted in the document of a frame runs in the window
+        // of that frame, whichever window inserted it.
+        let root = h.doc.composed_root(*node);
+        let realm = if root == h.doc.root() {
+            None
+        } else {
+            match h
+                .doc_realms
+                .get(&u32::try_from(root.index()).unwrap_or(u32::MAX))
+            {
+                Some(realm) => Some(*realm),
+                None => continue,
+            }
+        };
+        if !started.insert(node.index()) {
             continue;
         }
         // Pas de point de contrôle des micro-tâches : un script est en cours.
-        start(vm, *node, false);
+        match realm {
+            Some(realm) => {
+                let previous = vm.realm();
+                vm.set_realm(realm);
+                start(vm, *node, false);
+                vm.set_realm(previous);
+            }
+            None => start(vm, *node, false),
+        }
     }
 }
 
