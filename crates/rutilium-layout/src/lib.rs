@@ -270,10 +270,17 @@ pub fn layout_document(
                 w: viewport.width,
                 h: viewport.height,
             };
-            let pending = std::mem::take(&mut engine.out_of_flow);
-            for item in pending {
-                let placed = engine.layout_out_of_flow(item, initial);
-                root.children.push(placed);
+            // A box placed here may hold fixed boxes of its own, which wait
+            // for the viewport in their turn.
+            loop {
+                let pending = std::mem::take(&mut engine.out_of_flow);
+                if pending.is_empty() {
+                    break;
+                }
+                for item in pending {
+                    let placed = engine.layout_out_of_flow(item, initial);
+                    root.children.push(placed);
+                }
             }
             // Par-dessus tout le reste.
             root.children.append(&mut engine.overlays);
@@ -3049,6 +3056,20 @@ mod tests {
             .find(|n| doc.element(*n).is_some_and(|e| e.id() == Some("lien")));
         assert!(link.is_some(), "le clic doit tomber dans le lien");
         assert!(hit_test(&doc, root, 10.0, 500.0).is_none());
+    }
+
+    #[test]
+    fn a_fixed_box_inside_an_absolute_box_is_laid_out() {
+        for outer in ["absolute", "fixed"] {
+            let html = format!(
+                "<body style='margin:0'><div style='position:{outer};left:10px;top:130px;\
+                 width:100px;height:30px;overflow:hidden'>menu<div id=f style='position:fixed;\
+                 left:10px;top:170px;width:50px;height:20px'>x</div></div></body>"
+            );
+            let (doc, tree) = layout(&html, 400.0);
+            let r = rect(&doc, &tree, "f");
+            assert_eq!((r.x, r.y, r.w, r.h), (10.0, 170.0, 50.0, 20.0), "{outer}");
+        }
     }
 
     #[test]

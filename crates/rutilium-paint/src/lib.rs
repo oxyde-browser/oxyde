@@ -494,10 +494,15 @@ fn canvas_background(tree: &LayoutTree) -> Option<Color> {
     if root.style.background_color.a > 0 {
         return Some(root.style.background_color);
     }
-    root.children.iter().find_map(|c| match c {
-        Fragment::Box(b) if b.style.background_color.a > 0 => Some(b.style.background_color),
+    // The body is the first box of the root in the flow: the absolute and
+    // fixed boxes that layout stores under the root do not colour the canvas.
+    let body = root.children.iter().find_map(|c| match c {
+        Fragment::Box(b) if !matches!(b.style.position, Position::Absolute | Position::Fixed) => {
+            Some(b)
+        }
         _ => None,
-    })
+    })?;
+    (body.style.background_color.a > 0).then_some(body.style.background_color)
 }
 
 /// Peint la page. Les coordonnées de la liste sont celles de la page (le
@@ -1862,6 +1867,41 @@ mod tests {
         let mut text = rutilium_text::TextContext::new();
         let tree = rutilium_layout::layout_document(&doc, &styles, &mut text, viewport, &|_| None);
         paint(&tree, viewport, &|_| None, &|_| None)
+    }
+
+    #[test]
+    fn only_the_root_and_the_body_colour_the_canvas() {
+        let canvas = |html: &str| {
+            let doc = rutilium_html::parse_document(html);
+            let viewport = Viewport {
+                width: 400.0,
+                height: 300.0,
+            };
+            let sheets = brookite::collect_style_elements(&doc);
+            let styles = brookite::compute_styles(&doc, &sheets, viewport);
+            let mut text = rutilium_text::TextContext::new();
+            let tree =
+                rutilium_layout::layout_document(&doc, &styles, &mut text, viewport, &|_| None);
+            canvas_color(&tree)
+        };
+        let red = Color {
+            r: 255,
+            g: 0,
+            b: 0,
+            a: 255,
+        };
+        assert_eq!(canvas("<body style='background:#f00'>a</body>"), red);
+        assert_eq!(
+            canvas("<html style='background:#f00'><body>a</body></html>"),
+            red
+        );
+        // A fixed or absolute box, stored under the root, is not the body.
+        for position in ["fixed", "absolute"] {
+            let html = format!(
+                "<body>a<div style='position:{position};top:0;background:#f00'>b</div></body>"
+            );
+            assert_eq!(canvas(&html), Color::WHITE, "{position}");
+        }
     }
 
     #[test]
