@@ -132,6 +132,11 @@ after its own frames as a page does: it puts their pictures in its own, carries 
 messages to and from its document, and hands the pointer, the keyboard, the selection and
 the context menu on to the frame under the point, level by level. Their cookies are kept
 under the site of the page at the top, not of the frame in between (`RemotePage::embedding`).
+For all the pages of the browser together, frames get sixty-four processes at most
+(`MAX_FRAME_PROCESSES`, counted by `FrameSlot`): past it a frame stays empty, and is not
+tried again when a place comes back, until its page announces its frames anew.
+Left out: in a frame held by a remote frame, `top` is the window that holds it, not the
+page at the top, so `top.postMessage` reaches the frame in between and never the page.
 Left out: find in page does not search a frame held by a remote frame.
 
 What steps 4b and 5 leave out: without a renderer process (`--single-process`) it stays empty;
