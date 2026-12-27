@@ -469,13 +469,11 @@ pub(crate) fn compile_direct_eval(
         .map(|(name, index, kind)| (Arc::clone(name), *index, BindKind::from_code(*kind)))
         .collect();
     compiler.push_scope();
-    // Les objets de `with` et d'`eval` d'abord : les liaisons propres à
-    // l'appelant, déclarées ensuite, passent avant eux.
-    let (objects, plain): (Vec<_>, Vec<_>) = site
-        .locals
-        .iter()
-        .partition(|(name, ..)| name.starts_with(WITH_PREFIX));
-    for (name, reg, kind) in objects.into_iter().chain(plain) {
+    // The caller's bindings in their order of declaration, outermost first
+    // (the site lists them innermost first): a `with` object then hides the
+    // bindings declared outside its statement and yields to those declared
+    // inside it, as in the caller itself.
+    for (name, reg, kind) in site.locals.iter().rev() {
         let kind = BindKind::from_code(*kind);
         let initialized = matches!(kind, BindKind::Var | BindKind::FnName);
         compiler.declare_at(name, kind, initialized, *reg);
