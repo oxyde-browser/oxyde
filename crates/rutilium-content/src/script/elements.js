@@ -530,6 +530,55 @@
     );
   }
   elementInterface("HTMLBodyElement", ["body"], windowHandlers);
+  // ---- Event handler attributes (`onclick` and its kin) --------------------------------------
+  // Accessors, so that `"onclick" in element` is true and an unset handler
+  // reads `null`. The handler is kept on the object itself, under a symbol.
+  //
+  // LIMITS: a handler written in the markup (`<p onclick="…">`) still runs,
+  // but reads `null` here until a script assigns one. The touch handlers
+  // are left out on purpose: scripts take `"ontouchstart" in window` to
+  // mean a touch screen.
+  const handlerKinds = ["abort", "animationcancel", "animationend", "animationiteration",
+    "animationstart", "auxclick", "beforeinput", "beforematch", "beforetoggle", "blur", "cancel",
+    "canplay", "canplaythrough", "change", "click", "close", "contextlost", "contextmenu",
+    "contextrestored", "copy", "cuechange", "cut", "dblclick", "drag", "dragend", "dragenter",
+    "dragleave", "dragover", "dragstart", "drop", "durationchange", "emptied", "ended", "error",
+    "focus", "formdata", "gotpointercapture", "input", "invalid", "keydown", "keypress", "keyup",
+    "load", "loadeddata", "loadedmetadata", "loadstart", "lostpointercapture", "mousedown",
+    "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "paste", "pause",
+    "play", "playing", "pointercancel", "pointerdown", "pointerenter", "pointerleave",
+    "pointermove", "pointerout", "pointerover", "pointerup", "progress", "ratechange", "reset",
+    "resize", "scroll", "scrollend", "securitypolicyviolation", "seeked", "seeking", "select",
+    "selectionchange", "selectstart", "slotchange", "stalled", "submit", "suspend", "timeupdate",
+    "toggle", "transitioncancel", "transitionend", "transitionrun", "transitionstart",
+    "volumechange", "waiting", "wheel"];
+  const handlerAccessor = (kind) => {
+    const key = Symbol("on" + kind);
+    return accessor(
+      function () { return this?.[key] ?? null; },
+      function (value) {
+        const handler = typeof value === "function" || (typeof value === "object" && value !== null)
+          ? value : null;
+        define(this ?? global, key, { value: handler, writable: true, configurable: true });
+      },
+    );
+  };
+  const handlerTargets = [
+    [HTMLElement.prototype, ["fullscreenchange", "fullscreenerror"]],
+    [global.SVGElement?.prototype, ["fullscreenchange", "fullscreenerror"]],
+    [global.Document?.prototype, ["fullscreenchange", "fullscreenerror", "readystatechange",
+      "visibilitychange", "pointerlockchange", "pointerlockerror"]],
+    [global, Object.keys(windowHandlers).map((name) => name.slice(2))],
+  ];
+  for (const [target, more] of handlerTargets) {
+    if (!target) continue;
+    for (const kind of new Set([...handlerKinds, ...more])) {
+      const name = "on" + kind;
+      // What a script or an earlier part of the setup defined stays.
+      if (Object.hasOwn(target, name)) continue;
+      define(target, name, handlerAccessor(kind));
+    }
+  }
   const linkMembers = {
     ...anchorParts,
     download: text("download"),
