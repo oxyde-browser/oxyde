@@ -1262,7 +1262,8 @@ impl PageHost {
             Self::Local(page) => {
                 let link = page.click(x, y);
                 loader::report_console(page);
-                link
+                // A page of the web does not open a local file by a link.
+                link.filter(|target| loader::may_navigate(page.url(), target))
             }
             Self::Remote(page) => {
                 // A click in a frame of another process goes to that
@@ -1534,7 +1535,7 @@ impl PageHost {
 
     pub(crate) fn take_navigations(&mut self) -> Vec<Navigation> {
         match self {
-            Self::Local(page) => page.take_navigations(),
+            Self::Local(page) => loader::take_navigations(page),
             Self::Remote(page) => std::mem::take(&mut page.navigations),
         }
     }
