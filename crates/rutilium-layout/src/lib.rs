@@ -1994,6 +1994,10 @@ impl Engine<'_> {
         const COLLAPSIBLE: [char; 4] = [' ', '\t', '\n', '\r'];
         // True at the start of the line and after a collapsible space.
         let mut after_space = true;
+        // True while a spacer stands between the previous text and the
+        // next one: only then does the collapsing need this help, and the
+        // text is otherwise left whole, with its wrap opportunities.
+        let mut hidden = true;
         let spacer_style = |width: f32, wraps: bool| TextStyle {
             font_size: 0.0,
             line_height: ParleyLineHeight::Absolute(0.0),
@@ -2017,6 +2021,7 @@ impl Engine<'_> {
                 builder.push_text($mark.encode_utf8(&mut [0; 4]));
                 builder.pop_style_span();
                 source.push($mark);
+                hidden = true;
             }};
         }
         let root_wraps = style.white_space.wraps();
@@ -2051,12 +2056,13 @@ impl Engine<'_> {
                     // A spacer hides the neighbouring text from the white
                     // space collapsing: a space that follows another space,
                     // or that opens the line, is dropped here.
-                    let text = if collapses && after_space {
+                    let text = if collapses && after_space && hidden {
                         text.trim_start_matches(COLLAPSIBLE)
                     } else {
                         text.as_str()
                     };
                     if !text.is_empty() {
+                        hidden = false;
                         after_space = text.ends_with('\u{2028}')
                             || (collapses && text.ends_with(COLLAPSIBLE));
                     }
@@ -2080,6 +2086,7 @@ impl Engine<'_> {
                         continue;
                     };
                     after_space = false;
+                    hidden = false;
                     let margin = edges_px(b.style.margin, width);
                     // Ligne de base d'une boîte en ligne-bloc : celle de sa dernière
                     // ligne de texte (CSS 2 §10.8.1) ; à défaut, son bord inférieur.
