@@ -795,6 +795,8 @@ struct FrameView {
     origin: Vec<Option<NodeId>>,
     /// Top left corner of the frame's content box in the page.
     corner: (f32, f32),
+    /// Width and height of that box.
+    size: (f32, f32),
     /// Address of the frame's document.
     base: Url,
 }
@@ -1077,11 +1079,23 @@ pub struct FindStatus {
 #[derive(Debug)]
 struct Find {
     query: String,
-    /// Rectangles de chaque occurrence, dans l'ordre du document.
-    matches: Vec<Vec<rutilium_layout::Rect>>,
+    /// Les occurrences : celles de la page dans l'ordre du document, puis
+    /// celles des cadres qu'elle dessine.
+    matches: Vec<FindMatch>,
     /// Index de l'occurrence courante. INVARIANT : nul, ou inférieur à
     /// `matches.len()`.
     current: usize,
+}
+
+/// One occurrence of the text searched for.
+#[derive(Debug)]
+struct FindMatch {
+    /// Its rectangles, one per line it spans, in the coordinates of its
+    /// own document.
+    rects: Vec<rutilium_layout::Rect>,
+    /// The `<iframe>` element whose document holds it, for a frame drawn
+    /// by the page.
+    frame: Option<NodeId>,
 }
 
 /// Identité d'un écouteur posé par [`Page::add_event_listener`].
@@ -3775,9 +3789,12 @@ impl Page {
         );
         self.tree = Some(tree);
         // La mise en page a changé : les occurrences aussi.
-        if let (Some(find), Some(tree)) = (&mut self.find, &self.tree) {
-            find.matches = rutilium_layout::find_text(tree, &find.query);
-            find.current = find.current.min(find.matches.len().saturating_sub(1));
+        if let Some(query) = self.find.as_ref().map(|find| find.query.clone()) {
+            let matches = self.find_matches(&query);
+            if let Some(find) = &mut self.find {
+                find.current = find.current.min(matches.len().saturating_sub(1));
+                find.matches = matches;
+            }
         }
         // La sélection aussi : ses points sont ceux de la page.
         self.refresh_selection();
@@ -4138,6 +4155,7 @@ impl Page {
                 tree: frame_tree,
                 origin,
                 corner: (rect.x, rect.y),
+                size: (rect.w, rect.h),
                 base,
             },
         )
@@ -4152,15 +4170,15 @@ impl Page {
         if query.is_empty() {
             self.find = None;
         } else if !self.find.as_ref().is_some_and(|find| find.query == query) {
-            let matches = self
-                .tree
-                .as_ref()
-                .map(|tree| rutilium_layout::find_text(tree, query))
-                .unwrap_or_default();
+            let matches = self.find_matches(query);
             let (_, top) = self.scroll_offset();
             let current = matches
                 .iter()
-                .position(|rects| rects.first().is_some_and(|r| r.y + r.h > top))
+                .position(|found| {
+                    self.find_rects(found, false)
+                        .first()
+                        .is_some_and(|r| r.y + r.h > top)
+                })
                 .unwrap_or(0);
             self.find = Some(Find {
                 query: query.to_owned(),
@@ -4171,6 +4189,79 @@ impl Page {
         }
         self.paint_find();
         self.find_status()
+    }
+
+    /// The occurrences of `query` in the page, then in the documents of
+    /// the frames it draws, frame after frame in the order of the page.
+    ///
+    /// LIMIT: a frame held by a frame, and a frame that another process
+    /// shows, are not searched.
+    fn find_matches(&self, query: &str) -> Vec<FindMatch> {
+        let mut matches: Vec<FindMatch> = self
+            .tree
+            .as_ref()
+            .map(|tree| rutilium_layout::find_text(tree, query))
+            .unwrap_or_default()
+            .into_iter()
+            .map(|rects| FindMatch { rects, frame: None })
+            .collect();
+        let mut frames: Vec<NodeId> = self.frame_views.keys().copied().collect();
+        frames.sort_by_key(|element| element.index());
+        for element in frames {
+            let room = rutilium_layout::MAX_MATCHES.saturating_sub(matches.len());
+            if room == 0 {
+                break;
+            }
+            let Some(view) = self.frame_views.get(&element) else {
+                continue;
+            };
+            matches.extend(
+                rutilium_layout::find_text(&view.tree, query)
+                    .into_iter()
+                    .take(room)
+                    .map(|rects| FindMatch {
+                        rects,
+                        frame: Some(element),
+                    }),
+            );
+        }
+        matches
+    }
+
+    /// The rectangles of `found` in the coordinates of the page. Those of
+    /// a frame follow its scroll position; with `clip`, only the part
+    /// inside the frame's box is kept, as that is all that shows.
+    fn find_rects(&self, found: &FindMatch, clip: bool) -> Vec<rutilium_layout::Rect> {
+        let Some(element) = found.frame else {
+            return found.rects.clone();
+        };
+        let Some(view) = self.frame_views.get(&element) else {
+            return Vec::new();
+        };
+        let scrolled = self.scrolling.lock().offset(scroll_id(element));
+        found
+            .rects
+            .iter()
+            .filter_map(|rect| {
+                let mut rect = rutilium_layout::Rect {
+                    x: rect.x + view.corner.0 - scrolled.0,
+                    y: rect.y + view.corner.1 - scrolled.1,
+                    ..*rect
+                };
+                if clip {
+                    let right = (rect.x + rect.w).min(view.corner.0 + view.size.0);
+                    let bottom = (rect.y + rect.h).min(view.corner.1 + view.size.1);
+                    rect.x = rect.x.max(view.corner.0);
+                    rect.y = rect.y.max(view.corner.1);
+                    rect.w = right - rect.x;
+                    rect.h = bottom - rect.y;
+                    if rect.w <= 0.0 || rect.h <= 0.0 {
+                        return None;
+                    }
+                }
+                Some(rect)
+            })
+            .collect()
     }
 
     /// Passe à l'occurrence suivante (`forward`) ou précédente de la
@@ -4202,13 +4293,39 @@ impl Page {
 
     /// Fait défiler la fenêtre pour que l'occurrence courante soit visible.
     fn reveal_find(&mut self) {
-        let rect = self
+        let Some(found) = self
             .find
             .as_ref()
             .and_then(|find| find.matches.get(find.current))
-            .and_then(|rects| rects.first())
-            .copied();
-        let Some(rect) = rect else {
+        else {
+            return;
+        };
+        // An occurrence in a frame: the frame's document scrolls to it
+        // first, then the page to the frame.
+        if let (Some(element), Some(local)) = (found.frame, found.rects.first().copied())
+            && let Some(view) = self.frame_views.get(&element)
+        {
+            let id = scroll_id(element);
+            let (left, top) = self.scrolling.lock().offset(id);
+            let (width, height) = view.size;
+            let fits = local.x >= left
+                && local.x + local.w <= left + width
+                && local.y >= top
+                && local.y + local.h <= top + height;
+            if !fits {
+                self.scrolling.lock().scroll_within_limit(
+                    id,
+                    (local.x - 16.0).max(0.0),
+                    (local.y + local.h / 2.0 - height / 2.0).max(0.0),
+                );
+            }
+        }
+        let Some(rect) = self
+            .find
+            .as_ref()
+            .and_then(|find| find.matches.get(find.current))
+            .and_then(|found| self.find_rects(found, false).first().copied())
+        else {
             return;
         };
         let (x, y) = self.scroll_offset();
@@ -4329,15 +4446,21 @@ impl Page {
         let Some(find) = &self.find else {
             return;
         };
-        for (index, rects) in find.matches.iter().enumerate() {
+        let mut marks = Vec::new();
+        for (index, found) in find.matches.iter().enumerate() {
             let color = if index == find.current {
                 FIND_CURRENT
             } else {
                 FIND_HIGHLIGHT
             };
-            for rect in rects {
-                self.list.rect(*rect, color, 2.0);
-            }
+            marks.extend(
+                self.find_rects(found, true)
+                    .into_iter()
+                    .map(|rect| (rect, color)),
+            );
+        }
+        for (rect, color) in marks {
+            self.list.rect(rect, color, 2.0);
         }
     }
 
@@ -8829,6 +8952,72 @@ mod tests {
             read(&mut p, "data-page"),
             "mouseout:IFRAME mouseover:above mousemove:above"
         );
+    }
+
+    #[test]
+    fn the_search_reaches_the_document_of_a_frame() {
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<body style='margin:0'><p style='margin:0;height:20px'>one needle here</p>
+             <iframe src='inner.html' style='border:0;margin-left:30px;width:200px;height:100px;display:block'></iframe>",
+        );
+        let frame = Url::parse("https://exemple.test/dossier/inner.html").expect("url");
+        assert!(p.set_frame(
+            &frame,
+            Some(
+                "<body style='margin:0'>
+                 <p style='margin:0;height:20px'>a Needle in the frame</p>
+                 <div style='height:400px'></div>
+                 <p style='margin:0;height:20px'>the last needle, far down</p>"
+            )
+        ));
+        p.run_scripts();
+        p.load_ready_frames();
+        p.update(&mut text, VIEWPORT);
+        let marks = |p: &Page| -> Vec<rutilium_paint::Rect> {
+            p.display_list()
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    rutilium_paint::DisplayItem::Rect { rect, color, .. }
+                        if *color == FIND_CURRENT || *color == FIND_HIGHLIGHT =>
+                    {
+                        Some(*rect)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        // The page's own occurrence, then the two of the frame.
+        let status = p.find("needle");
+        assert_eq!((status.count, status.current), (3, 1));
+        // The one far down the frame is out of its box: it is not marked,
+        // and nothing is marked outside the frame's box.
+        let shown = marks(&p);
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        let in_frame = shown[1];
+        assert!(
+            in_frame.x >= 30.0 && in_frame.y >= 20.0 && in_frame.y < 40.0,
+            "{in_frame:?}"
+        );
+        // Stepping to it scrolls the frame's document, not the window.
+        p.find_step(true);
+        let status = p.find_step(true);
+        assert_eq!((status.count, status.current), (3, 3));
+        assert_eq!(p.scroll_offset(), (0.0, 0.0));
+        let shown = marks(&p);
+        let last = *shown.last().expect("a mark");
+        assert!(
+            last.y >= 20.0 && last.y + last.h <= 120.0 && last.x >= 30.0,
+            "{shown:?}"
+        );
+        // The first of the frame has left its box.
+        assert_eq!(shown.len(), 2, "{shown:?}");
+        // A new layout keeps them.
+        p.update(&mut text, VIEWPORT);
+        assert_eq!(p.find_status().count, 3);
+        assert_eq!(p.find("").count, 0);
+        assert!(marks(&p).is_empty());
     }
 
     #[test]

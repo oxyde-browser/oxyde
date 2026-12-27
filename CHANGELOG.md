@@ -24,6 +24,8 @@ of the version.
   images, its background images and, when it is of the page's own origin, its web fonts.
   A frame held by a frame is drawn in its place. The pointer moving over a frame, and its
   buttons, reach the frame's document.
+- Find in page reaches the documents of the frames that the page draws: their occurrences
+  are counted and marked, and stepping to one scrolls its frame to it.
 - Frames: a frame of another site than its page now runs, in a renderer process of its own
   locked to its site, and exchanges messages with its page (`postMessage`). The browser
   draws it in the page at the size of the frame, and it takes clicks, the wheel and the
