@@ -30,7 +30,8 @@
 //! rutilium --find-step N …
 //!         with --screenshot --page-only --multi-process and --find: steps N
 //!         times to the next occurrence (to the previous one if N is
-//!         negative) before the capture, and prints the progress
+//!         negative) before the capture, and prints the progress and where
+//!         the window is scrolled
 //! rutilium --settle-time SECONDES …
 //!         with --screenshot --page-only, --dump-dom or --diagnostic: virtual
 //!         time granted to the page's timers before the rendering (default 2)
@@ -450,7 +451,11 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
         }
         if args.find_steps != 0 {
             let found = page.find_status();
-            eprintln!("find: {} of {}", found.current, found.count);
+            let (scroll_x, scroll_y) = page.scroll_offset();
+            eprintln!(
+                "find: {} of {}, window scrolled to {scroll_x:.0},{scroll_y:.0}",
+                found.current, found.count
+            );
         }
         let (scroll_x, scroll_y) = page.scroll_offset();
         append_scrolled(

@@ -461,6 +461,63 @@ impl RemotePage {
             _ => 0,
         };
         page.send(&ToRenderer::FindHold { hold });
+        if let Some(frame) = part.filter(|_| hold != 0) {
+            self.reveal_frame(frame);
+        }
+    }
+
+    /// Scrolls the page's window so that the place of the frame `frame`
+    /// shows: the frame holds the current occurrence of a search, which
+    /// its own process scrolls to within the frame.
+    ///
+    /// LIMIT: only the window scrolls, not a scroll zone of the page that
+    /// holds the frame, and only where that moves the frame's place; a frame taller than the window is shown from its
+    /// top, wherever the occurrence is in it.
+    fn reveal_frame(&mut self, frame: u32) {
+        let Some(place) =
+            rutilium_paint::frame_box(&self.own, frame, &|zone| self.scroll.offset(zone))
+        else {
+            return;
+        };
+        let (width, height) = self.viewport;
+        let (x, y) = self.scroll.offset(ROOT_SCROLLER);
+        // A place that does not follow the window when it scrolls (a
+        // fixed frame) is not brought closer by scrolling: the window
+        // stays where it is. Asked of the picture itself: where the place
+        // would be with the window one pixel further.
+        let Some(nudged) = rutilium_paint::frame_box(&self.own, frame, &|zone| {
+            let (left, top) = self.scroll.offset(zone);
+            if zone == ROOT_SCROLLER {
+                (left + 1.0, top + 1.0)
+            } else {
+                (left, top)
+            }
+        }) else {
+            return;
+        };
+        let follows = |before: f32, after: f32| (before - after - 1.0).abs() < 0.01;
+        let fits_x = !follows(place.x, nudged.x) || (place.x >= 0.0 && place.x + place.w <= width);
+        let fits_y = !follows(place.y, nudged.y) || (place.y >= 0.0 && place.y + place.h <= height);
+        if fits_x && fits_y {
+            return;
+        }
+        let margin = 64.0f32.min(height / 4.0);
+        let target_x = if fits_x {
+            x
+        } else {
+            (x + place.x - margin).max(0.0)
+        };
+        let target_y = if fits_y {
+            y
+        } else if place.h + 2.0 * margin > height {
+            (y + place.y - margin).max(0.0)
+        } else {
+            (y + place.y + place.h / 2.0 - height / 2.0).max(0.0)
+        };
+        self.scroll
+            .scroll_within_limit(ROOT_SCROLLER, target_x, target_y);
+        self.sync_scroll();
+        self.dirty = true;
     }
 
     /// Starts the search of `query` in the page and in its frames of
@@ -506,6 +563,9 @@ impl RemotePage {
                 };
             }
             page.send(&ToRenderer::FindStep { forward });
+            if let Some(frame) = owner {
+                self.reveal_frame(frame);
+            }
         }
     }
 
