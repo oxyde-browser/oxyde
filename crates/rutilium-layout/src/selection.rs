@@ -151,7 +151,14 @@ pub fn select_word(tree: &LayoutTree, x: f32, y: f32) -> TextSelection {
         return TextSelection::default();
     };
     let text = fragment.text.as_str();
-    let is_word = |c: char| c.is_alphanumeric() || c == '_' || c == '\'' || c == '’';
+    // The spacers of inline elements do not end a word: they are left out
+    // of the copied text.
+    let is_word = |c: char| {
+        c.is_alphanumeric()
+            || matches!(c, '_' | '\'' | '’')
+            || c == crate::SPACER
+            || c == crate::SPACER_START
+    };
     let start = text
         .get(..byte)
         .unwrap_or("")
@@ -189,6 +196,19 @@ mod tests {
         <p style='margin:0'>Premier <b>paragraphe</b> ici</p>\
         <p style='margin:0'>Second paragraphe</p>\
         <p style='margin:0'>Troisième</p></body>";
+
+    #[test]
+    fn a_word_runs_through_the_edges_of_an_inline_element() {
+        let tree = layout(
+            "<body style='margin:0'><p>un mo<span style='padding:0 6px'>te</span>ur ici</p></body>",
+            400.0,
+        );
+        let line = select_all(&tree).rects[0];
+        assert_eq!(
+            select_word(&tree, 30.0, line.y + line.h / 2.0).text,
+            "moteur"
+        );
+    }
 
     #[test]
     fn copied_text_leaves_out_the_spacers_of_inline_elements() {
