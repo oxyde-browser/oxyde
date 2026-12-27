@@ -75,7 +75,7 @@ that kept the window of a frame from before its load keeps the old, empty one.
 | 2 | Frames of the page's site are loaded; `--cross-site-frames` for the others, off by default | small | done |
 | 3 | Complete the painting of frames: linked style sheets and images (done), scrolling and clicks (done), background images, web fonts, other pointer events, typing | medium | started |
 | 4a | Remote windows in the engine: a frame the page may not hold, and the window that embeds a page, are opaque windows whose messages are queued for the embedder (`Page::remote_frames`, `set_embedded`, `take_remote_messages`, `deliver_remote_message`) | medium | done |
-| 4b | A process per site of frame: frame tree in the browser, site lock, the browser carries the messages between processes and vouches for their origin | large | to do |
+| 4b | A process per site of frame: the page's process names its remote frames, the browser starts a process for each, locked to its site, and carries the messages between processes after checking the sender's origin and the target's site | large | done |
 | 5 | Picture of a remote frame: a placeholder in the display list, composited by the browser | medium | to do |
 | 6 | Input routed to a remote frame: clicks, keyboard, focus, wheel, scrolling | medium to large | to do |
 | 7 | Find in page, selection, screenshots, accessibility, crashed frame, process limit, `--single-process` | medium | to do |
@@ -87,6 +87,13 @@ be navigated by its page other than through its `src`; only the frames of the pa
 document can be remote, not those of the documents of its frames. The page that sends a
 message gives its own origin: in step 4b the browser must check it against the site the
 sending process is locked to before it carries the message.
+
+What step 4b leaves out: a remote frame is not drawn and takes no input (steps 5 and 6);
+its window has a fixed size of 300 by 150; the frames of its own document stay empty (one
+level of remote frames); without a renderer process (`--single-process`) it stays empty;
+its process reads and writes the cookies of its site as a top-level page of that site
+would, so a frame can follow a user across the sites that embed it until cookies are
+partitioned by the site of the top page.
 
 The picture of a remote frame alone (step 5 before step 4) was considered and set aside: the
 frames that sites wait for talk to their page with `postMessage`, so the process and the

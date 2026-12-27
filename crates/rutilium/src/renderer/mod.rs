@@ -13,12 +13,18 @@
 //!
 //! Frames follow the same rule: a frame of the page's site is loaded in
 //! the page's process, where the script engine keeps the origins apart; a
-//! frame of another site is not loaded at all until it can have a process
-//! of its own. `--cross-site-frames` loads those too, in the page's
-//! process, to measure what real sites need: the process then asks for
+//! frame of another site gets a process of its own, locked to its site
+//! like any other, whose page is told that it is embedded. The two pages
+//! only exchange messages (`postMessage`), which the browser carries after
+//! checking that each process speaks for its own site and that the
+//! message is meant for the site of the process that receives it.
+//! `--cross-site-frames` loads those frames in the page's process
+//! instead, to measure what real sites need: the process then asks for
 //! resources on behalf of other sites, without their cookies.
 //!
-//! LIMITES CONNUES : un cadre d'un autre site reste vide ; deux onglets du
+//! LIMITES CONNUES : a frame of another site is not drawn and takes no
+//! input yet, the frames of its own document stay empty, and it reads and
+//! writes the cookies of its site as a page of that site would ; deux onglets du
 //! même site ont chacun leur processus ; la
 //! lecture de l'arbre d'accessibilité d'une page distante n'est pas faite.
 
