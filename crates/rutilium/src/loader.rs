@@ -420,6 +420,7 @@ fn fetch_http(
     let request = sagenite::HttpRequest {
         initiator: initiator.cloned(),
         headers: kind.headers(url),
+        anonymous: network::is_without_cookies(),
         ..sagenite::HttpRequest::get(url)
     };
     let response = network::send(&request).map_err(|e| network_error(url, &e))?;
@@ -467,6 +468,7 @@ pub(crate) fn post_http(
         },
         body: form.body.clone(),
         initiator: None,
+        anonymous: crate::network::is_without_cookies(),
     })
     .map_err(|e| network_error(url, &e))?;
     // Les noms d'en-têtes sont en minuscules.
@@ -521,6 +523,7 @@ pub(crate) fn fetch_for_script(
             headers,
             body,
             initiator: Some(request.initiator.clone()),
+            anonymous: crate::network::is_without_cookies(),
         })
         .map(|response| rutilium_content::FetchResponse {
             url: response.url,
@@ -1042,6 +1045,16 @@ pub(crate) fn set_settle_time(time: Duration) {
 
 static VIEWPORT_HINT: std::sync::Mutex<Option<(f32, f32)>> = std::sync::Mutex::new(None);
 
+/// True once this process was told that its pages are the documents of a
+/// frame embedded by a page of another process.
+static EMBEDDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The pages loaded from now on are embedded by a window of another
+/// process: their `parent` and `top` are that window.
+pub(crate) fn set_embedded() {
+    EMBEDDED.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
 /// Note la taille de la zone où les pages s'affichent.
 pub(crate) fn set_viewport_hint(width: f32, height: f32) {
     if width > 0.0 && height > 0.0 {
@@ -1116,6 +1129,9 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
     journal("document received", started);
     let xml = xml_type_of(&url);
     let mut page = Page::from_source(url, &html, xml);
+    if EMBEDDED.load(std::sync::atomic::Ordering::Relaxed) {
+        page.set_embedded();
+    }
     // A worker's `importScripts` reads a computed address on the spot.
     page.set_blocking_fetcher(std::sync::Arc::new(fetch_for_script_blocking));
     let document = page.url().clone();

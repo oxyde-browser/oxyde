@@ -234,10 +234,10 @@ Remaining:
   origin reaches the scripts of the other. Limitations: a frame is painted with its
   linked style sheets and its images, but without background images or web fonts; it scrolls and
   takes clicks (a link followed in a frame navigates the frame), but not the other pointer
-  events nor the keyboard; for lack of a process
-  of its own (milestone 5), a frame of another site stays empty unless
-  `--cross-site-frames` is given (measurements only: the engine alone then stands between
-  the two sites); a frame of another origin has its own storage areas but no cookies yet;
+  events nor the keyboard; a frame of another site runs in a process of its own (milestone 5)
+  and exchanges messages with its page, but is not drawn yet, unless
+  `--cross-site-frames` is given (measurements only: the frame then lives in the page's
+  process, where the engine alone stands between the two sites); a frame of another origin has its own storage areas but no cookies yet;
   `sandbox` gives no opaque origin; transferable objects do not cross
   origins; `X-Frame-Options` and `frame-ancestors` are not enforced.
 - **Tied to layout (milestone 6)**: painting of and typing into form controls and focus
@@ -307,8 +307,10 @@ Done:
   the displayed address and address changes without a load stay on that site; a web page does
   not open a local file.
 
-Limitations at this stage: frames of the page's site live in its process, and frames of
-another site are not loaded (see "Frames" in milestone 4; plan in
+Limitations at this stage: frames of the page's site live in its process; a frame of
+another site has a process of its own, locked to its site, and talks to its page through
+the browser, but its picture and its input are still to come, and the frames of its own
+document stay empty (see "Frames" in milestone 4; plan in
 `docs/architecture/cross-site-frames.md`); two tabs of the same site each have their
 process; a redirect to another site is requested twice from the server; accessibility
 does not see the content of a remote page. The sandbox is not an `AppContainer`: the renderer

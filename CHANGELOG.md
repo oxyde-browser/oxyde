@@ -22,6 +22,9 @@ of the version.
   them.
 - Frames: the document of an `<iframe>` is drawn with its linked style sheets and its
   images.
+- Frames: a frame of another site than its page now runs, in a renderer process of its own
+  locked to its site, and exchanges messages with its page (`postMessage`). It is not drawn
+  yet.
 - Frames: a frame whose document is larger than its box scrolls with the wheel, and a click
   in a frame reaches its document; a link followed there navigates the frame.
 - Certificate revocation: the revocation list (CRL) named by the server certificate is
@@ -67,6 +70,7 @@ of the version.
 
 ### Fixed
 
+- A script that writes `location = address` navigates, as `location.href = address` does.
 - Horizontal margins, borders and padding of an inline element (a `<span>`, a link) take
   their room in the line: the text that follows no longer touches or overlaps it.
 - Recently closed tabs are no longer forgotten at startup when the previous session had no
