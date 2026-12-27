@@ -5,7 +5,7 @@ Produced by `cargo run --release -p rutilium-wpt -- --publier custom-elements sh
 meant for a window are run; a file is "fully passing" when the harness
 completes and all its subtests pass.
 
-**Subtests passed: 2857 / 5591 (51.1%)** — fully passing files: 65 / 599 (10.9%).
+**Subtests passed: 3446 / 14080 (24.5%)** — fully passing files: 94 / 599 (15.7%).
 
 The subtest rate overestimates conformance: a file that crashes or that the harness
 gives up on reports no subtest, so it makes none fail. The file rate is the more
@@ -15,15 +15,15 @@ honest of the two.
 |---|---:|---:|
 | `custom-elements` | 4 / 52 | 228 / 683 (33.4%) |
 | `custom-elements/form-associated` | 1 / 28 | 2 / 130 (1.5%) |
-| `custom-elements/htmlconstructor` | 0 / 2 | 1 / 20 (5.0%) |
+| `custom-elements/htmlconstructor` | 0 / 2 | 2 / 20 (10.0%) |
 | `custom-elements/parser` | 4 / 18 | 21 / 56 (37.5%) |
-| `custom-elements/reactions` | 6 / 29 | 128 / 335 (38.2%) |
+| `custom-elements/reactions` | 6 / 29 | 129 / 335 (38.5%) |
 | `custom-elements/reactions/customized-builtins` | 1 / 28 | 1 / 151 (0.7%) |
 | `custom-elements/registries` | 1 / 57 | 2165 / 3006 (72.0%) |
 | `custom-elements/state` | 0 / 6 | 2 / 18 (11.1%) |
 | `custom-elements/upgrading` | 1 / 7 | 11 / 29 (37.9%) |
-| `shadow-dom` | 19 / 76 | 198 / 503 (39.4%) |
-| `shadow-dom/declarative` | 3 / 20 | 8 / 53 (15.1%) |
+| `shadow-dom` | 22 / 76 | 507 / 807 (62.8%) |
+| `shadow-dom/declarative` | 2 / 20 | 117 / 7734 (1.5%) |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets` | 0 / 37 | 1 / 57 (1.8%) |
 | `shadow-dom/focus` | 3 / 38 | 28 / 109 (25.7%) |
 | `shadow-dom/focus-navigation` | 4 / 23 | 11 / 46 (23.9%) |
@@ -31,22 +31,22 @@ honest of the two.
 | `shadow-dom/focus-navigation/reading-flow` | 7 / 98 | 14 / 138 (10.1%) |
 | `shadow-dom/focus-navigation/tentative` | 2 / 4 | 2 / 4 (50.0%) |
 | `shadow-dom/leaktests` | 1 / 4 | 11 / 16 (68.8%) |
-| `shadow-dom/reference-target/tentative` | 0 / 17 | 0 / 114 (0.0%) |
-| `shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/attributes` | 0 / 1 | 0 / 1 (0.0%) |
-| `shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/methods` | 0 / 2 | 0 / 2 (0.0%) |
-| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes` | 0 / 7 | 0 / 11 (0.0%) |
-| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods` | 0 / 5 | 0 / 8 (0.0%) |
+| `shadow-dom/reference-target/tentative` | 0 / 17 | 0 / 489 (0.0%) |
+| `shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/attributes` | 1 / 1 | 1 / 1 (100.0%) |
+| `shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/methods` | 2 / 2 | 2 / 2 (100.0%) |
+| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes` | 7 / 7 | 11 / 11 (100.0%) |
+| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods` | 1 / 5 | 3 / 8 (37.5%) |
 | `shadow-dom/untriaged/events` | 1 / 1 | 1 / 1 (100.0%) |
-| `shadow-dom/untriaged/events/event-dispatch` | 0 / 2 | 0 / 2 (0.0%) |
-| `shadow-dom/untriaged/events/event-retargeting` | 1 / 2 | 2 / 3 (66.7%) |
-| `shadow-dom/untriaged/events/retargeting-focus-events` | 0 / 3 | 0 / 8 (0.0%) |
-| `shadow-dom/untriaged/events/retargeting-relatedtarget` | 0 / 3 | 0 / 3 (0.0%) |
-| `shadow-dom/untriaged/html-elements-in-shadow-trees/html-forms` | 0 / 3 | 0 / 6 (0.0%) |
-| `shadow-dom/untriaged/html-elements-in-shadow-trees/inert-html-elements` | 0 / 2 | 0 / 2 (0.0%) |
-| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation` | 6 / 14 | 22 / 59 (37.3%) |
-| `shadow-dom/untriaged/styles` | 0 / 4 | 0 / 7 (0.0%) |
-| `shadow-dom/untriaged/user-interaction/active-element` | 0 / 2 | 0 / 2 (0.0%) |
-| `shadow-dom/untriaged/user-interaction/editing` | 0 / 1 | 0 / 3 (0.0%) |
+| `shadow-dom/untriaged/events/event-dispatch` | 1 / 2 | 1 / 2 (50.0%) |
+| `shadow-dom/untriaged/events/event-retargeting` | 2 / 2 | 3 / 3 (100.0%) |
+| `shadow-dom/untriaged/events/retargeting-focus-events` | 3 / 3 | 8 / 8 (100.0%) |
+| `shadow-dom/untriaged/events/retargeting-relatedtarget` | 2 / 3 | 2 / 3 (66.7%) |
+| `shadow-dom/untriaged/html-elements-in-shadow-trees/html-forms` | 2 / 3 | 5 / 6 (83.3%) |
+| `shadow-dom/untriaged/html-elements-in-shadow-trees/inert-html-elements` | 1 / 2 | 1 / 2 (50.0%) |
+| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation` | 9 / 14 | 149 / 188 (79.3%) |
+| `shadow-dom/untriaged/styles` | 1 / 4 | 3 / 7 (42.9%) |
+| `shadow-dom/untriaged/user-interaction/active-element` | 2 / 2 | 2 / 2 (100.0%) |
+| `shadow-dom/untriaged/user-interaction/editing` | 0 / 1 | 2 / 3 (66.7%) |
 | `shadow-dom/untriaged/user-interaction/ranges-and-selections` | 0 / 2 | 0 / 4 (0.0%) |
 
 ## Files not fully passing
@@ -62,10 +62,10 @@ honest of the two.
 | `custom-elements/Document-createElementNS-customized-builtins.html` | 0 / 3 |  |
 | `custom-elements/Document-createElementNS-prefix-timing.html` | 0 / 3 |  |
 | `custom-elements/Document-createElementNS.html` | 2 / 4 |  |
-| `custom-elements/ElementInternals-accessibility-values.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/ElementInternals-accessibility.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/ElementInternals-accessibility.tentative.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/ElementInternals-role.html` | 0 / 68 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/ElementInternals-accessibility-values.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
+| `custom-elements/ElementInternals-accessibility.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
+| `custom-elements/ElementInternals-accessibility.tentative.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
+| `custom-elements/ElementInternals-role.html` | 0 / 68 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `custom-elements/HTMLElement-attachInternals.html` | 0 / 4 |  |
 | `custom-elements/HTMLElement-constructor-customized-builtins.html` | 0 / 2 |  |
 | `custom-elements/HTMLElement-constructor.html` | 7 / 12 |  |
@@ -80,40 +80,40 @@ honest of the two.
 | `custom-elements/custom-element-reaction-queue.html` | 2 / 6 |  |
 | `custom-elements/customized-built-in-constructor-exceptions.html` | 0 / 5 |  |
 | `custom-elements/disconnected-callbacks.html` | 33 / 40 | harness: harness timeout exceeded |
-| `custom-elements/element-internals-aria-element-reflection-shadow-including-root.tentative.html` | 0 / 7 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/element-internals-aria-element-reflection.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/element-internals-aria-element-reflection-shadow-including-root.tentative.html` | 0 / 7 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
+| `custom-elements/element-internals-aria-element-reflection.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `custom-elements/element-internals-behaviors.tentative.html` | 6 / 18 |  |
-| `custom-elements/element-internals-shadowroot.html` | 0 / 7 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/element-internals-shadowroot.html` | 0 / 7 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `custom-elements/enqueue-custom-element-callback-reactions-inside-another-callback.html` | 7 / 8 |  |
 | `custom-elements/form-associated/ElementInternals-NotSupportedError.html` | 0 / 1 |  |
-| `custom-elements/form-associated/ElementInternals-behavior-accessibility.tentative.html` | 0 / 0 | harness: Uncaught ReferenceError: HTMLSubmitButtonBehavior n'est pas défini |
-| `custom-elements/form-associated/ElementInternals-form.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/form-associated/ElementInternals-labels.html` | 0 / 3 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/form-associated/ElementInternals-setFormValue-nullish-value.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/form-associated/ElementInternals-setFormValue.html` | 0 / 55 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/ElementInternals-behavior-accessibility.tentative.html` | 0 / 0 | harness: Uncaught ReferenceError: HTMLSubmitButtonBehavior is not defined |
+| `custom-elements/form-associated/ElementInternals-form.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
+| `custom-elements/form-associated/ElementInternals-labels.html` | 0 / 3 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
+| `custom-elements/form-associated/ElementInternals-setFormValue-nullish-value.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
+| `custom-elements/form-associated/ElementInternals-setFormValue.html` | 0 / 55 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `custom-elements/form-associated/ElementInternals-setValidity-normalize-newlines.html` | 0 / 2 |  |
 | `custom-elements/form-associated/ElementInternals-submit-behavior-default-invalidation.tentative.html` | 0 / 3 |  |
-| `custom-elements/form-associated/ElementInternals-submit-behavior-dialog.tentative.html` | 0 / 0 | harness: Uncaught ReferenceError: HTMLSubmitButtonBehavior n'est pas défini |
-| `custom-elements/form-associated/ElementInternals-submit-behavior.tentative.html` | 0 / 0 | harness: Uncaught ReferenceError: HTMLSubmitButtonBehavior n'est pas défini |
+| `custom-elements/form-associated/ElementInternals-submit-behavior-dialog.tentative.html` | 0 / 0 | harness: Uncaught ReferenceError: HTMLSubmitButtonBehavior is not defined |
+| `custom-elements/form-associated/ElementInternals-submit-behavior.tentative.html` | 0 / 0 | harness: Uncaught ReferenceError: HTMLSubmitButtonBehavior is not defined |
 | `custom-elements/form-associated/ElementInternals-target-element-is-held-strongly.html` | 0 / 1 |  |
-| `custom-elements/form-associated/ElementInternals-validation.html` | 0 / 14 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/form-associated/disabled-delegatesFocus.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/ElementInternals-validation.html` | 0 / 14 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
+| `custom-elements/form-associated/disabled-delegatesFocus.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `custom-elements/form-associated/fieldset-elements-after-upgrade.html` | 0 / 1 |  |
 | `custom-elements/form-associated/fieldset-elements-during-construction.html` | 0 / 1 |  |
 | `custom-elements/form-associated/fieldset-elements.html` | 0 / 1 |  |
-| `custom-elements/form-associated/form-associated-callback-form-attribute-removal.html` | 0 / 3 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/form-associated-callback-form-attribute-removal.html` | 0 / 3 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `custom-elements/form-associated/form-associated-callback-order-move.html` | 0 / 3 |  |
 | `custom-elements/form-associated/form-associated-callback-order.html` | 0 / 6 |  |
-| `custom-elements/form-associated/form-associated-callback.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/form-associated/form-disabled-callback.html` | 1 / 10 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/form-associated/form-disabled-legend.html` | 0 / 6 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/form-associated-callback.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
+| `custom-elements/form-associated/form-disabled-callback.html` | 1 / 10 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
+| `custom-elements/form-associated/form-disabled-legend.html` | 0 / 6 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `custom-elements/form-associated/form-elements-namedItem.html` | 0 / 3 |  |
 | `custom-elements/form-associated/form-reset-callback.html` | 0 / 3 |  |
 | `custom-elements/form-associated/form-upgrade-reactions.html` | 0 / 6 |  |
 | `custom-elements/form-associated/label-delegatesFocus.html` | 0 / 2 |  |
-| `custom-elements/form-associated/upgrade-pseudo-class-invalidation.html` | 0 / 5 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/form-associated/upgrade-pseudo-class-invalidation.html` | 0 / 5 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `custom-elements/htmlconstructor/newtarget-customized-builtins.html` | 0 / 10 |  |
-| `custom-elements/htmlconstructor/newtarget.html` | 1 / 10 |  |
+| `custom-elements/htmlconstructor/newtarget.html` | 2 / 10 |  |
 | `custom-elements/microtasks-and-constructors.html` | 4 / 5 |  |
 | `custom-elements/parser/parser-constructs-custom-element-synchronously.html` | 0 / 1 |  |
 | `custom-elements/parser/parser-constructs-custom-elements-with-prefix.xhtml` | 0 / 1 |  |
@@ -123,7 +123,7 @@ honest of the two.
 | `custom-elements/parser/parser-sets-attributes-after-built-in-constructor.html` | 0 / 9 |  |
 | `custom-elements/parser/parser-sets-attributes-after-built-in-html-script-constructor.html` | 0 / 7 |  |
 | `custom-elements/parser/parser-sets-attributes-and-children.html` | 2 / 5 |  |
-| `custom-elements/parser/parser-uses-constructed-element.html` | 0 / 0 | harness: Uncaught TypeError: le constructeur de <instantiates-itself-before-super> a rendu un autre objet |
+| `custom-elements/parser/parser-uses-constructed-element.html` | 0 / 0 | harness: Uncaught TypeError: the constructor of <instantiates-itself-before-super> returned another object |
 | `custom-elements/parser/parser-uses-create-an-element-for-a-token-svg.svg` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/parser/parser-uses-registry-of-owner-document.html` | 9 / 10 |  |
 | `custom-elements/parser/serializing-html-fragments-customized-builtins.html` | 0 / 3 |  |
@@ -131,7 +131,7 @@ honest of the two.
 | `custom-elements/parser/xml-parser-customized-builtin-input.xhtml` | 0 / 2 |  |
 | `custom-elements/perform-microtask-checkpoint-before-construction-xml-parser.xhtml` | 0 / 1 |  |
 | `custom-elements/perform-microtask-checkpoint-before-construction.html` | 0 / 2 |  |
-| `custom-elements/pseudo-class-defined-customized-builtins.html` | 0 / 4 | harness: Uncaught NotSupportedError: les éléments natifs personnalisés ne sont pas pris en charge |
+| `custom-elements/pseudo-class-defined-customized-builtins.html` | 0 / 4 | harness: Uncaught NotSupportedError: customized built-in elements are not supported |
 | `custom-elements/pseudo-class-defined.html` | 7 / 24 |  |
 | `custom-elements/range-and-constructors.html` | 0 / 2 |  |
 | `custom-elements/reaction-enqueued-after-nested-reactions-customized-builtins.html` | 0 / 1 |  |
@@ -144,7 +144,7 @@ honest of the two.
 | `custom-elements/reactions/CSSStyleDeclaration.html` | 0 / 30 |  |
 | `custom-elements/reactions/DOMStringMap.html` | 7 / 8 |  |
 | `custom-elements/reactions/DOMTokenList.html` | 16 / 19 |  |
-| `custom-elements/reactions/Document.html` | 3 / 12 |  |
+| `custom-elements/reactions/Document.html` | 4 / 12 |  |
 | `custom-elements/reactions/Element.html` | 45 / 47 |  |
 | `custom-elements/reactions/ElementContentEditable.html` | 0 / 2 |  |
 | `custom-elements/reactions/HTMLAnchorElement.html` | 0 / 1 |  |
@@ -187,17 +187,17 @@ honest of the two.
 | `custom-elements/reactions/customized-builtins/HTMLTableCellElement.html` | 0 / 16 |  |
 | `custom-elements/reactions/customized-builtins/HTMLTableColElement.html` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/reactions/customized-builtins/HTMLTimeElement.html` | 0 / 2 |  |
-| `custom-elements/registries/Construct.html` | 0 / 3 | harness: Uncaught TypeError: le constructeur de <d-e> a rendu un autre objet |
+| `custom-elements/registries/Construct.html` | 0 / 3 | harness: Uncaught TypeError: the constructor of <d-e> returned another object |
 | `custom-elements/registries/CustomElementRegistry-define.html` | 1 / 3 |  |
 | `custom-elements/registries/CustomElementRegistry-initialize.html` | 0 / 13 |  |
 | `custom-elements/registries/CustomElementRegistry-multi-register.html` | 0 / 2 |  |
-| `custom-elements/registries/CustomElementRegistry-upgrade.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/registries/CustomElementRegistry-upgrade.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `custom-elements/registries/Document-createElement.html` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/registries/Document-createElementNS.html` | 0 / 0 | harness: harness timeout exceeded |
 | `custom-elements/registries/Document-customElementRegistry.html` | 0 / 4 |  |
 | `custom-elements/registries/Document-importNode-cross-document.window.js` | 0 / 15 | harness: Test named 'Cloning with global registry' specified 1 'cleanup' function, and 1 failed. |
 | `custom-elements/registries/Document-importNode-explicit-registry.window.js` | 0 / 4 |  |
-| `custom-elements/registries/Document-importNode.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/registries/Document-importNode.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `custom-elements/registries/Element-attachShadow-disabled-shadow.window.js` | 2 / 7 |  |
 | `custom-elements/registries/Element-customElementRegistry-exceptions.html` | 0 / 3 |  |
 | `custom-elements/registries/Element-customElementRegistry.html` | 0 / 11 |  |
@@ -212,7 +212,7 @@ honest of the two.
 | `custom-elements/registries/adoption-null-registry-element.window.js` | 0 / 3 |  |
 | `custom-elements/registries/adoption-null-registry-shadow-root.window.js` | 0 / 7 |  |
 | `custom-elements/registries/adoption.window.js` | 0 / 36 | harness: Test named 'Adoption with global registry' specified 1 'cleanup' function, and 1 failed. |
-| `custom-elements/registries/constructor-direct-call-fallback-registry.window.js` | 1 / 2 | harness: Uncaught TypeError: le constructeur de <scoped-element-2> a rendu un autre objet |
+| `custom-elements/registries/constructor-direct-call-fallback-registry.window.js` | 1 / 2 | harness: Uncaught TypeError: the constructor of <scoped-element-2> returned another object |
 | `custom-elements/registries/constructor-from-another-window.window.js` | 1 / 3 |  |
 | `custom-elements/registries/constructor-reentry-createElement.window.js` | 1 / 4 |  |
 | `custom-elements/registries/constructor-reentry-with-different-definition.html` | 0 / 4 |  |
@@ -245,14 +245,14 @@ honest of the two.
 | `custom-elements/registries/valid-custom-element-names.html` | 2059 / 2371 |  |
 | `custom-elements/shadow-descendant-lifecycle-order.html` | 0 / 2 |  |
 | `custom-elements/state/ElementInternals-states.html` | 0 / 4 |  |
-| `custom-elements/state/state-css-selector-invalidation.html` | 0 / 6 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/state/state-css-selector-nth-of.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/state/state-css-selector-shadow-dom.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
-| `custom-elements/state/state-css-selector.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `custom-elements/state/state-css-selector-invalidation.html` | 0 / 6 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
+| `custom-elements/state/state-css-selector-nth-of.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
+| `custom-elements/state/state-css-selector-shadow-dom.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
+| `custom-elements/state/state-css-selector.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `custom-elements/state/state-pseudo-class.html` | 2 / 8 |  |
 | `custom-elements/throw-on-dynamic-markup-insertion-counter-construct-xml-parser.xhtml` | 0 / 11 |  |
 | `custom-elements/throw-on-dynamic-markup-insertion-counter-construct.html` | 0 / 11 | harness: harness timeout exceeded |
-| `custom-elements/throw-on-dynamic-markup-insertion-counter-cross-document.html` | 8 / 24 |  |
+| `custom-elements/throw-on-dynamic-markup-insertion-counter-cross-document.html` | 8 / 24 | harness: harness timeout exceeded |
 | `custom-elements/throw-on-dynamic-markup-insertion-counter-reactions-xml-parser.xhtml` | 0 / 11 |  |
 | `custom-elements/throw-on-dynamic-markup-insertion-counter-reactions.html` | 0 / 11 |  |
 | `custom-elements/upgrading.html` | 19 / 28 | harness: harness timeout exceeded |
@@ -269,22 +269,20 @@ honest of the two.
 | `shadow-dom/Document-prototype-importNode.html` | 0 / 2 |  |
 | `shadow-dom/DocumentOrShadowRoot-prototype-elementFromPoint.html` | 0 / 41 |  |
 | `shadow-dom/Element-interface-attachShadow-custom-element.html` | 3 / 5 |  |
-| `shadow-dom/Element-interface-attachShadow.html` | 5 / 6 |  |
 | `shadow-dom/Extensions-to-Event-Interface.html` | 9 / 16 |  |
 | `shadow-dom/HTMLSlotElement-interface.html` | 13 / 18 |  |
 | `shadow-dom/HighlightRegistry-highlightsFromPoint.html` | 0 / 4 |  |
 | `shadow-dom/MouseEvent-prototype-offsetX-offsetY.html` | 1 / 3 |  |
 | `shadow-dom/Node-prototype-cloneNode.html` | 2 / 4 |  |
-| `shadow-dom/ShadowRoot-interface.html` | 8 / 12 |  |
 | `shadow-dom/Slottable-mixin.html` | 3 / 4 |  |
 | `shadow-dom/accesskey.tentative.html` | 0 / 2 | harness: harness timeout exceeded |
 | `shadow-dom/assign-slottables-after-removing-shadow-tree-from-document.html` | 0 / 1 |  |
-| `shadow-dom/attach-shadow-non-html-namespace.html` | 0 / 0 | harness: harness timeout exceeded |
 | `shadow-dom/capturing-and-bubbling-event-listeners-across-shadow-trees.html` | 1 / 5 |  |
 | `shadow-dom/declarative/declarative-after-attachshadow.html` | 0 / 1 |  |
-| `shadow-dom/declarative/declarative-shadow-dom-attachment.html` | 0 / 0 | harness: harness timeout exceeded |
-| `shadow-dom/declarative/declarative-shadow-dom-available-to-element-internals.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `shadow-dom/declarative/declarative-shadow-dom-attachment.html` | 0 / 654 |  |
+| `shadow-dom/declarative/declarative-shadow-dom-available-to-element-internals.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `shadow-dom/declarative/declarative-shadow-dom-basic.html` | 2 / 22 |  |
+| `shadow-dom/declarative/declarative-shadow-dom-opt-in.html` | 110 / 120 | harness: harness timeout exceeded |
 | `shadow-dom/declarative/declarative-shadow-dom-repeats-slot-assignment.html` | 0 / 2 |  |
 | `shadow-dom/declarative/declarative-shadow-dom-repeats.html` | 0 / 3 |  |
 | `shadow-dom/declarative/declarative-shadow-dom-serialization.html` | 0 / 2 |  |
@@ -293,7 +291,7 @@ honest of the two.
 | `shadow-dom/declarative/declarative-shadow-dom-write-to-iframe.html` | 0 / 1 |  |
 | `shadow-dom/declarative/declarative-with-disabled-shadow.html` | 0 / 1 |  |
 | `shadow-dom/declarative/gethtml-ordering.html` | 0 / 0 | harness: harness timeout exceeded |
-| `shadow-dom/declarative/gethtml.html` | 0 / 0 | harness: harness timeout exceeded |
+| `shadow-dom/declarative/gethtml.html` | 0 / 6908 |  |
 | `shadow-dom/declarative/innerhtml-before-closing-tag.html` | 0 / 1 |  |
 | `shadow-dom/declarative/innerhtml-on-ordinary-template.html` | 0 / 1 |  |
 | `shadow-dom/declarative/move-template-before-closing-tag.html` | 2 / 3 |  |
@@ -316,7 +314,7 @@ honest of the two.
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-basic.html` | 0 / 2 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-clonenode-async-fetch.html` | 0 / 1 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-clonenode.html` | 0 / 13 |  |
-| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-fetched-module.html` | 0 / 0 | harness: harness timeout exceeded |
+| `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-fetched-module.html` | 0 / 0 | harness: Unhandled rejection: module './support/styles.css': type 'css' is not supported |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-idl-absent-and-empty.html` | 1 / 2 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-idl-feature-detection.html` | 0 / 1 |  |
 | `shadow-dom/declarative/tentative/shadowrootadoptedstylesheets/shadowrootadoptedstylesheets-idl-reflection.html` | 0 / 2 |  |
@@ -470,7 +468,7 @@ honest of the two.
 | `shadow-dom/focus/delegatesFocus-tabindex-change.html` | 0 / 1 |  |
 | `shadow-dom/focus/focus-autofocus.html` | 1 / 5 |  |
 | `shadow-dom/focus/focus-click-on-shadow-host.html` | 0 / 1 |  |
-| `shadow-dom/focus/focus-delegatesFocus-display-contents.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `shadow-dom/focus/focus-delegatesFocus-display-contents.html` | 0 / 0 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `shadow-dom/focus/focus-method-delegatesFocus.html` | 2 / 15 |  |
 | `shadow-dom/focus/focus-method-with-delegatesFocus.html` | 5 / 8 |  |
 | `shadow-dom/focus/focus-pseudo-matches-on-shadow-host.html` | 8 / 20 |  |
@@ -511,22 +509,22 @@ honest of the two.
 | `shadow-dom/leaktests/window-frames.html` | 0 / 1 |  |
 | `shadow-dom/manual-slot-assignment-with-details.html` | 0 / 1 |  |
 | `shadow-dom/offsetParent-across-shadow-boundaries.html` | 18 / 22 |  |
-| `shadow-dom/pointer-event-retargeting-leak.https.html` | 2 / 16 | harness: Uncaught TypeError: undefined n'est pas une fonction |
+| `shadow-dom/pointer-event-retargeting-leak.https.html` | 2 / 16 | harness: Uncaught TypeError: undefined is not a function |
 | `shadow-dom/reference-target/tentative/aria-labelledby.html` | 0 / 0 | harness: harness timeout exceeded |
 | `shadow-dom/reference-target/tentative/commandfor.html` | 0 / 3 |  |
 | `shadow-dom/reference-target/tentative/dom-mutation.html` | 0 / 15 |  |
 | `shadow-dom/reference-target/tentative/event-path.html` | 0 / 24 | harness: Uncaught { message: 'assert_true: ToggleEvent with source should be composed expected true got false', stack: 'Error' } |
-| `shadow-dom/reference-target/tentative/form.html` | 0 / 8 | harness: Uncaught TypeError: .attachInternals n'est pas une fonction (c'est undefined) |
+| `shadow-dom/reference-target/tentative/form.html` | 0 / 8 | harness: Uncaught TypeError: .attachInternals is not a function (it is undefined) |
 | `shadow-dom/reference-target/tentative/gethtml-serialization.html` | 0 / 4 |  |
 | `shadow-dom/reference-target/tentative/interestfor.tentative.html` | 0 / 3 |  |
 | `shadow-dom/reference-target/tentative/label-descendant-dynamic-updates.html` | 0 / 18 |  |
-| `shadow-dom/reference-target/tentative/label-descendant.html` | 0 / 8 |  |
+| `shadow-dom/reference-target/tentative/label-descendant.html` | 0 / 22 |  |
 | `shadow-dom/reference-target/tentative/label-for.html` | 0 / 14 |  |
 | `shadow-dom/reference-target/tentative/label-lifetime.html` | 0 / 3 |  |
 | `shadow-dom/reference-target/tentative/popovertarget.html` | 0 / 3 |  |
-| `shadow-dom/reference-target/tentative/property-reflection-idl-setters.html` | 0 / 0 | harness: harness timeout exceeded |
-| `shadow-dom/reference-target/tentative/property-reflection-imperative-setup.html` | 0 / 0 | harness: harness timeout exceeded |
-| `shadow-dom/reference-target/tentative/property-reflection.html` | 0 / 0 | harness: harness timeout exceeded |
+| `shadow-dom/reference-target/tentative/property-reflection-idl-setters.html` | 0 / 120 |  |
+| `shadow-dom/reference-target/tentative/property-reflection-imperative-setup.html` | 0 / 120 |  |
+| `shadow-dom/reference-target/tentative/property-reflection.html` | 0 / 121 |  |
 | `shadow-dom/reference-target/tentative/reference-target-basics.html` | 0 / 6 |  |
 | `shadow-dom/reference-target/tentative/shadowrootreferencetarget-idl-reflection.html` | 0 / 5 |  |
 | `shadow-dom/retarget-cross-document-shadow-root.html` | 0 / 6 |  |
@@ -540,50 +538,23 @@ honest of the two.
 | `shadow-dom/slots-fallback.html` | 6 / 13 |  |
 | `shadow-dom/slots.html` | 12 / 26 |  |
 | `shadow-dom/touch-event-retargeting-leak.html` | 0 / 2 |  |
-| `shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/attributes/test-006.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/methods/test-001.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/elements-and-dom-objects/extensions-to-element-interface/methods/test-002.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/activeElement-confirm-return-null.html` | 0 / 3 |  |
-| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/test-007.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/test-009.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/test-010.html` | 0 / 2 |  |
-| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/test-011.html` | 0 / 2 |  |
-| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/test-012.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-attributes/test-013.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods/test-001.html` | 0 / 2 |  |
 | `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods/test-004.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods/test-006.html` | 0 / 2 |  |
+| `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods/test-006.html` | 1 / 2 |  |
 | `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods/test-007.html` | 0 / 2 |  |
 | `shadow-dom/untriaged/elements-and-dom-objects/shadowroot-object/shadowroot-methods/test-010.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/events/event-dispatch/test-002.html` | 0 / 1 |  |
 | `shadow-dom/untriaged/events/event-dispatch/test-003.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/events/event-retargeting/test-003.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/events/retargeting-focus-events/test-001.html` | 0 / 6 |  |
-| `shadow-dom/untriaged/events/retargeting-focus-events/test-002.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/events/retargeting-focus-events/test-003.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/events/retargeting-relatedtarget/test-001.html` | 0 / 1 |  |
 | `shadow-dom/untriaged/events/retargeting-relatedtarget/test-002.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/events/retargeting-relatedtarget/test-003.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/html-elements-in-shadow-trees/html-forms/test-001.html` | 0 / 2 |  |
-| `shadow-dom/untriaged/html-elements-in-shadow-trees/html-forms/test-002.html` | 0 / 3 |  |
-| `shadow-dom/untriaged/html-elements-in-shadow-trees/html-forms/test-003.html` | 0 / 1 |  |
+| `shadow-dom/untriaged/html-elements-in-shadow-trees/html-forms/test-003.html` | 0 / 1 | harness: harness timeout exceeded |
 | `shadow-dom/untriaged/html-elements-in-shadow-trees/inert-html-elements/test-001.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/html-elements-in-shadow-trees/inert-html-elements/test-002.html` | 0 / 1 |  |
 | `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/dom-tree-accessors-001.html` | 1 / 14 |  |
 | `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/ownerdocument-001.html` | 1 / 6 |  |
-| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/ownerdocument-002.html` | 0 / 0 | harness: harness timeout exceeded |
-| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-005.html` | 0 / 2 |  |
+| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/ownerdocument-002.html` | 0 / 18 |  |
+| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-005.html` | 1 / 2 |  |
 | `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-007.html` | 0 / 2 |  |
-| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-009.html` | 0 / 14 |  |
-| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/test-011.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/shadow-trees/upper-boundary-encapsulation/window-named-properties-003.html` | 0 / 0 | harness: harness timeout exceeded |
 | `shadow-dom/untriaged/styles/test-001.html` | 0 / 2 |  |
-| `shadow-dom/untriaged/styles/test-003.html` | 0 / 3 |  |
 | `shadow-dom/untriaged/styles/test-005.html` | 0 / 1 |  |
 | `shadow-dom/untriaged/styles/test-008.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/user-interaction/active-element/test-001.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/user-interaction/active-element/test-002.html` | 0 / 1 |  |
-| `shadow-dom/untriaged/user-interaction/editing/inheritance-of-content-editable-001.html` | 0 / 3 |  |
+| `shadow-dom/untriaged/user-interaction/editing/inheritance-of-content-editable-001.html` | 2 / 3 |  |
 | `shadow-dom/untriaged/user-interaction/ranges-and-selections/test-001.html` | 0 / 2 |  |
 | `shadow-dom/untriaged/user-interaction/ranges-and-selections/test-002.html` | 0 / 2 |  |
 | `shadow-dom/wheel-event-related-target.html` | 0 / 1 |  |

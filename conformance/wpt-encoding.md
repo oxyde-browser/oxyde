@@ -5,7 +5,7 @@ Produced by `cargo run --release -p rutilium-wpt -- --publier encoding`, on the
 meant for a window are run; a file is "fully passing" when the harness
 completes and all its subtests pass.
 
-**Subtests passed: 88371 / 247547 (35.7%)** — fully passing files: 44 / 153 (28.8%).
+**Subtests passed: 88409 / 247612 (35.7%)** — fully passing files: 46 / 155 (29.7%).
 
 The subtest rate overestimates conformance: a file that crashes or that the harness
 gives up on reports no subtest, so it makes none fail. The file rate is the more
@@ -13,7 +13,7 @@ honest of the two.
 
 | Directory | Files passing | Subtests passed |
 |---|---:|---:|
-| `encoding` | 19 / 36 | 11516 / 12009 (95.9%) |
+| `encoding` | 21 / 38 | 11549 / 12067 (95.7%) |
 | `encoding/legacy-mb-japanese/euc-jp` | 1 / 14 | 11 / 36441 (0.0%) |
 | `encoding/legacy-mb-japanese/iso-2022-jp` | 3 / 13 | 14666 / 43642 (33.6%) |
 | `encoding/legacy-mb-japanese/shift_jis` | 9 / 24 | 59154 / 132551 (44.6%) |
@@ -21,7 +21,7 @@ honest of the two.
 | `encoding/legacy-mb-schinese/gb18030` | 1 / 2 | 276 / 529 (52.2%) |
 | `encoding/legacy-mb-schinese/gbk` | 1 / 2 | 83 / 131 (63.4%) |
 | `encoding/legacy-mb-tchinese/big5` | 3 / 23 | 2603 / 15874 (16.4%) |
-| `encoding/streams` | 6 / 13 | 54 / 124 (43.5%) |
+| `encoding/streams` | 6 / 13 | 59 / 131 (45.0%) |
 
 ## Files not fully passing
 
@@ -29,7 +29,7 @@ honest of the two.
 |---|---:|---|
 | `encoding/big5-encoder.html` | 1 / 13 |  |
 | `encoding/encodeInto-tail-unmodified.any.js` | 1 / 1 | harness: harness timeout exceeded |
-| `encoding/encodeInto.any.js` | 43 / 111 |  |
+| `encoding/encodeInto.any.js` | 44 / 111 |  |
 | `encoding/idlharness.any.js` | 0 / 1 |  |
 | `encoding/iso-2022-jp-encoder.html` | 1 / 12 |  |
 | `encoding/json-document-utf8.html` | 0 / 5 |  |
@@ -120,18 +120,18 @@ honest of the two.
 | `encoding/legacy-mb-tchinese/big5/big5-encode-href.html` | 0 / 0 | the harness did not finish |
 | `encoding/replacement-encodings.any.js` | 0 / 12 |  |
 | `encoding/single-byte-decoder-iframe.window.js` | 0 / 168 |  |
-| `encoding/single-byte-decoder.any.js` | 168 / 336 | harness: harness timeout exceeded |
+| `encoding/single-byte-decoder.any.js` | 168 / 336 |  |
+| `encoding/single-byte-encode-form.html` | 0 / 28 |  |
 | `encoding/sniffing.html` | 0 / 1 |  |
 | `encoding/streams/backpressure.any.js` | 0 / 4 |  |
 | `encoding/streams/decode-attributes.any.js` | 8 / 28 |  |
 | `encoding/streams/decode-bad-chunks.any.js` | 0 / 5 | harness: harness timeout exceeded |
-| `encoding/streams/decode-non-utf8.any.js` | 4 / 26 | harness: Unhandled rejection: TextDecoder : suite d'octets invalide en UTF-16BE |
+| `encoding/streams/decode-non-utf8.any.js` | 4 / 26 | harness: Unhandled rejection: TextDecoder: invalid byte sequence in UTF-16BE |
 | `encoding/streams/encode-bad-chunks.any.js` | 0 / 6 | harness: harness timeout exceeded |
-| `encoding/streams/encode-utf8.any.js` | 6 / 19 |  |
+| `encoding/streams/encode-utf8.any.js` | 11 / 26 |  |
 | `encoding/streams/realms.window.js` | 0 / 0 | harness: harness timeout exceeded |
 | `encoding/textdecoder-arguments.any.js` | 3 / 4 |  |
 | `encoding/textdecoder-copy.any.js` | 1 / 2 |  |
-| `encoding/textdecoder-mistakes.any.js` | 106 / 108 |  |
 | `encoding/textdecoder-streaming.any.js` | 16 / 32 |  |
 | `encoding/unsupported-encodings.any.js` | 0 / 14 |  |
 | `encoding/utf-32-from-win1252.html` | 0 / 8 |  |

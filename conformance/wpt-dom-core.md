@@ -49,9 +49,10 @@ of a regression.
 `html/webappapis/`: 732 subtests passed out of 1,546, the same before and
 after #109 and #121.
 
-Detail by directory: [wpt.md](wpt.md) for `dom/` (46,896 out of 53,271),
-[wpt-composants.md](wpt-composants.md) for `custom-elements/` and
-`shadow-dom/` (2,857 out of 5,591).
+At the time of these readings, `dom/` stood at 46,896 subtests out of 53,271 and
+`custom-elements/` with `shadow-dom/` at 2,857 out of 5,591. The current detail by
+directory is in [wpt.md](wpt.md) and [wpt-composants.md](wpt-composants.md), which have
+been regenerated since.
 
 ## The same path from WebAssembly
 
