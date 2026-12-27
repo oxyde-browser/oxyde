@@ -797,6 +797,9 @@ struct FrameView {
     corner: (f32, f32),
     /// Width and height of that box.
     size: (f32, f32),
+    /// What the boxes of the page around the frame that hide their
+    /// overflow let show, in the coordinates of the page.
+    clip: Option<rutilium_layout::Rect>,
     /// Address of the frame's document.
     base: Url,
 }
@@ -1093,6 +1096,9 @@ struct FindMatch {
     /// Its rectangles, one per line it spans, in the coordinates of its
     /// own document.
     rects: Vec<rutilium_layout::Rect>,
+    /// What the boxes around it that hide their overflow let show of it,
+    /// in the same coordinates.
+    clip: Option<rutilium_layout::Rect>,
     /// The `<iframe>` element whose document holds it, for a frame drawn
     /// by the page.
     frame: Option<NodeId>,
@@ -4021,8 +4027,9 @@ impl Page {
             if rect.w <= 0.0 || rect.h <= 0.0 {
                 continue;
             }
-            let (list, view) =
+            let (list, mut view) =
                 self.paint_frame_document(element, *document, rect, &documents, text, 0);
+            view.clip = rutilium_layout::clip_around(tree, element);
             lists.insert(element, list);
             self.frame_views.insert(element, view);
         }
@@ -4156,6 +4163,7 @@ impl Page {
                 origin,
                 corner: (rect.x, rect.y),
                 size: (rect.w, rect.h),
+                clip: None,
                 base,
             },
         )
@@ -4200,10 +4208,14 @@ impl Page {
         let mut matches: Vec<FindMatch> = self
             .tree
             .as_ref()
-            .map(|tree| rutilium_layout::find_text(tree, query))
+            .map(|tree| rutilium_layout::find_matches(tree, query))
             .unwrap_or_default()
             .into_iter()
-            .map(|rects| FindMatch { rects, frame: None })
+            .map(|found| FindMatch {
+                rects: found.rects,
+                clip: found.clip,
+                frame: None,
+            })
             .collect();
         let mut frames: Vec<NodeId> = self.frame_views.keys().copied().collect();
         frames.sort_by_key(|element| element.index());
@@ -4216,11 +4228,12 @@ impl Page {
                 continue;
             };
             matches.extend(
-                rutilium_layout::find_text(&view.tree, query)
+                rutilium_layout::find_matches(&view.tree, query)
                     .into_iter()
                     .take(room)
-                    .map(|rects| FindMatch {
-                        rects,
+                    .map(|found| FindMatch {
+                        rects: found.rects,
+                        clip: found.clip,
                         frame: Some(element),
                     }),
             );
@@ -4229,39 +4242,45 @@ impl Page {
     }
 
     /// The rectangles of `found` in the coordinates of the page. Those of
-    /// a frame follow its scroll position; with `clip`, only the part
-    /// inside the frame's box is kept, as that is all that shows.
+    /// a frame follow its scroll position; with `clip`, only what shows is
+    /// kept: the part inside the boxes that hide their overflow, and
+    /// inside the frame's box.
     fn find_rects(&self, found: &FindMatch, clip: bool) -> Vec<rutilium_layout::Rect> {
+        // First what its own document hides of it.
+        let own = rutilium_layout::TextMatch {
+            rects: found.rects.clone(),
+            clip: found.clip.filter(|_| clip),
+        }
+        .visible();
         let Some(element) = found.frame else {
-            return found.rects.clone();
+            return own;
         };
         let Some(view) = self.frame_views.get(&element) else {
             return Vec::new();
         };
         let scrolled = self.scrolling.lock().offset(scroll_id(element));
-        found
-            .rects
-            .iter()
-            .filter_map(|rect| {
-                let mut rect = rutilium_layout::Rect {
+        let placed = rutilium_layout::TextMatch {
+            rects: own
+                .into_iter()
+                .map(|rect| rutilium_layout::Rect {
                     x: rect.x + view.corner.0 - scrolled.0,
                     y: rect.y + view.corner.1 - scrolled.1,
-                    ..*rect
-                };
-                if clip {
-                    let right = (rect.x + rect.w).min(view.corner.0 + view.size.0);
-                    let bottom = (rect.y + rect.h).min(view.corner.1 + view.size.1);
-                    rect.x = rect.x.max(view.corner.0);
-                    rect.y = rect.y.max(view.corner.1);
-                    rect.w = right - rect.x;
-                    rect.h = bottom - rect.y;
-                    if rect.w <= 0.0 || rect.h <= 0.0 {
-                        return None;
-                    }
-                }
-                Some(rect)
-            })
-            .collect()
+                    ..rect
+                })
+                .collect(),
+            clip: clip.then_some(rutilium_layout::Rect {
+                x: view.corner.0,
+                y: view.corner.1,
+                w: view.size.0,
+                h: view.size.1,
+            }),
+        };
+        // Then what the page hides of the frame itself.
+        rutilium_layout::TextMatch {
+            rects: placed.visible(),
+            clip: view.clip.filter(|_| clip),
+        }
+        .visible()
     }
 
     /// Passe à l'occurrence suivante (`forward`) ou précédente de la
@@ -9016,8 +9035,69 @@ mod tests {
         // A new layout keeps them.
         p.update(&mut text, VIEWPORT);
         assert_eq!(p.find_status().count, 3);
+        // In a box of the page that hides its overflow, the frame's
+        // occurrences are not marked under the box.
+        let mut boxed = page(
+            "<body style='margin:0'><div style='overflow:hidden;width:100px;height:30px'>
+             <iframe src='inner.html' style='border:0;width:200px;height:100px;display:block'></iframe>
+             </div>",
+        );
+        assert!(boxed.set_frame(
+            &frame,
+            Some(
+                "<body style='margin:0'><p style='margin:0;height:20px'>needle</p>
+                 <p style='margin:0;height:20px'>needle</p><p style='margin:0;height:20px'>needle</p>"
+            )
+        ));
+        boxed.run_scripts();
+        boxed.load_ready_frames();
+        boxed.update(&mut text, VIEWPORT);
+        assert_eq!(boxed.find("needle").count, 3);
+        let shown = marks(&boxed);
+        assert!(!shown.is_empty());
+        assert!(
+            shown
+                .iter()
+                .all(|r| r.y + r.h <= 30.01 && r.x + r.w <= 100.01),
+            "{shown:?}"
+        );
         assert_eq!(p.find("").count, 0);
         assert!(marks(&p).is_empty());
+    }
+
+    #[test]
+    fn the_search_marks_nothing_that_a_box_hides() {
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<body style='margin:0'>
+             <div style='overflow:hidden;width:100px;height:30px'>
+               <p style='margin:0;height:20px'>needle</p>
+               <p style='margin:0;height:20px'>needle</p>
+               <p style='margin:0;height:20px'>needle</p>
+             </div>
+             <p style='margin:0;height:20px'>needle below</p>",
+        );
+        p.update(&mut text, VIEWPORT);
+        // All four are found; the box shows the first and part of the
+        // second, and nothing of it is marked under the box.
+        assert_eq!(p.find("needle").count, 4);
+        let marks: Vec<rutilium_paint::Rect> = p
+            .display_list()
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                rutilium_paint::DisplayItem::Rect { rect, color, .. }
+                    if *color == FIND_CURRENT || *color == FIND_HIGHLIGHT =>
+                {
+                    Some(*rect)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(marks.len(), 3, "{marks:?}");
+        assert!(marks[0].y + marks[0].h <= 30.0, "{marks:?}");
+        assert!(marks[1].y + marks[1].h <= 30.0 + 0.01, "{marks:?}");
+        assert!(marks[2].y >= 30.0, "{marks:?}");
     }
 
     #[test]

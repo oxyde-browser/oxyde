@@ -5,7 +5,9 @@
 //! en ligne (`<b>`, `<a>`), pas des blocs. Elle ignore la casse.
 //!
 //! LIMITES CONNUES : les rectangles sont ceux de la mise en page, sans les
-//! transformations ni le défilement des zones défilantes internes ; les
+//! transformations ni le défilement des zones défilantes internes ; une
+//! occurrence dit ce que les boîtes qui cachent leur débordement en laissent
+//! voir ([`TextMatch::clip`]), sans leurs coins arrondis ; les
 //! puces de liste et le texte de remplacement des images ne sont pas
 //! cherchés.
 
@@ -102,34 +104,127 @@ pub(crate) fn range_rects(fragment: &TextFragment, start: usize, end: usize) -> 
         .collect()
 }
 
-fn search_text(fragment: &TextFragment, needle: &str, out: &mut Vec<Vec<Rect>>) {
+/// One occurrence of a text searched for.
+#[derive(Clone, Debug, PartialEq)]
+pub struct TextMatch {
+    /// Its rectangles in the coordinates of the page, one per line it
+    /// spans.
+    pub rects: Vec<Rect>,
+    /// What shows of it at most: the part common to the padding boxes of
+    /// the boxes around it that cut their content (`overflow` other than
+    /// `visible`). `None` when nothing cuts it.
+    pub clip: Option<Rect>,
+}
+
+impl TextMatch {
+    /// The rectangles of the occurrence that are not cut away.
+    #[must_use]
+    pub fn visible(&self) -> Vec<Rect> {
+        self.rects
+            .iter()
+            .filter_map(|rect| match &self.clip {
+                Some(clip) => intersect(rect, clip),
+                None => Some(*rect),
+            })
+            .collect()
+    }
+}
+
+/// The part common to `a` and `b`, if any.
+fn intersect(a: &Rect, b: &Rect) -> Option<Rect> {
+    let x = a.x.max(b.x);
+    let y = a.y.max(b.y);
+    let w = (a.x + a.w).min(b.x + b.w) - x;
+    let h = (a.y + a.h).min(b.y + b.h) - y;
+    (w > 0.0 && h > 0.0).then_some(Rect { x, y, w, h })
+}
+
+fn search_text(
+    fragment: &TextFragment,
+    needle: &str,
+    clip: Option<Rect>,
+    out: &mut Vec<TextMatch>,
+) {
     for (start, end) in occurrences(&fragment.text, needle) {
         if out.len() >= MAX_MATCHES {
             return;
         }
         let rects = range_rects(fragment, start, end);
         if !rects.is_empty() {
-            out.push(rects);
+            out.push(TextMatch { rects, clip });
         }
     }
 }
 
-fn search(fragment: &Fragment, needle: &str, out: &mut Vec<Vec<Rect>>) {
+fn search(fragment: &Fragment, needle: &str, out: &mut Vec<TextMatch>) {
     // Parcours itératif : la profondeur d'un document n'est pas bornée.
-    let mut stack = vec![fragment];
-    while let Some(fragment) = stack.pop() {
+    let mut stack = vec![(fragment, None::<Rect>)];
+    while let Some((fragment, clip)) = stack.pop() {
         if out.len() >= MAX_MATCHES {
             return;
         }
         match fragment {
-            Fragment::Box(b) => stack.extend(b.children.iter().rev()),
+            Fragment::Box(b) => {
+                // As the painter does: a box that cuts its content shows
+                // nothing outside its padding box. An empty common part
+                // stays a clip, of no size.
+                let clip = if crate::clips_content(&b.style) {
+                    let port = crate::padding_box(b);
+                    Some(match clip {
+                        Some(outer) => intersect(&port, &outer).unwrap_or(Rect {
+                            w: 0.0,
+                            h: 0.0,
+                            ..port
+                        }),
+                        None => port,
+                    })
+                } else {
+                    clip
+                };
+                stack.extend(b.children.iter().rev().map(|child| (child, clip)));
+            }
             Fragment::Text(t) => {
-                search_text(t, needle, out);
+                search_text(t, needle, clip, out);
                 // Les boîtes en ligne-bloc portent leur propre texte.
-                stack.extend(t.boxes.iter().rev());
+                stack.extend(t.boxes.iter().rev().map(|child| (child, clip)));
             }
         }
     }
+}
+
+/// What the boxes around the box of `node` that cut their content let
+/// show: the part common to their padding boxes, of no size if they have
+/// nothing in common. `None` when nothing cuts it, or when `node` has no
+/// box.
+#[must_use]
+pub fn clip_around(tree: &LayoutTree, node: rutilium_dom::NodeId) -> Option<Rect> {
+    let mut stack: Vec<(&Fragment, Option<Rect>)> =
+        tree.root.iter().map(|root| (root, None)).collect();
+    while let Some((fragment, clip)) = stack.pop() {
+        match fragment {
+            Fragment::Box(b) => {
+                if b.node == Some(node) {
+                    return clip;
+                }
+                let clip = if crate::clips_content(&b.style) {
+                    let port = crate::padding_box(b);
+                    Some(match clip {
+                        Some(outer) => intersect(&port, &outer).unwrap_or(Rect {
+                            w: 0.0,
+                            h: 0.0,
+                            ..port
+                        }),
+                        None => port,
+                    })
+                } else {
+                    clip
+                };
+                stack.extend(b.children.iter().map(|child| (child, clip)));
+            }
+            Fragment::Text(t) => stack.extend(t.boxes.iter().map(|child| (child, clip))),
+        }
+    }
+    None
 }
 
 /// Occurrences de `needle` dans le texte de la page, dans l'ordre du
@@ -138,6 +233,17 @@ fn search(fragment: &Fragment, needle: &str, out: &mut Vec<Vec<Rect>>) {
 /// rien ; au plus [`MAX_MATCHES`] occurrences sont rendues.
 #[must_use]
 pub fn find_text(tree: &LayoutTree, needle: &str) -> Vec<Vec<Rect>> {
+    find_matches(tree, needle)
+        .into_iter()
+        .map(|found| found.rects)
+        .collect()
+}
+
+/// As [`find_text`], with what cuts each occurrence: an occurrence in a
+/// box that hides its overflow is still found, and [`TextMatch::visible`]
+/// tells what shows of it.
+#[must_use]
+pub fn find_matches(tree: &LayoutTree, needle: &str) -> Vec<TextMatch> {
     let needle = needle.to_lowercase();
     let mut out = Vec::new();
     if needle.is_empty() {

@@ -27,7 +27,7 @@ mod selection;
 mod table;
 
 pub use controls::{PASSWORD_MASK, area_caret_at, field_caret_at};
-pub use find::{MAX_MATCHES, find_text};
+pub use find::{MAX_MATCHES, TextMatch, clip_around, find_matches, find_text};
 pub use selection::{TextSelection, select_all, select_between, select_word};
 
 use std::sync::Arc;
