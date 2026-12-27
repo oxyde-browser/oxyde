@@ -2541,6 +2541,7 @@ impl Page {
         engine.set_cookies(&self.cookies);
         engine.set_viewport(self.viewport.width, self.viewport.height);
         engine.set_layout_env(self.layout_env());
+        engine.set_ready_state(&mut self.doc, "loading");
         for (index, slot) in scripts.iter().enumerate() {
             let source = match slot {
                 ScriptSlot::Inline(source)
@@ -2564,6 +2565,7 @@ impl Page {
             engine.eval_module(&mut self.doc, source, id);
         }
         let root = self.doc.root();
+        engine.set_ready_state(&mut self.doc, "interactive");
         engine.dispatch(&mut self.doc, Some(root), "DOMContentLoaded");
         // Les cadres se chargent avant l'événement `load` de la page.
         for frame in &mut self.frames {
@@ -2595,6 +2597,7 @@ impl Page {
             }
         }
         self.tasks = later;
+        engine.set_ready_state(&mut self.doc, "complete");
         engine.dispatch(&mut self.doc, None, "load");
         engine.take_dirty();
         self.engine = Some(engine);

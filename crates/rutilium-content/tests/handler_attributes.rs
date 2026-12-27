@@ -62,3 +62,54 @@ fn global_declarations_named_like_handlers_still_work() {
         "declared:message var onerror:boom"
     );
 }
+
+fn out_after_load(html: &str) -> String {
+    let mut page = Page::from_html(Url::parse("https://exemple.test/").expect("url"), html);
+    page.run_scripts();
+    for _ in 0..50 {
+        let Some(due) = page.next_wake() else { break };
+        page.tick(due);
+    }
+    let doc = page.document();
+    let body = doc.find_html_element(doc.root(), "body").expect("body");
+    doc.element(body)
+        .and_then(|e| e.attr("data-out"))
+        .unwrap_or_default()
+        .to_owned()
+}
+
+#[test]
+fn the_document_tells_its_progress() {
+    assert_eq!(
+        out_after_load(
+            "<body onload=\"seen.push('body:' + event.type + ':' + (this === window)); show()\">
+             <script>
+             var seen = [document.readyState];
+             var show = () => document.body.setAttribute('data-out', seen.join(' '));
+             document.onreadystatechange = () => seen.push('prop:' + document.readyState);
+             document.addEventListener('readystatechange', () => seen.push('heard:' + document.readyState));
+             document.addEventListener('DOMContentLoaded', () => seen.push('ready:' + document.readyState));
+             window.addEventListener('load', () => seen.push('load:' + document.readyState));
+             </script>"
+        ),
+        "loading heard:interactive prop:interactive ready:interactive heard:complete \
+         prop:complete load:complete body:load:true"
+    );
+}
+
+#[test]
+fn an_object_is_not_a_handler() {
+    assert_eq!(
+        out_after_load(
+            "<body><b id=b></b><script>
+             var seen = [];
+             const b = document.getElementById('b');
+             b.onmousedown = { handleEvent() { seen.push('wrong'); } };
+             seen.push(b.onmousedown);
+             b.dispatchEvent(new MouseEvent('mousedown', { bubbles: true }));
+             document.body.setAttribute('data-out', seen.map(String).join(' '));
+             </script>"
+        ),
+        "[object Object]"
+    );
+}

@@ -2,7 +2,8 @@
 //
 // LIMITS:
 // - nothing is written to disk: a database lives as long as its page, and
-//   frames and workers each have their own;
+//   each document has its own, so that two documents of the same origin
+//   share nothing;
 // - a request is carried out when it is made, and only its event is
 //   deferred; two transactions open on the same store therefore interleave
 //   instead of running one after the other;
@@ -11,7 +12,7 @@
 // - what a listener throws does not abort the transaction;
 // - an upgrade does not wait for other connections to close (`blocked` is
 //   never fired).
-(function () {
+(function (task) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -313,12 +314,9 @@
   };
 
   // A transaction takes requests while the task that created it runs, and
-  // while one of its requests is being answered: `active` counts those
-  // tasks, each one ending at the next turn of the event loop.
-  const activate = (t) => {
-    t.active += 1;
-    later(() => { t.active -= 1; });
-  };
+  // while one of its requests is being answered: `active` is that task, as
+  // numbered by the host (`task()` is the number of the running one).
+  const activate = (t) => { t.active = task(); };
 
   // ---- Transactions --------------------------------------------------------------------------
   class IDBTransaction extends EventTarget {
@@ -328,7 +326,7 @@
       super();
       this.#t = {
         connection, names, mode, durability, pending: 0, finished: false, aborted: false,
-        error: null, saved: null, handles: new Map(), onDone: null, checking: false, active: 0,
+        error: null, saved: null, handles: new Map(), onDone: null, checking: false, active: -1,
       };
       activate(this.#t);
       this.oncomplete = null;
@@ -415,7 +413,7 @@
   // Runs `work` now and reports its outcome on a new request, later.
   const request = (transaction, source, work, existing) => {
     const t = state(transaction);
-    if (t.finished || t.active === 0) {
+    if (t.finished || t.active !== task()) {
       throw fail("TransactionInactiveError", "the transaction is not active");
     }
     const made = existing ?? new IDBRequest(internal);
@@ -467,7 +465,7 @@
     const t = state(transaction);
     const store = t.connection.database.stores.get(name);
     if (store === undefined || handle.deleted) throw fail("InvalidStateError", "the object store was deleted");
-    if (t.finished || t.active === 0) {
+    if (t.finished || t.active !== task()) {
       throw fail("TransactionInactiveError", "the transaction is not active");
     }
     return store;
@@ -977,7 +975,7 @@
       if (!transaction || state(transaction).finished) {
         throw fail("InvalidStateError", "object stores change during an upgrade");
       }
-      if (state(transaction).active === 0) {
+      if (state(transaction).active !== task()) {
         throw fail("TransactionInactiveError", "the upgrade transaction is not active");
       }
       saveForAbort(transaction);
@@ -1160,4 +1158,4 @@
   }
   const factory = new IDBFactory(internal);
   define(global, "indexedDB", { get: () => factory, enumerable: true, configurable: true });
-})();
+})

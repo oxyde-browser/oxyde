@@ -100,6 +100,9 @@ struct DomHost {
     pinned: std::collections::HashSet<u32>,
     /// Profondeur des tâches en cours ([`ScriptEngine::run`]).
     task_depth: u32,
+    /// Number of the running task: a transaction of IndexedDB is active
+    /// only in the task that created it or that answers one of its requests.
+    task_serial: u64,
     /// Taille de la table des enveloppes qui déclenche son ménage.
     prune_at: usize,
     /// Nature des documents autres que celui de la page, par index de nœud.
@@ -121,6 +124,9 @@ struct DomHost {
     /// quand elle y a laissé `undefined`. Une autre valeur lue dans
     /// `window.event` est celle de la page : on n'y touche plus.
     window_event: Option<ObjId>,
+    /// `document.readyState` of the page: `loading` while its scripts
+    /// run, `interactive` from then to the `load` event, then `complete`.
+    ready_state: &'static str,
     /// Écouteurs de molette posés depuis le chargement : 0 aucun, 1 des
     /// passifs seulement, 2 au moins un qui peut annuler le défilement.
     wheel_listeners: u8,
@@ -1125,7 +1131,14 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
         {
             return Some(frames::property(vm, node, key));
         }
-        "readyState" if is_document => string("complete"),
+        "readyState" if is_document => {
+            // Only the document of the page is ever seen loading.
+            if node == h.doc.root() {
+                string(h.ready_state)
+            } else {
+                string("complete")
+            }
+        }
         "baseURI" => {
             let version = h.doc.version();
             let cached = h
@@ -2179,6 +2192,15 @@ fn add_timer(
     Ok(Value::Number(f64::from(id)))
 }
 
+/// Number of the running task, for the setup scripts that tell one task
+/// from the next.
+#[allow(clippy::cast_precision_loss)]
+fn task_serial(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
+    Ok(Value::Number(
+        host(vm).map_or(0.0, |h| h.task_serial as f64),
+    ))
+}
+
 fn set_timeout(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     add_timer(vm, args, false, 0.0, false)
 }
@@ -2766,6 +2788,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             pins: None,
             pinned: std::collections::HashSet::new(),
             task_depth: 0,
+            task_serial: 0,
             prune_at: 1024,
             kinds: HashMap::new(),
             lists: Vec::new(),
@@ -2777,6 +2800,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             protos: fresh.protos,
             listeners: Vec::new(),
             window_event: None,
+            ready_state: "complete",
             wheel_listeners: 0,
             observers: Vec::new(),
             observers_notify: None,
@@ -2958,7 +2982,9 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     // Flux : `ReadableStream`, `WritableStream`, `TransformStream`.
     vm.eval_script(include_str!("script/streams.js"))?;
     // IndexedDB, kept in memory.
-    vm.eval_script(include_str!("script/indexeddb.js"))?;
+    let factory = vm.eval_script(include_str!("script/indexeddb.js"))?;
+    let task = Value::Object(vm.new_function("task", 0, task_serial));
+    vm.call(&factory, &Value::Undefined, &[task])?;
     // Observables : `Observable`, `Subscriber`, `EventTarget.when()`.
     let observable = vm.eval_script(include_str!("script/observable.js"))?;
     let abort = vm.get(&hooks, "abort")?;
@@ -3244,6 +3270,9 @@ impl ScriptEngine {
         if let Some(h) = host(vm) {
             std::mem::swap(&mut h.doc, doc);
             h.task_depth += 1;
+            if h.task_depth == 1 {
+                h.task_serial += 1;
+            }
         }
         scripts::note_existing(vm);
         // Le temps des animations n'avance pas pendant la tâche.
@@ -3497,6 +3526,8 @@ impl ScriptEngine {
                 else {
                     return;
                 };
+                // Each callback is a task of its own.
+                h.task_serial += 1;
                 let callback = h.timers[index].callback.clone();
                 let args = if h.timers[index].frame {
                     // HTML Standard §8.10: the callback receives the
@@ -3869,6 +3900,20 @@ impl ScriptEngine {
     /// Vrai si le DOM a changé depuis le dernier appel.
     pub(crate) fn take_dirty(&mut self) -> bool {
         host(&mut self.vm).is_some_and(|h| std::mem::take(&mut h.dirty))
+    }
+
+    /// Moves `document.readyState` on and, past `loading`, tells the
+    /// document with a `readystatechange` event.
+    pub(crate) fn set_ready_state(&mut self, doc: &mut Document, state: &'static str) {
+        if let Some(h) = host(&mut self.vm) {
+            h.ready_state = state;
+        }
+        if state != "loading" {
+            let root = doc.root();
+            self.run(doc, |vm| {
+                events::dispatch_progress(vm, root, "readystatechange")
+            });
+        }
     }
 
     pub(crate) fn set_viewport(&mut self, width: f32, height: f32) {
