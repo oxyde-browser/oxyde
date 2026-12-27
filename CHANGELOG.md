@@ -29,6 +29,10 @@ of the version.
   site, shown by a process of its own, is searched too: the browser adds up what each
   process finds and steps from the page's occurrences to those of each frame and back,
   and the page scrolls to the frame that holds the current one.
+- A capture with a renderer process (`--screenshot --page-only --multi-process`) no longer
+  waits a minute and fails on a page that animates without end, and no longer renders a
+  slow page before it has loaded: it waits two seconds from the page's last network
+  request, fifteen seconds at most from the commit.
 - The frames of all the pages together get sixty-four processes at most; past that a
   frame stays empty.
 - A frame of another site held by a frame of another site is loaded and drawn too, in a
