@@ -2941,6 +2941,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     vm.eval_script(include_str!("script/intl.js"))?;
     // Flux : `ReadableStream`, `WritableStream`, `TransformStream`.
     vm.eval_script(include_str!("script/streams.js"))?;
+    // IndexedDB, kept in memory.
+    vm.eval_script(include_str!("script/indexeddb.js"))?;
     // Observables : `Observable`, `Subscriber`, `EventTarget.when()`.
     let observable = vm.eval_script(include_str!("script/observable.js"))?;
     let abort = vm.get(&hooks, "abort")?;
