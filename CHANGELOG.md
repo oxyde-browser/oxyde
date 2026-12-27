@@ -28,6 +28,10 @@ of the version.
   are counted and marked, and stepping to one scrolls its frame to it. A frame of another
   site, shown by a process of its own, is searched too: the browser adds up what each
   process finds and steps from the page's occurrences to those of each frame and back.
+- Text can be selected and copied in a frame of another site: a selection started in such a
+  frame is its document's, the context menu asks the frame under the pointer what to offer
+  (its link, its selection, its field) and its entries act there, and what is pasted goes
+  to the frame that has the keyboard.
 - Frames: a frame of another site than its page now runs, in a renderer process of its own
   locked to its site, and exchanges messages with its page (`postMessage`). The browser
   draws it in the page at the size of the frame, and it takes clicks, the wheel and the
