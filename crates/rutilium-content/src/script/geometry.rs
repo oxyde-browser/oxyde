@@ -238,7 +238,7 @@ fn unchanged_for_rendering(doc: &rutilium_dom::Document, geometry: &Geometry) ->
     doc.render_version() == geometry.render_version
         && doc
             .quiet_attributes_since(geometry.version)
-            .all(|name| !geometry.attributes.contains(name))
+            .is_some_and(|mut names| names.all(|name| !geometry.attributes.contains(name)))
 }
 
 /// Géométrie à jour du document de la page, recalculée si besoin.
