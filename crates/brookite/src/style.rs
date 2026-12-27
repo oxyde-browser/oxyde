@@ -1940,6 +1940,13 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
 
 static UA_SHEET: LazyLock<Stylesheet> = LazyLock::new(|| parse_stylesheet(include_str!("ua.css")));
 
+/// The attributes the browser's own style sheet reads (see
+/// [`Stylesheet::attributes`]).
+#[must_use]
+pub fn ua_attributes() -> &'static [String] {
+    &UA_SHEET.attributes
+}
+
 /// Attributs de présentation SVG repris tels quels comme déclarations.
 const SVG_PRESENTATION: [&str; 18] = [
     "font-family",
