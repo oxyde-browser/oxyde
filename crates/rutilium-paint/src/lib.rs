@@ -1685,6 +1685,22 @@ mod tests {
             frame_box(&list, 2, &still),
             Some(rect(220.0, 20.0, 80.0, 80.0))
         );
+        // A fixed frame stays where it is when the window scrolls.
+        let fixed = DisplayList {
+            items: vec![
+                DisplayItem::PushFixed,
+                DisplayItem::Frame {
+                    id: 5,
+                    rect: rect(150.0, 230.0, 200.0, 60.0),
+                },
+                DisplayItem::PopTransform,
+            ],
+            ..DisplayList::default()
+        };
+        assert_eq!(
+            frame_box(&fixed, 5, &still),
+            frame_box(&fixed, 5, &scrolled)
+        );
         // No place for it, or one that cannot be told: nothing.
         assert_eq!(frame_box(&list, 3, &still), None);
         assert_eq!(frame_box(&list, 1, &|_| (f32::NAN, f32::INFINITY)), None);

@@ -471,7 +471,7 @@ impl RemotePage {
     /// its own process scrolls to within the frame.
     ///
     /// LIMIT: only the window scrolls, not a scroll zone of the page that
-    /// holds the frame; a frame taller than the window is shown from its
+    /// holds the frame, and only where that moves the frame's place; a frame taller than the window is shown from its
     /// top, wherever the occurrence is in it.
     fn reveal_frame(&mut self, frame: u32) {
         let Some(place) =
@@ -480,12 +480,27 @@ impl RemotePage {
             return;
         };
         let (width, height) = self.viewport;
-        let fits_x = place.x >= 0.0 && place.x + place.w <= width;
-        let fits_y = place.y >= 0.0 && place.y + place.h <= height;
+        let (x, y) = self.scroll.offset(ROOT_SCROLLER);
+        // A place that does not follow the window when it scrolls (a
+        // fixed frame) is not brought closer by scrolling: the window
+        // stays where it is. Asked of the picture itself: where the place
+        // would be with the window one pixel further.
+        let Some(nudged) = rutilium_paint::frame_box(&self.own, frame, &|zone| {
+            let (left, top) = self.scroll.offset(zone);
+            if zone == ROOT_SCROLLER {
+                (left + 1.0, top + 1.0)
+            } else {
+                (left, top)
+            }
+        }) else {
+            return;
+        };
+        let follows = |before: f32, after: f32| (before - after - 1.0).abs() < 0.01;
+        let fits_x = !follows(place.x, nudged.x) || (place.x >= 0.0 && place.x + place.w <= width);
+        let fits_y = !follows(place.y, nudged.y) || (place.y >= 0.0 && place.y + place.h <= height);
         if fits_x && fits_y {
             return;
         }
-        let (x, y) = self.scroll.offset(ROOT_SCROLLER);
         let margin = 64.0f32.min(height / 4.0);
         let target_x = if fits_x {
             x
