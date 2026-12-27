@@ -343,6 +343,7 @@ impl Engine<'_> {
             text: String::new(),
             preserves_space: false,
             boxes: Vec::new(),
+            decorations: Vec::new(),
         }))
     }
 
