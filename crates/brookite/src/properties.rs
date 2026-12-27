@@ -568,6 +568,16 @@ fn all_sides(make: fn(Side) -> Longhand, value: &Value) -> Pairs {
         .collect()
 }
 
+/// The two sides a logical shorthand such as `padding-inline` or
+/// `border-block-color` sets, start first.
+fn axis_sides(name: &str) -> [Side; 2] {
+    if name.contains("-inline") {
+        [Side::Left, Side::Right]
+    } else {
+        [Side::Top, Side::Bottom]
+    }
+}
+
 fn side_of(name: &str) -> Option<Side> {
     Some(match name {
         "top" | "block-start" => Side::Top,
@@ -1236,12 +1246,82 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
             let first = components(tokens).into_iter().next()?;
             single(Longhand::BorderRadius, length_value(first, false))
         }
-        "width" => single(Longhand::Width, size(AUTO_SIZES)),
-        "height" => single(Longhand::Height, size(AUTO_SIZES)),
-        "min-width" => single(Longhand::MinWidth, size(AUTO_SIZES)),
-        "min-height" => single(Longhand::MinHeight, size(AUTO_SIZES)),
-        "max-width" => single(Longhand::MaxWidth, size(NONE_SIZES)),
-        "max-height" => single(Longhand::MaxHeight, size(NONE_SIZES)),
+        // Logical names map to the physical ones of horizontal, left-to-right
+        // text, the only writing mode laid out.
+        "width" | "inline-size" => single(Longhand::Width, size(AUTO_SIZES)),
+        "height" | "block-size" => single(Longhand::Height, size(AUTO_SIZES)),
+        "min-width" | "min-inline-size" => single(Longhand::MinWidth, size(AUTO_SIZES)),
+        "min-height" | "min-block-size" => single(Longhand::MinHeight, size(AUTO_SIZES)),
+        "max-width" | "max-inline-size" => single(Longhand::MaxWidth, size(NONE_SIZES)),
+        "max-height" | "max-block-size" => single(Longhand::MaxHeight, size(NONE_SIZES)),
+        "margin-inline" | "margin-block" | "padding-inline" | "padding-block" | "inset-inline"
+        | "inset-block" => {
+            let (make, keywords, negative): (fn(Side) -> Longhand, &[&str], bool) =
+                if name.starts_with("margin") {
+                    (Longhand::Margin, &["auto"], true)
+                } else if name.starts_with("padding") {
+                    (Longhand::Padding, &[], false)
+                } else {
+                    (Longhand::Inset, &["auto"], true)
+                };
+            let [start, end] = axis_sides(name);
+            if let Some(w) = wide {
+                return Some(vec![(make(start), w.clone()), (make(end), w)]);
+            }
+            let values: Option<Vec<Value>> = components(tokens)
+                .into_iter()
+                .map(|t| length_or_keywords(t, keywords, negative))
+                .collect();
+            match values?.as_slice() {
+                [both] => Some(vec![(make(start), both.clone()), (make(end), both.clone())]),
+                [first, second] => Some(vec![
+                    (make(start), first.clone()),
+                    (make(end), second.clone()),
+                ]),
+                _ => None,
+            }
+        }
+        "border-inline" | "border-block" => {
+            let pair = axis_sides(name);
+            match wide {
+                Some(w) => Some(border_pairs(&pair, (w.clone(), w.clone(), w))),
+                None => Some(border_pairs(&pair, border_shorthand(tokens)?)),
+            }
+        }
+        "border-inline-width"
+        | "border-block-width"
+        | "border-inline-style"
+        | "border-block-style"
+        | "border-inline-color"
+        | "border-block-color" => {
+            let [start, end] = axis_sides(name);
+            let parts = components(tokens);
+            let (first, second) = match (wide.is_some(), parts.as_slice()) {
+                (true, _) => (None, None),
+                (false, [both]) => (Some(*both), Some(*both)),
+                (false, [first, second]) => (Some(*first), Some(*second)),
+                _ => return None,
+            };
+            let mut pairs = Vec::new();
+            for (side, token) in [(start, first), (end, second)] {
+                let token = token.map(std::slice::from_ref);
+                let (property, parsed) = if name.ends_with("-width") {
+                    (
+                        Longhand::BorderWidth(side),
+                        token.and_then(|t| length_or_keywords(&t[0], BORDER_WIDTHS, false)),
+                    )
+                } else if name.ends_with("-style") {
+                    (
+                        Longhand::BorderStyle(side),
+                        token.and_then(|t| keyword(t, BORDER_STYLES)),
+                    )
+                } else {
+                    (Longhand::BorderColor(side), token.and_then(color_value))
+                };
+                pairs.push((property, wide.clone().or(parsed)?));
+            }
+            Some(pairs)
+        }
         "aspect-ratio" => single(Longhand::AspectRatio, aspect_ratio(tokens)),
         "animation-name" | "-webkit-animation-name" => single(
             Longhand::AnimationName,
@@ -1449,8 +1529,9 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                 &["static", "relative", "absolute", "fixed", "sticky"],
             ),
         ),
-        "top" | "right" | "bottom" | "left" => single(
-            Longhand::Inset(side_of(name)?),
+        "top" | "right" | "bottom" | "left" | "inset-block-start" | "inset-inline-end"
+        | "inset-block-end" | "inset-inline-start" => single(
+            Longhand::Inset(side_of(name.strip_prefix("inset-").unwrap_or(name))?),
             one().and_then(|t| length_or_keywords(t, &["auto"], true)),
         ),
         "inset" => {
@@ -1943,6 +2024,51 @@ mod tests {
         assert!(d[0].important);
         assert_eq!(d[1].value, Value::Ident("block".into()));
         assert_eq!(d[2].value, Value::Length(Length::Percent(50.0)));
+    }
+
+    #[test]
+    fn logical_shorthands_set_both_sides_of_their_axis() {
+        let got = |s: &str| -> Vec<_> {
+            decls(s)
+                .iter()
+                .map(|d| (d.property, d.value.clone()))
+                .collect()
+        };
+        let px = |n: f32| Value::Length(Length::Px(n));
+        assert_eq!(
+            got("padding-inline: 16px"),
+            vec![
+                (Longhand::Padding(Side::Left), px(16.0)),
+                (Longhand::Padding(Side::Right), px(16.0)),
+            ]
+        );
+        assert_eq!(
+            got("margin-block: 1px auto"),
+            vec![
+                (Longhand::Margin(Side::Top), px(1.0)),
+                (Longhand::Margin(Side::Bottom), Value::Ident("auto".into())),
+            ]
+        );
+        assert_eq!(
+            got("inset-inline: 0 4px; inset-block-start: 2px"),
+            vec![
+                (Longhand::Inset(Side::Left), px(0.0)),
+                (Longhand::Inset(Side::Right), px(4.0)),
+                (Longhand::Inset(Side::Top), px(2.0)),
+            ]
+        );
+        assert_eq!(
+            got("border-block-width: 3px; inline-size: 10px; max-block-size: 5px"),
+            vec![
+                (Longhand::BorderWidth(Side::Top), px(3.0)),
+                (Longhand::BorderWidth(Side::Bottom), px(3.0)),
+                (Longhand::Width, px(10.0)),
+                (Longhand::MaxHeight, px(5.0)),
+            ]
+        );
+        assert_eq!(got("border-inline: 1px solid red").len(), 6);
+        assert!(got("padding-inline: 1px 2px 3px").is_empty());
+        assert!(got("padding-block: -1px").is_empty());
     }
 
     #[test]

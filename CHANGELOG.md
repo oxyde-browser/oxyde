@@ -12,6 +12,11 @@ of the version.
 
 ### Added
 
+- Logical shorthands and sizes: `margin-inline`, `margin-block`, `padding-inline`,
+  `padding-block`, `inset-inline`, `inset-block` and their `inset-*-start`/`-end` longhands,
+  `border-inline`, `border-block` with their `-width`, `-style` and `-color` forms, and
+  `inline-size`, `block-size` with their `min-` and `max-` forms. They map to the physical
+  properties of horizontal, left-to-right text.
 - `text-indent`: indent of the first line of a block, as a length or a percentage, with
   `each-line`.
 - Rutilium logo: icon of the executable and of the window on Windows, symbol in the title bar
@@ -107,6 +112,9 @@ of the version.
   line.
 - A `position: fixed` element inside an absolutely positioned or fixed box is drawn: it was
   dropped at layout, so a fixed menu or dialog declared in such a box never showed.
+- An inline-block or a form control whose width is a percentage no longer stretches the box
+  that is sized to its content: a flex item holding a `width: 100%` button took a million
+  pixels and pushed its neighbours off the page.
 - Only the root element and `<body>` give their background to the whole page: the first
   absolutely positioned or fixed box with a background no longer colours it.
 - A script that writes a `data-*` or `aria-*` attribute and then reads a position or a size
@@ -118,6 +126,10 @@ of the version.
 - A read of a position or a size no longer parses and copies every style sheet of the page:
   the parsed sheets are kept from one read to the next while the document names the same
   `<style>` texts and style sheet links.
+- Styles are computed faster on pages with large style sheets: a rule whose selector ends
+  with an attribute test (`[data-mode=dark]`) or with `:root` is tried only on the elements
+  that carry the attribute or have no parent, and generated content only tries the rules
+  written for `::before` and `::after`.
 - Find in page marked occurrences under a box that hides its overflow, over the rest of the
   page. They are still found and counted, and only what the box shows is marked.
 - A document that held a frame at its own address, or at that of a document around it, was

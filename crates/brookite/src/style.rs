@@ -2152,6 +2152,10 @@ struct RuleIndex<'a> {
     ids: HashMap<&'a str, Vec<usize>>,
     classes: HashMap<&'a str, Vec<usize>>,
     tags: HashMap<&'a str, Vec<usize>>,
+    /// Rules whose subject asks for an attribute, by its lower-case name.
+    attrs: HashMap<&'a str, Vec<usize>>,
+    /// Rules whose subject is `:root`.
+    root: Vec<usize>,
     any: Vec<usize>,
     /// Toutes les règles actives, pour les contextes (`:host`,
     /// `::slotted()`) où le sujet ne dit rien de l'élément visé.
@@ -2175,6 +2179,8 @@ impl<'a> RuleIndex<'a> {
                     SubjectKey::Id(id) => index.ids.entry(id).or_default(),
                     SubjectKey::Class(class) => index.classes.entry(class).or_default(),
                     SubjectKey::Tag(tag) => index.tags.entry(tag).or_default(),
+                    SubjectKey::Attr(name) => index.attrs.entry(name).or_default(),
+                    SubjectKey::Root => &mut index.root,
                     SubjectKey::Any => &mut index.any,
                 };
                 // Une règle à plusieurs sélecteurs de même exigence n'entre
@@ -2189,9 +2195,31 @@ impl<'a> RuleIndex<'a> {
 
     /// Rangs des règles qui peuvent correspondre à `element`, dans l'ordre
     /// de la feuille.
-    fn candidates(&self, element: &rutilium_dom::ElementData, out: &mut Vec<usize>) {
+    /// `top`: the element has no parent element.
+    fn candidates(&self, element: &rutilium_dom::ElementData, top: bool, out: &mut Vec<usize>) {
         out.clear();
         out.extend_from_slice(&self.any);
+        if top {
+            out.extend_from_slice(&self.root);
+        }
+        if !self.attrs.is_empty() {
+            for attr in &element.attrs {
+                // A selector names an attribute by its whole name
+                // (`[xlink\:href]`) or, with `*|`, by its local name.
+                let local = attr.local();
+                let whole = (local.len() != attr.name.len()).then_some(attr.name.as_str());
+                for name in std::iter::once(local).chain(whole) {
+                    let rules = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+                        self.attrs.get(name.to_ascii_lowercase().as_str())
+                    } else {
+                        self.attrs.get(name)
+                    };
+                    if let Some(rules) = rules {
+                        out.extend_from_slice(rules);
+                    }
+                }
+            }
+        }
         if let Some(rules) = element.id().and_then(|id| self.ids.get(id)) {
             out.extend_from_slice(rules);
         }
@@ -2408,13 +2436,28 @@ fn cascade(
         .map(|sheet| RuleIndex::new(&sheet.rules, &active(sheet)))
         .collect();
     let mut candidates = Vec::new();
-    // Sans règle de pseudo-élément, rien à chercher pour chaque élément.
-    let pseudo_rules = author_sheets
+    // Generated content is looked up for every element: only the rules
+    // with a `::before` or `::after` selector are tried there, a small
+    // share of a large sheet.
+    let generated = |sheet: &'_ Stylesheet| -> Vec<usize> {
+        active(sheet)
+            .into_iter()
+            .filter(|at| {
+                sheet.rules[*at]
+                    .selectors
+                    .iter()
+                    .any(|selector| selector.pseudo_element().is_some())
+            })
+            .collect()
+    };
+    let ua_generated = RuleIndex::new(&UA_SHEET.rules, &generated(&UA_SHEET));
+    let author_generated: Vec<RuleIndex<'_>> = author_sheets
         .iter()
-        .chain(std::iter::once(&*UA_SHEET))
-        .flat_map(|sheet| &sheet.rules)
-        .flat_map(|rule| &rule.selectors)
-        .any(|selector| selector.pseudo_element().is_some());
+        .map(|sheet| RuleIndex::new(&sheet.rules, &generated(sheet)))
+        .collect();
+    // Sans règle de pseudo-élément, rien à chercher pour chaque élément.
+    let pseudo_rules =
+        !ua_generated.all.is_empty() || author_generated.iter().any(|index| !index.all.is_empty());
 
     // Avec des arbres fantômes, c'est l'arbre aplati qui hérite et qui
     // s'affiche ; sans eux, c'est l'arbre du document.
@@ -2434,6 +2477,10 @@ fn cascade(
             doc.node(node).parent
         };
         let parent_style = parent_node.and_then(|p| map.get(p)).cloned();
+        let top = doc
+            .node(node)
+            .parent
+            .is_none_or(|p| doc.element(p).is_none());
         // Arbre de l'élément, arbre fantôme qu'il porte, emplacement où il
         // est distribué : chacun dit quelles feuilles le concernent.
         let (tree, own_shadow, slot) = if flat {
@@ -2452,7 +2499,7 @@ fn cascade(
         // (rang, spécificité, ordre, déclaration)
         let mut matched: Vec<(u8, u32, u32, &Declaration)> = Vec::new();
         let mut order = 0u32;
-        ua_index.candidates(el, &mut candidates);
+        ua_index.candidates(el, top, &mut candidates);
         collect_matching(
             doc,
             node,
@@ -2488,7 +2535,7 @@ fn cascade(
                 continue;
             };
             if role == Role::Member {
-                index.candidates(el, &mut candidates);
+                index.candidates(el, top, &mut candidates);
             } else {
                 candidates.clone_from(&index.all);
             }
@@ -2542,7 +2589,7 @@ fn cascade(
             for which in [PseudoElement::Before, PseudoElement::After] {
                 let mut matched: Vec<Matched<'_>> = Vec::new();
                 let mut order = 0u32;
-                ua_index.candidates(el, &mut candidates);
+                ua_generated.candidates(el, top, &mut candidates);
                 collect_matching(
                     doc,
                     node,
@@ -2552,11 +2599,11 @@ fn cascade(
                     &mut order,
                     &mut matched,
                 );
-                for (sheet, index) in author_sheets.iter().zip(&author_indexes) {
-                    if sheet.scope != tree {
+                for (sheet, index) in author_sheets.iter().zip(&author_generated) {
+                    if sheet.scope != tree || index.all.is_empty() {
                         continue;
                     }
-                    index.candidates(el, &mut candidates);
+                    index.candidates(el, top, &mut candidates);
                     collect_matching(
                         doc,
                         node,
@@ -2809,6 +2856,63 @@ mod tests {
         assert_eq!(a.color, Color::rgb(0, 0, 238));
         assert!(a.underline);
         assert_eq!(style_of(&doc, &map, "script").display, Display::None);
+    }
+
+    #[test]
+    fn rules_keyed_by_attribute_or_root_reach_their_elements() {
+        let (doc, map) = styled(
+            "<style>
+               :root { color: rgb(1, 1, 1) }
+               [data-mode=dark] { color: rgb(2, 2, 2) }
+               [DATA-Kind] > * { color: rgb(3, 3, 3) }
+               [lang]:not(.shown) { color: rgb(6, 6, 6) }
+               :root::before { content: 'x'; color: rgb(4, 4, 4) }
+               [data-mode]::after { content: 'y'; color: rgb(5, 5, 5) }
+             </style>
+             <p>a</p><h1 data-mode=dark>b</h1>
+             <div data-kind=x><span>c</span></div>
+             <h2 lang=fr>d</h2><h3 lang=fr class=shown>e</h3>",
+        );
+        let color = |tag: &str| style_of(&doc, &map, tag).color;
+        assert_eq!(color("p"), Color::rgb(1, 1, 1));
+        assert_eq!(color("h1"), Color::rgb(2, 2, 2));
+        assert_eq!(color("span"), Color::rgb(3, 3, 3));
+        assert_eq!(color("h2"), Color::rgb(6, 6, 6));
+        assert_eq!(color("h3"), Color::rgb(1, 1, 1));
+        let node = |tag: &str| doc.find_html_element(doc.root(), tag).expect("element");
+        let before = map
+            .pseudo(node("html"), PseudoElement::Before)
+            .expect("::before");
+        assert_eq!(before.color, Color::rgb(4, 4, 4));
+        let after = map
+            .pseudo(node("h1"), PseudoElement::After)
+            .expect("::after");
+        assert_eq!(after.color, Color::rgb(5, 5, 5));
+        assert!(map.pseudo(node("p"), PseudoElement::After).is_none());
+        assert!(map.pseudo(node("body"), PseudoElement::Before).is_none());
+    }
+
+    #[test]
+    fn rules_keyed_by_a_prefixed_attribute_reach_their_elements() {
+        // An attribute in a namespace is named whole (`xlink:href`) by a
+        // plain selector and by its local name with `*|`.
+        let (doc, map) = styled(
+            "<style>
+               [xlink\\:href] { color: rgb(7, 7, 7) }
+               [*|href] { opacity: 0.5 }
+             </style>
+             <svg><use xlink:href='#a'></use><g></g></svg>",
+        );
+        let style = |name: &str| {
+            let node = doc
+                .descendants(doc.root())
+                .find(|n| doc.element(*n).is_some_and(|e| e.name == name))
+                .expect("element");
+            Arc::clone(map.get(node).expect("style"))
+        };
+        assert_eq!(style("use").color, Color::rgb(7, 7, 7));
+        assert!((style("use").opacity - 0.5).abs() < 1e-6);
+        assert_ne!(style("g").color, Color::rgb(7, 7, 7));
     }
 
     #[test]
