@@ -57,7 +57,7 @@ pub(super) fn length_of(vm: &mut Vm, object: &Value) -> JsResult<usize> {
 fn target(vm: &mut Vm, this: &Value) -> JsResult<Target> {
     let object = vm.to_object(this)?;
     let Some(id) = object.as_object() else {
-        return Err(vm.type_error("un objet est attendu comme receveur"));
+        return Err(vm.type_error("an object is expected as the receiver"));
     };
     // Un tableau typé a une longueur interne, que `length` ne peut masquer.
     let len = if vm.typed_array(id).is_some() {
@@ -77,7 +77,7 @@ fn set(vm: &mut Vm, target: &Target, index: usize, value: Value) -> JsResult<()>
     if vm.put_element(&target.object, &number(index), value)? {
         Ok(())
     } else {
-        Err(vm.type_error(&format!("l'élément {index} ne peut pas être écrit")))
+        Err(vm.type_error(&format!("element {index} cannot be written")))
     }
 }
 
@@ -97,7 +97,7 @@ fn delete(vm: &mut Vm, target: &Target, index: usize) -> JsResult<()> {
     if vm.delete(&target.object, &index.to_string())? {
         Ok(())
     } else {
-        Err(vm.type_error(&format!("l'élément {index} ne peut pas être supprimé")))
+        Err(vm.type_error(&format!("element {index} cannot be deleted")))
     }
 }
 
@@ -106,14 +106,14 @@ fn set_length(vm: &mut Vm, target: &Target, len: usize) -> JsResult<()> {
     if vm.put(&target.object, "length", number(len))? {
         Ok(())
     } else {
-        Err(vm.type_error("la longueur ne peut pas être écrite"))
+        Err(vm.type_error("the length cannot be written"))
     }
 }
 
 /// Refuse de bâtir un résultat démesuré.
 fn check_length(vm: &mut Vm, len: usize) -> JsResult<()> {
     if len > MAX_LENGTH {
-        return Err(vm.error("RangeError", "tableau trop grand"));
+        return Err(vm.error("RangeError", "array too large"));
     }
     Ok(())
 }
@@ -128,7 +128,7 @@ pub(super) fn is_array(vm: &mut Vm, value: &Value) -> JsResult<bool> {
             Kind::Array(_) => return Ok(true),
             Kind::Proxy(proxy) => match proxy.target {
                 Some(target) => current = Some(target),
-                None => return Err(vm.type_error("le mandataire a été révoqué")),
+                None => return Err(vm.type_error("the proxy has been revoked")),
             },
             _ => return Ok(false),
         }
@@ -172,7 +172,7 @@ impl Sink {
         let object = vm.construct(ctor, &args, ctor)?;
         match object.as_object() {
             Some(id) => Ok(Self::Custom(object, id)),
-            None => Err(vm.type_error("le constructeur doit rendre un objet")),
+            None => Err(vm.type_error("the constructor must return an object")),
         }
     }
 
@@ -193,7 +193,7 @@ impl Sink {
             return Self::plain(vm, len);
         }
         if !vm.is_constructor(&ctor) {
-            return Err(vm.type_error("le constructeur de l'espèce n'est pas un constructeur"));
+            return Err(vm.type_error("the species constructor is not a constructor"));
         }
         Self::construct(vm, &ctor, Some(len))
     }
@@ -233,7 +233,7 @@ impl Sink {
                 if vm.create_data_property(*id, &key, value)? {
                     Ok(())
                 } else {
-                    Err(vm.type_error(&format!("l'élément {index} ne peut pas être défini")))
+                    Err(vm.type_error(&format!("element {index} cannot be defined")))
                 }
             }
         }
@@ -252,7 +252,7 @@ impl Sink {
             }
             Self::Custom(object, _) => {
                 if set_length && !vm.put(&object, "length", number(len))? {
-                    return Err(vm.type_error("la longueur ne peut pas être écrite"));
+                    return Err(vm.type_error("the length cannot be written"));
                 }
                 Ok(object)
             }
@@ -272,7 +272,7 @@ fn array_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         let length = *n as usize;
         #[expect(clippy::cast_precision_loss, reason = "comparaison de validation")]
         if *n < 0.0 || n.fract() != 0.0 || length as f64 != *n || length > MAX_LENGTH {
-            return Err(vm.error("RangeError", "longueur de tableau invalide"));
+            return Err(vm.error("RangeError", "invalid array length"));
         }
         return Ok(vm.new_array(vec![Value::Hole; length]));
     }
@@ -296,7 +296,7 @@ fn array_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let (items, map, this_arg) = (arg(args, 0), arg(args, 1), arg(args, 2));
     let mapping = map != Value::Undefined;
     if mapping && !is_callable(vm, &map) {
-        return Err(vm.type_error("Array.from : la fonction de transformation n'est pas appelable"));
+        return Err(vm.type_error("Array.from: the mapping function is not callable"));
     }
     // Itérable intégré intact : chercher sa méthode d'itération ne s'observe pas.
     let fast = match &items {
@@ -312,7 +312,7 @@ fn array_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         None
     } else {
         if items.is_nullish() {
-            return Err(vm.type_error("Array.from : la source n'est pas itérable"));
+            return Err(vm.type_error("Array.from: the source is not iterable"));
         }
         let key = PropertyKey::Symbol(vm.well_known.iterator.clone());
         let method = vm.get_key(&items, &key)?;
@@ -321,7 +321,7 @@ fn array_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         } else if is_callable(vm, &method) {
             Some(method)
         } else {
-            return Err(vm.type_error("Symbol.iterator n'est pas une fonction"));
+            return Err(vm.type_error("Symbol.iterator is not a function"));
         }
     };
     let transform = |vm: &mut Vm, value: Value, k: usize| {
@@ -399,7 +399,7 @@ fn push(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let t = target(vm, this)?;
     #[expect(clippy::cast_precision_loss, reason = "comparaison à 2^53 - 1")]
     if (t.len + args.len()) as f64 > MAX_SAFE_LENGTH {
-        return Err(vm.type_error("longueur de tableau dépassée"));
+        return Err(vm.type_error("array length exceeded"));
     }
     for (offset, value) in args.iter().enumerate() {
         set(vm, &t, t.len + offset, value.clone())?;
@@ -471,7 +471,7 @@ fn unshift(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     if count > 0 {
         #[expect(clippy::cast_precision_loss, reason = "comparaison à 2^53 - 1")]
         if (t.len + count) as f64 > MAX_SAFE_LENGTH {
-            return Err(vm.type_error("longueur de tableau dépassée"));
+            return Err(vm.type_error("array length exceeded"));
         }
         for k in (0..t.len).rev() {
             vm.tick(1)?;
@@ -668,7 +668,7 @@ fn concat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
             let total = n.saturating_add(t.len);
             #[expect(clippy::cast_precision_loss, reason = "comparaison à 2^53 - 1")]
             if total as f64 > MAX_SAFE_LENGTH {
-                return Err(vm.type_error("longueur de tableau dépassée"));
+                return Err(vm.type_error("array length exceeded"));
             }
             sink.reserve(vm, total)?;
             for k in 0..t.len {
@@ -704,7 +704,7 @@ pub(super) fn join(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
             out.push_str(&vm.to_string(&value)?);
         }
         if out.len() > super::string::MAX_STRING {
-            return Err(vm.error("RangeError", "chaîne trop longue"));
+            return Err(vm.error("RangeError", "string too long"));
         }
     }
     Ok(Value::string(&out))
@@ -770,7 +770,7 @@ fn to_spliced(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let len = t.len - count + inserted.len();
     #[expect(clippy::cast_precision_loss, reason = "comparaison à 2^53 - 1")]
     if len as f64 > MAX_SAFE_LENGTH {
-        return Err(vm.type_error("longueur de tableau dépassée"));
+        return Err(vm.type_error("array length exceeded"));
     }
     check_length(vm, len)?;
     // Les éléments retirés ne sont pas lus.
@@ -798,7 +798,7 @@ fn with(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     };
     #[expect(clippy::cast_precision_loss, reason = "longueur petite devant 2^53")]
     if index < 0.0 || index >= t.len as f64 {
-        return Err(vm.error("RangeError", "index hors du tableau"));
+        return Err(vm.error("RangeError", "index out of the array"));
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -1087,7 +1087,7 @@ fn reduce_impl(vm: &mut Vm, this: &Value, args: &[Value], reverse: bool) -> JsRe
             match first {
                 Some(value) => value,
                 None => {
-                    return Err(vm.type_error("reduce sur un tableau vide sans valeur initiale"));
+                    return Err(vm.type_error("reduce of an empty array with no initial value"));
                 }
             }
         }
@@ -1164,7 +1164,7 @@ fn merge_sort(
 fn comparator_arg(vm: &mut Vm, args: &[Value]) -> JsResult<Value> {
     let comparator = arg(args, 0);
     if comparator != Value::Undefined && !is_callable(vm, &comparator) {
-        return Err(vm.type_error("le comparateur de tri doit être une fonction"));
+        return Err(vm.type_error("the sort comparator must be a function"));
     }
     Ok(comparator)
 }

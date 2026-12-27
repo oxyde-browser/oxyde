@@ -24,7 +24,7 @@ fn step(vm: &mut Vm, iterator: &Value, next: &Value) -> JsResult<Option<Value>> 
     vm.tick(1)?;
     let result = vm.call(next, iterator, &[])?;
     if result.as_object().is_none() {
-        return Err(vm.type_error("le résultat d'un itérateur doit être un objet"));
+        return Err(vm.type_error("the result of an iterator must be an object"));
     }
     if vm.get(&result, "done")?.truthy() {
         return Ok(None);
@@ -43,7 +43,7 @@ fn close(vm: &mut Vm, iterator: &Value) -> JsResult<()> {
     }
     let result = vm.call(&method, iterator, &[])?;
     if result.as_object().is_none() {
-        return Err(vm.type_error("le résultat de « return » doit être un objet"));
+        return Err(vm.type_error("the result of 'return' must be an object"));
     }
     Ok(())
 }
@@ -69,7 +69,7 @@ fn step_done(vm: &mut Vm, iterator: &Value, next: &Value) -> JsResult<bool> {
     vm.tick(1)?;
     let result = vm.call(next, iterator, &[])?;
     if result.as_object().is_none() {
-        return Err(vm.type_error("le résultat d'un itérateur doit être un objet"));
+        return Err(vm.type_error("the result of an iterator must be an object"));
     }
     Ok(vm.get(&result, "done")?.truthy())
 }
@@ -93,11 +93,11 @@ fn get_iterator(vm: &mut Vm, value: &Value) -> JsResult<(Value, Value)> {
     let key = PropertyKey::Symbol(vm.well_known.iterator.clone());
     let method = vm.get_key(value, &key)?;
     if !is_callable(vm, &method) {
-        return Err(vm.type_error("la valeur n'est pas itérable"));
+        return Err(vm.type_error("the value is not iterable"));
     }
     let iterator = vm.call(&method, value, &[])?;
     if iterator.as_object().is_none() {
-        return Err(vm.type_error("un itérateur doit être un objet"));
+        return Err(vm.type_error("an iterator must be an object"));
     }
     let next = vm.get(&iterator, "next")?;
     Ok((iterator, next))
@@ -107,7 +107,7 @@ fn get_iterator(vm: &mut Vm, value: &Value) -> JsResult<(Value, Value)> {
 fn receiver(vm: &mut Vm, this: &Value, method: &str) -> JsResult<Value> {
     if this.as_object().is_none() {
         return Err(vm.type_error(&format!(
-            "Iterator.prototype.{method} : le receveur doit être un objet"
+            "Iterator.prototype.{method}: the receiver must be an object"
         )));
     }
     Ok(this.clone())
@@ -120,7 +120,7 @@ fn callback(vm: &mut Vm, iterator: &Value, value: &Value, method: &str) -> JsRes
         return Ok(value.clone());
     }
     let error = vm.type_error(&format!(
-        "Iterator.prototype.{method} : une fonction est attendue"
+        "Iterator.prototype.{method}: a function is expected"
     ));
     fail(vm, iterator, error)
 }
@@ -129,7 +129,7 @@ fn callback(vm: &mut Vm, iterator: &Value, value: &Value, method: &str) -> JsRes
 fn flattenable(vm: &mut Vm, value: &Value, strings: bool) -> JsResult<(Value, Value)> {
     let accepted = value.as_object().is_some() || (strings && matches!(value, Value::String(_)));
     if !accepted {
-        return Err(vm.type_error("un itérable ou un itérateur est attendu"));
+        return Err(vm.type_error("an iterable or an iterator is expected"));
     }
     let key = PropertyKey::Symbol(vm.well_known.iterator.clone());
     let method = vm.get_key(value, &key)?;
@@ -137,12 +137,12 @@ fn flattenable(vm: &mut Vm, value: &Value, strings: bool) -> JsResult<(Value, Va
         value.clone()
     } else {
         if !is_callable(vm, &method) {
-            return Err(vm.type_error("Symbol.iterator n'est pas une fonction"));
+            return Err(vm.type_error("Symbol.iterator is not a function"));
         }
         vm.call(&method, value, &[])?
     };
     if iterator.as_object().is_none() {
-        return Err(vm.type_error("un itérateur doit être un objet"));
+        return Err(vm.type_error("an iterator must be an object"));
     }
     let next = vm.get(&iterator, "next")?;
     Ok((iterator, next))
@@ -196,7 +196,7 @@ fn this_helper(vm: &mut Vm, this: &Value, wrap: bool) -> JsResult<ObjId> {
     {
         return Ok(id);
     }
-    Err(vm.type_error("le receveur n'est pas un objet d'aide d'itérateur"))
+    Err(vm.type_error("the receiver is not an iterator helper object"))
 }
 
 /// Appelle `func(value, compteur)` ; une exception ferme l'itérateur sous-jacent.
@@ -309,7 +309,7 @@ fn advance(vm: &mut Vm, id: ObjId) -> JsResult<Option<Value>> {
             let (method, iterable) = helper.sources.remove(0);
             let inner_iterator = vm.call(&method, &iterable, &[])?;
             if inner_iterator.as_object().is_none() {
-                return Err(vm.type_error("Iterator.concat : un itérateur doit être un objet"));
+                return Err(vm.type_error("Iterator.concat: an iterator must be an object"));
             }
             let inner_next = vm.get(&inner_iterator, "next")?;
             if let Some(helper) = helper_mut(vm, id) {
@@ -422,8 +422,7 @@ fn zip_step(vm: &mut Vm, state: &mut ZipState) -> JsResult<Option<Value>> {
                 }
                 ZipMode::Strict => {
                     if i != 0 {
-                        let error =
-                            vm.type_error("Iterator.zip : itérateurs de longueurs inégales");
+                        let error = vm.type_error("Iterator.zip: iterators of unequal lengths");
                         zip_close(vm, state, Some(error))?;
                         return Ok(None);
                     }
@@ -438,8 +437,8 @@ fn zip_step(vm: &mut Vm, state: &mut ZipState) -> JsResult<Option<Value>> {
                         let error = match step_done(vm, &other, &other_next) {
                             Ok(true) => None,
                             Ok(false) => {
-                                let error = vm
-                                    .type_error("Iterator.zip : itérateurs de longueurs inégales");
+                                let error =
+                                    vm.type_error("Iterator.zip: iterators of unequal lengths");
                                 zip_close(vm, state, Some(error))?;
                                 return Ok(None);
                             }
@@ -487,7 +486,7 @@ fn helper_next(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
         return Ok(Value::Undefined);
     };
     if helper.running {
-        return Err(vm.type_error("l'aide d'itérateur est déjà en cours d'exécution"));
+        return Err(vm.type_error("the iterator helper is already running"));
     }
     if helper.done {
         return Ok(vm.iter_result(Value::Undefined, true));
@@ -512,7 +511,7 @@ fn helper_return(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
         return Ok(Value::Undefined);
     };
     if helper.running {
-        return Err(vm.type_error("l'aide d'itérateur est déjà en cours d'exécution"));
+        return Err(vm.type_error("the iterator helper is already running"));
     }
     if !std::mem::replace(&mut helper.done, true) {
         let (iterator, inner) = (helper.iterator.clone(), helper.inner.take());
@@ -575,7 +574,7 @@ fn limited(vm: &mut Vm, this: &Value, args: &[Value], kind: HelperKind, name: &s
     {
         let error = vm.error(
             "RangeError",
-            &format!("Iterator.prototype.{name} : limite invalide"),
+            &format!("Iterator.prototype.{name}: invalid limit"),
         );
         return fail(vm, &iterator, error);
     }
@@ -601,7 +600,7 @@ fn sized(vm: &mut Vm, this: &Value, args: &[Value], kind: HelperKind, name: &str
         Value::Number(size) if size.is_finite() && size.fract() == 0.0 => size,
         _ => {
             let error = vm.type_error(&format!(
-                "Iterator.prototype.{name} : la taille doit être un nombre entier"
+                "Iterator.prototype.{name}: the size must be an integer"
             ));
             return fail(vm, &iterator, error);
         }
@@ -609,7 +608,7 @@ fn sized(vm: &mut Vm, this: &Value, args: &[Value], kind: HelperKind, name: &str
     if !(1.0..=4_294_967_295.0).contains(&size) {
         let error = vm.error(
             "RangeError",
-            &format!("Iterator.prototype.{name} : taille hors de l'intervalle permis"),
+            &format!("Iterator.prototype.{name}: size out of the allowed range"),
         );
         return fail(vm, &iterator, error);
     }
@@ -619,9 +618,8 @@ fn sized(vm: &mut Vm, this: &Value, args: &[Value], kind: HelperKind, name: &str
         Value::String(mode) if &*mode == "only-full" => false,
         Value::String(mode) if &*mode == "allow-partial" => true,
         _ => {
-            let error = vm.type_error(
-                "Iterator.prototype.windows : « only-full » ou « allow-partial » attendu",
-            );
+            let error = vm
+                .type_error("Iterator.prototype.windows: 'only-full' or 'allow-partial' expected");
             return fail(vm, &iterator, error);
         }
     };
@@ -651,7 +649,7 @@ fn iterator_includes(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         Value::Number(count) if count.is_infinite() || count.fract() == 0.0 => count,
         _ => {
             let error = vm.type_error(
-                "Iterator.prototype.includes : le nombre d'éléments à sauter doit être entier",
+                "Iterator.prototype.includes: the number of elements to skip must be an integer",
             );
             return fail(vm, &iterator, error);
         }
@@ -659,7 +657,7 @@ fn iterator_includes(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     if to_skip < 0.0 || (to_skip.is_finite() && to_skip > 9_007_199_254_740_991.0) {
         let error = vm.error(
             "RangeError",
-            "Iterator.prototype.includes : nombre d'éléments à sauter invalide",
+            "Iterator.prototype.includes: invalid number of elements to skip",
         );
         return fail(vm, &iterator, error);
     }
@@ -703,7 +701,7 @@ fn iterator_join(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
             }
         }
         if out.len() > MAX_JOINED {
-            let error = vm.error("RangeError", "chaîne trop longue");
+            let error = vm.error("RangeError", "string too long");
             return fail(vm, &iterator, error);
         }
     }
@@ -781,7 +779,7 @@ fn iterator_reduce(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
             Some(first) => (first, 1.0),
             None => {
                 return Err(vm.type_error(
-                    "Iterator.prototype.reduce : itérateur vide sans valeur initiale",
+                    "Iterator.prototype.reduce: empty iterator with no initial value",
                 ));
             }
         }
@@ -816,9 +814,7 @@ fn iterator_to_array(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
 fn iterator_ctor(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
     let own = Value::Object(vm.intrinsics.iterator_ctor);
     if !vm.constructing || vm.native_new_target == own {
-        return Err(
-            vm.type_error("Iterator est abstrait : il ne peut pas être construit directement")
-        );
+        return Err(vm.type_error("Iterator is abstract: it cannot be constructed directly"));
     }
     Ok(Value::Object(vm.heap.alloc(Object::new(
         Some(vm.intrinsics.iterator_root),
@@ -866,11 +862,11 @@ fn iterator_concat(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let mut sources = Vec::with_capacity(args.len());
     for item in args {
         if item.as_object().is_none() {
-            return Err(vm.type_error("Iterator.concat : chaque argument doit être un objet"));
+            return Err(vm.type_error("Iterator.concat: each argument must be an object"));
         }
         let method = vm.get_key(item, &key)?;
         if !is_callable(vm, &method) {
-            return Err(vm.type_error("Iterator.concat : chaque argument doit être itérable"));
+            return Err(vm.type_error("Iterator.concat: each argument must be iterable"));
         }
         sources.push((method, item.clone()));
     }
@@ -885,7 +881,7 @@ fn zip_options(vm: &mut Vm, options: &Value) -> JsResult<(ZipMode, Value)> {
     let options = match options {
         Value::Undefined => None,
         Value::Object(_) => Some(options.clone()),
-        _ => return Err(vm.type_error("Iterator.zip : les options doivent être un objet")),
+        _ => return Err(vm.type_error("Iterator.zip: the options must be an object")),
     };
     let mode = match &options {
         Some(options) => vm.get(options, "mode")?,
@@ -897,16 +893,16 @@ fn zip_options(vm: &mut Vm, options: &Value) -> JsResult<(ZipMode, Value)> {
         Value::String(mode) if &**mode == "longest" => ZipMode::Longest,
         Value::String(mode) if &**mode == "strict" => ZipMode::Strict,
         _ => {
-            return Err(vm.type_error(
-                "Iterator.zip : mode « shortest », « longest » ou « strict » attendu",
-            ));
+            return Err(
+                vm.type_error("Iterator.zip: mode 'shortest', 'longest' or 'strict' expected")
+            );
         }
     };
     let padding = match (&options, mode) {
         (Some(options), ZipMode::Longest) => {
             let padding = vm.get(options, "padding")?;
             if padding != Value::Undefined && padding.as_object().is_none() {
-                return Err(vm.type_error("Iterator.zip : « padding » doit être un objet"));
+                return Err(vm.type_error("Iterator.zip: 'padding' must be an object"));
             }
             padding
         }
@@ -921,7 +917,7 @@ fn zip_abort<T>(vm: &mut Vm, iters: &[(Value, Value)], error: Value) -> JsResult
     // Avec une exception en cours, `close_all` la rend toujours.
     match close_all(vm, &iterators, Some(error)) {
         Err(error) => Err(error),
-        Ok(()) => Err(vm.type_error("Iterator.zip : itérateurs fermés")),
+        Ok(()) => Err(vm.type_error("Iterator.zip: closed iterators")),
     }
 }
 
@@ -952,7 +948,7 @@ fn zip_helper(
 fn iterator_zip(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let iterables = arg(args, 0);
     if iterables.as_object().is_none() {
-        return Err(vm.type_error("Iterator.zip : un objet itérable est attendu"));
+        return Err(vm.type_error("Iterator.zip: an iterable object is expected"));
     }
     let (mode, padding_option) = zip_options(vm, &arg(args, 1))?;
     let (input, input_next) = get_iterator(vm, &iterables)?;
@@ -1009,7 +1005,7 @@ fn iterator_zip(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 fn iterator_zip_keyed(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let iterables = arg(args, 0);
     let Some(id) = iterables.as_object() else {
-        return Err(vm.type_error("Iterator.zipKeyed : un objet est attendu"));
+        return Err(vm.type_error("Iterator.zipKeyed: an object is expected"));
     };
     let (mode, padding_option) = zip_options(vm, &arg(args, 1))?;
     let all_keys = vm.own_property_keys(id)?;
@@ -1067,15 +1063,15 @@ fn constructor_getter(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
 /// propriété est créée sur cet objet.
 fn weak_setter(vm: &mut Vm, this: &Value, key: &PropertyKey, value: Value) -> JsResult {
     let Some(id) = this.as_object() else {
-        return Err(vm.type_error("le receveur doit être un objet"));
+        return Err(vm.type_error("the receiver must be an object"));
     };
     if id == vm.intrinsics.iterator_root {
-        return Err(vm.type_error("cette propriété de Iterator.prototype ne peut pas être écrite"));
+        return Err(vm.type_error("this property of Iterator.prototype cannot be written"));
     }
     if vm.get_own_property(id, key)?.is_none() {
         vm.create_data_property(id, key, value)?;
     } else if !vm.put_key(this, key, value)? {
-        return Err(vm.type_error("la propriété ne peut pas être écrite"));
+        return Err(vm.type_error("the property cannot be written"));
     }
     Ok(Value::Undefined)
 }

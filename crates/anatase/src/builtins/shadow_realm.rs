@@ -38,20 +38,20 @@ fn this_realm(vm: &mut Vm, this: &Value) -> JsResult<usize> {
         });
     match realm {
         Some(realm) => Ok(realm),
-        None => Err(vm.type_error("le receveur n'est pas un ShadowRealm")),
+        None => Err(vm.type_error("the receiver is not a ShadowRealm")),
     }
 }
 
 /// `new ShadowRealm()`.
 fn shadow_realm_ctor(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
     if !vm.constructing {
-        return Err(vm.type_error("ShadowRealm doit être appelé avec « new »"));
+        return Err(vm.type_error("ShadowRealm must be called with 'new'"));
     }
     let proto = vm
         .slot(vm.global, PROTO_SLOT)
         .and_then(|value| value.as_object());
     let Some(realm) = vm.create_realm() else {
-        return Err(vm.error("RangeError", "trop de royaumes"));
+        return Err(vm.error("RangeError", "too many realms"));
     };
     let object = vm.heap.alloc(Object::new(proto, Kind::Ordinary));
     #[expect(
@@ -70,9 +70,9 @@ fn wrapped_value(vm: &mut Vm, realm: usize, value: Value) -> JsResult {
         return Ok(value);
     }
     if !is_callable(vm, &value) {
-        return Err(vm.type_error(
-            "seules les primitives et les fonctions passent la frontière d'un ShadowRealm",
-        ));
+        return Err(
+            vm.type_error("only primitives and functions cross the boundary of a ShadowRealm")
+        );
     }
     // `CopyNameAndLength` : lus sur la cible, dont les erreurs sont masquées.
     let copied = (|| -> JsResult<(f64, Value)> {
@@ -98,9 +98,7 @@ fn wrapped_value(vm: &mut Vm, realm: usize, value: Value) -> JsResult {
         Ok((length, name))
     })();
     let Ok((length, name)) = copied else {
-        return Err(
-            vm.type_error("la fonction à envelopper refuse de donner son nom ou sa longueur")
-        );
+        return Err(vm.type_error("the function to wrap refuses to give its name or its length"));
     };
     // La fonction enveloppée appartient au royaume qui la reçoit.
     let previous = vm.realm();
@@ -135,9 +133,7 @@ fn wrapped_call(vm: &mut Vm, data: &[Value], this: &Value, args: &[Value]) -> Js
     let wrapped_this = wrapped_value(vm, target_realm, this.clone())?;
     match vm.call(&target, &wrapped_this, &wrapped_args) {
         Ok(result) => wrapped_value(vm, caller, result),
-        Err(_) => {
-            Err(vm.type_error("la fonction enveloppée a levé une exception dans son royaume"))
-        }
+        Err(_) => Err(vm.type_error("the wrapped function threw an exception in its realm")),
     }
 }
 
@@ -145,7 +141,7 @@ fn wrapped_call(vm: &mut Vm, data: &[Value], this: &Value, args: &[Value]) -> Js
 fn shadow_realm_evaluate(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let realm = this_realm(vm, this)?;
     let Value::String(source) = arg(args, 0) else {
-        return Err(vm.type_error("ShadowRealm.prototype.evaluate : une chaîne est attendue"));
+        return Err(vm.type_error("ShadowRealm.prototype.evaluate: a string is expected"));
     };
     let compiled = parser::parse_eval(&source, false).and_then(|script| {
         compiler::compile_script(&script.body, script.strict, false, false, true)
@@ -160,7 +156,7 @@ fn shadow_realm_evaluate(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult 
     vm.set_realm(caller);
     match result {
         Ok(value) => wrapped_value(vm, caller, value),
-        Err(_) => Err(vm.type_error("le code évalué dans le ShadowRealm a levé une exception")),
+        Err(_) => Err(vm.type_error("the code evaluated in the ShadowRealm threw an exception")),
     }
 }
 
@@ -170,9 +166,9 @@ fn shadow_realm_import_value(vm: &mut Vm, this: &Value, args: &[Value]) -> JsRes
     let realm = this_realm(vm, this)?;
     let specifier = vm.to_string(&arg(args, 0))?;
     let Value::String(export_name) = arg(args, 1) else {
-        return Err(vm.type_error(
-            "ShadowRealm.prototype.importValue : le nom d'export doit être une chaîne",
-        ));
+        return Err(
+            vm.type_error("ShadowRealm.prototype.importValue: the export name must be a string")
+        );
     };
     let caller = vm.realm();
     let promise = vm.new_promise();
@@ -192,7 +188,7 @@ fn shadow_realm_import_value(vm: &mut Vm, this: &Value, args: &[Value]) -> JsRes
     match settled {
         Ok(value) => vm.resolve_promise(promise, value),
         Err(_) => {
-            let error = vm.type_error("ShadowRealm.prototype.importValue : importation impossible");
+            let error = vm.type_error("ShadowRealm.prototype.importValue: import failed");
             vm.settle(promise, true, error);
         }
     }

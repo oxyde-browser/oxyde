@@ -157,9 +157,7 @@ impl Vm {
                     Err(message) => {
                         return Err(self.error(
                             "SyntaxError",
-                            &format!(
-                                "expression rationnelle /{pattern}/{flags} invalide : {message}"
-                            ),
+                            &format!("invalid regular expression /{pattern}/{flags}: {message}"),
                         ));
                     }
                 };
@@ -217,7 +215,7 @@ impl Vm {
         result.map_err(|_| {
             self.error(
                 "RangeError",
-                "expression rationnelle trop coûteuse à évaluer sur ce texte",
+                "regular expression too costly to evaluate on this text",
             )
         })
     }
@@ -227,7 +225,7 @@ impl Vm {
         if self.put(&Value::Object(regexp), "lastIndex", number(index))? {
             Ok(())
         } else {
-            Err(self.type_error("« lastIndex » ne peut pas être écrit"))
+            Err(self.type_error("'lastIndex' cannot be written"))
         }
     }
 
@@ -447,7 +445,7 @@ fn regexp_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 /// dans un motif, où qu'il y soit inséré.
 fn regexp_escape(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let Value::String(text) = arg(args, 0) else {
-        return Err(vm.type_error("RegExp.escape : une chaîne est attendue"));
+        return Err(vm.type_error("RegExp.escape: a string is expected"));
     };
     let mut out = String::with_capacity(text.len());
     let hex = |out: &mut String, c: char| {
@@ -496,9 +494,9 @@ fn regexp_compile(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let allowed =
         object.realm == vm.heap.realm && matches!(object.kind, Kind::RegExp { legacy: true, .. });
     if !allowed {
-        return Err(
-            vm.type_error("compile : expression d'un autre royaume ou d'une sous-classe de RegExp")
-        );
+        return Err(vm.type_error(
+            "compile: regular expression from another realm or from a subclass of RegExp",
+        ));
     }
     let (pattern, flags) = (arg(args, 0), arg(args, 1));
     let inner = pattern
@@ -512,9 +510,9 @@ fn regexp_compile(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let (source, flags): (JsStr, JsStr) = match inner {
         Some((source, original)) => {
             if flags != Value::Undefined {
-                return Err(vm.type_error(
-                    "compile : pas de drapeaux quand le motif est une expression rationnelle",
-                ));
+                return Err(
+                    vm.type_error("compile: no flags when the pattern is a regular expression")
+                );
             }
             (source, Arc::from(original))
         }
@@ -550,13 +548,11 @@ fn regexp_compile(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 fn legacy_get(vm: &mut Vm, this: &Value, what: Legacy) -> JsResult {
     let own = vm.regexp_constructor();
     if own.is_none() || this.as_object() != own {
-        return Err(vm.type_error("cette propriété ne se lit que sur RegExp lui-même"));
+        return Err(vm.type_error("this property can only be read on RegExp itself"));
     }
     let statics = &vm.regexp_legacy;
     if statics.invalid {
-        return Err(vm.type_error(
-            "la dernière recherche n'a pas alimenté les propriétés statiques de RegExp",
-        ));
+        return Err(vm.type_error("the last search did not fill the static properties of RegExp"));
     }
     if let (Legacy::Input, Some(input)) = (what, &statics.input) {
         return Ok(Value::String(Arc::clone(input)));
@@ -605,7 +601,7 @@ legacy_getters! {
 fn legacy_set_input(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let own = vm.regexp_constructor();
     if own.is_none() || this.as_object() != own {
-        return Err(vm.type_error("cette propriété ne s'écrit que sur RegExp lui-même"));
+        return Err(vm.type_error("this property can only be written on RegExp itself"));
     }
     let text = vm.to_string(&arg(args, 0))?;
     vm.regexp_legacy.input = Some(text);
@@ -615,7 +611,7 @@ fn legacy_set_input(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 pub(super) fn this_regexp(vm: &mut Vm, this: &Value) -> JsResult<(ObjId, Arc<Regex>)> {
     match vm.regexp_parts(this) {
         Some(parts) => Ok(parts),
-        None => Err(vm.type_error("le receveur n'est pas une expression rationnelle")),
+        None => Err(vm.type_error("the receiver is not a regular expression")),
     }
 }
 
@@ -684,7 +680,7 @@ fn regexp_source(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
 /// sur le receveur, qui peut être un objet quelconque.
 fn regexp_flags(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     if this.as_object().is_none() {
-        return Err(vm.type_error("RegExp.prototype.flags : le receveur doit être un objet"));
+        return Err(vm.type_error("RegExp.prototype.flags: the receiver must be an object"));
     }
     let mut flags = String::new();
     for (name, letter) in [
@@ -876,9 +872,7 @@ pub(super) fn string_replace(
     all: bool,
 ) -> JsResult {
     if all && !regex.flags.global {
-        return Err(
-            vm.type_error("replaceAll exige une expression rationnelle globale (drapeau g)")
-        );
+        return Err(vm.type_error("replaceAll requires a global regular expression (g flag)"));
     }
     let input = vm.regex_input(text);
     let matches = if regex.flags.global {
@@ -943,7 +937,7 @@ pub(super) fn string_replace(
         }
         cursor = end;
         if out.len() > MAX_STRING {
-            return Err(vm.error("RangeError", "chaîne trop longue"));
+            return Err(vm.error("RangeError", "string too long"));
         }
     }
     out.push_str(&input.text(cursor, input.len()));

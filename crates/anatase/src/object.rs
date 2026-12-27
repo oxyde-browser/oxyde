@@ -62,9 +62,7 @@ impl Vm {
                 } else {
                     "undefined"
                 };
-                Err(self.type_error(&format!(
-                    "impossible de lire la propriété « {key} » de {shown}"
-                )))
+                Err(self.type_error(&format!("cannot read property '{key}' of {shown}")))
             }
         }
     }
@@ -262,7 +260,7 @@ impl Vm {
             } else {
                 "undefined"
             };
-            return Err(self.type_error(&format!("impossible de lire une propriété de {shown}")));
+            return Err(self.type_error(&format!("cannot read a property of {shown}")));
         }
         let key = self.to_key(key)?;
         self.get_key(target, &key)
@@ -285,7 +283,7 @@ impl Vm {
                     Value::BigInt(_) => self.intrinsics.bigint_proto,
                     Value::Undefined | Value::Null | Value::Hole => {
                         return Err(self.type_error(&format!(
-                            "impossible de lire la propriété « {} » de null ou undefined",
+                            "cannot read property '{}' of null or undefined",
                             key.describe()
                         )));
                     }
@@ -317,10 +315,10 @@ impl Vm {
                 Some(Slot::Accessor {
                     get: Some(getter), ..
                 }) => self.call(&Value::Object(getter), receiver, &[]),
-                Some(Slot::Accessor { get: None, .. }) => Err(self.type_error(&format!(
-                    "le membre privé {name} n'a pas d'accesseur de lecture"
-                ))),
-                None => Err(self.type_error(&format!("l'objet n'a pas de membre privé {name}"))),
+                Some(Slot::Accessor { get: None, .. }) => {
+                    Err(self.type_error(&format!("the private member {name} has no getter")))
+                }
+                None => Err(self.type_error(&format!("the object has no private member {name}"))),
             };
         }
         let mut current = Some(id);
@@ -343,7 +341,7 @@ impl Vm {
         }
         if symbol.is_private() {
             return Err(self.type_error(&format!(
-                "l'objet n'a pas de membre privé {}",
+                "the object has no private member {}",
                 symbol.description().unwrap_or("")
             )));
         }
@@ -394,7 +392,7 @@ impl Vm {
             Value::Object(id) => *id,
             Value::Undefined | Value::Null | Value::Hole => {
                 return Err(self.type_error(&format!(
-                    "impossible d'écrire la propriété « {} » de null ou undefined",
+                    "cannot write property '{}' of null or undefined",
                     key.describe()
                 )));
             }
@@ -442,12 +440,12 @@ impl Vm {
             )) => self
                 .call(&Value::Object(setter), target, &[value])
                 .map(|_| ()),
-            Some((Slot::Accessor { set: None, .. }, _)) => Err(self.type_error(&format!(
-                "le membre privé {name} n'a pas d'accesseur d'écriture"
-            ))),
-            Some((Slot::Data(_), false)) => Err(self.type_error(&format!(
-                "la méthode privée {name} ne peut pas être remplacée"
-            ))),
+            Some((Slot::Accessor { set: None, .. }, _)) => {
+                Err(self.type_error(&format!("the private member {name} has no setter")))
+            }
+            Some((Slot::Data(_), false)) => {
+                Err(self.type_error(&format!("the private method {name} cannot be replaced")))
+            }
             Some((Slot::Data(_), true)) => {
                 if let Some(property) = self.heap.get_mut(id).symbols.get_mut(symbol) {
                     property.slot = Slot::Data(value);
@@ -455,7 +453,7 @@ impl Vm {
                 Ok(())
             }
             // Un membre privé n'est jamais créé par affectation.
-            None => Err(self.type_error(&format!("l'objet n'a pas de membre privé {name}"))),
+            None => Err(self.type_error(&format!("the object has no private member {name}"))),
         }
     }
 
@@ -585,9 +583,7 @@ impl Vm {
                 } else {
                     "undefined"
                 };
-                return Err(self.type_error(&format!(
-                    "impossible d'écrire la propriété « {key} » de {shown}"
-                )));
+                return Err(self.type_error(&format!("cannot write property '{key}' of {shown}")));
             }
             // Primitive : seul un mutateur hérité peut agir.
             Value::String(_) | Value::Concat(_) => self.intrinsics.string_proto,
@@ -730,7 +726,7 @@ impl Vm {
         match target {
             Value::Object(id) => self.delete_property(*id, &PropertyKey::String(Arc::from(key))),
             Value::Undefined | Value::Null | Value::Hole => {
-                Err(self.type_error(&format!("impossible de supprimer la propriété « {key} »")))
+                Err(self.type_error(&format!("cannot delete property '{key}'")))
             }
             _ => Ok(true),
         }
@@ -871,7 +867,7 @@ impl Vm {
         let mut current = proto;
         for _ in 0..10_000 {
             match current {
-                Some(p) if p == id => return Err(self.type_error("chaîne de prototypes cyclique")),
+                Some(p) if p == id => return Err(self.type_error("cyclic prototype chain")),
                 Some(p) => current = self.heap.get(p).proto,
                 None => break,
             }
@@ -946,14 +942,14 @@ impl Vm {
                         .is_some_and(|m| self.heap.get(m).is_callable())
                     {
                         let shown = self.display(source);
-                        return Err(self.type_error(&format!("{shown} n'est pas itérable")));
+                        return Err(self.type_error(&format!("{shown} is not iterable")));
                     }
                     return self.iterator_from_method(source, &method);
                 }
             },
             _ => {
                 let shown = self.display(source);
-                return Err(self.type_error(&format!("{shown} n'est pas itérable")));
+                return Err(self.type_error(&format!("{shown} is not iterable")));
             }
         };
         Ok(self.new_iterator(state))
@@ -964,7 +960,7 @@ impl Vm {
     pub(crate) fn iterator_from_method(&mut self, source: &Value, method: &Value) -> JsResult {
         let iterator = self.call(method, source, &[])?;
         let Some(iterator_id) = iterator.as_object() else {
-            return Err(self.type_error("Symbol.iterator doit renvoyer un objet itérateur"));
+            return Err(self.type_error("Symbol.iterator must return an iterator object"));
         };
         if matches!(self.heap.get(iterator_id).kind, Kind::Iterator(_))
             && self.iterator_next_intact()
@@ -1039,7 +1035,7 @@ impl Vm {
         }
         let result = self.call(&method, &iterator, &[])?;
         if result.as_object().is_none() {
-            return Err(self.type_error("le résultat de « return » doit être un objet"));
+            return Err(self.type_error("the result of 'return' must be an object"));
         }
         Ok(())
     }
@@ -1133,7 +1129,7 @@ impl Vm {
                         Some(length) => length as f64,
                         None => {
                             return Err(self.type_error(
-                                "le tableau typé est détaché ou hors des bornes de son tampon",
+                                "the typed array is detached or out of the bounds of its buffer",
                             ));
                         }
                     },
@@ -1194,7 +1190,7 @@ impl Vm {
     fn protocol_step(&mut self, iterator: &Value, next: &Value) -> JsResult<Option<Value>> {
         let result = self.call(next, iterator, &[])?;
         if result.as_object().is_none() {
-            return Err(self.type_error("le résultat d'un itérateur doit être un objet"));
+            return Err(self.type_error("the result of an iterator must be an object"));
         }
         if self.get(&result, "done")?.truthy() {
             return Ok(None);

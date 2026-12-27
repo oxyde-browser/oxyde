@@ -20,7 +20,7 @@
   // `GetMethod`.
   function method(value) {
     if (value === undefined || value === null) return undefined;
-    if (typeof value !== "function") throw new TypeErr("la méthode d'itération n'est pas une fonction");
+    if (typeof value !== "function") throw new TypeErr("the iteration method is not a function");
     return value;
   }
 
@@ -28,7 +28,7 @@
   function define(target, key, value) {
     const descriptor = { __proto__: null, value, writable: true, enumerable: true, configurable: true };
     if (!defineProperty(target, key, descriptor)) {
-      throw new TypeErr("l'élément ne peut pas être défini");
+      throw new TypeErr("the element cannot be defined");
     }
   }
 
@@ -54,18 +54,18 @@
     const C = this;
     const mapping = mapper !== undefined;
     if (mapping && typeof mapper !== "function") {
-      throw new TypeErr("Array.fromAsync : la fonction de transformation n'est pas appelable");
+      throw new TypeErr("Array.fromAsync: the mapping function is not callable");
     }
     const usingAsync = method(asyncItems[asyncIteratorSymbol]);
     let iterator;
     if (usingAsync !== undefined) {
       iterator = apply(usingAsync, asyncItems, []);
-      if (!isObject(iterator)) throw new TypeErr("Symbol.asyncIterator doit renvoyer un objet itérateur");
+      if (!isObject(iterator)) throw new TypeErr("Symbol.asyncIterator must return an iterator object");
     } else {
       const usingSync = method(asyncItems[iteratorSymbol]);
       if (usingSync !== undefined) {
         const sync = apply(usingSync, asyncItems, []);
-        if (!isObject(sync)) throw new TypeErr("Symbol.iterator doit renvoyer un objet itérateur");
+        if (!isObject(sync)) throw new TypeErr("Symbol.iterator must return an iterator object");
         iterator = asyncFromSync(sync);
       }
     }
@@ -76,7 +76,7 @@
       let k = 0;
       for (;;) {
         const result = await apply(next, iterator, []);
-        if (!isObject(result)) throw new TypeErr("le résultat de « next » doit être un objet");
+        if (!isObject(result)) throw new TypeErr("the result of 'next' must be an object");
         if (result.done) {
           A.length = k;
           return A;
