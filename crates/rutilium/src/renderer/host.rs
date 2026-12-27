@@ -948,6 +948,10 @@ impl RemotePage {
                 }
             }
             self.selecting = target;
+            // The keyboard follows the selection as it follows a click,
+            // so that Ctrl C copies what was just selected: the frame's
+            // place is the user's own pointer on what the frame shows.
+            self.focus = target;
             self.select_shift = under.map_or((0.0, 0.0), |(_, inner_x, inner_y)| {
                 (x - inner_x, y - inner_y)
             });

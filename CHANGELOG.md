@@ -29,7 +29,7 @@ of the version.
   site, shown by a process of its own, is searched too: the browser adds up what each
   process finds and steps from the page's occurrences to those of each frame and back.
 - Text can be selected and copied in a frame of another site: a selection started in such a
-  frame is its document's, the context menu asks the frame under the pointer what to offer
+  frame is its document's and gives it the keyboard, the context menu asks the frame under the pointer what to offer
   (its link, its selection, its field) and its entries act there, and what is pasted goes
   to the frame that has the keyboard.
 - Frames: a frame of another site than its page now runs, in a renderer process of its own

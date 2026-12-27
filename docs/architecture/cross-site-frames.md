@@ -100,7 +100,8 @@ the order of the text on the screen.
 
 Text selection, the context menu and copy and paste reach a remote frame too. A selection
 gesture that starts over a frame goes to its process, at the point of its own window, and
-stays its own while it is extended, even past the frame's edge; the document the selection
+stays its own while it is extended, even past the frame's edge; the keyboard follows it,
+as it follows a click, so that Ctrl C copies what was just selected; the document the selection
 leaves is told to drop its own, so that one selection shows. The context menu asks the
 frame under the pointer, and its entries (copy, select all) act on the document it was
 opened on; a link the frame offers passes the same check as a navigation it would ask for.
