@@ -40,6 +40,11 @@
 //!         those frames; for measurements only)
 //! rutilium --screenshot SORTIE.png --page-only --multi-process ADRESSE
 //!         rend la page dans un processus de rendu, comme le fait la fenêtre
+//! rutilium --input GESTURE …
+//!         with --screenshot --page-only --multi-process: once the page is
+//!         stable, acts on it as a user would, then renders it; GESTURE is
+//!         click:X,Y, wheel:X,Y,DY or key:KEY, at a point of the page's
+//!         window; may be given several times, played in order
 //! ```
 //!
 //! `rutilium --type=renderer` et `rutilium --type=network` sont réservés au
@@ -105,6 +110,77 @@ struct Args {
     find: Option<String>,
     /// Afficher le premier lancement.
     welcome: bool,
+    /// Gestures to play on the page before a capture.
+    inputs: Vec<Gesture>,
+}
+
+/// What a user does to a page, for `--input`.
+#[derive(Clone, Debug, PartialEq)]
+enum Gesture {
+    /// A click at a point of the page's window.
+    Click(f32, f32),
+    /// The wheel turned down by so many pixels at a point.
+    Wheel(f32, f32, f32),
+    /// A key pressed and released.
+    Key(String),
+}
+
+impl Gesture {
+    /// Reads `click:X,Y`, `wheel:X,Y,DY` or `key:KEY`.
+    fn parse(text: &str) -> Option<Self> {
+        let (kind, value) = text.split_once(':')?;
+        let numbers = || -> Option<Vec<f32>> {
+            value
+                .split(',')
+                .map(|part| part.trim().parse::<f32>().ok().filter(|n| n.is_finite()))
+                .collect()
+        };
+        match kind {
+            "click" => match numbers()?.as_slice() {
+                [x, y] => Some(Self::Click(*x, *y)),
+                _ => None,
+            },
+            "wheel" => match numbers()?.as_slice() {
+                [x, y, dy] => Some(Self::Wheel(*x, *y, *dy)),
+                _ => None,
+            },
+            "key" if !value.is_empty() => Some(Self::Key(value.to_owned())),
+            _ => None,
+        }
+    }
+
+    /// Plays the gesture on `page`.
+    fn play(&self, page: &mut PageHost) {
+        match self {
+            Self::Click(x, y) => {
+                page.click(*x, *y);
+            }
+            Self::Wheel(x, y, dy) => {
+                let input = rutilium_content::MouseInput {
+                    x: *x,
+                    y: *y,
+                    ..Default::default()
+                };
+                page.wheel(&input, 0.0, *dy);
+            }
+            Self::Key(key) => {
+                for down in [true, false] {
+                    page.key_event(
+                        down,
+                        &rutilium_content::KeyInput {
+                            key,
+                            code: key,
+                            ctrl: false,
+                            shift: false,
+                            alt: false,
+                            meta: false,
+                            repeat: false,
+                        },
+                    );
+                }
+            }
+        }
+    }
 }
 
 fn parse_args() -> Result<Args> {
@@ -128,6 +204,7 @@ fn parse_args() -> Result<Args> {
         private: false,
         find: None,
         welcome: false,
+        inputs: Vec::new(),
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -173,6 +250,15 @@ fn parse_args() -> Result<Args> {
             "--multi-process" => args.multi_process = true,
             "--no-sandbox" => renderer::host::disable_sandbox(),
             "--cross-site-frames" => renderer::allow_cross_site_frames(),
+            "--input" => {
+                let value = it.next().context("--input expects a gesture")?;
+                let gesture = Gesture::parse(&value)
+                    .context("--input expects click:X,Y, wheel:X,Y,DY or key:KEY")?;
+                if args.inputs.len() >= 64 {
+                    bail!("--input: at most 64 gestures");
+                }
+                args.inputs.push(gesture);
+            }
             "--settle-time" => {
                 let value = it.next().context("--settle-time expects SECONDS")?;
                 let seconds: u64 = value.parse().context("--settle-time: invalid SECONDS")?;
@@ -247,7 +333,7 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
         let input = args.target.as_deref().unwrap_or("about:newtab");
         let url = loader::resolve_input(input)
             .map_err(|error| anyhow::anyhow!("{} : {}", error.title, error.detail))?;
-        let page = remote_page(url, &mut text, (w, h), args.find.as_deref())?;
+        let page = remote_page(url, &mut text, (w, h), args.find.as_deref(), &args.inputs)?;
         let (scroll_x, scroll_y) = page.scroll_offset();
         append_scrolled(
             &mut scene,
@@ -349,7 +435,13 @@ fn remote_page(
     text: &mut TextContext,
     viewport: (f32, f32),
     mut find: Option<&str>,
+    inputs: &[Gesture],
 ) -> Result<PageHost> {
+    /// Time the page is given after a gesture before the next one, or
+    /// before it is rendered: a gesture need not change what is shown.
+    const AFTER_GESTURE: Duration = Duration::from_millis(700);
+    let mut inputs = inputs.iter();
+    let mut resume: Option<Instant> = None;
     /// Durée sans nouvelle image après laquelle la page est tenue pour stable.
     const QUIET: Duration = Duration::from_millis(300);
     /// Attente maximale.
@@ -423,7 +515,15 @@ fn remote_page(
             continue;
         }
         let settled = committed_at.is_some_and(|at: Instant| at.elapsed() >= SETTLE);
-        if committed && painted && timed_out && settled {
+        let rested = resume.is_none_or(|at| Instant::now() >= at);
+        if committed && painted && timed_out && settled && rested {
+            // The gestures asked for are played one by one on the stable
+            // page; a navigation they start is followed above.
+            if let Some(gesture) = inputs.next() {
+                gesture.play(&mut page);
+                resume = Some(Instant::now() + AFTER_GESTURE);
+                continue;
+            }
             // La page est stable : la recherche demandée part maintenant, et
             // la capture attend l'image qui porte son surlignage.
             if let Some(query) = find.take() {
@@ -651,4 +751,38 @@ fn run() -> Result<()> {
         browser.find_text(text);
     }
     app::run(browser, multi_process, profile)
+}
+
+#[cfg(test)]
+mod gesture_tests {
+    use super::Gesture;
+
+    #[test]
+    fn a_gesture_is_read_from_its_text() {
+        assert_eq!(
+            Gesture::parse("click:45,55"),
+            Some(Gesture::Click(45.0, 55.0))
+        );
+        assert_eq!(
+            Gesture::parse("wheel:100, 100, -380"),
+            Some(Gesture::Wheel(100.0, 100.0, -380.0))
+        );
+        assert_eq!(
+            Gesture::parse("key:Enter"),
+            Some(Gesture::Key("Enter".to_owned()))
+        );
+        for wrong in [
+            "click:1",
+            "click:1,2,3",
+            "click:a,b",
+            "wheel:1,2",
+            "key:",
+            "tap:1,2",
+            "click",
+            "click:NaN,1",
+            "wheel:1,2,inf",
+        ] {
+            assert_eq!(Gesture::parse(wrong), None, "{wrong}");
+        }
+    }
 }

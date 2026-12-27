@@ -736,20 +736,139 @@ pub fn frame_places(list: &DisplayList) -> Vec<(u32, f32, f32)> {
     places
 }
 
+/// The frame of `list` under the point (`x`, `y`) of the window, with
+/// that point in the coordinates of the frame's own window. `scroll`
+/// gives the scroll position of each zone of the page. The place of a
+/// frame is under the clips, the transforms and the scroll zones open
+/// around it; of two frames under the point, the one painted last wins.
+///
+/// LIMIT: what the page paints over a frame does not hide it from the
+/// pointer.
+#[must_use]
+pub fn frame_at(
+    list: &DisplayList,
+    x: f32,
+    y: f32,
+    scroll: &dyn Fn(u32) -> (f32, f32),
+) -> Option<(u32, f32, f32)> {
+    /// `outer` then `inner`, as `matrix(a, b, c, d, e, f)`.
+    fn then(outer: [f32; 6], inner: [f32; 6]) -> [f32; 6] {
+        let [a, b, c, d, e, f] = outer;
+        let [g, h, i, j, k, l] = inner;
+        [
+            a * g + c * h,
+            b * g + d * h,
+            a * i + c * j,
+            b * i + d * j,
+            a * k + c * l + e,
+            b * k + d * l + f,
+        ]
+    }
+    /// The point of the group that `matrix` sends to (`x`, `y`).
+    fn local(matrix: [f32; 6], x: f32, y: f32) -> Option<(f32, f32)> {
+        let [a, b, c, d, e, f] = matrix;
+        let det = a * d - b * c;
+        if !det.is_finite() || det.abs() < 1e-9 {
+            return None;
+        }
+        let (px, py) = (x - e, y - f);
+        let point = ((d * px - c * py) / det, (a * py - b * px) / det);
+        (point.0.is_finite() && point.1.is_finite()).then_some(point)
+    }
+    let inside = |matrix: [f32; 6], rect: &Rect| {
+        local(matrix, x, y).is_some_and(|(px, py)| {
+            px >= rect.x && px < rect.x + rect.w && py >= rect.y && py < rect.y + rect.h
+        })
+    };
+    let moved = |x: f32, y: f32| [1.0, 0.0, 0.0, 1.0, x, y];
+    let window = scroll(ROOT_SCROLLER);
+    let mut matrix = moved(-window.0, -window.1);
+    let mut outer: Vec<[f32; 6]> = Vec::new();
+    // One entry for each clip open: whether the point is in it and in
+    // those around it.
+    let mut clips: Vec<bool> = Vec::new();
+    let mut seen: Vec<u32> = Vec::new();
+    let mut found = None;
+    for item in &list.items {
+        match item {
+            DisplayItem::PushTransform { matrix: inner } => {
+                outer.push(matrix);
+                matrix = then(matrix, *inner);
+            }
+            DisplayItem::PushScroll { id } => {
+                let (sx, sy) = scroll(*id);
+                outer.push(matrix);
+                matrix = then(matrix, moved(-sx, -sy));
+            }
+            DisplayItem::PushSticky(sticky) => {
+                let (sx, sy) = sticky.offset(scroll(sticky.scroller));
+                outer.push(matrix);
+                matrix = then(matrix, moved(sx, sy));
+            }
+            DisplayItem::PushFixed => {
+                outer.push(matrix);
+                matrix = then(matrix, moved(window.0, window.1));
+            }
+            DisplayItem::PopTransform => {
+                if let Some(previous) = outer.pop() {
+                    matrix = previous;
+                }
+            }
+            DisplayItem::PushClip { rect, .. } => {
+                let around = clips.last().copied().unwrap_or(true);
+                clips.push(around && inside(matrix, rect));
+            }
+            // They hide nothing from the pointer.
+            DisplayItem::PushOpacity { .. } | DisplayItem::PushMask { .. } => {
+                clips.push(clips.last().copied().unwrap_or(true));
+            }
+            DisplayItem::PopClip => {
+                clips.pop();
+            }
+            DisplayItem::Frame { id, rect } => {
+                // Only the first place of a frame is filled.
+                if seen.contains(id) {
+                    continue;
+                }
+                seen.push(*id);
+                if clips.last().copied().unwrap_or(true)
+                    && inside(matrix, rect)
+                    && let Some((px, py)) = local(matrix, x, y)
+                {
+                    found = Some((*id, px - rect.x, py - rect.y));
+                }
+            }
+            _ => {}
+        }
+    }
+    found
+}
+
+/// The picture of a frame that another process draws, for
+/// [`fill_frames`].
+#[derive(Clone, Debug)]
+pub struct FramePicture<'a> {
+    /// Colour behind the frame's document.
+    pub background: Color,
+    /// Display list of the frame's document.
+    pub list: &'a DisplayList,
+    /// Scroll position of the zones of that document that have moved, by
+    /// identifier; [`ROOT_SCROLLER`] is the frame's window.
+    pub scroll: Vec<(u32, (f32, f32))>,
+}
+
 /// A copy of `list` where the place of each frame holds the picture that
 /// `pictures` gives for it: a background colour and the display list of
-/// the frame's document, clipped to the place. A place without a picture
-/// stays empty.
-///
-/// LIMIT: as for a frame drawn by the page itself, the scroll zones of
-/// the frame's document and its fixed elements are drawn where they
-/// start, and the frame itself does not scroll.
+/// the frame's document, clipped to the place and drawn at the scroll
+/// positions given with it. A place without a picture stays empty.
 #[must_use]
 pub fn fill_frames<'a>(
     list: &DisplayList,
-    pictures: &dyn Fn(u32) -> Option<(Color, &'a DisplayList)>,
+    pictures: &dyn Fn(u32) -> Option<FramePicture<'a>>,
 ) -> DisplayList {
-    const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+    let moved = |x: f32, y: f32| DisplayItem::PushTransform {
+        matrix: [1.0, 0.0, 0.0, 1.0, x, y],
+    };
     let mut filled = DisplayList {
         items: Vec::with_capacity(list.items.len()),
         scrollers: list.scrollers.clone(),
@@ -768,9 +887,27 @@ pub fn fill_frames<'a>(
             continue;
         }
         placed.push(*id);
-        let Some((background, picture)) = pictures(*id) else {
+        let Some(FramePicture {
+            background,
+            list: picture,
+            scroll,
+        }) = pictures(*id)
+        else {
             continue;
         };
+        // A position that is not a number moves nothing.
+        let scroll = |zone: u32| {
+            scroll
+                .iter()
+                .find(|(id, _)| *id == zone)
+                .map_or((0.0, 0.0), |(_, (x, y))| {
+                    (
+                        if x.is_finite() { *x } else { 0.0 },
+                        if y.is_finite() { *y } else { 0.0 },
+                    )
+                })
+        };
+        let window = scroll(ROOT_SCROLLER);
         filled.items.push(DisplayItem::PushClip {
             rect: *rect,
             radius: 0.0,
@@ -782,9 +919,9 @@ pub fn fill_frames<'a>(
                 radius: 0.0,
             });
         }
-        filled.items.push(DisplayItem::PushTransform {
-            matrix: [1.0, 0.0, 0.0, 1.0, rect.x, rect.y],
-        });
+        filled
+            .items
+            .push(moved(rect.x - window.0, rect.y - window.1));
         // The picture comes from another process, of another site: it is
         // not trusted to close what it opens, nor to close only that. A
         // closing item that does not match the last group the picture
@@ -804,15 +941,22 @@ pub fn fill_frames<'a>(
                     open.push(DisplayItem::PopTransform);
                     filled.items.push(inner.clone());
                 }
-                // Groups that follow a scroll position the browser does
-                // not have for this frame: drawn where they start.
-                DisplayItem::PushScroll { .. }
-                | DisplayItem::PushFixed
-                | DisplayItem::PushSticky(_) => {
+                // Groups that follow a scroll position: the page's
+                // compositor does not know the zones of the frame, so
+                // the position is written in the picture.
+                DisplayItem::PushScroll { id } => {
+                    let (x, y) = scroll(*id);
                     open.push(DisplayItem::PopTransform);
-                    filled
-                        .items
-                        .push(DisplayItem::PushTransform { matrix: IDENTITY });
+                    filled.items.push(moved(-x, -y));
+                }
+                DisplayItem::PushFixed => {
+                    open.push(DisplayItem::PopTransform);
+                    filled.items.push(moved(window.0, window.1));
+                }
+                DisplayItem::PushSticky(sticky) => {
+                    let (x, y) = sticky.offset(scroll(sticky.scroller));
+                    open.push(DisplayItem::PopTransform);
+                    filled.items.push(moved(x, y));
                 }
                 DisplayItem::PopClip => {
                     if matches!(open.last(), Some(DisplayItem::PopClip)) {
@@ -1338,6 +1482,91 @@ mod tests {
     }
 
     #[test]
+    fn the_pointer_finds_a_frame_under_clips_transforms_and_scroll_zones() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| Rect { x, y, w, h };
+        let list = DisplayList {
+            items: vec![
+                // A frame in a scroll zone clipped to 100 by 100 at (50, 50).
+                DisplayItem::PushClip {
+                    rect: rect(50.0, 50.0, 100.0, 100.0),
+                    radius: 0.0,
+                },
+                DisplayItem::PushScroll { id: 4 },
+                DisplayItem::Frame {
+                    id: 1,
+                    rect: rect(50.0, 120.0, 100.0, 200.0),
+                },
+                DisplayItem::PopTransform,
+                DisplayItem::PopClip,
+                // A frame drawn at twice its size from (200, 0).
+                DisplayItem::PushTransform {
+                    matrix: [2.0, 0.0, 0.0, 2.0, 200.0, 0.0],
+                },
+                DisplayItem::Frame {
+                    id: 2,
+                    rect: rect(10.0, 10.0, 40.0, 40.0),
+                },
+                // A second place for the same frame is not one.
+                DisplayItem::Frame {
+                    id: 2,
+                    rect: rect(100.0, 100.0, 40.0, 40.0),
+                },
+                DisplayItem::PopTransform,
+                // A fixed frame, and a group that cannot be turned back.
+                DisplayItem::PushFixed,
+                DisplayItem::Frame {
+                    id: 3,
+                    rect: rect(0.0, 300.0, 20.0, 20.0),
+                },
+                DisplayItem::PopTransform,
+                DisplayItem::PushTransform {
+                    matrix: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0],
+                },
+                DisplayItem::Frame {
+                    id: 5,
+                    rect: rect(0.0, 0.0, 1000.0, 1000.0),
+                },
+                DisplayItem::PopTransform,
+                // More closings than openings change nothing.
+                DisplayItem::PopClip,
+                DisplayItem::PopTransform,
+            ],
+            ..DisplayList::default()
+        };
+        let still = |_: u32| (0.0, 0.0);
+        // In the zone's clip, on the frame.
+        assert_eq!(frame_at(&list, 60.0, 130.0, &still), Some((1, 10.0, 10.0)));
+        // On the frame, but out of the zone's clip.
+        assert_eq!(frame_at(&list, 60.0, 160.0, &still), None);
+        // In the clip, above the frame.
+        assert_eq!(frame_at(&list, 60.0, 100.0, &still), None);
+        // Once the zone has scrolled by 60, the frame is under that point.
+        let zone = |id: u32| if id == 4 { (0.0, 60.0) } else { (0.0, 0.0) };
+        assert_eq!(frame_at(&list, 60.0, 100.0, &zone), Some((1, 10.0, 40.0)));
+        // Twice the size: 20 pixels of the window are 10 of the frame.
+        assert_eq!(frame_at(&list, 240.0, 40.0, &still), Some((2, 10.0, 10.0)));
+        assert_eq!(frame_at(&list, 410.0, 210.0, &still), None);
+        // A fixed frame stays under the same point when the window scrolls.
+        let window = |id: u32| {
+            if id == ROOT_SCROLLER {
+                (0.0, 500.0)
+            } else {
+                (0.0, 0.0)
+            }
+        };
+        assert_eq!(frame_at(&list, 5.0, 305.0, &still), Some((3, 5.0, 5.0)));
+        assert_eq!(frame_at(&list, 5.0, 305.0, &window), Some((3, 5.0, 5.0)));
+        // The others have moved up with the window.
+        assert_eq!(frame_at(&list, 240.0, 40.0, &window), None);
+        // A point that is not a number is on nothing.
+        assert_eq!(frame_at(&list, f32::NAN, 40.0, &still), None);
+        assert_eq!(
+            frame_at(&list, 0.0, 0.0, &|_| (f32::NAN, f32::INFINITY)),
+            None
+        );
+    }
+
+    #[test]
     fn the_picture_of_a_frame_cannot_leave_its_place() {
         let place = Rect {
             x: 10.0,
@@ -1412,7 +1641,11 @@ mod tests {
                 ..DisplayList::default()
             };
             let filled = fill_frames(&page, &|frame| {
-                (frame == 7).then_some((Color::WHITE, &picture))
+                (frame == 7).then_some(FramePicture {
+                    background: Color::WHITE,
+                    list: &picture,
+                    scroll: vec![(3, (f32::NAN, 40.0))],
+                })
             });
             let depths = depths(&filled).unwrap_or_else(|| panic!("{:?}", filled.items));
             // The frame is placed once, whatever the page repeats.

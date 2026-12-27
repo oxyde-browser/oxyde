@@ -50,6 +50,9 @@ pub(crate) struct RemotePage {
     own: DisplayList,
     /// True when `list` must be put together again from `own`.
     stale: bool,
+    /// The frame of another process that took the last click, if any: the
+    /// keyboard goes to it.
+    focus: Option<u32>,
     /// Défilement tenu par le compositeur, de ce côté-ci : la molette
     /// n'attend pas le processus de rendu.
     scroll: ScrollTree,
@@ -290,6 +293,7 @@ impl RemotePage {
             list: DisplayList::default(),
             own: DisplayList::default(),
             stale: false,
+            focus: None,
             scroll: ScrollTree::new(),
             content: (0.0, 0.0),
             background: Color::WHITE,
@@ -348,6 +352,7 @@ impl RemotePage {
         self.sockets.clear();
         // And the processes of its frames.
         self.frames.clear();
+        self.focus = None;
         let message = ToRenderer::Load {
             url: url.to_string(),
             post,
@@ -667,10 +672,86 @@ impl RemotePage {
         self.list = rutilium_paint::fill_frames(&self.own, &|frame| {
             let page = &frames.get(&frame)?.page;
             // Until the frame's document has a picture, its place is empty.
-            (page.shown && !page.crashed).then_some((page.background, &page.list))
+            (page.shown && !page.crashed).then(|| rutilium_paint::FramePicture {
+                background: page.background,
+                list: &page.list,
+                scroll: std::iter::once(ROOT_SCROLLER)
+                    .chain(page.list.scrollers.iter().map(|zone| zone.id))
+                    .map(|zone| (zone, page.scroll.offset(zone)))
+                    .filter(|(_, offset)| *offset != (0.0, 0.0))
+                    .collect(),
+            })
         });
         self.scroll
             .update(&self.list.scrollers, self.viewport, self.content);
+    }
+
+    /// The frame of another process under the point (`x`, `y`) of this
+    /// page's window, if it has a picture, with the point in the frame's
+    /// own window. The browser decides it from the page's picture: the
+    /// page's process is not asked.
+    fn frame_under(&self, x: f32, y: f32) -> Option<(u32, f32, f32)> {
+        if self.own.items.is_empty() || self.frames.is_empty() {
+            return None;
+        }
+        let (frame, x, y) =
+            rutilium_paint::frame_at(&self.own, x, y, &|zone| self.scroll.offset(zone))?;
+        let page = &self.frames.get(&frame)?.page;
+        (page.shown && !page.crashed).then_some((frame, x, y))
+    }
+
+    /// The wheel at a point of this page's window; `true` if what is
+    /// shown changed. A frame of another process under the pointer
+    /// scrolls first; the page scrolls when the frame cannot.
+    fn wheel(&mut self, input: &MouseInput, dx: f32, dy: f32) -> bool {
+        let (x, y) = (input.x, input.y);
+        if let Some((frame, x, y)) = self.frame_under(x, y)
+            && let Some(frame) = self.frames.get_mut(&frame)
+        {
+            let inner = MouseInput { x, y, ..*input };
+            if frame.page.wheel(&inner, dx, dy) {
+                self.compose();
+                return true;
+            }
+            if frame.page.wheel_listeners >= 2 {
+                // The frame's scripts decide.
+                return false;
+            }
+        }
+        let blocking = self.wheel_listeners >= 2;
+        if self.wheel_listeners > 0 {
+            self.send(&ToRenderer::Wheel {
+                x,
+                y,
+                dx,
+                dy,
+                modifiers: pack_modifiers(input),
+                scroll: blocking,
+            });
+        }
+        if blocking {
+            // La page décide : son défilement revient avec sa
+            // prochaine image.
+            return false;
+        }
+        let scrolled = self.scroll.wheel(x, y, dx, dy).is_some();
+        self.sync_scroll();
+        scrolled
+    }
+
+    /// Whether the point of this page's window is on a link, as last
+    /// answered by the process that draws what is under it.
+    fn over_link(&self, x: f32, y: f32) -> bool {
+        if let Some((frame, x, y)) = self.frame_under(x, y)
+            && let Some(frame) = self.frames.get(&frame)
+        {
+            return frame.page.over_link(x, y);
+        }
+        if self.hover.get() != Some((x, y)) && !self.crashed {
+            self.hover.set(Some((x, y)));
+            let _ = self.sender.send(&ToRenderer::Hover { x, y });
+        }
+        self.over_link
     }
 
     /// Tells the process the size of its window, when it changes.
@@ -1123,27 +1204,7 @@ impl PageHost {
                 loader::report_console(page);
                 prevented || page.wheel(x, y, dx, dy)
             }
-            Self::Remote(page) => {
-                let blocking = page.wheel_listeners >= 2;
-                if page.wheel_listeners > 0 {
-                    page.send(&ToRenderer::Wheel {
-                        x,
-                        y,
-                        dx,
-                        dy,
-                        modifiers: pack_modifiers(input),
-                        scroll: blocking,
-                    });
-                }
-                if blocking {
-                    // La page décide : son défilement revient avec sa
-                    // prochaine image.
-                    return false;
-                }
-                let scrolled = page.scroll.wheel(x, y, dx, dy).is_some();
-                page.sync_scroll();
-                scrolled
-            }
+            Self::Remote(page) => page.wheel(input, dx, dy),
         }
     }
 
@@ -1158,10 +1219,20 @@ impl PageHost {
                 redraw
             }
             Self::Remote(page) => {
+                // A frame of another process under the pointer takes the
+                // event, at the point of its own window.
+                let page: &mut RemotePage = page;
+                let (page, x, y) = match page.frame_under(input.x, input.y) {
+                    Some((frame, x, y)) => match page.frames.get_mut(&frame) {
+                        Some(frame) => (&mut *frame.page, x, y),
+                        None => return false,
+                    },
+                    None => (page, input.x, input.y),
+                };
                 page.send(&ToRenderer::Mouse {
                     kind: kind.code(),
-                    x: input.x,
-                    y: input.y,
+                    x,
+                    y,
                     button: input.button,
                     detail: input.detail,
                     modifiers: pack_modifiers(input),
@@ -1182,7 +1253,20 @@ impl PageHost {
                 link
             }
             Self::Remote(page) => {
-                page.send(&ToRenderer::Click { x, y });
+                // A click in a frame of another process goes to that
+                // process, which then takes the keyboard.
+                match page.frame_under(x, y) {
+                    Some((frame, x, y)) => {
+                        page.focus = Some(frame);
+                        if let Some(frame) = page.frames.get_mut(&frame) {
+                            frame.page.send(&ToRenderer::Click { x, y });
+                        }
+                    }
+                    None => {
+                        page.focus = None;
+                        page.send(&ToRenderer::Click { x, y });
+                    }
+                }
                 None
             }
         }
@@ -1193,13 +1277,7 @@ impl PageHost {
     pub(crate) fn over_link(&self, x: f32, y: f32) -> bool {
         match self {
             Self::Local(page) => page.link_at(x, y).is_some(),
-            Self::Remote(page) => {
-                if page.hover.get() != Some((x, y)) && !page.crashed {
-                    page.hover.set(Some((x, y)));
-                    let _ = page.sender.send(&ToRenderer::Hover { x, y });
-                }
-                page.over_link
-            }
+            Self::Remote(page) => page.over_link(x, y),
         }
     }
 
@@ -1213,6 +1291,16 @@ impl PageHost {
                 outcome
             }
             Self::Remote(page) => {
+                // The keyboard follows the last click: to the frame of
+                // another process that took it, while it is there.
+                let page: &mut RemotePage = page;
+                let page = match page.focus.filter(|frame| page.frames.contains_key(frame)) {
+                    Some(frame) => match page.frames.get_mut(&frame) {
+                        Some(frame) => &mut *frame.page,
+                        None => return (false, false),
+                    },
+                    None => page,
+                };
                 if down
                     && input.ctrl
                     && (input.key.eq_ignore_ascii_case("c") || input.key.eq_ignore_ascii_case("x"))

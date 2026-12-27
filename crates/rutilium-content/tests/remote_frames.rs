@@ -232,8 +232,32 @@ fn the_page_keeps_the_place_of_a_frame_of_another_process() {
     let picture = inner.display_list().clone();
     let white = brookite::Color::rgb(255, 255, 255);
     let filled = rutilium_paint::fill_frames(list, &|frame| {
-        (frame == frames[0].0).then_some((white, &picture))
+        (frame == frames[0].0).then_some(rutilium_paint::FramePicture {
+            background: white,
+            list: &picture,
+            scroll: Vec::new(),
+        })
     });
+    // The pointer finds the frame, and where it is in the frame's window.
+    let still = |_| (0.0, 0.0);
+    assert_eq!(
+        rutilium_paint::frame_at(list, 30.0, 50.0, &still),
+        Some((frames[0].0, 30.0, 10.0))
+    );
+    assert_eq!(rutilium_paint::frame_at(list, 30.0, 30.0, &still), None);
+    assert_eq!(rutilium_paint::frame_at(list, 130.0, 50.0, &still), None);
+    // Once the page's window has scrolled by 25, the frame is higher.
+    let scrolled = |zone| {
+        if zone == rutilium_paint::ROOT_SCROLLER {
+            (0.0, 25.0)
+        } else {
+            (0.0, 0.0)
+        }
+    };
+    assert_eq!(
+        rutilium_paint::frame_at(list, 30.0, 30.0, &scrolled),
+        Some((frames[0].0, 30.0, 15.0))
+    );
     assert!(rutilium_paint::frame_places(&filled).is_empty());
     let green = filled.items.iter().any(|item| {
         matches!(item, rutilium_paint::DisplayItem::Rect { color, rect, .. }
