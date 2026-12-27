@@ -9,7 +9,7 @@
 
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Instant;
 
@@ -120,6 +120,9 @@ pub(crate) struct RemotePage {
     /// Held by a page and by every frame under it that has a process:
     /// their number is what the page's processes are counted by.
     tree: Arc<()>,
+    /// The place the process of a frame takes among those of all the
+    /// pages of the browser; a page's own process takes none.
+    _slot: Option<FrameSlot>,
     /// The frames of the page that another process shows, by the number
     /// the page gives them.
     frames: HashMap<u32, RemoteFrame>,
@@ -151,6 +154,42 @@ struct Embedding {
     depth: u8,
     /// The count of the processes of the page at the top.
     tree: Arc<()>,
+}
+
+/// Processes of frames the browser runs at most, for all its pages
+/// together: [`MAX_TREE_FRAMES`] bounds one page, this bounds what many
+/// pages ask for at once. Past it a frame stays empty.
+const MAX_FRAME_PROCESSES: usize = 64;
+
+/// How many processes of frames the browser runs now.
+static FRAME_PROCESSES: AtomicUsize = AtomicUsize::new(0);
+
+/// One place among the processes of frames, given back when dropped.
+struct FrameSlot;
+
+impl FrameSlot {
+    /// Takes a place, if fewer than `limit` are taken.
+    fn take(limit: usize) -> Option<Self> {
+        let mut taken = FRAME_PROCESSES.load(Ordering::Acquire);
+        while taken < limit {
+            match FRAME_PROCESSES.compare_exchange_weak(
+                taken,
+                taken + 1,
+                Ordering::AcqRel,
+                Ordering::Acquire,
+            ) {
+                Ok(_) => return Some(Self),
+                Err(now) => taken = now,
+            }
+        }
+        None
+    }
+}
+
+impl Drop for FrameSlot {
+    fn drop(&mut self) {
+        FRAME_PROCESSES.fetch_sub(1, Ordering::AcqRel);
+    }
 }
 
 /// Frames in processes of their own, one in the other, at most: a frame
@@ -369,6 +408,16 @@ impl RemotePage {
         embedding: Option<Embedding>,
     ) -> std::io::Result<Self> {
         let embedded = embedding.is_some();
+        let slot = if embedded {
+            let Some(slot) = FrameSlot::take(MAX_FRAME_PROCESSES) else {
+                return Err(std::io::Error::other(
+                    "too many frame processes are running",
+                ));
+            };
+            Some(slot)
+        } else {
+            None
+        };
         let (top, depth, tree) = match embedding {
             Some(Embedding { top, depth, tree }) => (top, depth, tree),
             None => (None, 0, Arc::new(())),
@@ -418,6 +467,7 @@ impl RemotePage {
             embedded,
             depth,
             tree,
+            _slot: slot,
             frames: HashMap::new(),
             outbox: Vec::new(),
         };
@@ -2046,6 +2096,24 @@ impl PageHost {
             Self::Local(_) => None,
             Self::Remote(page) => Some(page),
         }
+    }
+}
+
+#[cfg(test)]
+mod slot_tests {
+    use super::FrameSlot;
+
+    /// The only test that takes places: the count is the browser's.
+    #[test]
+    fn a_place_is_refused_past_the_limit_and_given_back_when_dropped() {
+        let first = FrameSlot::take(2).expect("a first place");
+        let second = FrameSlot::take(2).expect("a second place");
+        assert!(FrameSlot::take(2).is_none(), "no third place of two");
+        drop(first);
+        let third = FrameSlot::take(2).expect("the place given back");
+        assert!(FrameSlot::take(2).is_none());
+        drop((second, third));
+        assert!(FrameSlot::take(1).is_some());
     }
 }
 
