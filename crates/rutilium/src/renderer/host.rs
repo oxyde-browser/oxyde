@@ -123,6 +123,10 @@ pub(crate) struct RemotePage {
     /// The place the process of a frame takes among those of all the
     /// pages of the browser; a page's own process takes none.
     _slot: Option<FrameSlot>,
+    /// Network requests of the process that have no answer yet.
+    fetching: Arc<AtomicUsize>,
+    /// Network requests the process has made.
+    fetched: usize,
     /// The frames of the page that another process shows, by the number
     /// the page gives them.
     frames: HashMap<u32, RemoteFrame>,
@@ -468,6 +472,8 @@ impl RemotePage {
             depth,
             tree,
             _slot: slot,
+            fetching: Arc::default(),
+            fetched: 0,
             frames: HashMap::new(),
             outbox: Vec::new(),
         };
@@ -750,6 +756,21 @@ impl RemotePage {
         self.shown
     }
 
+    /// Whether the page, or a frame of it in another process, waits for
+    /// an answer of the network.
+    pub(crate) fn is_fetching(&self) -> bool {
+        self.fetching.load(Ordering::Acquire) != 0
+            || self.frames.values().any(|frame| frame.page.is_fetching())
+    }
+
+    /// Network requests the page and its frames in other processes have
+    /// made: a count that moves shows a page that still loads.
+    pub(crate) fn fetched(&self) -> usize {
+        self.frames.values().fold(self.fetched, |sum, frame| {
+            sum.saturating_add(frame.page.fetched())
+        })
+    }
+
     /// Chargements terminés depuis le dernier appel.
     pub(crate) fn take_commits(&mut self) -> Vec<Commit> {
         std::mem::take(&mut self.commits)
@@ -760,14 +781,18 @@ impl RemotePage {
     fn serve(&self, id: u64, request: NetworkRequest) {
         let sender = self.sender.clone();
         let lock = Arc::clone(&self.lock);
+        let fetching = Arc::clone(&self.fetching);
+        fetching.fetch_add(1, Ordering::AcqRel);
         let spawned = std::thread::Builder::new()
             .name("rutilium-reseau".to_owned())
             .spawn(move || {
                 let reply = answer(request, &lock);
                 // Le processus de rendu a pu disparaître entre-temps.
                 let _ = sender.send(&ToRenderer::Network { id, reply });
+                fetching.fetch_sub(1, Ordering::AcqRel);
             });
         if spawned.is_err() {
+            self.fetching.fetch_sub(1, Ordering::AcqRel);
             let refused = LoadError::other(
                 tr(
                     "This page could not be loaded",
@@ -861,7 +886,10 @@ impl RemotePage {
                 }
             };
             match message {
-                FromRenderer::Network { id, request } => self.serve(id, request),
+                FromRenderer::Network { id, request } => {
+                    self.fetched = self.fetched.saturating_add(1);
+                    self.serve(id, request);
+                }
                 FromRenderer::Socket(order) => self.socket_order(order),
                 FromRenderer::Committed { url, error } => {
                     // Redirection vers un autre site : la navigation est
