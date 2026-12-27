@@ -5,7 +5,7 @@ Produced by `cargo run --release -p rutilium-wpt -- --publier css/css-transforms
 meant for a window are run; a file is "fully passing" when the harness
 completes and all its subtests pass.
 
-**Subtests passed: 1335 / 4344 (30.7%)** — fully passing files: 70 / 363 (19.3%).
+**Subtests passed: 1449 / 4459 (32.5%)** — fully passing files: 80 / 387 (20.7%).
 
 The subtest rate overestimates conformance: a file that crashes or that the harness
 gives up on reports no subtest, so it makes none fail. The file rate is the more
@@ -13,16 +13,17 @@ honest of the two.
 
 | Directory | Files passing | Subtests passed |
 |---|---:|---:|
-| `css/css-animations` | 14 / 82 | 80 / 399 (20.1%) |
-| `css/css-animations/parsing` | 10 / 41 | 150 / 574 (26.1%) |
+| `css/css-animations` | 17 / 93 | 88 / 434 (20.3%) |
+| `css/css-animations/parsing` | 11 / 41 | 186 / 574 (32.4%) |
 | `css/css-animations/responsive` | 1 / 4 | 1 / 7 (14.3%) |
 | `css/css-animations/stability` | 0 / 1 | 0 / 1 (0.0%) |
-| `css/css-transforms` | 17 / 43 | 68 / 199 (34.2%) |
+| `css/css-transforms` | 20 / 45 | 80 / 202 (39.6%) |
 | `css/css-transforms/animation` | 1 / 37 | 1 / 126 (0.8%) |
-| `css/css-transforms/parsing` | 2 / 28 | 113 / 389 (29.0%) |
-| `css/css-transitions` | 22 / 98 | 848 / 2386 (35.5%) |
-| `css/css-transitions/animations` | 1 / 11 | 1 / 11 (9.1%) |
-| `css/css-transitions/parsing` | 2 / 18 | 73 / 252 (29.0%) |
+| `css/css-transforms/parsing` | 3 / 30 | 163 / 407 (40.0%) |
+| `css/css-transforms/transform-origin` | 1 / 1 | 7 / 7 (100.0%) |
+| `css/css-transitions` | 23 / 105 | 852 / 2432 (35.0%) |
+| `css/css-transitions/animations` | 1 / 12 | 1 / 17 (5.9%) |
+| `css/css-transitions/parsing` | 2 / 18 | 70 / 252 (27.8%) |
 
 ## Files not fully passing
 
@@ -43,6 +44,8 @@ honest of the two.
 | `css/css-animations/Document-getAnimations.tentative.html` | 1 / 18 |  |
 | `css/css-animations/Element-getAnimations-dynamic-changes.tentative.html` | 1 / 5 |  |
 | `css/css-animations/Element-getAnimations.tentative.html` | 2 / 22 |  |
+| `css/css-animations/KeyframeEffect-getKeyframes-cross-document.html` | 0 / 6 |  |
+| `css/css-animations/KeyframeEffect-getKeyframes-non-css-animation.html` | 0 / 5 |  |
 | `css/css-animations/KeyframeEffect-getKeyframes.tentative.html` | 0 / 32 |  |
 | `css/css-animations/KeyframeEffect-setKeyframes.tentative.html` | 0 / 3 |  |
 | `css/css-animations/KeyframeEffect-target.tentative.html` | 0 / 3 |  |
@@ -54,13 +57,15 @@ honest of the two.
 | `css/css-animations/animation-base-response-002.html` | 0 / 1 |  |
 | `css/css-animations/animation-base-response-003.html` | 0 / 1 |  |
 | `css/css-animations/animation-base-response-004.html` | 0 / 1 |  |
+| `css/css-animations/animation-base-response-005.html` | 0 / 4 |  |
 | `css/css-animations/animation-composition-keyframes.html` | 0 / 6 |  |
 | `css/css-animations/animation-composition.html` | 0 / 6 |  |
 | `css/css-animations/animation-css-variable-dependent-property.html` | 0 / 1 |  |
 | `css/css-animations/animation-css-variable-in-keyframe-adjusted.html` | 0 / 2 |  |
-| `css/css-animations/animation-important-001.html` | 1 / 7 |  |
+| `css/css-animations/animation-fill-mode-forwards-multiple-iterations.html` | 0 / 5 | harness: harness timeout exceeded |
+| `css/css-animations/animation-important-001.html` | 4 / 7 |  |
 | `css/css-animations/animation-important-with-transition.html` | 1 / 5 |  |
-| `css/css-animations/animation-in-offscreen-iframe.html` | 0 / 2 | harness: Uncaught TypeError: impossible de lire la propriété « ready » de undefined |
+| `css/css-animations/animation-in-offscreen-iframe.html` | 0 / 2 | harness: Uncaught TypeError: cannot read property 'ready' of undefined |
 | `css/css-animations/animation-iteration-event-001.html` | 0 / 1 | harness: harness timeout exceeded |
 | `css/css-animations/animation-iteration-event-002.html` | 0 / 1 | harness: harness timeout exceeded |
 | `css/css-animations/animation-play-state-005.tentative.html` | 0 / 1 | harness: harness timeout exceeded |
@@ -68,19 +73,22 @@ honest of the two.
 | `css/css-animations/animationevent-interface.html` | 34 / 42 |  |
 | `css/css-animations/animationevent-marker-pseudoelement.html` | 0 / 1 | harness: harness timeout exceeded |
 | `css/css-animations/animationevent-pseudoelement.html` | 0 / 1 | harness: harness timeout exceeded |
-| `css/css-animations/animationevent-types.html` | 0 / 3 | harness: harness timeout exceeded |
+| `css/css-animations/animationevent-types.html` | 0 / 3 |  |
 | `css/css-animations/cancel-events-on-remove.html` | 0 / 5 | harness: harness timeout exceeded |
 | `css/css-animations/computed-style-animation-parsing.html` | 0 / 7 |  |
 | `css/css-animations/dialog-animation.html` | 0 / 1 |  |
 | `css/css-animations/dialog-backdrop-animation.html` | 0 / 1 |  |
 | `css/css-animations/display-contents-animates.html` | 0 / 1 |  |
 | `css/css-animations/display-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
+| `css/css-animations/display-none-ancestor-does-not-cancel-subframe-animations.html` | 0 / 2 |  |
+| `css/css-animations/display-none-animation-finished.html` | 0 / 2 |  |
+| `css/css-animations/display-none-base-style-cancels.tentative.html` | 1 / 2 |  |
+| `css/css-animations/display-none-cancels-finished-animation.tentative.html` | 0 / 1 |  |
 | `css/css-animations/display-none-dont-cancel-pseudo.tentative.html` | 0 / 1 |  |
 | `css/css-animations/display-none-dont-cancel.tentative.html` | 0 / 5 |  |
 | `css/css-animations/display-none-prevents-starting-in-subtree.html` | 0 / 1 |  |
 | `css/css-animations/display-none-to-display-block-dont-cancel.tentative.html` | 0 / 1 |  |
-| `css/css-animations/display-none-to-display-block-while-running.tentative.html` | 0 / 1 |  |
-| `css/css-animations/event-dispatch.tentative.html` | 0 / 32 | harness: Unhandled rejection: impossible de lire la propriété « pending » de undefined |
+| `css/css-animations/event-dispatch.tentative.html` | 0 / 32 | harness: Unhandled rejection: cannot read property 'pending' of undefined |
 | `css/css-animations/event-order.tentative.html` | 0 / 6 | harness: harness timeout exceeded |
 | `css/css-animations/idlharness.html` | 0 / 1 |  |
 | `css/css-animations/keyframes-rule-caching.html` | 0 / 1 |  |
@@ -111,17 +119,17 @@ honest of the two.
 | `css/css-animations/parsing/animation-range-start-computed.html` | 0 / 30 |  |
 | `css/css-animations/parsing/animation-range-start-invalid.html` | 0 / 11 |  |
 | `css/css-animations/parsing/animation-range-start-valid.html` | 21 / 26 |  |
-| `css/css-animations/parsing/animation-shorthand.html` | 3 / 36 |  |
+| `css/css-animations/parsing/animation-shorthand.html` | 0 / 36 |  |
 | `css/css-animations/parsing/animation-timing-function-invalid.html` | 0 / 7 |  |
 | `css/css-animations/parsing/animation-valid.html` | 9 / 12 |  |
 | `css/css-animations/parsing/keyframe-selectors.html` | 0 / 14 |  |
 | `css/css-animations/parsing/keyframes-allowed-properties.html` | 0 / 1 |  |
 | `css/css-animations/parsing/keyframes-name-invalid.html` | 0 / 20 |  |
-| `css/css-animations/parsing/keyframes-name-valid.html` | 0 / 39 |  |
 | `css/css-animations/pending-style-changes-001.html` | 0 / 2 |  |
 | `css/css-animations/responsive/column-rule-color-001.html` | 0 / 2 |  |
 | `css/css-animations/responsive/column-width-001.html` | 0 / 3 |  |
 | `css/css-animations/responsive/fill-forwards-viewport-units.html` | 0 / 1 |  |
+| `css/css-animations/retarget-animation-style-update.html` | 0 / 5 |  |
 | `css/css-animations/revert-rule-keyframes-dynamic.html` | 0 / 2 |  |
 | `css/css-animations/revert-rule-keyframes.html` | 0 / 2 |  |
 | `css/css-animations/sample-on-last-keyframe.html` | 0 / 1 |  |
@@ -133,7 +141,7 @@ honest of the two.
 | `css/css-animations/transition-ready-time-offscreen.html` | 0 / 1 |  |
 | `css/css-transforms/2d-rotate-js.html` | 0 / 1 |  |
 | `css/css-transforms/2d-transform-inline-js.html` | 0 / 1 |  |
-| `css/css-transforms/3d-point-mapping-2-transforminterop.html` | 3 / 12 |  |
+| `css/css-transforms/3d-point-mapping-2-transforminterop.html` | 4 / 12 |  |
 | `css/css-transforms/3d-point-mapping-3.html` | 0 / 1 |  |
 | `css/css-transforms/3d-point-mapping-deep.html` | 1 / 8 |  |
 | `css/css-transforms/3d-point-mapping-origins.html` | 4 / 12 |  |
@@ -179,17 +187,19 @@ honest of the two.
 | `css/css-transforms/css-transform-style-evaluation-validation.html` | 11 / 13 |  |
 | `css/css-transforms/hittest-preserve-3d-2.html` | 0 / 1 | harness: harness timeout exceeded |
 | `css/css-transforms/hittest-preserve-3d.html` | 0 / 2 | harness: Uncaught { message: 'assert_equals: Click should be on parent expected "parent" but got "child1"', stack: 'Error' } |
-| `css/css-transforms/inheritance.html` | 4 / 20 |  |
+| `css/css-transforms/inheritance.html` | 8 / 20 |  |
+| `css/css-transforms/overflow-perspective-negative-rate-001.html` | 0 / 2 |  |
 | `css/css-transforms/parsing/backface-visibility-computed.html` | 0 / 2 |  |
 | `css/css-transforms/parsing/backface-visibility-invalid.html` | 0 / 2 |  |
-| `css/css-transforms/parsing/perspective-invalid.html` | 0 / 3 |  |
+| `css/css-transforms/parsing/perspective-computed.html` | 0 / 8 |  |
+| `css/css-transforms/parsing/perspective-invalid.html` | 0 / 4 |  |
 | `css/css-transforms/parsing/perspective-origin-computed.html` | 0 / 21 |  |
 | `css/css-transforms/parsing/perspective-origin-invalid.html` | 0 / 12 |  |
 | `css/css-transforms/parsing/perspective-origin-valid.html` | 10 / 18 |  |
-| `css/css-transforms/parsing/rotate-parsing-computed.html` | 0 / 23 |  |
+| `css/css-transforms/parsing/rotate-parsing-computed.html` | 8 / 23 |  |
 | `css/css-transforms/parsing/rotate-parsing-invalid.html` | 0 / 9 |  |
 | `css/css-transforms/parsing/rotate-parsing-valid.html` | 7 / 23 |  |
-| `css/css-transforms/parsing/scale-parsing-computed.html` | 0 / 38 |  |
+| `css/css-transforms/parsing/scale-parsing-computed.html` | 21 / 38 |  |
 | `css/css-transforms/parsing/scale-parsing-invalid.html` | 0 / 8 |  |
 | `css/css-transforms/parsing/scale-parsing-valid.html` | 15 / 32 |  |
 | `css/css-transforms/parsing/transform-box-computed.html` | 0 / 5 |  |
@@ -200,7 +210,7 @@ honest of the two.
 | `css/css-transforms/parsing/transform-origin-invalid.html` | 0 / 10 |  |
 | `css/css-transforms/parsing/transform-origin-valid.html` | 5 / 16 |  |
 | `css/css-transforms/parsing/transform-valid.html` | 20 / 42 |  |
-| `css/css-transforms/parsing/translate-parsing-computed.html` | 0 / 19 |  |
+| `css/css-transforms/parsing/translate-parsing-computed.html` | 12 / 19 |  |
 | `css/css-transforms/parsing/translate-parsing-invalid.html` | 0 / 6 |  |
 | `css/css-transforms/parsing/translate-parsing-valid.html` | 14 / 20 |  |
 | `css/css-transforms/parsing/webkit-perspective-invalid.tentative.html` | 0 / 2 |  |
@@ -209,8 +219,6 @@ honest of the two.
 | `css/css-transforms/preserve-3d-flat-grouping-properties-containing-block.html` | 0 / 2 |  |
 | `css/css-transforms/preserve-3d-flat-grouping-properties.html` | 2 / 10 |  |
 | `css/css-transforms/preserve3d-backface-hit-test-1.html` | 0 / 1 |  |
-| `css/css-transforms/transform-2d-getComputedStyle-001.html` | 0 / 5 |  |
-| `css/css-transforms/transform-and-individual-transform-properties-computed-style.html` | 0 / 1 |  |
 | `css/css-transforms/transform-hit-testing.html` | 0 / 5 |  |
 | `css/css-transforms/transform-important.html` | 0 / 1 |  |
 | `css/css-transforms/transform-origin-014.html` | 0 / 4 |  |
@@ -237,6 +245,7 @@ honest of the two.
 | `css/css-transitions/after-change-style-inherited-try-fallback.html` | 0 / 1 |  |
 | `css/css-transitions/after-change-style-inherited.html` | 0 / 6 |  |
 | `css/css-transitions/all-interpolates-same-as-explicit-property.html` | 1 / 32 |  |
+| `css/css-transitions/animations/animate-with-color-mix-variadic.html` | 0 / 6 |  |
 | `css/css-transitions/animations/animate-with-color-mix.html` | 0 / 6 |  |
 | `css/css-transitions/animations/change-duration-during-transition.html` | 0 / 1 |  |
 | `css/css-transitions/animations/move-after-transition.html` | 0 / 1 |  |
@@ -249,9 +258,14 @@ honest of the two.
 | `css/css-transitions/animations/z-index-interpolation.html` | 0 / 0 | harness: harness timeout exceeded |
 | `css/css-transitions/before-load-001.html` | 0 / 1 | harness: harness timeout exceeded |
 | `css/css-transitions/changing-while-transition-004.html` | 0 / 1 |  |
+| `css/css-transitions/color-mix-interrupted-transition-serialization.tentative.html` | 0 / 2 |  |
 | `css/css-transitions/currentcolor-animation-001.html` | 0 / 1 |  |
+| `css/css-transitions/currentcolor-interrupted-transition.html` | 0 / 4 |  |
 | `css/css-transitions/custom-property-and-allow-discrete.html` | 0 / 2 |  |
 | `css/css-transitions/disconnected-element-001.html` | 3 / 6 | harness: harness timeout exceeded |
+| `css/css-transitions/display-none-cancels-finished-transition.tentative.html` | 0 / 1 |  |
+| `css/css-transitions/display-none-exit-transition-not-cancelled.tentative.html` | 0 / 1 |  |
+| `css/css-transitions/display-none-transition-finished.html` | 0 / 7 |  |
 | `css/css-transitions/dynamic-root-element.html` | 0 / 1 |  |
 | `css/css-transitions/event-dispatch.tentative.html` | 0 / 30 |  |
 | `css/css-transitions/events-001.html` | 0 / 9 | harness: harness timeout exceeded |
@@ -265,9 +279,10 @@ honest of the two.
 | `css/css-transitions/idlharness.html` | 0 / 1 |  |
 | `css/css-transitions/inert-while-transitioning-to-display-none.html` | 0 / 1 |  |
 | `css/css-transitions/inherit-height-transition.html` | 0 / 1 | harness: harness timeout exceeded |
+| `css/css-transitions/no-transition-from-css-animations.html` | 0 / 4 |  |
 | `css/css-transitions/non-rendered-element-001.html` | 3 / 4 | harness: harness timeout exceeded |
-| `css/css-transitions/non-rendered-element-002.html` | 0 / 1 |  |
-| `css/css-transitions/non-rendered-element-004.tentative.html` | 0 / 1 |  |
+| `css/css-transitions/non-rendered-element-002.html` | 0 / 1 | harness: harness timeout exceeded |
+| `css/css-transitions/non-rendered-element-004.tentative.html` | 0 / 1 | harness: harness timeout exceeded |
 | `css/css-transitions/parsing/starting-style-parsing.html` | 0 / 5 |  |
 | `css/css-transitions/parsing/transition-behavior.html` | 3 / 28 |  |
 | `css/css-transitions/parsing/transition-computed.html` | 0 / 10 |  |
@@ -279,11 +294,12 @@ honest of the two.
 | `css/css-transitions/parsing/transition-property-computed.html` | 9 / 10 |  |
 | `css/css-transitions/parsing/transition-property-invalid.html` | 0 / 66 |  |
 | `css/css-transitions/parsing/transition-property-valid.html` | 9 / 10 |  |
-| `css/css-transitions/parsing/transition-shorthand.html` | 3 / 18 |  |
+| `css/css-transitions/parsing/transition-shorthand.html` | 0 / 18 |  |
 | `css/css-transitions/parsing/transition-timing-function-computed.html` | 15 / 22 |  |
 | `css/css-transitions/parsing/transition-timing-function-invalid.html` | 0 / 25 |  |
 | `css/css-transitions/parsing/transition-timing-function-valid.html` | 18 / 22 |  |
 | `css/css-transitions/parsing/transition-valid.html` | 7 / 10 |  |
+| `css/css-transitions/properties-shorthand-001.html` | 0 / 18 |  |
 | `css/css-transitions/properties-value-001.html` | 216 / 580 |  |
 | `css/css-transitions/properties-value-002.html` | 8 / 18 |  |
 | `css/css-transitions/properties-value-003.html` | 10 / 122 |  |
@@ -294,15 +310,14 @@ honest of the two.
 | `css/css-transitions/pseudo-elements-001.html` | 0 / 4 |  |
 | `css/css-transitions/pseudo-elements-002.html` | 0 / 1 |  |
 | `css/css-transitions/retargetted-transition-with-box-sizing.html` | 0 / 1 |  |
-| `css/css-transitions/starting-style-cascade.html` | 0 / 0 | harness: ReferenceError: CSSStyleSheet n'est pas défini |
+| `css/css-transitions/starting-style-cascade.html` | 2 / 6 |  |
 | `css/css-transitions/starting-style-name-defining-rules.html` | 0 / 2 |  |
-| `css/css-transitions/starting-style-revert-layer-cascade.html` | 0 / 0 | harness: ReferenceError: CSSStyleSheet n'est pas défini |
+| `css/css-transitions/starting-style-revert-layer-cascade.html` | 0 / 2 |  |
 | `css/css-transitions/starting-style-rule-basic.html` | 0 / 3 |  |
-| `css/css-transitions/starting-style-rule-none.html` | 0 / 0 | harness: ReferenceError: CSSStyleSheet n'est pas défini |
 | `css/css-transitions/starting-style-rule-pseudo-elements.html` | 0 / 3 |  |
 | `css/css-transitions/starting-style-size-container.html` | 0 / 2 |  |
 | `css/css-transitions/transition-001.html` | 12 / 13 |  |
-| `css/css-transitions/transition-base-response-001.html` | 0 / 3 |  |
+| `css/css-transitions/transition-base-response-001.html` | 1 / 3 |  |
 | `css/css-transitions/transition-base-response-002.html` | 0 / 1 |  |
 | `css/css-transitions/transition-base-response-003.html` | 0 / 1 |  |
 | `css/css-transitions/transition-behavior-events.html` | 0 / 2 |  |
