@@ -640,6 +640,42 @@ enum InlineItem {
 /// ce sont les boîtes en ligne-bloc.
 const ANCHOR_BASE: u64 = 1 << 40;
 
+/// Identifiant Parley des cales qui tiennent la place des marges, bordures
+/// et marges intérieures horizontales d'un élément en ligne.
+const SPACER: u64 = u64::MAX;
+
+/// Cale de `width` pixels de large, sans hauteur.
+fn spacer(width: f32) -> InlineBox {
+    InlineBox {
+        id: SPACER,
+        kind: InlineBoxKind::InFlow,
+        index: 0,
+        width,
+        height: 0.0,
+        baseline: None,
+        vertical_align: VerticalAlign::BASELINE,
+    }
+}
+
+/// Retrait de la première ligne d'un bloc de style `style` (`text-indent`).
+/// Un retrait négatif n'est pas rendu.
+fn first_line_indent(style: &ComputedStyle, width: f32) -> f32 {
+    style.text_indent.resolve(width).unwrap_or(0.0).max(0.0)
+}
+
+/// Place prise, avant et après son contenu, par les marges, bordures et
+/// marges intérieures horizontales d'un élément en ligne. Une somme négative
+/// ne retire rien.
+fn inline_edges(style: &ComputedStyle, cb_w: f32) -> (f32, f32) {
+    let margin = edges_px(style.margin, cb_w);
+    let padding = edges_px(style.padding, cb_w);
+    let border = style.border_widths();
+    (
+        (margin.left + border.left + padding.left).max(0.0),
+        (margin.right + border.right + padding.right).max(0.0),
+    )
+}
+
 struct Engine<'a> {
     doc: &'a Document,
     styles: &'a StyleMap,
@@ -1761,7 +1797,20 @@ impl Engine<'_> {
         }
         *cursor += *pending_margin;
         *pending_margin = 0.0;
-        let fragment = self.layout_inline(&nodes, style, parent, x, *cursor, width, depth);
+        // `text-indent` vaut pour la première ligne du bloc : pas après une
+        // boîte de bloc ou une autre suite en ligne, sauf avec `each-line`.
+        let first = fragments.iter().all(|fragment| match fragment {
+            Fragment::Box(b) => b.style.float != brookite::Float::None || b.style.is_out_of_flow(),
+            // Le marqueur d'un élément de liste, posé à gauche du contenu,
+            // n'est pas une ligne du bloc.
+            Fragment::Text(text) => text.x < x,
+        });
+        let indent = if first || style.text_indent_each_line {
+            first_line_indent(style, width)
+        } else {
+            0.0
+        };
+        let fragment = self.layout_inline(&nodes, style, parent, x, *cursor, width, indent, depth);
         *cursor += fragment.layout.height();
         fragments.push(Fragment::Text(Box::new(fragment)));
     }
@@ -1915,6 +1964,7 @@ impl Engine<'_> {
         x: f32,
         y: f32,
         width: f32,
+        indent: f32,
         depth: usize,
     ) -> TextFragment {
         let mut items = Vec::new();
@@ -1940,15 +1990,53 @@ impl Engine<'_> {
             .layouts
             .tree_builder(&mut self.text.fonts, 1.0, true, &root);
         let mut source = String::new();
+        // Cale de fin de chaque élément en ligne ouvert.
+        let mut closing: Vec<(f32, bool)> = Vec::new();
+        // `text-indent` : une cale de `indent` pixels en tête de la première
+        // ligne et, avec `each-line`, après chaque `<br>`. Un retrait négatif
+        // n'est pas rendu.
+        // A spacer hides the start of the line from the white space
+        // collapsing, so the spaces that open the first line are dropped
+        // here, until the first text or box.
+        let mut trim_start = style.white_space.collapses();
+        if indent > 0.0 && !items.is_empty() {
+            builder.push_inline_box(spacer(indent));
+        }
         for (item, family) in items.iter().zip(&families) {
             match item {
                 InlineItem::Start { style, node } => {
+                    let (before, after) = inline_edges(style, width);
                     builder.push_style_span(text_style(style, family, brush(style, *node, true)));
+                    if before > 0.0 {
+                        builder.push_inline_box(spacer(before));
+                    }
+                    closing.push((after, style.white_space.collapses()));
                 }
-                InlineItem::End => builder.pop_style_span(),
+                InlineItem::End => {
+                    if let Some((after, _)) = closing.pop()
+                        && after > 0.0
+                    {
+                        builder.push_inline_box(spacer(after));
+                    }
+                    builder.pop_style_span();
+                }
                 InlineItem::Text(text) => {
+                    let collapses = closing
+                        .last()
+                        .map_or(style.white_space.collapses(), |(_, collapses)| *collapses);
+                    trim_start &= collapses;
+                    let text = if trim_start {
+                        let rest = text.trim_start_matches([' ', '\t', '\n', '\r']);
+                        trim_start = rest.is_empty();
+                        rest
+                    } else {
+                        text.as_str()
+                    };
                     source.push_str(text);
                     builder.push_text(text);
+                    if indent > 0.0 && style.text_indent_each_line && text == "\u{2028}" {
+                        builder.push_inline_box(spacer(indent));
+                    }
                 }
                 InlineItem::Anchor(index) => builder.push_inline_box(InlineBox {
                     id: ANCHOR_BASE + *index as u64,
@@ -1963,6 +2051,7 @@ impl Engine<'_> {
                     let Some(Fragment::Box(b)) = boxes.get(*index) else {
                         continue;
                     };
+                    trim_start = false;
                     let margin = edges_px(b.style.margin, width);
                     // Ligne de base d'une boîte en ligne-bloc : celle de sa dernière
                     // ligne de texte (CSS 2 §10.8.1) ; à défaut, son bord inférieur.
@@ -2002,6 +2091,9 @@ impl Engine<'_> {
                 let PositionedLayoutItem::InlineBox(placed) = item else {
                     continue;
                 };
+                if placed.id == SPACER {
+                    continue;
+                }
                 if placed.id >= ANCHOR_BASE {
                     // Position statique : ce point de la ligne, en haut de sa boîte.
                     if let Some(waiting) = usize::try_from(placed.id - ANCHOR_BASE)
@@ -2619,6 +2711,53 @@ mod tests {
         assert_eq!(rect(&doc, &tree, "c").w, 80.0);
         let d = rect(&doc, &tree, "d");
         assert_eq!((d.x, d.w), (20.0, 180.0));
+    }
+
+    #[test]
+    fn inline_elements_keep_their_horizontal_edges() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;font-size:20px} b{display:inline-block;width:10px;height:10px}</style>\
+             <div><b id=a></b><span style='margin-left:30px;padding:0 5px;border-left:2px solid'><b id=c></b></span><b id=d></b></div>",
+            400.0,
+        );
+        assert_eq!(rect(&doc, &tree, "a").x, 0.0);
+        assert_eq!(rect(&doc, &tree, "c").x, 47.0);
+        assert_eq!(rect(&doc, &tree, "d").x, 62.0);
+    }
+
+    #[test]
+    fn text_indent_shifts_the_first_line() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} b{display:inline-block;width:10px;height:10px}</style>\
+             <div style='text-indent:25px'><b id=p></b><br><b id=q></b></div>\
+             <div style='width:200px;text-indent:10%'><b id=c></b></div>",
+            400.0,
+        );
+        assert_eq!(rect(&doc, &tree, "p").x, 25.0);
+        assert_eq!(rect(&doc, &tree, "q").x, 0.0);
+        assert_eq!(rect(&doc, &tree, "c").x, 20.0);
+    }
+
+    #[test]
+    fn text_indent_is_for_the_first_line_of_the_block() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} b{display:inline-block;width:10px;height:10px}
+               div{text-indent:25px} .each{text-indent:25px each-line} p{margin:0;text-indent:0}
+             </style>\
+             <div><b id=p1></b><p>x</p><b id=p2></b></div>\
+             <div class=each><b id=e1></b><br><b id=e2></b><p>x</p><b id=e3></b></div>\
+             <ul><li style='text-indent:25px'><b id=puce></b></li></ul>",
+            400.0,
+        );
+        // Après un bloc, la ligne n'est plus la première du conteneur.
+        assert_eq!(rect(&doc, &tree, "p1").x, 25.0);
+        assert_eq!(rect(&doc, &tree, "p2").x, 0.0);
+        // `each-line` : aussi après un saut de ligne forcé et après un bloc.
+        assert_eq!(rect(&doc, &tree, "e1").x, 25.0);
+        assert_eq!(rect(&doc, &tree, "e2").x, 25.0);
+        assert_eq!(rect(&doc, &tree, "e3").x, 25.0);
+        // Le marqueur d'un élément de liste ne compte pas pour une ligne.
+        assert_eq!(rect(&doc, &tree, "puce").x, 40.0 + 25.0);
     }
 
     #[test]

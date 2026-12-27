@@ -12,6 +12,8 @@ of the version.
 
 ### Added
 
+- `text-indent`: indent of the first line of a block, as a length or a percentage, with
+  `each-line`.
 - Rutilium logo: icon of the executable and of the window on Windows, symbol in the title bar
   and on the welcome screen, replacing the temporary symbol.
 - Images and scripts: an `<img>` element receives `load` or `error`, `naturalWidth`,
@@ -53,6 +55,8 @@ of the version.
 
 ### Fixed
 
+- Horizontal margins, borders and padding of an inline element (a `<span>`, a link) take
+  their room in the line: the text that follows no longer touches or overlaps it.
 - Recently closed tabs are no longer forgotten at startup when the previous session had no
   open tab left: Ctrl Shift T still reopens them.
 
