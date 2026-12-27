@@ -109,6 +109,11 @@ pub struct TextFragment {
     pub preserves_space: bool,
     /// Boîtes en ligne-bloc placées dans ce texte.
     pub boxes: Vec<Fragment>,
+    /// Border boxes of the inline elements of this text that have a
+    /// background or a border: one per line the element occupies, in
+    /// document order (an element before those it contains). They carry no
+    /// children; they are painted under the text.
+    pub decorations: Vec<BoxFragment>,
 }
 
 /// Résultat de la mise en page d'un nœud.
@@ -135,6 +140,10 @@ impl Fragment {
                 t.y += dy;
                 for c in &mut t.boxes {
                     c.translate(dx, dy);
+                }
+                for d in &mut t.decorations {
+                    d.border_box.x += dx;
+                    d.border_box.y += dy;
                 }
             }
         }
@@ -210,7 +219,14 @@ impl LayoutTree {
                     }
                     pending.extend(b.children.iter_mut());
                 }
-                Fragment::Text(t) => pending.extend(t.boxes.iter_mut()),
+                Fragment::Text(t) => {
+                    for d in &mut t.decorations {
+                        if d.node.is_some_and(|node| node.index() >= len) {
+                            d.node = None;
+                        }
+                    }
+                    pending.extend(t.boxes.iter_mut());
+                }
             }
         }
         self.grids.retain(|node, _| node.index() < len);
@@ -685,6 +701,230 @@ fn inline_edges(style: &ComputedStyle, cb_w: f32) -> (f32, f32) {
         (margin.left + border.left + padding.left).max(0.0),
         (margin.right + border.right + padding.right).max(0.0),
     )
+}
+
+/// Inline element with a background or a border.
+struct Decorated {
+    style: Arc<ComputedStyle>,
+    node: NodeId,
+}
+
+/// True if an inline element paints something of its own behind its text.
+fn is_decorated(style: &ComputedStyle) -> bool {
+    let bw = style.border_widths();
+    style.visibility == Visibility::Visible
+        && (style.background_color.a > 0
+            || style.background.is_some()
+            || bw.top > 0.0
+            || bw.right > 0.0
+            || bw.bottom > 0.0
+            || bw.left > 0.0)
+}
+
+/// Advance of the collapsible white space that ends `line`, whose text is
+/// in `text`: spaces, tabs and line feeds, which CSS removes there. Other
+/// spaces that hang at the end of a line, such as the ideographic space,
+/// keep their place and their background.
+fn trailing_collapsible(line: &rutilium_text::parley::Line<'_, TextBrush>, text: &str) -> f32 {
+    let Some(PositionedLayoutItem::GlyphRun(last)) = line.items().last() else {
+        return 0.0;
+    };
+    let run = last.run();
+    if run.is_rtl() {
+        return 0.0;
+    }
+    let clusters: Vec<_> = run.clusters().collect();
+    clusters
+        .iter()
+        .rev()
+        .take_while(|cluster| {
+            text.get(cluster.text_range())
+                .is_some_and(|piece| piece.chars().all(|c| matches!(c, ' ' | '\t' | '\n' | '\r')))
+        })
+        .map(|cluster| cluster.advance())
+        .sum::<f32>()
+        .min(line.metrics().hanging_advance)
+}
+
+/// What an inline element has on one line: its extent along the line, and
+/// the ascent and descent of its text.
+#[derive(Clone, Copy)]
+struct LinePiece {
+    left: f32,
+    right: f32,
+    baseline: f32,
+    /// Ascent and descent of the element's own text, if it has some here.
+    own: Option<(f32, f32)>,
+    /// The same for the text of the elements it contains.
+    inner: Option<(f32, f32)>,
+}
+
+/// Border boxes of the inline element `element` in `layout`, placed at
+/// (`x`, `y`): one per line it occupies. `inside` tells whether a node is
+/// the element or one of its descendants; `boxes` are the inline-level
+/// boxes of the layout, by Parley id.
+///
+/// The text of an element is found by the node its glyph runs carry, not
+/// by byte offsets: Parley collapses white space as it builds its text,
+/// which then differs from the text the page gave.
+///
+/// The box of a line is as wide as what the element has on it, without
+/// its margins, and as high as its font (ascent and descent, not the line
+/// height) with its vertical padding and borders. An element broken
+/// across lines is sliced: only its first box has the left border, only
+/// its last one the right border.
+///
+/// LIMITS: a line where the element has only spacers or boxes takes its
+/// height from the font size; with text in both directions the box runs
+/// from the leftmost to the rightmost piece of the line.
+fn decoration_boxes(
+    layout: &TextLayout,
+    text: &str,
+    element: &Decorated,
+    inside: &dyn Fn(u32) -> Option<bool>,
+    boxes: &[Fragment],
+    (x, y): (f32, f32),
+    cb_w: f32,
+) -> Vec<BoxFragment> {
+    let style = &element.style;
+    let margin = edges_px(style.margin, cb_w);
+    let padding = edges_px(style.padding, cb_w);
+    let bw = style.border_widths();
+    let higher = |a: Option<(f32, f32)>, b: (f32, f32)| {
+        let (up, down) = a.unwrap_or(b);
+        Some((up.max(b.0), down.max(b.1)))
+    };
+    // An element without text of its own on a line (an empty element, or
+    // one that holds only boxes) takes the ascent and descent of text of
+    // its font size, from the same line if there is some.
+    let same_size = |line: &rutilium_text::parley::Line<'_, TextBrush>| {
+        line.items().find_map(|item| match item {
+            PositionedLayoutItem::GlyphRun(run)
+                if (run.run().font_size() - style.font_size).abs() < 0.01 =>
+            {
+                let metrics = run.run().font_metrics();
+                Some((metrics.ascent, metrics.descent))
+            }
+            _ => None,
+        })
+    };
+    let strut = layout.lines().find_map(|line| same_size(&line));
+    let collapses = style.white_space.collapses();
+    let mut pieces: Vec<LinePiece> = Vec::new();
+    for line in layout.lines() {
+        let baseline = line.metrics().baseline;
+        let mut piece: Option<LinePiece> = None;
+        // Widens the piece of this line to `left`..`right`, with `extent`
+        // the ascent and descent of own (`true`) or inner text.
+        let mut cover = |left: f32, right: f32, extent: Option<(bool, (f32, f32))>| {
+            let piece = piece.get_or_insert(LinePiece {
+                left,
+                right,
+                baseline,
+                own: None,
+                inner: None,
+            });
+            piece.left = piece.left.min(left);
+            piece.right = piece.right.max(right);
+            match extent {
+                Some((true, extent)) => piece.own = higher(piece.own, extent),
+                Some((false, extent)) => piece.inner = higher(piece.inner, extent),
+                None => {}
+            }
+        };
+        for item in line.items() {
+            match item {
+                PositionedLayoutItem::GlyphRun(run) => {
+                    let Some(own) = inside(run.style().brush.node) else {
+                        continue;
+                    };
+                    let inner = run.run();
+                    let extent = (inner.font_size() > 0.0).then(|| {
+                        let metrics = inner.font_metrics();
+                        (own, (metrics.ascent, metrics.descent))
+                    });
+                    cover(run.offset(), run.offset() + run.advance(), extent);
+                }
+                PositionedLayoutItem::InlineBox(placed) => {
+                    let node = usize::try_from(placed.id)
+                        .ok()
+                        .and_then(|index| boxes.get(index))
+                        .and_then(|fragment| match fragment {
+                            Fragment::Box(b) => b.node,
+                            Fragment::Text(_) => None,
+                        })
+                        .and_then(|node| u32::try_from(node.index()).ok());
+                    if node.and_then(inside).is_some() {
+                        cover(placed.x, placed.x + placed.width, None);
+                    }
+                }
+            }
+        }
+        if let Some(piece) = &mut piece {
+            // White space that ends a line hangs out of it: it is not in
+            // the box.
+            if collapses {
+                let line_end = line
+                    .items()
+                    .map(|item| match item {
+                        PositionedLayoutItem::GlyphRun(run) => run.offset() + run.advance(),
+                        PositionedLayoutItem::InlineBox(placed) => placed.x + placed.width,
+                    })
+                    .fold(f32::MIN, f32::max);
+                let end = line_end - trailing_collapsible(&line, text);
+                piece.right = piece.right.min(end.max(piece.left));
+            }
+            if piece.own.is_none() && piece.inner.is_none() {
+                piece.inner = same_size(&line).or(strut);
+            }
+        }
+        pieces.extend(piece);
+    }
+    let count = pieces.len();
+    pieces
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, piece)| {
+            let (ascent, descent) = piece
+                .own
+                .or(piece.inner)
+                .unwrap_or((style.font_size * 0.8, style.font_size * 0.2));
+            let (first, last) = (index == 0, index + 1 == count);
+            let left = piece.left + if first { margin.left.max(0.0) } else { 0.0 };
+            let right = piece.right - if last { margin.right.max(0.0) } else { 0.0 };
+            if right <= left {
+                return None;
+            }
+            let style = if first && last {
+                Arc::clone(style)
+            } else {
+                let mut sliced = ComputedStyle::clone(style);
+                if !first {
+                    sliced.border_width.left = 0.0;
+                }
+                if !last {
+                    sliced.border_width.right = 0.0;
+                }
+                Arc::new(sliced)
+            };
+            // On whole pixels, as block boxes mostly are: the edges of
+            // two boxes at the same place then cover each other exactly.
+            let top = (y + piece.baseline - ascent - padding.top - bw.top).round();
+            let bottom = (y + piece.baseline + descent + padding.bottom + bw.bottom).round();
+            let (left, right) = ((x + left).round(), (x + right).round());
+            Some(BoxFragment {
+                node: Some(element.node),
+                style,
+                border_box: Rect {
+                    x: left,
+                    y: top,
+                    w: right - left,
+                    h: bottom - top,
+                },
+                children: Vec::new(),
+            })
+        })
+        .collect()
 }
 
 struct Engine<'a> {
@@ -1881,6 +2121,7 @@ impl Engine<'_> {
             text: String::new(),
             preserves_space: false,
             boxes: Vec::new(),
+            decorations: Vec::new(),
         })))
     }
 
@@ -1948,7 +2189,16 @@ impl Engine<'_> {
             }
             return;
         }
-        if style.display == Display::InlineBlock {
+        // A replaced element or a form control stays one box in the line
+        // when a page gives it `display: inline`.
+        let atomic = style.display == Display::InlineBlock
+            || (style.display == Display::Inline
+                && [
+                    "img", "iframe", "canvas", "video", "input", "select", "textarea", "button",
+                ]
+                .iter()
+                .any(|name| el.is_html(name)));
+        if atomic {
             let margin = edges_px(style.margin, available);
             let space = Space {
                 cb_w: available,
@@ -2015,6 +2265,11 @@ impl Engine<'_> {
         let mut source = String::new();
         // Cale de fin de chaque élément en ligne ouvert.
         let mut closing: Vec<(f32, bool, bool)> = Vec::new();
+        // Inline elements with a background or a border.
+        let mut decorated: Vec<Decorated> = Vec::new();
+        // Brush of each open inline element: its spacers carry it, so that
+        // they are found as part of the element.
+        let mut brushes: Vec<TextBrush> = Vec::new();
         // `text-indent` : une cale de `indent` pixels en tête de la première
         // ligne et, avec `each-line`, après chaque `<br>`. Un retrait négatif
         // n'est pas rendu.
@@ -2025,7 +2280,7 @@ impl Engine<'_> {
         // next one: only then does the collapsing need this help, and the
         // text is otherwise left whole, with its wrap opportunities.
         let mut hidden = true;
-        let spacer_style = |width: f32, wraps: bool| TextStyle {
+        let spacer_style = |width: f32, wraps: bool, brush: Option<TextBrush>| TextStyle {
             font_size: 0.0,
             line_height: ParleyLineHeight::Absolute(0.0),
             letter_spacing: width,
@@ -2037,6 +2292,7 @@ impl Engine<'_> {
             } else {
                 TextWrapMode::NoWrap
             },
+            brush: brush.unwrap_or(root.brush),
             ..root.clone()
         };
         macro_rules! spacer {
@@ -2044,7 +2300,7 @@ impl Engine<'_> {
                 spacer!($width, $wraps, SPACER)
             };
             ($width:expr, $wraps:expr, $mark:expr) => {{
-                builder.push_style_span(spacer_style($width, $wraps));
+                builder.push_style_span(spacer_style($width, $wraps, brushes.last().copied()));
                 builder.push_text($mark.encode_utf8(&mut [0; 4]));
                 builder.pop_style_span();
                 source.push($mark);
@@ -2060,7 +2316,14 @@ impl Engine<'_> {
                 InlineItem::Start { style, node } => {
                     let (before, after) = inline_edges(style, width);
                     let wraps = style.white_space.wraps();
-                    builder.push_style_span(text_style(style, family, brush(style, *node, true)));
+                    builder.push_style_span(text_style(style, family, brush(style, *node, false)));
+                    brushes.push(brush(style, *node, false));
+                    if is_decorated(style) {
+                        decorated.push(Decorated {
+                            style: Arc::clone(style),
+                            node: *node,
+                        });
+                    }
                     if before > 0.0 {
                         spacer!(before, wraps, SPACER_START);
                     }
@@ -2072,6 +2335,7 @@ impl Engine<'_> {
                     {
                         spacer!(after, wraps);
                     }
+                    brushes.pop();
                     builder.pop_style_span();
                 }
                 InlineItem::Text(text) => {
@@ -2131,7 +2395,7 @@ impl Engine<'_> {
                 }
             }
         }
-        let (mut layout, _) = builder.build();
+        let (mut layout, built) = builder.build();
         if self.floats.is_empty() {
             layout.break_all_lines(Some(width));
         } else {
@@ -2170,6 +2434,27 @@ impl Engine<'_> {
                 }
             }
         }
+        let decorations = decorated
+            .iter()
+            .flat_map(|element| {
+                // `Some(true)` for the element itself, `Some(false)` for a
+                // node it contains.
+                let inside = |index: u32| {
+                    let node = usize::try_from(index)
+                        .ok()
+                        .and_then(|index| self.doc.id_from_index(index))?;
+                    if node == element.node {
+                        return Some(true);
+                    }
+                    self.doc
+                        .ancestors(node)
+                        .take_while(|ancestor| *ancestor != parent)
+                        .any(|ancestor| ancestor == element.node)
+                        .then_some(false)
+                };
+                decoration_boxes(&layout, &built, element, &inside, &boxes, (x, y), width)
+            })
+            .collect();
         TextFragment {
             x,
             y,
@@ -2177,6 +2462,7 @@ impl Engine<'_> {
             text: source,
             preserves_space: !style.white_space.collapses(),
             boxes,
+            decorations,
         }
     }
 }
@@ -2799,6 +3085,74 @@ mod tests {
         assert_eq!(rect(&doc, &tree, "a").x, 0.0);
         assert_eq!(rect(&doc, &tree, "c").x, 47.0);
         assert_eq!(rect(&doc, &tree, "d").x, 62.0);
+    }
+
+    /// Border boxes of the decorated inline elements of the first text of
+    /// the page, as (x, y, w, h).
+    fn decorations(tree: &LayoutTree) -> Vec<(f32, f32, f32, f32)> {
+        let mut stack: Vec<&Fragment> = tree.root.iter().collect();
+        while let Some(fragment) = stack.pop() {
+            match fragment {
+                Fragment::Box(b) => stack.extend(b.children.iter().rev()),
+                Fragment::Text(t) => {
+                    return t
+                        .decorations
+                        .iter()
+                        .map(|d| {
+                            (
+                                d.border_box.x,
+                                d.border_box.y,
+                                d.border_box.w,
+                                d.border_box.h,
+                            )
+                        })
+                        .collect();
+                }
+            }
+        }
+        Vec::new()
+    }
+
+    #[test]
+    fn a_decorated_inline_element_has_a_border_box() {
+        let page = |span: &str, width: f32| {
+            let html = format!(
+                "<style>body{{margin:0}} p{{margin:0;font:20px/40px sans-serif}}</style>\
+                 <p>xx<span style='{span}'>xxx</span>x</p>"
+            );
+            decorations(&layout(&html, width).1)
+        };
+        // Nothing to paint, no box.
+        assert!(page("padding:0 5px", 400.0).is_empty());
+        // The box has the height of the font, not of the line.
+        let plain = page("background:#00f", 400.0);
+        let [(x, y, w, h)] = plain[..] else {
+            panic!("{plain:?}");
+        };
+        assert!(x > 0.0 && w > 0.0 && y > 0.0, "{plain:?}");
+        assert!((20.0..30.0).contains(&h), "{plain:?}");
+        // It starts after the margin, and does not cover it.
+        assert_eq!(
+            page("background:#00f;margin:0 7px", 400.0),
+            [(x + 7.0, y, w, h)]
+        );
+        // Padding and borders are inside the box, on the four sides.
+        assert_eq!(
+            page("border:2px solid;padding:3px 5px;margin-left:7px", 400.0),
+            [(x + 7.0, y - 5.0, w + 14.0, h + 10.0)]
+        );
+        // One box per line, each from the start of its line.
+        let broken = decorations(
+            &layout(
+                "<style>body{margin:0} p{margin:0;font:20px/40px sans-serif}</style>\
+                 <p><span style='background:#00f;padding:0 5px'>xxxx xxxx</span></p>",
+                70.0,
+            )
+            .1,
+        );
+        assert_eq!(broken.len(), 2, "{broken:?}");
+        assert_eq!((broken[0].0, broken[0].1, broken[0].3), (0.0, y, h));
+        assert_eq!((broken[1].0, broken[1].1, broken[1].3), (0.0, y + 40.0, h));
     }
 
     #[test]

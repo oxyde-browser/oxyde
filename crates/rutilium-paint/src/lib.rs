@@ -1609,6 +1609,10 @@ fn paint_text(
     images: ImageSource<'_>,
     frames: FrameSource<'_>,
 ) {
+    // Backgrounds and borders of the inline elements, under the text.
+    for decoration in &t.decorations {
+        paint_decorations(list, decoration, images, frames);
+    }
     list.text(&t.layout, t.x, t.y);
     // Les boîtes positionnées sont peintes par leur contexte d'empilement.
     for child in t.boxes.iter().filter(|child| !hoistable(child)) {
@@ -1997,6 +2001,29 @@ mod tests {
         let mut text = rutilium_text::TextContext::new();
         let tree = rutilium_layout::layout_document(&doc, &styles, &mut text, viewport, &|_| None);
         paint(&tree, viewport, &|_| None, &|_| None)
+    }
+
+    #[test]
+    fn inline_elements_paint_their_background_and_border_under_their_text() {
+        let list = paint_html(
+            "<body style='margin:0'><p style='margin:0'>a <span style='background:#010203;\
+             padding:2px 6px;border:1px solid #040506;border-radius:4px'>b</span> c</p></body>",
+        );
+        let colour = |r, g, b| Color { r, g, b, a: 255 };
+        let background = list.items.iter().position(|item| {
+            matches!(item, DisplayItem::Rect { color, radius, .. }
+                if *color == colour(1, 2, 3) && *radius > 0.0)
+        });
+        let border = list.items.iter().position(|item| {
+            matches!(item, DisplayItem::StrokeRect { color, width, .. }
+                if *color == colour(4, 5, 6) && *width == 1.0)
+        });
+        let text = list
+            .items
+            .iter()
+            .position(|item| matches!(item, DisplayItem::Glyphs(_)));
+        assert!(background.is_some() && border.is_some(), "{:?}", list.items);
+        assert!(background < border && border < text);
     }
 
     #[test]

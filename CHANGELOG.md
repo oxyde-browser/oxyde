@@ -101,6 +101,11 @@ of the version.
 
 ### Fixed
 
+- Inline elements paint their background and borders over their whole box, padding included,
+  with rounded corners and background images, line by line when they wrap: labels, badges,
+  inline code and bordered links no longer show as a flat colour behind the letters only.
+- An image, a frame or a form control given `display: inline` by a page stays one box in the
+  line.
 - A `position: fixed` element inside an absolutely positioned or fixed box is drawn: it was
   dropped at layout, so a fixed menu or dialog declared in such a box never showed.
 - An inline-block or a form control whose width is a percentage no longer stretches the box
