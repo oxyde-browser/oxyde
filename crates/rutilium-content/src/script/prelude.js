@@ -1268,8 +1268,24 @@
   // ---- performance (User Timing, simplifié) ------------------------------------------------------------------------------------------------
   const entries = [];
   const timeOrigin = Date.now() - performance.now();
+  // `performance.navigation` (Navigation Timing Level 1, kept for old
+  // scripts). LIMIT: every load counts as a plain navigation, never a
+  // reload or a move in the history.
+  class PerformanceNavigation {
+    get type() { return 0; }
+    get redirectCount() { return 0; }
+    toJSON() { return { type: 0, redirectCount: 0 }; }
+  }
+  for (const [name, value] of [["TYPE_NAVIGATE", 0], ["TYPE_RELOAD", 1], ["TYPE_BACK_FORWARD", 2],
+    ["TYPE_RESERVED", 255]]) {
+    define(PerformanceNavigation, name, { value, enumerable: true });
+    define(PerformanceNavigation.prototype, name, { value, enumerable: true });
+  }
+  tag(PerformanceNavigation, "PerformanceNavigation");
+  expose("PerformanceNavigation", PerformanceNavigation);
   Object.assign(performance, {
     timeOrigin,
+    navigation: new PerformanceNavigation(),
     // LIMITE : les étapes du chargement ne sont pas mesurées ; toutes valent
     // l'instant de départ.
     timing: Object.fromEntries(["navigationStart", "unloadEventStart", "unloadEventEnd", "redirectStart",
@@ -1985,6 +2001,345 @@
   class DOMRect extends DOMRectReadOnly {}
   tag(DOMRect, "DOMRect");
   expose("DOMRect", DOMRect);
+
+  // DOMPoint and DOMMatrix (Geometry Interfaces Module Level 1).
+  class DOMPointReadOnly {
+    #v;
+    constructor(x = 0, y = 0, z = 0, w = 1) {
+      this.#v = [Number(x), Number(y), Number(z), Number(w)];
+    }
+    static fromPoint(point = {}) {
+      return new this(point.x ?? 0, point.y ?? 0, point.z ?? 0, point.w ?? 1);
+    }
+    static _set(point, index, value) { point.#v[index] = Number(value); }
+    get x() { return this.#v[0]; }
+    get y() { return this.#v[1]; }
+    get z() { return this.#v[2]; }
+    get w() { return this.#v[3]; }
+    matrixTransform(matrix) {
+      return DOMMatrixReadOnly.fromMatrix(matrix).transformPoint(this);
+    }
+    toJSON() {
+      return { x: this.x, y: this.y, z: this.z, w: this.w };
+    }
+  }
+  const setPoint = DOMPointReadOnly._set;
+  delete DOMPointReadOnly._set;
+  class DOMPoint extends DOMPointReadOnly {}
+  ["x", "y", "z", "w"].forEach((name, index) => {
+    const get = Object.getOwnPropertyDescriptor(DOMPointReadOnly.prototype, name).get;
+    define(DOMPoint.prototype, name, {
+      get, set(value) { setPoint(this, index, value); }, enumerable: false, configurable: true,
+    });
+  });
+  tag(DOMPointReadOnly, "DOMPointReadOnly");
+  tag(DOMPoint, "DOMPoint");
+  expose("DOMPointReadOnly", DOMPointReadOnly);
+  expose("DOMPoint", DOMPoint);
+
+  // A matrix is kept as 16 numbers, column by column (m11, m12, … m44).
+  const matrixNames = ["m11", "m12", "m13", "m14", "m21", "m22", "m23", "m24",
+    "m31", "m32", "m33", "m34", "m41", "m42", "m43", "m44"];
+  const matrixAliases = { a: 0, b: 1, c: 4, d: 5, e: 12, f: 13 };
+  const identity = () => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1];
+  const from2d = ([a, b, c, d, e, f]) => [a, b, 0, 0, c, d, 0, 0, 0, 0, 1, 0, e, f, 0, 1];
+  // a × b, for column vectors.
+  const multiplyValues = (a, b) => {
+    const out = new Array(16);
+    for (let column = 0; column < 4; column += 1) {
+      for (let row = 0; row < 4; row += 1) {
+        let sum = 0;
+        for (let k = 0; k < 4; k += 1) sum += a[k * 4 + row] * b[column * 4 + k];
+        out[column * 4 + row] = sum;
+      }
+    }
+    return out;
+  };
+  const invertValues = (m) => {
+    const inv = new Array(16);
+    inv[0] = m[5] * m[10] * m[15] - m[5] * m[11] * m[14] - m[9] * m[6] * m[15] + m[9] * m[7] * m[14] + m[13] * m[6] * m[11] - m[13] * m[7] * m[10];
+    inv[4] = -m[4] * m[10] * m[15] + m[4] * m[11] * m[14] + m[8] * m[6] * m[15] - m[8] * m[7] * m[14] - m[12] * m[6] * m[11] + m[12] * m[7] * m[10];
+    inv[8] = m[4] * m[9] * m[15] - m[4] * m[11] * m[13] - m[8] * m[5] * m[15] + m[8] * m[7] * m[13] + m[12] * m[5] * m[11] - m[12] * m[7] * m[9];
+    inv[12] = -m[4] * m[9] * m[14] + m[4] * m[10] * m[13] + m[8] * m[5] * m[14] - m[8] * m[6] * m[13] - m[12] * m[5] * m[10] + m[12] * m[6] * m[9];
+    inv[1] = -m[1] * m[10] * m[15] + m[1] * m[11] * m[14] + m[9] * m[2] * m[15] - m[9] * m[3] * m[14] - m[13] * m[2] * m[11] + m[13] * m[3] * m[10];
+    inv[5] = m[0] * m[10] * m[15] - m[0] * m[11] * m[14] - m[8] * m[2] * m[15] + m[8] * m[3] * m[14] + m[12] * m[2] * m[11] - m[12] * m[3] * m[10];
+    inv[9] = -m[0] * m[9] * m[15] + m[0] * m[11] * m[13] + m[8] * m[1] * m[15] - m[8] * m[3] * m[13] - m[12] * m[1] * m[11] + m[12] * m[3] * m[9];
+    inv[13] = m[0] * m[9] * m[14] - m[0] * m[10] * m[13] - m[8] * m[1] * m[14] + m[8] * m[2] * m[13] + m[12] * m[1] * m[10] - m[12] * m[2] * m[9];
+    inv[2] = m[1] * m[6] * m[15] - m[1] * m[7] * m[14] - m[5] * m[2] * m[15] + m[5] * m[3] * m[14] + m[13] * m[2] * m[7] - m[13] * m[3] * m[6];
+    inv[6] = -m[0] * m[6] * m[15] + m[0] * m[7] * m[14] + m[4] * m[2] * m[15] - m[4] * m[3] * m[14] - m[12] * m[2] * m[7] + m[12] * m[3] * m[6];
+    inv[10] = m[0] * m[5] * m[15] - m[0] * m[7] * m[13] - m[4] * m[1] * m[15] + m[4] * m[3] * m[13] + m[12] * m[1] * m[7] - m[12] * m[3] * m[5];
+    inv[14] = -m[0] * m[5] * m[14] + m[0] * m[6] * m[13] + m[4] * m[1] * m[14] - m[4] * m[2] * m[13] - m[12] * m[1] * m[6] + m[12] * m[2] * m[5];
+    inv[3] = -m[1] * m[6] * m[11] + m[1] * m[7] * m[10] + m[5] * m[2] * m[11] - m[5] * m[3] * m[10] - m[9] * m[2] * m[7] + m[9] * m[3] * m[6];
+    inv[7] = m[0] * m[6] * m[11] - m[0] * m[7] * m[10] - m[4] * m[2] * m[11] + m[4] * m[3] * m[10] + m[8] * m[2] * m[7] - m[8] * m[3] * m[6];
+    inv[11] = -m[0] * m[5] * m[11] + m[0] * m[7] * m[9] + m[4] * m[1] * m[11] - m[4] * m[3] * m[9] - m[8] * m[1] * m[7] + m[8] * m[3] * m[5];
+    inv[15] = m[0] * m[5] * m[10] - m[0] * m[6] * m[9] - m[4] * m[1] * m[10] + m[4] * m[2] * m[9] + m[8] * m[1] * m[6] - m[8] * m[2] * m[5];
+    const det = m[0] * inv[0] + m[1] * inv[4] + m[2] * inv[8] + m[3] * inv[12];
+    // A matrix that cannot be inverted becomes all NaN, as the standard says.
+    if (det === 0 || !Number.isFinite(det)) return new Array(16).fill(NaN);
+    return inv.map((value) => value / det);
+  };
+  const radians = (degrees) => (Number(degrees) * Math.PI) / 180;
+  const translation = (x, y, z) => [1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, x, y, z, 1];
+  const scaling = (x, y, z) => [x, 0, 0, 0, 0, y, 0, 0, 0, 0, z, 0, 0, 0, 0, 1];
+  const axisRotation = (x, y, z, degrees) => {
+    const length = Math.hypot(x, y, z);
+    if (length === 0) return identity();
+    [x, y, z] = [x / length, y / length, z / length];
+    const half = radians(degrees) / 2;
+    const sc = Math.sin(half) * Math.cos(half);
+    const sq = Math.sin(half) ** 2;
+    return [
+      1 - 2 * (y * y + z * z) * sq, 2 * (x * y * sq + z * sc), 2 * (x * z * sq - y * sc), 0,
+      2 * (x * y * sq - z * sc), 1 - 2 * (x * x + z * z) * sq, 2 * (y * z * sq + x * sc), 0,
+      2 * (x * z * sq + y * sc), 2 * (y * z * sq - x * sc), 1 - 2 * (x * x + y * y) * sq, 0,
+      0, 0, 0, 1,
+    ];
+  };
+  // LIMIT: a transform list only takes numbers, `px` lengths and angles in
+  // `deg`, `rad` or `turn`; any other unit is a SyntaxError.
+  const parseTransform = (text) => {
+    const source = String(text).trim();
+    if (source === "" || source === "none") return { values: identity(), is2D: true };
+    let values = identity();
+    let is2D = true;
+    const pattern = /\s*([a-zA-Z0-9]+)\(([^)]*)\)\s*/y;
+    let end = 0;
+    for (;;) {
+      pattern.lastIndex = end;
+      const found = pattern.exec(source);
+      if (found === null) break;
+      end = pattern.lastIndex;
+      const name = found[1].toLowerCase();
+      const angle = name.startsWith("rotate") || name.startsWith("skew");
+      const args = found[2].split(",").map((piece) => {
+        const part = /^\s*([-+]?(?:\d+\.?\d*|\.\d+)(?:e[-+]?\d+)?)(px|deg|rad|turn|grad)?\s*$/i.exec(piece);
+        if (part === null) throw new DOMException("unsupported transform value", "SyntaxError");
+        const number = Number(part[1]);
+        const unit = (part[2] ?? "").toLowerCase();
+        if (unit === "rad") return (number * 180) / Math.PI;
+        if (unit === "turn") return number * 360;
+        if (unit === "grad") return number * 0.9;
+        if (unit !== "" && unit !== (angle ? "deg" : "px")) {
+          throw new DOMException("unsupported transform value", "SyntaxError");
+        }
+        return number;
+      });
+      const [a = 0, b, c] = args;
+      let step;
+      switch (name) {
+        case "matrix":
+          if (args.length !== 6) throw new DOMException("matrix() takes 6 values", "SyntaxError");
+          step = from2d(args);
+          break;
+        case "matrix3d":
+          if (args.length !== 16) throw new DOMException("matrix3d() takes 16 values", "SyntaxError");
+          step = args;
+          is2D = false;
+          break;
+        case "translate": step = translation(a, b ?? 0, 0); break;
+        case "translatex": step = translation(a, 0, 0); break;
+        case "translatey": step = translation(0, a, 0); break;
+        case "translatez": step = translation(0, 0, a); is2D = false; break;
+        case "translate3d": step = translation(a, b ?? 0, c ?? 0); is2D = false; break;
+        case "scale": step = scaling(a, b ?? a, 1); break;
+        case "scalex": step = scaling(a, 1, 1); break;
+        case "scaley": step = scaling(1, a, 1); break;
+        case "scalez": step = scaling(1, 1, a); is2D = false; break;
+        case "scale3d": step = scaling(a, b ?? 1, c ?? 1); is2D = false; break;
+        case "rotate": case "rotatez": step = axisRotation(0, 0, 1, a); break;
+        case "rotatex": step = axisRotation(1, 0, 0, a); is2D = false; break;
+        case "rotatey": step = axisRotation(0, 1, 0, a); is2D = false; break;
+        case "skewx": step = identity(); step[4] = Math.tan(radians(a)); break;
+        case "skewy": step = identity(); step[1] = Math.tan(radians(a)); break;
+        case "skew":
+          step = identity();
+          step[4] = Math.tan(radians(a));
+          step[1] = Math.tan(radians(b ?? 0));
+          break;
+        default: throw new DOMException("unsupported transform function", "SyntaxError");
+      }
+      values = multiplyValues(values, step);
+    }
+    if (end !== source.length) throw new DOMException("invalid transform list", "SyntaxError");
+    return { values, is2D };
+  };
+  const matrixInit = (init) => {
+    if (init === undefined) return { values: identity(), is2D: true };
+    if (typeof init === "string") return parseTransform(init);
+    const numbers = Array.from(init, Number);
+    if (numbers.length === 6) return { values: from2d(numbers), is2D: true };
+    if (numbers.length === 16) return { values: numbers, is2D: false };
+    throw new TypeError("a matrix takes 6 or 16 numbers");
+  };
+  class DOMMatrixReadOnly {
+    #m; #is2D;
+    constructor(init) {
+      const { values, is2D } = matrixInit(init);
+      this.#m = values;
+      this.#is2D = is2D;
+    }
+    static _values(matrix) { return matrix.#m; }
+    static _replace(matrix, values, is2D) {
+      matrix.#m = values;
+      matrix.#is2D = matrix.#is2D && is2D;
+      return matrix;
+    }
+    static fromMatrix(other = {}) {
+      if (other instanceof DOMMatrixReadOnly) {
+        return matrixSet(new this(), other.#m.slice(), other.#is2D);
+      }
+      const values = identity();
+      let is2D = other.is2D !== false;
+      matrixNames.forEach((name, index) => {
+        if (other[name] !== undefined) {
+          values[index] = Number(other[name]);
+          if (![0, 1, 4, 5, 12, 13].includes(index) && values[index] !== identity()[index]) is2D = false;
+        }
+      });
+      for (const [alias, index] of Object.entries(matrixAliases)) {
+        if (other[alias] !== undefined && other[matrixNames[index]] === undefined) values[index] = Number(other[alias]);
+      }
+      return matrixSet(new this(), values, is2D);
+    }
+    static fromFloat32Array(array) { return new this(Array.from(array)); }
+    static fromFloat64Array(array) { return new this(Array.from(array)); }
+    get is2D() { return this.#is2D; }
+    get isIdentity() { return this.#m.every((value, index) => value === identity()[index]); }
+    multiply(other) { return DOMMatrix.fromMatrix(this).multiplySelf(other); }
+    translate(x, y, z) { return DOMMatrix.fromMatrix(this).translateSelf(x, y, z); }
+    scale(...args) { return DOMMatrix.fromMatrix(this).scaleSelf(...args); }
+    scaleNonUniform(x = 1, y = 1) { return DOMMatrix.fromMatrix(this).scaleSelf(x, y); }
+    scale3d(...args) { return DOMMatrix.fromMatrix(this).scale3dSelf(...args); }
+    rotate(...args) { return DOMMatrix.fromMatrix(this).rotateSelf(...args); }
+    rotateFromVector(x, y) { return DOMMatrix.fromMatrix(this).rotateFromVectorSelf(x, y); }
+    rotateAxisAngle(...args) { return DOMMatrix.fromMatrix(this).rotateAxisAngleSelf(...args); }
+    skewX(angle) { return DOMMatrix.fromMatrix(this).skewXSelf(angle); }
+    skewY(angle) { return DOMMatrix.fromMatrix(this).skewYSelf(angle); }
+    inverse() { return DOMMatrix.fromMatrix(this).invertSelf(); }
+    flipX() { return DOMMatrix.fromMatrix(this).multiplySelf(new DOMMatrix([-1, 0, 0, 1, 0, 0])); }
+    flipY() { return DOMMatrix.fromMatrix(this).multiplySelf(new DOMMatrix([1, 0, 0, -1, 0, 0])); }
+    transformPoint(point = {}) {
+      const m = this.#m;
+      const [x, y, z, w] = [Number(point.x ?? 0), Number(point.y ?? 0), Number(point.z ?? 0), Number(point.w ?? 1)];
+      return new DOMPoint(
+        m[0] * x + m[4] * y + m[8] * z + m[12] * w,
+        m[1] * x + m[5] * y + m[9] * z + m[13] * w,
+        m[2] * x + m[6] * y + m[10] * z + m[14] * w,
+        m[3] * x + m[7] * y + m[11] * z + m[15] * w,
+      );
+    }
+    toFloat32Array() { return new Float32Array(this.#m); }
+    toFloat64Array() { return new Float64Array(this.#m); }
+    toJSON() {
+      const out = {};
+      for (const alias of Object.keys(matrixAliases)) out[alias] = this[alias];
+      for (const name of matrixNames) out[name] = this[name];
+      out.is2D = this.is2D;
+      out.isIdentity = this.isIdentity;
+      return out;
+    }
+    toString() {
+      const m = this.#m;
+      if (m.some((value) => !Number.isFinite(value))) {
+        throw new DOMException("the matrix has a value that is not finite", "InvalidStateError");
+      }
+      return this.#is2D
+        ? `matrix(${[m[0], m[1], m[4], m[5], m[12], m[13]].join(", ")})`
+        : `matrix3d(${m.join(", ")})`;
+    }
+  }
+  const matrixValues = DOMMatrixReadOnly._values;
+  // Replaces the values of `matrix`; its 2D flag can only be cleared.
+  const matrixSet = DOMMatrixReadOnly._replace;
+  delete DOMMatrixReadOnly._values;
+  delete DOMMatrixReadOnly._replace;
+  const postMultiply = (matrix, step, is2D) =>
+    matrixSet(matrix, multiplyValues(matrixValues(matrix), step), is2D);
+  class DOMMatrix extends DOMMatrixReadOnly {
+    multiplySelf(other = {}) {
+      const right = DOMMatrixReadOnly.fromMatrix(other);
+      return postMultiply(this, matrixValues(right), right.is2D);
+    }
+    preMultiplySelf(other = {}) {
+      const left = DOMMatrixReadOnly.fromMatrix(other);
+      return matrixSet(this, multiplyValues(matrixValues(left), matrixValues(this)), left.is2D);
+    }
+    translateSelf(x = 0, y = 0, z = 0) {
+      return postMultiply(this, translation(Number(x), Number(y), Number(z)), Number(z) === 0);
+    }
+    scaleSelf(x = 1, y = x, z = 1, originX = 0, originY = 0, originZ = 0) {
+      [x, y, z] = [Number(x), Number(y), Number(z)];
+      this.translateSelf(originX, originY, originZ);
+      postMultiply(this, scaling(x, y, z), z === 1);
+      return this.translateSelf(-originX, -originY, -originZ);
+    }
+    scale3dSelf(scale = 1, originX = 0, originY = 0, originZ = 0) {
+      return this.scaleSelf(scale, scale, scale, originX, originY, originZ);
+    }
+    rotateSelf(x = 0, y, z) {
+      // One argument turns around the z axis.
+      if (y === undefined && z === undefined) [x, y, z] = [0, 0, x];
+      [x, y, z] = [Number(x), Number(y ?? 0), Number(z ?? 0)];
+      postMultiply(this, axisRotation(0, 0, 1, z), true);
+      if (y !== 0) postMultiply(this, axisRotation(0, 1, 0, y), false);
+      if (x !== 0) postMultiply(this, axisRotation(1, 0, 0, x), false);
+      return this;
+    }
+    rotateFromVectorSelf(x = 0, y = 0) {
+      const angle = x === 0 && y === 0 ? 0 : (Math.atan2(Number(y), Number(x)) * 180) / Math.PI;
+      return postMultiply(this, axisRotation(0, 0, 1, angle), true);
+    }
+    rotateAxisAngleSelf(x = 0, y = 0, z = 0, angle = 0) {
+      [x, y, z] = [Number(x), Number(y), Number(z)];
+      return postMultiply(this, axisRotation(x, y, z, angle), x === 0 && y === 0);
+    }
+    skewXSelf(angle = 0) {
+      const step = identity();
+      step[4] = Math.tan(radians(angle));
+      return postMultiply(this, step, true);
+    }
+    skewYSelf(angle = 0) {
+      const step = identity();
+      step[1] = Math.tan(radians(angle));
+      return postMultiply(this, step, true);
+    }
+    invertSelf() {
+      const inverted = invertValues(matrixValues(this));
+      return matrixSet(this, inverted, !Number.isNaN(inverted[0]));
+    }
+    setMatrixValue(text) {
+      // LIMIT: a matrix that was 3D stays flagged 3D.
+      const { values, is2D } = parseTransform(text);
+      return matrixSet(this, values, is2D);
+    }
+  }
+  matrixNames.forEach((name, index) => {
+    const get = function () { return matrixValues(this)[index]; };
+    define(DOMMatrixReadOnly.prototype, name, { get, enumerable: false, configurable: true });
+    define(DOMMatrix.prototype, name, {
+      get,
+      set(value) {
+        const values = matrixValues(this).slice();
+        values[index] = Number(value);
+        const flat = [0, 1, 4, 5, 12, 13].includes(index) || values[index] === identity()[index];
+        matrixSet(this, values, flat);
+      },
+      enumerable: false,
+      configurable: true,
+    });
+  });
+  for (const [alias, index] of Object.entries(matrixAliases)) {
+    for (const Matrix of [DOMMatrixReadOnly, DOMMatrix]) {
+      define(Matrix.prototype, alias, Object.getOwnPropertyDescriptor(Matrix.prototype, matrixNames[index]));
+    }
+  }
+  tag(DOMMatrixReadOnly, "DOMMatrixReadOnly");
+  tag(DOMMatrix, "DOMMatrix");
+  expose("DOMMatrixReadOnly", DOMMatrixReadOnly);
+  expose("DOMMatrix", DOMMatrix);
+  // Old names of the same interface.
+  expose("WebKitCSSMatrix", DOMMatrix);
+  expose("SVGMatrix", DOMMatrix);
 
   // ---- Observateurs de géométrie ------------------------------------------------------------------------------------
   // `IntersectionObserver` et `ResizeObserver` relisent la géométrie de leurs
