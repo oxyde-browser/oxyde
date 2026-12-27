@@ -4637,6 +4637,26 @@ mod tests {
         height: 300.0,
     };
 
+    /// An off-screen capture advances the page's clock faster than real
+    /// time: `Date` follows it, like `performance.now()` and the timers.
+    #[test]
+    fn date_follows_the_page_clock() {
+        let mut p = page(
+            "<body><script>
+               const d0 = Date.now(), p0 = performance.now();
+               setTimeout(() => {
+                 const byDate = Date.now() - d0, byObject = new Date() - d0;
+                 const byPerformance = performance.now() - p0;
+                 document.body.append([byDate >= 1500, byObject >= 1500,
+                   Math.abs(byDate - byPerformance) < 50].join(' '));
+               }, 1500);
+             </script></body>",
+        );
+        p.run_scripts();
+        let _ = p.tick(Instant::now() + std::time::Duration::from_secs(2));
+        assert_eq!(body_text(&p), "true true true");
+    }
+
     /// PNG 2×1 : un pixel rouge, un pixel bleu.
     fn tiny_png() -> Vec<u8> {
         let mut out = Vec::new();

@@ -142,7 +142,18 @@ fn compose(f: &[f64; 7]) -> f64 {
     ))
 }
 
-fn now_ms() -> f64 {
+/// Current time in milliseconds since 1970: the host's clock when it set
+/// one with `Vm::set_clock`, the system clock otherwise.
+fn now_ms(vm: &mut Vm) -> f64 {
+    match vm.clock {
+        Some(clock) => time_clip(clock(vm).floor()),
+        None => system_ms(),
+    }
+}
+
+/// System clock, in milliseconds since 1970.
+#[must_use]
+pub fn system_ms() -> f64 {
     let elapsed = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default();
@@ -407,7 +418,7 @@ fn from_components(vm: &mut Vm, args: &[Value]) -> JsResult<f64> {
 
 fn date_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     if !vm.constructing {
-        let now = now_ms();
+        let now = now_ms(vm);
         return Ok(Value::string(&format!(
             "{} {}",
             date_text(now),
@@ -415,7 +426,7 @@ fn date_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         )));
     }
     let time = match args {
-        [] => now_ms(),
+        [] => now_ms(vm),
         [value] => {
             let existing = value.as_object().and_then(|id| match vm.heap.get(id).kind {
                 Kind::Date(time) => Some(time),
@@ -434,8 +445,8 @@ fn date_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     Ok(new_date(vm, time))
 }
 
-fn date_now(_vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
-    Ok(Value::Number(now_ms()))
+fn date_now(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
+    Ok(Value::Number(now_ms(vm)))
 }
 
 fn date_parse(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {

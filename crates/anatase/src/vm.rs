@@ -367,6 +367,9 @@ pub struct Vm {
     /// micro-tâche et à chaque point de contrôle : la fonction qu'il rend
     /// est mise en file d'abord (remise des observateurs de mutation).
     pub(crate) microtask_hook: Option<fn(&mut Vm) -> Option<Value>>,
+    /// Time source of `Date`, in milliseconds since 1970, when the host
+    /// provides one.
+    pub(crate) clock: Option<fn(&mut Vm) -> f64>,
     /// Vrai pendant l'appel d'un constructeur natif par `new`.
     pub(crate) constructing: bool,
     /// `new.target` du constructeur natif en cours d'appel.
@@ -643,6 +646,7 @@ impl Vm {
             rejections: Vec::new(),
             rejection_handler: None,
             microtask_hook: None,
+            clock: None,
             constructing: false,
             native_new_target: Value::Undefined,
             native_proto: None,
@@ -818,6 +822,14 @@ impl Vm {
     /// micro-tâches, à leur place parmi celles des scripts.
     pub fn set_microtask_hook(&mut self, hook: fn(&mut Vm) -> Option<Value>) {
         self.microtask_hook = Some(hook);
+    }
+
+    /// Makes `Date.now()` and `new Date()` read `clock` (milliseconds since
+    /// 1970) instead of the system clock. A host that advances its own time
+    /// faster than real time, such as an off-screen capture, keeps `Date`
+    /// in step with its timers this way.
+    pub fn set_clock(&mut self, clock: fn(&mut Vm) -> f64) {
+        self.clock = Some(clock);
     }
 
     /// Installe les crochets d'accès aux objets de l'hôte.

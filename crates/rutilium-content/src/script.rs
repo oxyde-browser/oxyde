@@ -216,6 +216,8 @@ struct DomHost {
     dirty: bool,
     viewport: (f32, f32),
     started: Instant,
+    /// System time when the engine was created, in milliseconds since 1970.
+    started_wall: f64,
     /// Instant le plus avancé communiqué par la page : un lanceur de tests
     /// fait avancer le temps plus vite que l'horloge réelle.
     clock: Instant,
@@ -2274,6 +2276,15 @@ fn coarsen(milliseconds: f64) -> f64 {
     (milliseconds * 10.0).floor() / 10.0
 }
 
+/// Time source of `Date`: the system time at the page's start plus the time
+/// elapsed on the page's clock. An off-screen capture advances that clock
+/// faster than real time; `Date.now()` must follow it like
+/// `performance.now()` and the timers do, or an animation timed with `Date`
+/// never moves.
+fn date_clock(vm: &mut Vm) -> f64 {
+    host(vm).map_or_else(anatase::system_ms, |h| h.started_wall + h.elapsed_ms())
+}
+
 fn performance_now(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
     let elapsed = host(vm).map_or(0.0, |h| h.elapsed_ms());
     Ok(Value::Number(coarsen(elapsed)))
@@ -2812,6 +2823,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             scripts_scanned: 0,
             viewport: (0.0, 0.0),
             started: Instant::now(),
+            started_wall: anatase::system_ms(),
             clock: Instant::now(),
         }));
     }
@@ -2934,6 +2946,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         h.observers_notify = Some(notify);
     }
     vm.set_microtask_hook(mutation::pending);
+    vm.set_clock(date_clock);
     // Promesses rejetées sans gestionnaire : événement `unhandledrejection`.
     let rejection = vm.get(&hooks, "rejection")?;
     vm.set_rejection_handler(rejection);
