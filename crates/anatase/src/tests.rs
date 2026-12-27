@@ -2502,6 +2502,27 @@ fn native_calls_nest_deeper_than_the_fixed_bound_on_a_script_thread() {
 }
 
 #[test]
+fn a_chain_of_bound_functions_has_an_end() {
+    let outcome = with_large_stack(|| {
+        let mut vm = Vm::new();
+        // A few hundred levels are fine and still call through.
+        let deep = vm.eval(
+            "var f = function (a) { return a + 1; }; \
+             for (var i = 0; i < 500; i++) f = f.bind(null); f(1)",
+        );
+        // An endless chain is refused instead of exhausting memory.
+        let endless = vm.eval(
+            "var g = function () {}; var n = 0; \
+             try { for (; n < 100000; n++) g = g.bind(null); 'none' } \
+             catch (e) { e.name + ' ' + (n < 5000) }",
+        );
+        (deep, endless.map(|v| vm.display(&v)))
+    });
+    assert_eq!(outcome.0, Ok(Value::Number(2.0)));
+    assert_eq!(outcome.1.as_deref(), Ok("RangeError true"));
+}
+
+#[test]
 fn deep_recursion_is_a_catchable_error() {
     let outcome = with_large_stack(|| {
         let mut vm = Vm::new();

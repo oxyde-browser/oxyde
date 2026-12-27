@@ -985,11 +985,26 @@ pub(crate) fn array_like_to_vec(vm: &mut Vm, value: &Value) -> JsResult<Vec<Valu
     Ok(items)
 }
 
+/// How many bound functions may wrap one another (`f.bind().bind()…`).
+const MAX_BOUND_CHAIN: usize = 1_000;
+
 fn function_bind(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let func = callable(vm, this)?;
     let Some(target) = func.as_object() else {
         return Ok(Value::Undefined);
     };
+    // Each bound function keeps its target alive, carries a name one word
+    // longer and adds a level to every call: a chain without end (a loop
+    // of `f = f.bind(null)`) would take memory as the square of its length.
+    let mut depth = 0;
+    let mut inner = target;
+    while let Kind::Bound { target, .. } = &vm.heap.get(inner).kind {
+        inner = *target;
+        depth += 1;
+        if depth >= MAX_BOUND_CHAIN {
+            return Err(vm.error("RangeError", "too many nested bound functions"));
+        }
+    }
     let bound_args = args.get(1..).unwrap_or(&[]).to_vec();
     let proto = vm.get_prototype_of(target)?;
     // Longueur : celle de la cible, diminuée des arguments déjà liés.
