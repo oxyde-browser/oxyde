@@ -585,7 +585,18 @@
     getContext: method(function getContext() { return null; }),
   });
   elementInterface("HTMLDataElement", ["data"], { value: text("value") });
-  elementInterface("HTMLOutputElement", ["output"], { name: text("name") });
+  elementInterface("HTMLOutputElement", ["output"], {
+    name: text("name"),
+    // The value of an output is its content.
+    value: accessor(
+      function () { return this.textContent; },
+      function (value) { this.textContent = String(value); },
+    ),
+    defaultValue: accessor(
+      function () { return this.textContent; },
+      function (value) { this.textContent = String(value); },
+    ),
+  });
   elementInterface("HTMLParamElement", ["param"], { name: text("name"), value: text("value") });
   elementInterface("HTMLSourceElement", ["source"], {
     type: text("type"), srcset: text("srcset"), sizes: text("sizes"),
@@ -624,9 +635,18 @@
   });
   // What a media element keeps outside its attributes.
   const mediaState = new WeakMap();
+  // Read on anything but a media element (the prototype itself, say),
+  // these accessors throw like the ones the host serves.
+  const mediaOnly = (target) => {
+    if (!(target instanceof global.HTMLMediaElement)) throw new TypeError("Illegal invocation");
+  };
   const kept = (name, fallback, convert) => accessor(
-    function () { return mediaState.get(this)?.[name] ?? fallback; },
+    function () {
+      mediaOnly(this);
+      return mediaState.get(this)?.[name] ?? fallback;
+    },
     function (value) {
+      mediaOnly(this);
       if (!mediaState.has(this)) mediaState.set(this, {});
       mediaState.get(this)[name] = convert(value);
     },

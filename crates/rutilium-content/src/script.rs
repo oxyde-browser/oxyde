@@ -1022,11 +1022,7 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
             doc.element(node).is_some_and(|e| e.has_attr("hidden")),
         )),
         // `value` d'une liste ou d'une zone de texte : voir `elements.js`.
-        "value"
-            if doc
-                .element(node)
-                .is_some_and(|e| e.is_html("select") || e.is_html("textarea")) =>
-        {
+        "value" if doc.element(node).is_some_and(has_own_value) => {
             return None;
         }
         name if REFLECTED.contains(&name) && is_element(doc, node) => string(&attr(name)),
@@ -1291,12 +1287,7 @@ fn set_node_property(vm: &mut Vm, data: u64, key: &str, value: &Value) -> Option
         return Some(geometry::set_scroll_property(vm, node, key, value));
     }
     // `value` d'une liste ou d'une zone de texte : voir `elements.js`.
-    if key == "value"
-        && host(vm)?
-            .doc
-            .element(node)
-            .is_some_and(|e| e.is_html("select") || e.is_html("textarea"))
-    {
+    if key == "value" && host(vm)?.doc.element(node).is_some_and(has_own_value) {
         return None;
     }
     // `document.cookie = "nom=valeur; …"` : l'embarqueur tient le pot.
@@ -1731,6 +1722,14 @@ fn host_missing(vm: &mut Vm, class: u32, data: u64, key: &str) -> Option<Value> 
         })
     })?;
     Some(wrap(vm, found))
+}
+
+/// Elements whose `value` is not the text of their attribute: their
+/// interface in `elements.js` defines it (a number, or the content).
+fn has_own_value(element: &rutilium_dom::ElementData) -> bool {
+    ["select", "textarea", "progress", "meter", "output"]
+        .iter()
+        .any(|name| element.is_html(name))
 }
 
 /// Classes dont une propriété posée par un script masque le nom que la
