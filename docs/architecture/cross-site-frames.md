@@ -74,10 +74,19 @@ that kept the window of a frame from before its load keeps the old, empty one.
 | 1 | Boundary between origins in scripts | medium | done |
 | 2 | Frames of the page's site are loaded; `--cross-site-frames` for the others, off by default | small | done |
 | 3 | Complete the painting of frames: linked style sheets and images (done), scrolling and clicks (done), background images, web fonts, other pointer events, typing | medium | started |
-| 4 | A process per site of frame: frame tree in the browser, site lock, remote windows, `postMessage` between processes | large | to do |
+| 4a | Remote windows in the engine: a frame the page may not hold, and the window that embeds a page, are opaque windows whose messages are queued for the embedder (`Page::remote_frames`, `set_embedded`, `take_remote_messages`, `deliver_remote_message`) | medium | done |
+| 4b | A process per site of frame: frame tree in the browser, site lock, the browser carries the messages between processes and vouches for their origin | large | to do |
 | 5 | Picture of a remote frame: a placeholder in the display list, composited by the browser | medium | to do |
 | 6 | Input routed to a remote frame: clicks, keyboard, focus, wheel, scrolling | medium to large | to do |
 | 7 | Find in page, selection, screenshots, accessibility, crashed frame, process limit, `--single-process` | medium | to do |
+
+What step 4a gives a remote window, and what it leaves out: `postMessage` both ways,
+`parent`, `top`, `length` (0), `closed`, a write-only `location`; `top` of an embedded page
+is the window that embeds it, even when that one is itself embedded; a remote frame cannot
+be navigated by its page other than through its `src`; only the frames of the page's own
+document can be remote, not those of the documents of its frames. The page that sends a
+message gives its own origin: in step 4b the browser must check it against the site the
+sending process is locked to before it carries the message.
 
 The picture of a remote frame alone (step 5 before step 4) was considered and set aside: the
 frames that sites wait for talk to their page with `postMessage`, so the process and the

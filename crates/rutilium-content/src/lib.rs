@@ -756,6 +756,30 @@ struct FrameView {
     base: Url,
 }
 
+/// A window that lives in another process, as a page names it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RemoteWindow {
+    /// The window that embeds this page ([`Page::set_embedded`]).
+    Parent,
+    /// The window of a frame of this page whose document is shown by
+    /// another process, by the number [`Page::remote_frames`] gives it.
+    Frame(u32),
+}
+
+/// A message between this page and a window of another process
+/// (`postMessage`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RemoteMessage {
+    /// For a message this page sends: the window it is for.
+    pub window: RemoteWindow,
+    /// The message, packed as text by the window that sent it.
+    pub text: String,
+    /// Origin the sender wants the receiving document to have, or `*`.
+    pub target_origin: String,
+    /// Origin of the document that sent the message.
+    pub origin: String,
+}
+
 /// Image shown by the document of a frame.
 #[derive(Debug, Default)]
 struct FrameImage {
@@ -1096,6 +1120,8 @@ pub struct Page {
     /// Layout of the document of each painted frame, by `<iframe>`
     /// element: what a click in the frame is resolved against.
     frame_views: HashMap<NodeId, FrameView>,
+    /// True if this page is the document of a frame of another process.
+    embedded: bool,
     engine: Option<Box<ScriptEngine>>,
     /// Instructions accordées à chaque tâche de script ; `None` : la valeur
     /// par défaut du moteur.
@@ -1649,6 +1675,7 @@ impl Page {
             frame_sheets: HashMap::new(),
             frame_images: HashMap::new(),
             frame_views: HashMap::new(),
+            embedded: false,
             backgrounds: Backgrounds::default(),
             styled: false,
             import_map: std::sync::Arc::new(import_map),
@@ -2069,6 +2096,75 @@ impl Page {
         found
     }
 
+    /// Tells the page that it is the document of a frame, embedded by a
+    /// window of another process: its `parent` and `top` are then a window
+    /// it can only send messages to ([`Page::take_remote_messages`]). To be
+    /// called before [`Page::run_scripts`].
+    ///
+    /// LIMIT: `top` is the embedding window, even when that one is itself
+    /// embedded.
+    pub fn set_embedded(&mut self) {
+        self.embedded = true;
+        if let Some(engine) = self.engine.as_mut() {
+            engine.embed();
+        }
+    }
+
+    /// The frames of this page whose document the embedder did not let it
+    /// hold ([`set_frame_filter`]): the number that names each one, and
+    /// the address it asks for. Such a frame stays empty here; if the
+    /// embedder shows its document in another process, the two talk
+    /// through [`Page::take_remote_messages`] and
+    /// [`Page::deliver_remote_message`].
+    ///
+    /// LIMIT: only the frames of the page's own document are listed, not
+    /// those of the documents of its frames.
+    #[must_use]
+    pub fn remote_frames(&self) -> Vec<(u32, Url)> {
+        self.doc
+            .descendants(self.doc.root())
+            .filter_map(|node| {
+                let url = script::remote_frame_address(&self.doc, node, &self.base, &self.url)?;
+                Some((u32::try_from(node.index()).ok()?.checked_add(1)?, url))
+            })
+            .take(MAX_FRAMES)
+            .collect()
+    }
+
+    /// Messages that the scripts of this page sent, since the last call, to
+    /// windows of other processes: the embedder carries each one to the
+    /// page that shows that window, and gives it there with
+    /// [`Page::deliver_remote_message`].
+    pub fn take_remote_messages(&mut self) -> Vec<RemoteMessage> {
+        self.engine
+            .as_mut()
+            .map(|engine| engine.take_remote_messages())
+            .unwrap_or_default()
+    }
+
+    /// Delivers a message that the window `source`, of another process,
+    /// sent to this page: its scripts receive a `message` event whose
+    /// source is an object they can only answer through. `origin` is the
+    /// origin of the document that sent it: the embedder vouches for it.
+    /// The message is dropped if this page's origin is not
+    /// `target_origin`, or if `source` is not a window this page knows.
+    pub fn deliver_remote_message(
+        &mut self,
+        source: RemoteWindow,
+        text: &str,
+        target_origin: &str,
+        origin: &str,
+    ) {
+        self.ensure_engine();
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        engine.deliver_remote_message(&mut self.doc, source, text, target_origin, origin);
+        if engine.take_dirty() {
+            self.dom_changed();
+        }
+    }
+
     /// Remet aux cadres les documents reçus depuis [`Page::run_scripts`] dont
     /// tous les scripts sont fournis, et exécute ces scripts. Renvoie `true`
     /// si au moins un cadre a été chargé.
@@ -2359,6 +2455,9 @@ impl Page {
         let mut engine = Box::new(ScriptEngine::new(&self.url));
         if let Some(xml) = self.xml {
             engine.set_xml_document(self.doc.root(), xml);
+        }
+        if self.embedded {
+            engine.embed();
         }
         engine
     }
