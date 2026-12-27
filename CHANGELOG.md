@@ -26,6 +26,8 @@ of the version.
   mask over a background colour are no longer solid squares.
 - Global Privacy Control: every request carries `Sec-GPC: 1` and
   `navigator.globalPrivacyControl` is `true`.
+- Compressed web fonts: WOFF and WOFF2 files declared by `@font-face` are read. Icon fonts
+  served in these formats no longer leave empty rectangles.
 - Repository documentation: rewritten README, contribution guide, security policy, wiki pages
   in `docs/wiki/`, release process in `docs/RELEASES.md`.
 
