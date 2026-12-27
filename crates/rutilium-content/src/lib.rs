@@ -376,6 +376,98 @@ pub(crate) struct LayoutEnv {
     fonts: Vec<FontSlot>,
     pub(crate) animations: std::sync::Arc<Animations>,
     pub(crate) scrolling: std::sync::Arc<Scrolling>,
+    /// The style sheets of the last snapshot taken with this environment
+    /// (see [`snapshot_sheets`]).
+    snapshot: std::sync::Arc<std::sync::Mutex<Option<SnapshotSheets>>>,
+}
+
+/// The parsed style sheets of a document at one moment, kept from one
+/// snapshot to the next while the document names the same sheets.
+#[derive(Debug)]
+struct SnapshotSheets {
+    /// What the sheets were read from (see [`sheet_sources`]).
+    key: u64,
+    sheets: std::sync::Arc<Vec<Stylesheet>>,
+    /// The attributes those sheets, or the browser's own, may read.
+    attributes: std::sync::Arc<HashSet<String>>,
+}
+
+/// Fingerprint of where the style sheets of `doc` come from: each `<style>`
+/// element with its text and each style sheet link with its address, in
+/// tree order. Two documents states with the same fingerprint, under the
+/// same environment, have the same sheets.
+fn sheet_sources(doc: &Document, base: &Url) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let trees = std::iter::once((doc.root(), None)).chain(
+        doc.shadow_root_list()
+            .into_iter()
+            .map(|root| (root, Some(root))),
+    );
+    for (root, scope) in trees {
+        for node in doc.descendants(root) {
+            let Some(el) = doc.element(node) else {
+                continue;
+            };
+            let style = brookite::is_style_element(el);
+            if !style && !el.is_html("link") {
+                continue;
+            }
+            (node, scope, in_noscript(doc, node)).hash(&mut hasher);
+            if style {
+                doc.sheet_text(node).hash(&mut hasher);
+            } else {
+                el.attr("rel").hash(&mut hasher);
+                el.attr("href")
+                    .and_then(|h| base.join(h).ok())
+                    .map(|url| url.as_str().to_owned())
+                    .hash(&mut hasher);
+            }
+        }
+    }
+    hasher.finish()
+}
+
+/// The usable style sheets of `doc` and the attributes they read, parsed
+/// again only when the document names other sheets than at the last call:
+/// a script that reads geometry in a loop does not pay for parsing and
+/// copying every sheet at each read.
+fn snapshot_sheets(
+    doc: &Document,
+    env: &LayoutEnv,
+) -> (
+    std::sync::Arc<Vec<Stylesheet>>,
+    std::sync::Arc<HashSet<String>>,
+) {
+    let key = sheet_sources(doc, &env.base);
+    let mut kept = env
+        .snapshot
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(snapshot) = kept.as_ref().filter(|snapshot| snapshot.key == key) {
+        return (
+            std::sync::Arc::clone(&snapshot.sheets),
+            std::sync::Arc::clone(&snapshot.attributes),
+        );
+    }
+    // Les `<style>` sont relus dans le document, qui a pu changer.
+    let slots = collect_sheets(doc, &env.base, env.sheets.clone());
+    let sheets = usable_sheets(&slots);
+    let attributes: HashSet<String> = sheets
+        .iter()
+        .flat_map(|sheet| sheet.attributes.iter())
+        .chain(brookite::ua_attributes())
+        .cloned()
+        .collect();
+    let snapshot = kept.insert(SnapshotSheets {
+        key,
+        sheets: std::sync::Arc::new(sheets),
+        attributes: std::sync::Arc::new(attributes),
+    });
+    (
+        std::sync::Arc::clone(&snapshot.sheets),
+        std::sync::Arc::clone(&snapshot.attributes),
+    )
 }
 
 /// Défilement de la fenêtre et des éléments, partagé entre la page — qui le
@@ -621,12 +713,12 @@ pub(crate) fn style_snapshot(
     env: &LayoutEnv,
     viewport: (f32, f32),
 ) -> (StyleMap, Option<f64>) {
-    let slots = collect_sheets(doc, &env.base, env.sheets.clone());
+    let (sheets, _) = snapshot_sheets(doc, env);
     let viewport = Viewport {
         width: viewport.0,
         height: viewport.1,
     };
-    env.animations.styles(doc, &usable_sheets(&slots), viewport)
+    env.animations.styles(doc, &sheets, viewport)
 }
 
 pub(crate) fn layout_snapshot(
@@ -634,23 +726,18 @@ pub(crate) fn layout_snapshot(
     env: &LayoutEnv,
     viewport: (f32, f32),
     text: &mut TextContext,
-) -> (StyleMap, LayoutTree, Option<f64>, HashSet<String>) {
+) -> (
+    StyleMap,
+    LayoutTree,
+    Option<f64>,
+    std::sync::Arc<HashSet<String>>,
+) {
     register_fonts(&env.fonts, text);
-    // Les `<style>` sont relus dans le document, qui a pu changer.
-    let slots = collect_sheets(doc, &env.base, env.sheets.clone());
+    let (sheets, attributes) = snapshot_sheets(doc, env);
     let viewport = Viewport {
         width: viewport.0,
         height: viewport.1,
     };
-    let sheets = usable_sheets(&slots);
-    // The attributes a style may depend on: those of the page's sheets and
-    // of the browser's own.
-    let attributes: HashSet<String> = sheets
-        .iter()
-        .flat_map(|sheet| sheet.attributes.iter())
-        .chain(brookite::ua_attributes())
-        .cloned()
-        .collect();
     let (styles, time) = env.animations.styles(doc, &sheets, viewport);
     let intrinsic = |node: NodeId| {
         env.sizes
@@ -2666,6 +2753,7 @@ impl Page {
             fonts: self.fonts.clone(),
             animations: std::sync::Arc::clone(&self.animations),
             scrolling: std::sync::Arc::clone(&self.scrolling),
+            snapshot: std::sync::Arc::default(),
         }
     }
 
@@ -8667,6 +8755,45 @@ mod tests {
         assert_eq!(
             doc.element(body).and_then(|e| e.attr("data-out")),
             Some("rgb(1, 2, 3)|8px|rgb(1, 2, 3)|[]|rgb(9, 9, 9)|20px|true|true")
+        );
+    }
+
+    #[test]
+    fn geometry_follows_style_sheets_that_scripts_change() {
+        let mut p = page(
+            "<body style='margin:0'><style id=s>#a { height: 10px }</style>
+             <div id=a></div>
+             <script>
+               const a = document.getElementById('a'), s = document.getElementById('s');
+               const seen = [a.getBoundingClientRect().height];
+               s.textContent = '#a { height: 20px }';
+               seen.push(a.getBoundingClientRect().height);
+               s.sheet.insertRule('#a { height: 30px }', 1);
+               seen.push(a.getBoundingClientRect().height);
+               const more = document.createElement('style');
+               more.textContent = '#a { height: 40px }';
+               document.body.appendChild(more);
+               seen.push(a.getBoundingClientRect().height);
+               more.remove();
+               seen.push(a.getBoundingClientRect().height);
+               s.sheet.deleteRule(1);
+               seen.push(a.getBoundingClientRect().height);
+               const host = document.createElement('div');
+               document.body.appendChild(host);
+               const root = host.attachShadow({ mode: 'open' });
+               root.innerHTML = '<style>p { height: 7px; margin: 0 }</style><p></p>';
+               seen.push(host.getBoundingClientRect().height);
+               root.querySelector('style').textContent = 'p { height: 9px; margin: 0 }';
+               seen.push(host.getBoundingClientRect().height);
+               document.body.setAttribute('data-out', seen.join('|'));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some("10|20|30|40|30|20|7|9")
         );
     }
 
