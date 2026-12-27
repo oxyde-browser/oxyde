@@ -4027,3 +4027,63 @@ fn host_weak_references_and_conditional_roots() {
         assert_eq!(vm.upgrade(weak), Some(wrapper), "{change}");
     }
 }
+
+/// Code run by a direct `eval` can itself call `eval`: the inner one still
+/// sees the variables of the functions around the outer call.
+#[test]
+fn nested_direct_eval_sees_the_enclosing_functions() {
+    let run = "var f = function () {
+                 var seven = function () { return 7; };
+                 let three = 3;
+                 return function (code) {
+                   return (function (inner) { return eval(inner); })(code);
+                 };
+               }();";
+    assert_eq!(
+        eval(&format!(
+            "{run} f(\"(function () {{ return eval('seven() + three'); }})()\")"
+        )),
+        "10"
+    );
+    assert_eq!(
+        eval(&format!("{run} f(\"eval('eval(\\\\'seven()\\\\')')\")")),
+        "7"
+    );
+}
+
+/// A scope large enough to be searched through its name table resolves
+/// names like a small one: the last declaration of a name wins.
+#[test]
+fn a_function_with_many_variables_resolves_its_names() {
+    let declarations: String = (0..200).map(|i| format!("var v{i} = {i};")).collect();
+    assert_eq!(
+        eval(&format!(
+            "(function () {{ {declarations} var v7 = 'again'; \
+             function v9() {{}} var inner = () => v150 + v199; \
+             return [v0, v7, typeof v9, inner(), eval('v42')].join(); }})()"
+        )),
+        "0,again,number,349,42"
+    );
+}
+
+/// Code run by a direct `eval` inside a `with` statement resolves names
+/// like the code around the call: the object hides the bindings declared
+/// outside the statement, and yields to those declared inside it.
+#[test]
+fn direct_eval_inside_with_looks_in_the_object_first() {
+    let run = |body: &str| {
+        eval(&format!(
+            "(function () {{ var v = 1; var o = {{ v: 100 }}; {body} }})()"
+        ))
+    };
+    assert_eq!(run("with (o) { return eval('v'); }"), "100");
+    assert_eq!(
+        run("with (o) { eval('var v = 5'); } return [v, o.v].join();"),
+        "1,5"
+    );
+    assert_eq!(run("with (o) { let v = 7; return eval('v'); }"), "7");
+    assert_eq!(
+        run("with ({}) { eval('var fresh = 4'); return [eval('v'), fresh].join(); }"),
+        "1,4"
+    );
+}

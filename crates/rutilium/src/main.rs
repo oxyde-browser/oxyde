@@ -570,10 +570,17 @@ fn remote_page(
     const QUIET: Duration = Duration::from_millis(300);
     /// Attente maximale.
     const LIMIT: Duration = Duration::from_secs(60);
-    /// Time a committed page is given before it may be taken for settled,
-    /// so that its timers set up to two seconds ahead fire: what
-    /// `loader::settle` grants in virtual time, in real time here.
+    /// Time a committed page is given, once it asks the network for
+    /// nothing more, before it may be taken for settled, so that its
+    /// timers set up to two seconds ahead fire: what `loader::settle`
+    /// grants in virtual time, in real time here. Counted from the last
+    /// request and not from the commit: a slow page is still at work on
+    /// its answers two seconds after its document came.
     const SETTLE: Duration = Duration::from_secs(2);
+    /// Time after which a committed page that never falls quiet is taken
+    /// as it is: one that animates, holds a frame that does, or asks the
+    /// network without end, would never be rendered.
+    const RESTLESS: Duration = Duration::from_secs(15);
     /// Script navigations followed before the page is rendered as it is.
     const MAX_HOPS: usize = 5;
     let (wake, woken) = std::sync::mpsc::channel::<()>();
@@ -599,6 +606,8 @@ fn remote_page(
     let started = Instant::now();
     let mut committed = false;
     let mut painted = false;
+    let mut fetched_at = Instant::now();
+    let mut fetched = 0;
     loop {
         let timed_out = woken.recv_timeout(QUIET).is_err();
         page.tick(Instant::now());
@@ -606,6 +615,11 @@ fn remote_page(
         if let Some(remote) = page.remote_mut() {
             if remote.is_crashed() {
                 bail!("the renderer process stopped");
+            }
+            let count = remote.fetched();
+            if remote.is_fetching() || count != fetched {
+                fetched = count;
+                fetched_at = Instant::now();
             }
             for commit in remote.take_commits() {
                 if let Some(error) = commit.error {
@@ -615,7 +629,11 @@ fn remote_page(
                 // The picture of this document may have come with its
                 // commit, before this loop looked at either.
                 painted = remote.is_shown();
-                committed_at.get_or_insert_with(Instant::now);
+                if committed_at.is_none() {
+                    committed_at = Some(Instant::now());
+                    // The wait counts from the commit at the earliest.
+                    fetched_at = Instant::now();
+                }
             }
         }
         // A navigation asked by a script (`location.href = …`, a form it
@@ -638,9 +656,11 @@ fn remote_page(
             committed_at = None;
             continue;
         }
-        let settled = committed_at.is_some_and(|at: Instant| at.elapsed() >= SETTLE);
+        let restless = committed_at.is_some_and(|at: Instant| at.elapsed() >= RESTLESS);
+        let settled = committed_at.is_some() && fetched_at.elapsed() >= SETTLE;
         let rested = resume.is_none_or(|at| Instant::now() >= at);
-        if committed && painted && timed_out && settled && rested {
+        let quiet = (timed_out && settled) || restless;
+        if committed && painted && quiet && rested {
             // The gestures asked for are played one by one on the stable
             // page; a navigation they start is followed above.
             if let Some(gesture) = inputs.next() {

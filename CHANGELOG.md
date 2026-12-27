@@ -34,6 +34,10 @@ of the version.
   site, shown by a process of its own, is searched too: the browser adds up what each
   process finds and steps from the page's occurrences to those of each frame and back,
   and the page scrolls to the frame that holds the current one.
+- A capture with a renderer process (`--screenshot --page-only --multi-process`) no longer
+  waits a minute and fails on a page that animates without end, and no longer renders a
+  slow page before it has loaded: it waits two seconds from the page's last network
+  request, fifteen seconds at most from the commit.
 - The frames of all the pages together get sixty-four processes at most; past that a
   frame stays empty.
 - A frame of another site held by a frame of another site is loaded and drawn too, in a
@@ -104,6 +108,15 @@ of the version.
   pixels and pushed its neighbours off the page.
 - Only the root element and `<body>` give their background to the whole page: the first
   absolutely positioned or fixed box with a background no longer colours it.
+- A script that writes a `data-*` or `aria-*` attribute and then reads a position or a size
+  (`getBoundingClientRect`, `offsetWidth`, `scrollTo`…) no longer makes the whole document
+  be styled and laid out again when no style sheet reads that attribute: on a page of
+  18,000 elements each such read cost about 60 ms, and 200 of them now take 64 ms in all. This
+  holds however many such attributes a page writes: only the 64 changed last are tracked, and
+  a cached geometry older than a forgotten change is computed again.
+- A read of a position or a size no longer parses and copies every style sheet of the page:
+  the parsed sheets are kept from one read to the next while the document names the same
+  `<style>` texts and style sheet links.
 - Find in page marked occurrences under a box that hides its overflow, over the rest of the
   page. They are still found and counted, and only what the box shows is marked.
 - A document that held a frame at its own address, or at that of a document around it, was

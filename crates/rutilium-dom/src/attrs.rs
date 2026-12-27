@@ -189,6 +189,7 @@ impl Document {
         let name = attr.local().to_owned();
         let ns = attr.ns;
         self.reactions_after_attribute(element, &name, ns, Some(&old), Some(value));
+        self.note_attribute(&name);
         self.log(|| Mutation::Attribute {
             target: element,
             name,
@@ -207,6 +208,7 @@ impl Document {
         };
         data.attrs.push(attribute);
         self.reactions_after_attribute(element, &name, ns, None, Some(&value));
+        self.note_attribute(&name);
         self.log(|| Mutation::Attribute {
             target: element,
             name,
@@ -234,6 +236,7 @@ impl Document {
         let ns = removed.ns;
         let old = removed.value.clone();
         self.reactions_after_attribute(element, &name, ns, Some(&old), None);
+        self.note_attribute(&name);
         self.log(|| Mutation::Attribute {
             target: element,
             name,
@@ -316,6 +319,7 @@ impl Document {
                 {
                     *slot = attribute;
                 }
+                self.note_attribute(&name);
                 self.log(|| Mutation::Attribute {
                     target: element,
                     name,

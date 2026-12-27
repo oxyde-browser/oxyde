@@ -274,6 +274,17 @@ pub struct Document {
     sheet_texts: std::collections::HashMap<NodeId, (String, String)>,
     /// Compteur de modifications (voir [`Document::version`]).
     version: u64,
+    /// How many steps of `version` came from a change of a `data-*` or
+    /// `aria-*` attribute, which alters rendering only when a style sheet
+    /// names that attribute.
+    quiet_changes: u64,
+    /// Those attributes, each with the version its last change gave the
+    /// document. Bounded to [`MAX_QUIET_NAMES`] names: the one changed
+    /// longest ago leaves when room is needed.
+    quiet_names: Vec<(String, u64)>,
+    /// Version of the latest change whose name was dropped from
+    /// `quiet_names`: what changed at or before it is no longer known.
+    quiet_floor: u64,
     /// Élément qui a le focus, s'il y en a un.
     focus: Option<NodeId>,
     /// Position du curseur dans la valeur du champ de texte qui a le focus,
@@ -339,6 +350,10 @@ pub enum Mutation {
 /// Nombre maximal de modifications gardées dans le journal entre deux relevés.
 const MAX_MUTATIONS: usize = 100_000;
 
+/// Most `data-*` and `aria-*` attribute names whose latest change is
+/// remembered at a time.
+const MAX_QUIET_NAMES: usize = 64;
+
 impl Default for Document {
     fn default() -> Self {
         Self::new()
@@ -371,6 +386,9 @@ impl Document {
             custom: reactions::CustomElements::default(),
             sheet_texts: std::collections::HashMap::new(),
             version: 0,
+            quiet_changes: 0,
+            quiet_names: Vec::new(),
+            quiet_floor: 0,
             focus: None,
             caret: 0,
             anchor: 0,
@@ -884,6 +902,48 @@ impl Document {
         self.version
     }
 
+    /// Counter that moves with every change except those of `data-*` and
+    /// `aria-*` attributes: with [`Document::quiet_attributes_since`], it
+    /// tells whether styles computed at an earlier version still hold.
+    #[must_use]
+    pub fn render_version(&self) -> u64 {
+        self.version.wrapping_sub(self.quiet_changes)
+    }
+
+    /// The `data-*` and `aria-*` attributes changed after the document was
+    /// at `version`, on any element; `None` if `version` is too old for
+    /// them to be known still.
+    pub fn quiet_attributes_since(&self, version: u64) -> Option<impl Iterator<Item = &str>> {
+        (version >= self.quiet_floor).then(|| {
+            self.quiet_names
+                .iter()
+                .filter(move |(_, at)| *at > version)
+                .map(|(name, _)| name.as_str())
+        })
+    }
+
+    /// Records that the attribute `name` is about to be logged as changed:
+    /// to call right before [`Document::log`].
+    pub(crate) fn note_attribute(&mut self, name: &str) {
+        if !(name.starts_with("data-") || name.starts_with("aria-")) {
+            return;
+        }
+        let next = self.version.wrapping_add(1);
+        if let Some(entry) = self.quiet_names.iter_mut().find(|(n, _)| n == name) {
+            entry.1 = next;
+        } else {
+            if self.quiet_names.len() >= MAX_QUIET_NAMES
+                && let Some(oldest) =
+                    (0..self.quiet_names.len()).min_by_key(|i| self.quiet_names[*i].1)
+            {
+                let (_, at) = self.quiet_names.swap_remove(oldest);
+                self.quiet_floor = self.quiet_floor.max(at);
+            }
+            self.quiet_names.push((name.to_owned(), next));
+        }
+        self.quiet_changes = self.quiet_changes.wrapping_add(1);
+    }
+
     fn log(&mut self, mutation: impl FnOnce() -> Mutation) {
         self.version = self.version.wrapping_add(1);
         if !self
@@ -961,6 +1021,7 @@ impl Document {
                 }
             };
             self.reactions_after_attribute(id, name, Namespace::None, old.as_deref(), Some(value));
+            self.note_attribute(name);
             self.log(|| Mutation::Attribute {
                 target: id,
                 name: name.to_owned(),
@@ -1374,6 +1435,32 @@ impl Document {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn quiet_attribute_changes_are_known_until_their_names_are_dropped() {
+        let mut doc = Document::new();
+        let node = doc.create_element("div", Namespace::Html, Vec::new());
+        let (start, render) = (doc.version(), doc.render_version());
+        doc.set_attr(node, "data-a", "1");
+        doc.set_attr(node, "aria-label", "x");
+        assert_eq!(doc.render_version(), render, "neither moves it");
+        let names: Vec<_> = doc.quiet_attributes_since(start).expect("known").collect();
+        assert_eq!(names, ["data-a", "aria-label"]);
+        let later = doc.version();
+        doc.set_attr(node, "class", "c");
+        assert_ne!(doc.render_version(), render, "any other attribute does");
+        // More names than are remembered: the oldest go, and with them
+        // what is known of the versions before their last change.
+        for i in 0..MAX_QUIET_NAMES {
+            doc.set_attr(node, &format!("data-n{i}"), "1");
+        }
+        assert!(doc.quiet_attributes_since(start).is_none());
+        let recent = doc.version();
+        doc.set_attr(node, "data-a", "2");
+        let names: Vec<_> = doc.quiet_attributes_since(recent).expect("known").collect();
+        assert_eq!(names, ["data-a"]);
+        assert!(doc.quiet_attributes_since(later).is_none());
+    }
 
     #[test]
     fn a_sheet_text_replaces_the_element_text_until_it_changes() {

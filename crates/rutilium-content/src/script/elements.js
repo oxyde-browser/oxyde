@@ -86,7 +86,11 @@
     ["HTMLFieldSetElement", ["fieldset"]], ["HTMLLegendElement", ["legend"]],
     ["HTMLStyleElement", ["style"]], ["HTMLTemplateElement", ["template"]],
     ["HTMLPictureElement", ["picture"]], ["HTMLDetailsElement", ["details"]],
-    ["HTMLTimeElement", ["time"]],
+    ["HTMLTimeElement", ["time"]], ["HTMLDataListElement", ["datalist"]],
+    ["HTMLMapElement", ["map"]], ["HTMLMenuElement", ["menu"]],
+    ["HTMLModElement", ["ins", "del"]], ["HTMLTableColElement", ["col", "colgroup"]],
+    ["HTMLDirectoryElement", ["dir"]], ["HTMLFontElement", ["font"]],
+    ["HTMLMarqueeElement", ["marquee"]], ["HTMLFrameSetElement", ["frameset"]],
   ]) {
     elementInterface(name, tags);
   }
@@ -526,6 +530,55 @@
     );
   }
   elementInterface("HTMLBodyElement", ["body"], windowHandlers);
+  // ---- Event handler attributes (`onclick` and its kin) --------------------------------------
+  // Accessors, so that `"onclick" in element` is true and an unset handler
+  // reads `null`. The handler is kept on the object itself, under a symbol.
+  //
+  // LIMITS: a handler written in the markup (`<p onclick="…">`) still runs,
+  // but reads `null` here until a script assigns one. The touch handlers
+  // are left out on purpose: scripts take `"ontouchstart" in window` to
+  // mean a touch screen.
+  const handlerKinds = ["abort", "animationcancel", "animationend", "animationiteration",
+    "animationstart", "auxclick", "beforeinput", "beforematch", "beforetoggle", "blur", "cancel",
+    "canplay", "canplaythrough", "change", "click", "close", "contextlost", "contextmenu",
+    "contextrestored", "copy", "cuechange", "cut", "dblclick", "drag", "dragend", "dragenter",
+    "dragleave", "dragover", "dragstart", "drop", "durationchange", "emptied", "ended", "error",
+    "focus", "formdata", "gotpointercapture", "input", "invalid", "keydown", "keypress", "keyup",
+    "load", "loadeddata", "loadedmetadata", "loadstart", "lostpointercapture", "mousedown",
+    "mouseenter", "mouseleave", "mousemove", "mouseout", "mouseover", "mouseup", "paste", "pause",
+    "play", "playing", "pointercancel", "pointerdown", "pointerenter", "pointerleave",
+    "pointermove", "pointerout", "pointerover", "pointerup", "progress", "ratechange", "reset",
+    "resize", "scroll", "scrollend", "securitypolicyviolation", "seeked", "seeking", "select",
+    "selectionchange", "selectstart", "slotchange", "stalled", "submit", "suspend", "timeupdate",
+    "toggle", "transitioncancel", "transitionend", "transitionrun", "transitionstart",
+    "volumechange", "waiting", "wheel"];
+  const handlerAccessor = (kind) => {
+    const key = Symbol("on" + kind);
+    return accessor(
+      function () { return this?.[key] ?? null; },
+      function (value) {
+        const handler = typeof value === "function" || (typeof value === "object" && value !== null)
+          ? value : null;
+        define(this ?? global, key, { value: handler, writable: true, configurable: true });
+      },
+    );
+  };
+  const handlerTargets = [
+    [HTMLElement.prototype, ["fullscreenchange", "fullscreenerror"]],
+    [global.SVGElement?.prototype, ["fullscreenchange", "fullscreenerror"]],
+    [global.Document?.prototype, ["fullscreenchange", "fullscreenerror", "readystatechange",
+      "visibilitychange", "pointerlockchange", "pointerlockerror"]],
+    [global, Object.keys(windowHandlers).map((name) => name.slice(2))],
+  ];
+  for (const [target, more] of handlerTargets) {
+    if (!target) continue;
+    for (const kind of new Set([...handlerKinds, ...more])) {
+      const name = "on" + kind;
+      // What a script or an earlier part of the setup defined stays.
+      if (Object.hasOwn(target, name)) continue;
+      define(target, name, handlerAccessor(kind));
+    }
+  }
   const linkMembers = {
     ...anchorParts,
     download: text("download"),
@@ -580,6 +633,87 @@
     // `getContext`, `toDataURL` et `toBlob` sont posés par `canvas.js`.
     getContext: method(function getContext() { return null; }),
   });
+  elementInterface("HTMLDataElement", ["data"], { value: text("value") });
+  elementInterface("HTMLOutputElement", ["output"], {
+    name: text("name"),
+    // The value of an output is its content.
+    value: accessor(
+      function () { return this.textContent; },
+      function (value) { this.textContent = String(value); },
+    ),
+    defaultValue: accessor(
+      function () { return this.textContent; },
+      function (value) { this.textContent = String(value); },
+    ),
+  });
+  elementInterface("HTMLParamElement", ["param"], { name: text("name"), value: text("value") });
+  elementInterface("HTMLSourceElement", ["source"], {
+    type: text("type"), srcset: text("srcset"), sizes: text("sizes"),
+    media: text("media"),
+  });
+  elementInterface("HTMLTrackElement", ["track"], {
+    kind: text("kind"), srclang: text("srclang"), label: text("label"),
+    default: flag("default"),
+  });
+  elementInterface("HTMLEmbedElement", ["embed"], {
+    type: text("type"), width: text("width"), height: text("height"),
+  });
+  elementInterface("HTMLObjectElement", ["object"], {
+    data: address("data"), type: text("type"), name: text("name"), width: text("width"),
+    height: text("height"), contentDocument: accessor(() => null),
+    contentWindow: accessor(() => null),
+  });
+  // `<progress>` and `<meter>`: the numbers of the attributes, with the
+  // defaults of the standard. LIMIT: neither is drawn as a gauge.
+  const fraction = (attribute, fallback) => accessor(
+    function () {
+      const value = Number.parseFloat(this.getAttribute(attribute) ?? "");
+      return Number.isFinite(value) ? value : fallback;
+    },
+    function (value) { this.setAttribute(attribute, String(Number(value))); },
+  );
+  elementInterface("HTMLProgressElement", ["progress"], {
+    value: fraction("value", 0), max: fraction("max", 1),
+    position: accessor(function () {
+      return this.hasAttribute("value") ? Math.min(this.value / (this.max > 0 ? this.max : 1), 1) : -1;
+    }),
+  });
+  elementInterface("HTMLMeterElement", ["meter"], {
+    value: fraction("value", 0), min: fraction("min", 0), max: fraction("max", 1),
+    low: fraction("low", 0), high: fraction("high", 1), optimum: fraction("optimum", 0.5),
+  });
+  // What a media element keeps outside its attributes.
+  const mediaState = new WeakMap();
+  // Read on anything but a media element (the prototype itself, say),
+  // these accessors throw like the ones the host serves.
+  const mediaOnly = (target) => {
+    if (!(target instanceof global.HTMLMediaElement)) throw new TypeError("Illegal invocation");
+  };
+  const kept = (name, fallback, convert) => accessor(
+    function () {
+      mediaOnly(this);
+      return mediaState.get(this)?.[name] ?? fallback;
+    },
+    function (value) {
+      mediaOnly(this);
+      if (!mediaState.has(this)) mediaState.set(this, {});
+      mediaState.get(this)[name] = convert(value);
+    },
+  );
+  const mediaConstants = {
+    NETWORK_EMPTY: 0, NETWORK_IDLE: 1, NETWORK_LOADING: 2, NETWORK_NO_SOURCE: 3,
+    HAVE_NOTHING: 0, HAVE_METADATA: 1, HAVE_CURRENT_DATA: 2, HAVE_FUTURE_DATA: 3,
+    HAVE_ENOUGH_DATA: 4,
+  };
+  // `MediaError`: never created, since nothing is played yet.
+  const MediaError = function MediaError() { throw new TypeError("illegal constructor"); };
+  for (const [name, value] of [["MEDIA_ERR_ABORTED", 1], ["MEDIA_ERR_NETWORK", 2],
+    ["MEDIA_ERR_DECODE", 3], ["MEDIA_ERR_SRC_NOT_SUPPORTED", 4]]) {
+    define(MediaError, name, { value, enumerable: true });
+    define(MediaError.prototype, name, { value, enumerable: true });
+  }
+  define(MediaError.prototype, Symbol.toStringTag, { value: "MediaError", configurable: true });
+  define(global, "MediaError", { value: MediaError, writable: true, configurable: true });
   const mediaMembers = {
     autoplay: flag("autoplay"), controls: flag("controls"), loop: flag("loop"),
     muted: flag("muted"), preload: text("preload"),
@@ -592,12 +726,40 @@
     pause: method(function pause() {}),
     load: method(function load() {}),
     canPlayType: method(function canPlayType() { return ""; }),
+    fastSeek: method(function fastSeek() {}),
+    ended: accessor(() => false), seeking: accessor(() => false),
+    error: accessor(() => null), currentSrc: accessor(() => ""),
+    networkState: accessor(() => 0),
+    crossOrigin: text("crossorigin"), defaultMuted: flag("muted"),
+    volume: kept("volume", 1, (value) => {
+      const volume = Number(value);
+      if (!(volume >= 0 && volume <= 1)) throw new DOMException("volume must be between 0 and 1", "IndexSizeError");
+      return volume;
+    }),
+    playbackRate: kept("playbackRate", 1, Number),
+    defaultPlaybackRate: kept("defaultPlaybackRate", 1, Number),
+    preservesPitch: kept("preservesPitch", true, Boolean),
+    srcObject: kept("srcObject", null, (value) => value ?? null),
   };
-  elementInterface("HTMLVideoElement", ["video"], {
-    ...mediaMembers, width: integer("width", 0), height: integer("height", 0),
-    poster: address("poster"),
+  // `HTMLMediaElement` carries the members shared by `<video>` and
+  // `<audio>`; no element has it as its own interface.
+  const HTMLMediaElement = elementInterface("HTMLMediaElement", [], mediaMembers);
+  for (const [name, value] of Object.entries(mediaConstants)) {
+    define(HTMLMediaElement, name, { value, enumerable: true });
+    define(HTMLMediaElement.prototype, name, { value, enumerable: true });
+  }
+  const mediaInterface = (name, tags, members) => {
+    const Interface = elementInterface(name, tags, members);
+    Object.setPrototypeOf(Interface, HTMLMediaElement);
+    Object.setPrototypeOf(Interface.prototype, HTMLMediaElement.prototype);
+    return Interface;
+  };
+  mediaInterface("HTMLVideoElement", ["video"], {
+    width: integer("width", 0), height: integer("height", 0),
+    poster: address("poster"), playsInline: flag("playsinline"),
+    videoWidth: accessor(() => 0), videoHeight: accessor(() => 0),
   });
-  elementInterface("HTMLAudioElement", ["audio"], mediaMembers);
+  mediaInterface("HTMLAudioElement", ["audio"], {});
   define(global, "Audio", {
     value: function Audio(source) {
       if (!new.target) throw new TypeError("Audio must be called with 'new'");

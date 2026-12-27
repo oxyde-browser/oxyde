@@ -92,6 +92,46 @@ struct Binding {
 struct Scope {
     bindings: Vec<Binding>,
     first_reg: Reg,
+    /// Position of the last binding of each name, kept once the scope is
+    /// large: a function with thousands of variables would otherwise walk
+    /// them all at every name it resolves. `None` while the scope is small
+    /// or after an insertion that shifted the positions.
+    by_name: Option<HashMap<JsStr, usize>>,
+}
+
+impl Scope {
+    /// Below this size a linear search is as fast as the table.
+    const INDEXED_FROM: usize = 32;
+
+    fn push(&mut self, binding: Binding) {
+        if let Some(index) = &mut self.by_name {
+            index.insert(Arc::clone(&binding.name), self.bindings.len());
+        }
+        self.bindings.push(binding);
+    }
+
+    /// Inserts a binding ahead of the others.
+    fn push_front(&mut self, binding: Binding) {
+        self.by_name = None;
+        self.bindings.insert(0, binding);
+    }
+
+    /// The last binding named `name`.
+    fn find_mut(&mut self, name: &str) -> Option<&mut Binding> {
+        if self.bindings.len() < Self::INDEXED_FROM {
+            return self.bindings.iter_mut().rev().find(|b| &*b.name == name);
+        }
+        let bindings = &self.bindings;
+        let index = self.by_name.get_or_insert_with(|| {
+            bindings
+                .iter()
+                .enumerate()
+                .map(|(i, b)| (Arc::clone(&b.name), i))
+                .collect()
+        });
+        let position = *index.get(name)?;
+        self.bindings.get_mut(position)
+    }
 }
 
 /// Ce qu'il faut défaire quand un saut (`break`, `continue`, `return`) quitte
@@ -144,6 +184,8 @@ struct FuncState {
     code: Vec<Op>,
     constants: Vec<Value>,
     string_constants: HashMap<JsStr, u32>,
+    /// Index of each number constant, by its bits.
+    number_constants: HashMap<u64, u32>,
     functions: Vec<Arc<FunctionProto>>,
     templates: Vec<crate::bytecode::TemplateSite>,
     eval_sites: Vec<Arc<EvalSite>>,
@@ -427,13 +469,11 @@ pub(crate) fn compile_direct_eval(
         .map(|(name, index, kind)| (Arc::clone(name), *index, BindKind::from_code(*kind)))
         .collect();
     compiler.push_scope();
-    // Les objets de `with` et d'`eval` d'abord : les liaisons propres à
-    // l'appelant, déclarées ensuite, passent avant eux.
-    let (objects, plain): (Vec<_>, Vec<_>) = site
-        .locals
-        .iter()
-        .partition(|(name, ..)| name.starts_with(WITH_PREFIX));
-    for (name, reg, kind) in objects.into_iter().chain(plain) {
+    // The caller's bindings in their order of declaration, outermost first
+    // (the site lists them innermost first): a `with` object then hides the
+    // bindings declared outside its statement and yields to those declared
+    // inside it, as in the caller itself.
+    for (name, reg, kind) in site.locals.iter().rev() {
         let kind = BindKind::from_code(*kind);
         let initialized = matches!(kind, BindKind::Var | BindKind::FnName);
         compiler.declare_at(name, kind, initialized, *reg);
@@ -792,6 +832,7 @@ impl Compiler {
             code: Vec::new(),
             constants: Vec::new(),
             string_constants: HashMap::new(),
+            number_constants: HashMap::new(),
             functions: Vec::new(),
             templates: Vec::new(),
             eval_sites: Vec::new(),
@@ -939,15 +980,13 @@ impl Compiler {
 
     fn number(&mut self, value: f64) -> u32 {
         let f = self.f();
-        if let Some(i) = f
-            .constants
-            .iter()
-            .position(|c| matches!(c, Value::Number(n) if n.to_bits() == value.to_bits()))
-        {
-            return u32::try_from(i).unwrap_or(u32::MAX);
+        if let Some(index) = f.number_constants.get(&value.to_bits()) {
+            return *index;
         }
         f.constants.push(Value::Number(value));
-        u32::try_from(f.constants.len() - 1).unwrap_or(u32::MAX)
+        let index = u32::try_from(f.constants.len() - 1).unwrap_or(u32::MAX);
+        f.number_constants.insert(value.to_bits(), index);
+        index
     }
 
     fn string(&mut self, value: &JsStr) -> u32 {
@@ -968,6 +1007,7 @@ impl Compiler {
         self.f().scopes.push(Scope {
             bindings: Vec::new(),
             first_reg,
+            by_name: None,
         });
     }
 
@@ -998,7 +1038,7 @@ impl Compiler {
 
     fn declare_at(&mut self, name: &JsStr, kind: BindKind, initialized: bool, reg: Reg) {
         if let Some(scope) = self.f().scopes.last_mut() {
-            scope.bindings.push(Binding {
+            scope.push(Binding {
                 name: Arc::clone(name),
                 reg,
                 kind,
@@ -1017,7 +1057,7 @@ impl Compiler {
     ) -> Option<(Reg, BindKind, bool)> {
         let state = self.funcs.get_mut(func)?;
         for scope in state.scopes.iter_mut().rev() {
-            if let Some(binding) = scope.bindings.iter_mut().rev().find(|b| &*b.name == name) {
+            if let Some(binding) = scope.find_mut(name) {
                 binding.captured |= capture;
                 if Some(binding.reg) == state.arguments_reg && name == "arguments" {
                     state.uses_arguments = true;
@@ -1390,7 +1430,7 @@ impl Compiler {
                 if init {
                     let current = self.funcs.len() - 1;
                     for scope in self.funcs[current].scopes.iter_mut().rev() {
-                        if let Some(b) = scope.bindings.iter_mut().rev().find(|b| b.name == *name) {
+                        if let Some(b) = scope.find_mut(name) {
                             b.initialized = true;
                             break;
                         }
@@ -1715,7 +1755,7 @@ impl Compiler {
                 .checked_sub(2)
                 .and_then(|i| self.f().scopes.get_mut(i))
             {
-                scope.bindings.push(Binding {
+                scope.push(Binding {
                     name: Arc::clone(name),
                     reg,
                     kind: BindKind::FnName,
@@ -1739,17 +1779,14 @@ impl Compiler {
             self.with_count += 1;
             // Déclarée en tête de portée : les liaisons de la fonction passent avant.
             if let Some(scope) = self.f().scopes.last_mut() {
-                scope.bindings.insert(
-                    0,
-                    Binding {
-                        name,
-                        reg,
-                        kind: BindKind::Var,
-                        initialized: true,
-                        captured: false,
-                        catch_param: false,
-                    },
-                );
+                scope.push_front(Binding {
+                    name,
+                    reg,
+                    kind: BindKind::Var,
+                    initialized: true,
+                    captured: false,
+                    catch_param: false,
+                });
             }
         }
         // Un `eval` écrit dans les paramètres ne peut pas déclarer `arguments`
@@ -3732,6 +3769,13 @@ impl Compiler {
                     if !names.contains(&binding.name) {
                         names.push(Arc::clone(&binding.name));
                     }
+                }
+            }
+            // Code compiled by an enclosing direct `eval`: what its caller
+            // had captured stays visible to an `eval` nested in this code.
+            for (name, ..) in &state.known_upvalues {
+                if !names.contains(name) {
+                    names.push(Arc::clone(name));
                 }
             }
         }
