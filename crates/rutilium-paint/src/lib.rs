@@ -361,6 +361,8 @@ pub struct DisplayList {
     pub items: Vec<DisplayItem>,
     /// Zones défilantes, chacune après celle qui la contient.
     pub scrollers: Vec<Scroller>,
+    /// Width and height of the painted document.
+    pub extent: (f32, f32),
     /// Zones défilantes ouvertes pendant la peinture.
     open_scrollers: Vec<usize>,
     /// Boîtes de contenu des boîtes ouvertes pendant la peinture.
@@ -567,6 +569,7 @@ fn paint_canvas(
     }
     list.order = Vec::new();
     list.backgrounds = BackgroundImages::new();
+    list.extent = (tree.width, tree.height);
     list
 }
 
@@ -612,16 +615,32 @@ pub fn content_boxes(tree: &LayoutTree, wanted: &dyn Fn(NodeId) -> bool) -> Vec<
 }
 
 /// Insère dans `list` la liste d'affichage `frame` d'un cadre, décalée et
-/// découpée à sa boîte de contenu `rect`.
+/// découpée à sa boîte de contenu `rect`. A document larger than the box
+/// scrolls in it: the frame is a scroll zone named after its element,
+/// `id`.
 ///
-/// LIMITE : le contenu d'un cadre ne défile pas ; ses zones défilantes et
-/// ses éléments fixes sont dessinés à leur position de départ.
-fn embed_frame(list: &mut DisplayList, frame: &DisplayList, rect: Rect) {
+/// LIMITE : les zones défilantes du document du cadre et ses éléments fixes
+/// sont dessinés à leur position de départ.
+fn embed_frame(list: &mut DisplayList, frame: &DisplayList, rect: Rect, id: u32) {
     const IDENTITY: [f32; 6] = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
     if rect.w <= 0.0 || rect.h <= 0.0 || frame.items.is_empty() {
         return;
     }
+    let content = (frame.extent.0.max(rect.w), frame.extent.1.max(rect.h));
+    let wheel = (content.0 > rect.w + 0.5, content.1 > rect.h + 0.5);
+    let scrolls = wheel.0 || wheel.1;
     list.items.push(DisplayItem::PushClip { rect, radius: 0.0 });
+    if scrolls {
+        list.scrollers.push(Scroller {
+            id,
+            parent: list.open_scrollers.last().copied(),
+            port: rect,
+            content,
+            wheel,
+            chain: (true, true),
+        });
+        list.items.push(DisplayItem::PushScroll { id });
+    }
     list.items.push(DisplayItem::PushTransform {
         matrix: [1.0, 0.0, 0.0, 1.0, rect.x, rect.y],
     });
@@ -639,6 +658,38 @@ fn embed_frame(list: &mut DisplayList, frame: &DisplayList, rect: Rect) {
         }
     }
     list.items.push(DisplayItem::PopTransform);
+    if scrolls {
+        list.items.push(DisplayItem::PopTransform);
+        let thickness = 8.0_f32.min(rect.w).min(rect.h);
+        if wheel.1 {
+            list.items.push(DisplayItem::Scrollbar {
+                id,
+                track: Rect {
+                    x: rect.x + rect.w - thickness,
+                    y: rect.y,
+                    w: thickness,
+                    h: rect.h,
+                },
+                vertical: true,
+                visible: rect.h,
+                total: content.1,
+            });
+        }
+        if wheel.0 {
+            list.items.push(DisplayItem::Scrollbar {
+                id,
+                track: Rect {
+                    x: rect.x,
+                    y: rect.y + rect.h - thickness,
+                    w: rect.w,
+                    h: thickness,
+                },
+                vertical: false,
+                visible: rect.w,
+                total: content.0,
+            });
+        }
+    }
     list.items.push(DisplayItem::PopClip);
 }
 
@@ -1074,8 +1125,9 @@ fn paint_decorations(
             0.0,
         );
     }
-    if let Some(frame) = b.node.and_then(frames) {
-        embed_frame(list, frame, content_rect(b));
+    if let Some((node, frame)) = b.node.and_then(|node| Some((node, frames(node)?))) {
+        let id = u32::try_from(node.index()).unwrap_or(ROOT_SCROLLER - 1);
+        embed_frame(list, frame, content_rect(b), id);
     }
     if let Some(image) = b.node.and_then(images) {
         let rect = content_rect(b);
