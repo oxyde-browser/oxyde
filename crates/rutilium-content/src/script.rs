@@ -216,8 +216,6 @@ struct DomHost {
     dirty: bool,
     viewport: (f32, f32),
     started: Instant,
-    /// System time when the engine was created, in milliseconds since 1970.
-    started_wall: f64,
     /// Instant le plus avancé communiqué par la page : un lanceur de tests
     /// fait avancer le temps plus vite que l'horloge réelle.
     clock: Instant,
@@ -2276,13 +2274,20 @@ fn coarsen(milliseconds: f64) -> f64 {
     (milliseconds * 10.0).floor() / 10.0
 }
 
-/// Time source of `Date`: the system time at the page's start plus the time
-/// elapsed on the page's clock. An off-screen capture advances that clock
+/// Time source of `Date`: the system clock, plus the lead of the page's
+/// clock over real time. An off-screen capture advances the page's clock
 /// faster than real time; `Date.now()` must follow it like
 /// `performance.now()` and the timers do, or an animation timed with `Date`
-/// never moves.
+/// never moves. In a window the lead is zero and `Date` is the system
+/// clock, corrections of the time and sleep included.
 fn date_clock(vm: &mut Vm) -> f64 {
-    host(vm).map_or_else(anatase::system_ms, |h| h.started_wall + h.elapsed_ms())
+    let lead = host(vm).map_or(0.0, |h| {
+        h.now()
+            .saturating_duration_since(Instant::now())
+            .as_secs_f64()
+            * 1000.0
+    });
+    anatase::system_ms() + lead
 }
 
 fn performance_now(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
@@ -2823,7 +2828,6 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             scripts_scanned: 0,
             viewport: (0.0, 0.0),
             started: Instant::now(),
-            started_wall: anatase::system_ms(),
             clock: Instant::now(),
         }));
     }
