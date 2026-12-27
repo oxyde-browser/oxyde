@@ -533,8 +533,8 @@ pub fn paint_with(
 
 /// Peint le document d'un cadre (`<iframe>`) : comme [`paint`], mais le
 /// canevas reste transparent si le document ne lui donne pas de fond, et
-/// laisse voir la page qui contient le cadre. Les cadres imbriqués ne sont
-/// pas dessinés.
+/// laisse voir la page qui contient le cadre. Les cadres imbriqués :
+/// [`paint_frame_embedding`].
 #[must_use]
 pub fn paint_frame(tree: &LayoutTree, viewport: Viewport, images: ImageSource<'_>) -> DisplayList {
     paint_frame_with(tree, viewport, images, &BackgroundImages::new())
@@ -549,12 +549,26 @@ pub fn paint_frame_with(
     images: ImageSource<'_>,
     backgrounds: &BackgroundImages,
 ) -> DisplayList {
+    paint_frame_embedding(tree, viewport, images, &|_| None, backgrounds)
+}
+
+/// As [`paint_frame_with`], for a document that holds frames itself:
+/// `frames` gives the picture of the document of each of its `<iframe>`
+/// elements.
+#[must_use]
+pub fn paint_frame_embedding(
+    tree: &LayoutTree,
+    viewport: Viewport,
+    images: ImageSource<'_>,
+    frames: FrameSource<'_>,
+    backgrounds: &BackgroundImages,
+) -> DisplayList {
     paint_canvas(
         tree,
         viewport,
         canvas_background(tree),
         images,
-        &|_| None,
+        frames,
         backgrounds,
     )
 }

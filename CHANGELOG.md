@@ -22,6 +22,7 @@ of the version.
   them.
 - Frames: the document of an `<iframe>` is drawn with its linked style sheets, its
   images, its background images and, when it is of the page's own origin, its web fonts.
+  A frame held by a frame is drawn in its place.
 - Frames: a frame of another site than its page now runs, in a renderer process of its own
   locked to its site, and exchanges messages with its page (`postMessage`). The browser
   draws it in the page at the size of the frame, and it takes clicks, the wheel and the

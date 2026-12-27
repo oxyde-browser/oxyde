@@ -3896,7 +3896,7 @@ impl Page {
     ///
     /// LIMITES : le document du cadre est recopié et remis en page à chaque
     /// peinture de la page ; ses
-    /// animations et les cadres qu'il contient ne sont pas dessinés. A
+    /// animations ne sont pas dessinées. A
     /// frame scrolls as a zone of the page, and a click reaches its
     /// document ([`Page::click`]); the other pointer events, the keyboard
     /// and the scroll position seen by the frame's scripts do not.
@@ -3955,82 +3955,143 @@ impl Page {
             if rect.w <= 0.0 || rect.h <= 0.0 {
                 continue;
             }
-            let (copy, base) = self.frame_copy(element, *document);
-            let sheets = match self.frame_sheets.get(&element) {
-                Some(slots) => usable_sheets(slots),
-                None => usable_sheets(&collect_sheets(&copy, &base, Vec::new())),
-            };
-            let viewport = Viewport {
-                width: rect.w,
-                height: rect.h,
-            };
-            let styles = brookite::compute_styles(&copy, &sheets, viewport);
-            // The images of the frame, by element of the copy.
-            let mut shown: HashMap<NodeId, (Image, f32)> = HashMap::new();
-            for node in copy.descendants(copy.root()) {
-                let Some(el) = copy.element(node).filter(|el| el.is_html("img")) else {
-                    continue;
-                };
-                if let Some((url, density)) = image_target(&copy, node, el, &base, self.viewport)
-                    && let Some(image) = self
-                        .frame_images
-                        .get(&url)
-                        .and_then(|slot| slot.image.clone())
-                {
-                    shown.insert(node, (image, density));
-                }
-            }
-            let intrinsic = |node: NodeId| {
-                shown.get(&node).map(|(image, density)| {
-                    (
-                        image.width() as f32 / density,
-                        image.height() as f32 / density,
-                    )
-                })
-            };
-            let frame_tree =
-                rutilium_layout::layout_document(&copy, &styles, text, viewport, &intrinsic);
-            let image_of = |node: NodeId| shown.get(&node).map(|(image, _)| image.clone());
-            // The background images of the frame that are loaded; one the
-            // styles name at this size only is asked for from now on.
-            let mut backgrounds = rutilium_paint::BackgroundImages::new();
-            for raw in style_images(&copy, &styles) {
-                let Some(url) = style_image_url(&raw, &base) else {
-                    continue;
-                };
-                if (self.frame_images.len() < MAX_IMAGES || self.frame_images.contains_key(&url))
-                    && let Some(image) = self.frame_images.entry(url).or_default().image.clone()
-                {
-                    backgrounds.insert(raw, image);
-                }
-            }
-            lists.insert(
-                element,
-                rutilium_paint::paint_frame_with(&frame_tree, viewport, &image_of, &backgrounds),
-            );
-            // The copy keeps the order of the document: its nodes are
-            // matched with the document's, one for one.
-            let mut origin = vec![None; copy.len()];
-            for (inner, outer) in copy
-                .descendants(copy.root())
-                .zip(self.doc.descendants(*document))
-            {
-                if let Some(slot) = origin.get_mut(inner.index()) {
-                    *slot = Some(outer);
-                }
-            }
-            self.frame_views.insert(
-                element,
-                FrameView {
-                    copy,
-                    tree: frame_tree,
-                    origin,
-                    corner: (rect.x, rect.y),
-                    base,
-                },
-            );
+            let (list, view) =
+                self.paint_frame_document(element, *document, rect, &documents, text, 0);
+            lists.insert(element, list);
+            self.frame_views.insert(element, view);
         }
         lists
+    }
+
+    /// Lays out and paints the document `document` of the frame `element`
+    /// at the size of its content box `rect`, with the frames that this
+    /// document holds itself among `documents` (the loaded frames, by
+    /// `<iframe>` element), `depth` frames deep.
+    ///
+    /// LIMIT: a frame held by a frame does not scroll, takes no click of
+    /// its own, and one that another process shows is left empty.
+    fn paint_frame_document(
+        &mut self,
+        element: NodeId,
+        document: NodeId,
+        rect: rutilium_paint::Rect,
+        documents: &HashMap<NodeId, NodeId>,
+        text: &mut TextContext,
+        depth: usize,
+    ) -> (DisplayList, FrameView) {
+        /// Frames held by frames are drawn this deep.
+        const MAX_DEPTH: usize = 4;
+        let (copy, base) = self.frame_copy(element, document);
+        let sheets = match self.frame_sheets.get(&element) {
+            Some(slots) => usable_sheets(slots),
+            None => usable_sheets(&collect_sheets(&copy, &base, Vec::new())),
+        };
+        let viewport = Viewport {
+            width: rect.w,
+            height: rect.h,
+        };
+        let styles = brookite::compute_styles(&copy, &sheets, viewport);
+        // The images of the frame, by element of the copy.
+        let mut shown: HashMap<NodeId, (Image, f32)> = HashMap::new();
+        for node in copy.descendants(copy.root()) {
+            let Some(el) = copy.element(node).filter(|el| el.is_html("img")) else {
+                continue;
+            };
+            if let Some((url, density)) = image_target(&copy, node, el, &base, self.viewport)
+                && let Some(image) = self
+                    .frame_images
+                    .get(&url)
+                    .and_then(|slot| slot.image.clone())
+            {
+                shown.insert(node, (image, density));
+            }
+        }
+        let intrinsic = |node: NodeId| {
+            shown.get(&node).map(|(image, density)| {
+                (
+                    image.width() as f32 / density,
+                    image.height() as f32 / density,
+                )
+            })
+        };
+        let frame_tree =
+            rutilium_layout::layout_document(&copy, &styles, text, viewport, &intrinsic);
+        let image_of = |node: NodeId| shown.get(&node).map(|(image, _)| image.clone());
+        // The background images of the frame that are loaded; one the
+        // styles name at this size only is asked for from now on.
+        let mut backgrounds = rutilium_paint::BackgroundImages::new();
+        for raw in style_images(&copy, &styles) {
+            let Some(url) = style_image_url(&raw, &base) else {
+                continue;
+            };
+            if (self.frame_images.len() < MAX_IMAGES || self.frame_images.contains_key(&url))
+                && let Some(image) = self.frame_images.entry(url).or_default().image.clone()
+            {
+                backgrounds.insert(raw, image);
+            }
+        }
+        // The copy keeps the order of the document: its nodes are
+        // matched with the document's, one for one.
+        let mut origin = vec![None; copy.len()];
+        for (inner, outer) in copy
+            .descendants(copy.root())
+            .zip(self.doc.descendants(document))
+        {
+            if let Some(slot) = origin.get_mut(inner.index()) {
+                *slot = Some(outer);
+            }
+        }
+        // The frames that this document holds, by element of the copy.
+        let mut inner: HashMap<NodeId, DisplayList> = HashMap::new();
+        if depth < MAX_DEPTH {
+            let held = |node: NodeId| {
+                origin
+                    .get(node.index())
+                    .copied()
+                    .flatten()
+                    .filter(|outer| documents.contains_key(outer))
+            };
+            for (node, place) in
+                rutilium_paint::content_boxes(&frame_tree, &|node| held(node).is_some())
+            {
+                let Some(outer) = held(node) else { continue };
+                let Some(held_document) = documents.get(&outer) else {
+                    continue;
+                };
+                if place.w <= 0.0 || place.h <= 0.0 {
+                    continue;
+                }
+                let (mut list, _) = self.paint_frame_document(
+                    outer,
+                    *held_document,
+                    place,
+                    documents,
+                    text,
+                    depth + 1,
+                );
+                // No scroll zone for it: its name would be a node of the
+                // copy, which may be that of another element of the page.
+                list.extent = (place.w, place.h);
+                inner.insert(node, list);
+            }
+        }
+        let list = rutilium_paint::paint_frame_embedding(
+            &frame_tree,
+            viewport,
+            &image_of,
+            &|node| inner.get(&node),
+            &backgrounds,
+        );
+        (
+            list,
+            FrameView {
+                copy,
+                tree: frame_tree,
+                origin,
+                corner: (rect.x, rect.y),
+                base,
+            },
+        )
     }
 
     /// Cherche `query` dans le texte de la page, sans tenir compte de la
@@ -8534,6 +8595,68 @@ mod tests {
         // Asked for once: another round finds nothing new.
         p.load_ready_frames();
         assert!(p.pending_fonts().is_empty());
+    }
+
+    #[test]
+    fn a_frame_held_by_a_frame_is_drawn_in_its_place() {
+        use rutilium_paint::DisplayItem;
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<body style='margin:0'>
+             <iframe src='mid.html' style='border:0;width:200px;height:120px;display:block'></iframe>",
+        );
+        let serve = |p: &mut Page| {
+            for url in p.pending_frames() {
+                let document = match url.path() {
+                    "/dossier/mid.html" => Some(
+                        "<body style='margin:0'><div style='height:20px'></div>
+                         <iframe src='inner.html' style='border:0;width:80px;height:40px;display:block;margin-left:30px'></iframe>",
+                    ),
+                    // Taller than its place, and it holds itself: drawn a
+                    // few frames deep, no further.
+                    "/dossier/inner.html" => Some(
+                        "<body style='margin:0'>
+                         <div style='height:300px;background:rgb(1,2,3)'></div>
+                         <iframe src='inner.html?again' style='border:0;width:50px;height:20px'></iframe>",
+                    ),
+                    _ => None,
+                };
+                p.set_frame(&url, document);
+            }
+        };
+        serve(&mut p);
+        p.run_scripts();
+        for _ in 0..12 {
+            serve(&mut p);
+            p.load_ready_frames();
+        }
+        p.update(&mut text, VIEWPORT);
+        let list = p.display_list();
+        let marks = list
+            .items
+            .iter()
+            .filter(|item| {
+                matches!(item, DisplayItem::Rect { color, .. } if (color.r, color.g, color.b) == (1, 2, 3))
+            })
+            .count();
+        // The inner document, then itself in itself, down to the limit.
+        assert!((1..=5).contains(&marks), "{marks} in {:?}", list.items);
+        // Clipped to its place inside the frame that holds it.
+        let clipped = list.items.iter().any(|item| {
+            matches!(item, DisplayItem::PushClip { rect, .. }
+                if (rect.w - 80.0).abs() < 0.5 && (rect.h - 40.0).abs() < 0.5)
+        });
+        assert!(clipped, "{:?}", list.items);
+        // Only the frame of the page is a scroll zone, if any: a frame
+        // held by a frame adds none.
+        assert!(list.scrollers.len() <= 1, "{:?}", list.scrollers);
+        assert!(
+            list.items
+                .iter()
+                .filter(|item| matches!(item, DisplayItem::PushScroll { .. }))
+                .count()
+                <= 1
+        );
     }
 
     #[test]

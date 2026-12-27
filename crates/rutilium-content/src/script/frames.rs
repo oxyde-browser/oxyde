@@ -21,8 +21,7 @@
 //! l'ancienne fenêtre, vide ; `sandbox` ne donne pas d'origine opaque ; un
 //! objet transférable (port, tampon) ne passe pas entre origines ; un document XML est analysé comme
 //! du HTML ; un cadre retiré du
-//! document garde son royaume en mémoire jusqu'à la fin de la page ; les
-//! cadres d'un cadre ne sont pas chargés depuis leur `src`.
+//! document garde son royaume en mémoire jusqu'à la fin de la page.
 
 use anatase::{JsResult, Value, Vm};
 use rutilium_dom::{Document, Namespace, NodeId};
