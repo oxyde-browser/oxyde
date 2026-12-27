@@ -107,6 +107,7 @@ struct WireRequest {
     body: Bytes,
     initiator: Option<String>,
     anonymous: bool,
+    partition: Option<String>,
 }
 ipc_struct!(WireRequest {
     method,
@@ -114,7 +115,8 @@ ipc_struct!(WireRequest {
     headers,
     body,
     initiator,
-    anonymous
+    anonymous,
+    partition
 });
 
 /// Réponse HTTP sur le fil.
@@ -201,12 +203,16 @@ impl From<SocketNews> for SocketEvent {
 #[derive(Debug)]
 enum Call {
     Send(WireRequest),
+    /// `partition`: the jar kept apart for the frames of a top site
+    /// (see `sagenite::HttpRequest::partition`); `None`: the user's.
     Cookies {
         document: String,
+        partition: Option<String>,
     },
     SetCookie {
         document: String,
         text: String,
+        partition: Option<String>,
     },
     /// Ouvrir la connexion WebSocket `socket` ; ce qui lui arrive revient
     /// par des [`Answer::Socket`].
@@ -240,8 +246,8 @@ enum Call {
 }
 ipc_enum!(Call {
     0 => Send(request),
-    1 => Cookies { document },
-    2 => SetCookie { document, text },
+    1 => Cookies { document, partition },
+    2 => SetCookie { document, text, partition },
     3 => SocketOpen { socket, url, document, protocols },
     4 => SocketText { socket, text },
     5 => SocketBinary { socket, bytes },
@@ -571,6 +577,7 @@ fn serve_here(call: Call) -> Answer {
                     body: request.body.0,
                     initiator,
                     anonymous: request.anonymous,
+                    partition: request.partition,
                 })
                 .map_err(|e| NetFailure::from(&e))?;
             Ok(WireResponse {
@@ -580,15 +587,28 @@ fn serve_here(call: Call) -> Answer {
                 body: Bytes(response.body),
             })
         })()),
-        Call::Cookies { document } => Answer::Cookies(
+        Call::Cookies {
+            document,
+            partition,
+        } => Answer::Cookies(
             Url::parse(&document)
                 .ok()
-                .and_then(|document| Some(client().ok()?.cookies_for_script(&document)))
+                .and_then(|document| {
+                    Some(
+                        client()
+                            .ok()?
+                            .cookies_for_script_in(partition.as_deref(), &document),
+                    )
+                })
                 .unwrap_or_default(),
         ),
-        Call::SetCookie { document, text } => {
+        Call::SetCookie {
+            document,
+            text,
+            partition,
+        } => {
             if let (Ok(document), Ok(client)) = (Url::parse(&document), client()) {
-                client.set_cookie_from_script(&document, &text);
+                client.set_cookie_from_script_in(partition.as_deref(), &document, &text);
             }
             Answer::Done
         }
@@ -872,22 +892,44 @@ pub(crate) fn open_socket(
     Socket { id }
 }
 
-thread_local! {
-    /// True on a thread that serves a document kept apart from the user's
-    /// cookies (see [`without_cookies`]).
-    static ANONYMOUS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+/// Which cookies the documents that a thread serves take part in.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum CookieScope {
+    /// The user's own.
+    #[default]
+    User,
+    /// None: no cookie is sent, none is kept.
+    Nothing,
+    /// Those kept apart for the frames that the pages of one site embed,
+    /// under the name `sagenite::site_key` gives that site.
+    Partition(String),
 }
 
-/// From now on, the requests built on this thread go without the user's
-/// cookies and keep none: the thread serves a document that has no right
-/// to them.
-pub(crate) fn without_cookies() {
-    ANONYMOUS.with(|flag| flag.set(true));
+thread_local! {
+    /// The cookies of the document this thread serves (see
+    /// [`set_cookie_scope`]).
+    static COOKIES: std::cell::RefCell<CookieScope> =
+        const { std::cell::RefCell::new(CookieScope::User) };
+}
+
+/// From now on, the requests built on this thread, and the cookies its
+/// scripts read and write, are those of `scope`: the thread serves a
+/// document that has a right to these only.
+pub(crate) fn set_cookie_scope(scope: CookieScope) {
+    COOKIES.with(|cookies| *cookies.borrow_mut() = scope);
 }
 
 /// True if the requests of this thread go without cookies.
 pub(crate) fn is_without_cookies() -> bool {
-    ANONYMOUS.with(std::cell::Cell::get)
+    COOKIES.with(|cookies| *cookies.borrow() == CookieScope::Nothing)
+}
+
+/// The jar kept apart that the requests of this thread use, if any.
+pub(crate) fn cookie_partition() -> Option<String> {
+    COOKIES.with(|cookies| match &*cookies.borrow() {
+        CookieScope::Partition(key) => Some(key.clone()),
+        CookieScope::User | CookieScope::Nothing => None,
+    })
 }
 
 /// Envoie une requête HTTP et suit ses redirections.
@@ -910,6 +952,7 @@ fn send_unrecorded(request: &HttpRequest) -> Result<NetResponse, NetFailure> {
         body: Bytes(request.body.clone()),
         initiator: request.initiator.as_ref().map(Url::to_string),
         anonymous: request.anonymous,
+        partition: request.partition.clone(),
     };
     match call(Call::Send(wire))? {
         Answer::Response(Ok(response)) => Ok(NetResponse {
@@ -938,8 +981,12 @@ pub(crate) fn forget_cache(document: &Url) {
 
 /// Valeur de `document.cookie` pour `document`.
 pub(crate) fn cookies(document: &Url) -> Option<String> {
+    if is_without_cookies() {
+        return None;
+    }
     match call(Call::Cookies {
         document: document.to_string(),
+        partition: cookie_partition(),
     }) {
         Ok(Answer::Cookies(text)) => Some(text),
         _ => None,
@@ -948,9 +995,13 @@ pub(crate) fn cookies(document: &Url) -> Option<String> {
 
 /// Soumet un cookie écrit par un script de `document`.
 pub(crate) fn set_cookie(document: &Url, text: &str) {
+    if is_without_cookies() {
+        return;
+    }
     let _ = call(Call::SetCookie {
         document: document.to_string(),
         text: text.to_owned(),
+        partition: cookie_partition(),
     });
 }
 
@@ -1185,6 +1236,7 @@ mod tests {
             body: Bytes(Vec::new()),
             initiator: None,
             anonymous: false,
+            partition: None,
         });
         match serve_here(call) {
             Answer::Response(Err(failure)) => assert!(failure.text.contains("protocol refused")),
@@ -1197,6 +1249,7 @@ mod tests {
             body: Bytes(Vec::new()),
             initiator: None,
             anonymous: false,
+            partition: None,
         });
         assert!(matches!(serve_here(call), Answer::Response(Err(_))));
     }

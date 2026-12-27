@@ -125,10 +125,18 @@ click of the user in it gives it. An element of the page that paints nothing at 
 
 What steps 4b and 5 leave out: the frames of a remote frame's own document stay empty (one
 level of remote frames); without a renderer process (`--single-process`) it stays empty;
-its process has no cookies at all (none sent, none kept, and what its scripts write never leaves the process:
-`SiteLock::keeps_cookies` in `renderer/host.rs` is the one place that decides), so that a
-frame cannot follow a user across the sites that embed it; cookies kept apart for each
-site of the top page are to replace that.
+the cookies sent when a frame opens a WebSocket do not follow the rule below.
+
+The cookies of a remote frame are kept apart, by site of the page at the top
+(`SiteLock::cookies` in `renderer/host.rs` is the one place that decides, and
+`sagenite::HttpRequest::partition` carries it to the network client, which keeps one jar
+per top site). A frame finds its cookies again under pages of the same site, starts
+without any under another site, and never sees the cookies its own site has as a page,
+nor the other way round: it cannot follow a user across the sites that embed it. This
+holds for the cookies its requests send and receive, for `document.cookie`, and for the
+cache of its answers. The name of the top site is the browser's own, taken from the page's
+site lock: a frame's process cannot choose its jar. At most 256 jars are kept, the one
+used longest ago going first; like all cookies, they are kept in memory only.
 
 The picture of a remote frame alone (step 5 before step 4) was considered and set aside: the
 frames that sites wait for talk to their page with `postMessage`, so the process and the
