@@ -651,8 +651,6 @@ pub(crate) fn settle_fetches(page: &mut Page) {
     /// Temps virtuel écoulé entre deux vagues, et attente réelle d'une
     /// réponse quand il en reste à venir.
     const STEP: Duration = Duration::from_millis(50);
-    /// Temps virtuel total accordé aux minuteurs.
-    const VIRTUAL: Duration = Duration::from_secs(2);
     /// Durée réelle au-delà de laquelle la page est rendue telle quelle.
     const DEADLINE: Duration = Duration::from_secs(20);
     /// Attente réelle, sans aucune réponse, après laquelle les requêtes
@@ -666,6 +664,9 @@ pub(crate) fn settle_fetches(page: &mut Page) {
     let start = Instant::now();
     let mut last_answer = start;
     let mut outstanding = 0usize;
+    // Virtual time granted to the page's timers (`--settle-time`).
+    let virtual_budget =
+        Duration::from_millis(SETTLE_MILLIS.load(std::sync::atomic::Ordering::Relaxed));
     let mut virtual_time = Duration::ZERO;
     let mut quiet = 0;
     for _ in 0..MAX_ROUNDS {
@@ -710,7 +711,7 @@ pub(crate) fn settle_fetches(page: &mut Page) {
         // Les minuteurs suivent le temps virtuel tant qu'il devance l'horloge ;
         // au-delà de son terme, ils tournent encore mais ne retiennent plus
         // la page (un minuteur périodique ne s'arrête jamais).
-        let counted = virtual_time < VIRTUAL;
+        let counted = virtual_time < virtual_budget;
         if counted {
             virtual_time += STEP;
         }
@@ -1023,6 +1024,22 @@ pub(crate) fn load(url: Url) -> Loaded {
 /// Taille de la zone où les pages s'affichent, telle que la dernière image
 /// l'a établie : les scripts d'une page qui se charge la voient avant sa
 /// première mise en page.
+/// Virtual time, in milliseconds, an off-screen rendering grants to the
+/// timers of a page before it is taken for settled.
+static SETTLE_MILLIS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(2_000);
+
+/// Sets the virtual time an off-screen rendering grants to the timers of a
+/// page (`--settle-time`). Two seconds by default: enough for a page that
+/// starts late, short enough for a page that animates without end. A page
+/// that waits longer before it acts (a sign-in attempt that must time out
+/// before a redirect) needs more.
+pub(crate) fn set_settle_time(time: Duration) {
+    SETTLE_MILLIS.store(
+        u64::try_from(time.as_millis()).unwrap_or(u64::MAX),
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
 static VIEWPORT_HINT: std::sync::Mutex<Option<(f32, f32)>> = std::sync::Mutex::new(None);
 
 /// Note la taille de la zone où les pages s'affichent.
@@ -1293,6 +1310,23 @@ mod tests {
         assert!(title.contains(" bundle load"), "{title}");
         assert!(title.contains(" refused"), "{title}");
         assert!(!title.contains(" error"), "{title}");
+    }
+
+    #[test]
+    fn the_settle_time_decides_how_far_ahead_a_timer_may_be() {
+        let page = "data:text/html,<title>waiting</title><script>\
+                    setTimeout(function () { document.title = 'fired'; }, 4000);</script>";
+        // Beyond the default two seconds: the page is rendered as it is.
+        let mut loaded = load_input(page);
+        settle(&mut loaded);
+        assert_eq!(loaded.page.title(), "waiting");
+        // Only this test changes the setting; a longer one cannot fail the
+        // tests that run meanwhile.
+        set_settle_time(Duration::from_secs(5));
+        let mut loaded = load_input(page);
+        settle(&mut loaded);
+        set_settle_time(Duration::from_secs(2));
+        assert_eq!(loaded.page.title(), "fired");
     }
 
     #[test]
