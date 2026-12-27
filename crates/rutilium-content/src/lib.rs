@@ -741,6 +741,14 @@ enum ScriptSlot {
     },
 }
 
+/// Image shown by the document of a frame.
+#[derive(Debug, Default)]
+struct FrameImage {
+    /// True once the resource was received (decoded or not).
+    resolved: bool,
+    image: Option<Image>,
+}
+
 /// Cadre (`<iframe>`) du document, dans l'ordre du source.
 #[derive(Debug)]
 struct FrameSlot {
@@ -1066,6 +1074,10 @@ pub struct Page {
     import_map: std::sync::Arc<ImportMap>,
     /// Cadres du document dont le contenu vient d'une adresse ou de `srcdoc`.
     frames: Vec<FrameSlot>,
+    /// Style sheets of the document of each frame, by `<iframe>` element.
+    frame_sheets: HashMap<NodeId, Vec<SheetSlot>>,
+    /// Images shown by the documents of the frames, by address.
+    frame_images: HashMap<Url, FrameImage>,
     engine: Option<Box<ScriptEngine>>,
     /// Instructions accordées à chaque tâche de script ; `None` : la valeur
     /// par défaut du moteur.
@@ -1363,6 +1375,18 @@ fn is_lazy(doc: &Document, node: NodeId) -> bool {
         .is_some_and(|value| value.eq_ignore_ascii_case("lazy"))
 }
 
+/// Addresses of the images that the `<img>` elements of the document of a
+/// frame show.
+fn frame_image_targets(doc: &Document, base: &Url, viewport: Viewport) -> Vec<Url> {
+    doc.descendants(doc.root())
+        .filter(|node| !in_noscript(doc, *node))
+        .filter_map(|node| {
+            let el = doc.element(node).filter(|el| el.is_html("img"))?;
+            image_target(doc, node, el, base, viewport).map(|(url, _)| url)
+        })
+        .collect()
+}
+
 fn collect_images(
     doc: &Document,
     base: &Url,
@@ -1604,6 +1628,8 @@ impl Page {
             xml,
             canvas_images: HashMap::new(),
             svg_images: HashMap::new(),
+            frame_sheets: HashMap::new(),
+            frame_images: HashMap::new(),
             backgrounds: Backgrounds::default(),
             styled: false,
             import_map: std::sync::Arc::new(import_map),
@@ -1655,13 +1681,19 @@ impl Page {
     /// Adresses des feuilles de style externes pas encore chargées.
     #[must_use]
     pub fn pending_stylesheets(&self) -> Vec<Url> {
-        self.sheets
+        let mut urls: Vec<Url> = Vec::new();
+        for slot in self
+            .sheets
             .iter()
-            .filter_map(|s| match s {
-                SheetSlot::External { url, sheet: None } => Some(url.clone()),
-                _ => None,
-            })
-            .collect()
+            .chain(self.frame_sheets.values().flatten())
+        {
+            if let SheetSlot::External { url, sheet: None } = slot
+                && !urls.contains(url)
+            {
+                urls.push(url.clone());
+            }
+        }
+        urls
     }
 
     /// Fournit le contenu d'une feuille de style externe demandée par
@@ -1694,7 +1726,23 @@ impl Page {
                 found = true;
             }
         }
-        self.dirty |= found;
+        // The same sheet may be awaited by the document of a frame.
+        let mut in_frame = false;
+        for slot in self.frame_sheets.values_mut().flatten() {
+            if let SheetSlot::External { url: u, sheet } = slot
+                && u == url
+                && sheet.is_none()
+            {
+                let mut parsed = parse_stylesheet(css);
+                parsed.rewrite_image_urls(|raw| u.join(raw).ok().map(String::from));
+                *sheet = Some(parsed);
+                in_frame = true;
+            }
+        }
+        self.dirty |= found || in_frame;
+        if in_frame && !found {
+            return true;
+        }
         if found {
             let previous = std::mem::take(&mut self.fonts);
             self.fonts = collect_fonts(&self.sheets, &self.base, previous);
@@ -1804,6 +1852,7 @@ impl Page {
             let styles = brookite::compute_styles(&self.doc, &sheets, self.viewport);
             self.backgrounds.discover(&self.doc, &styles, &self.base);
         }
+        self.discover_frame_resources();
         let mut nodes: Vec<(&NodeId, &ImageSlot)> = self
             .images
             .iter()
@@ -1823,6 +1872,18 @@ impl Page {
                 .get(url)
                 .is_some_and(|slot| !slot.resolved);
             if waiting && !urls.contains(url) {
+                urls.push(url.clone());
+            }
+        }
+        let mut in_frames: Vec<&Url> = self
+            .frame_images
+            .iter()
+            .filter(|(_, slot)| !slot.resolved)
+            .map(|(url, _)| url)
+            .collect();
+        in_frames.sort();
+        for url in in_frames {
+            if !urls.contains(url) {
                 urls.push(url.clone());
             }
         }
@@ -1850,6 +1911,11 @@ impl Page {
             .get_mut(url)
             .filter(|slot| !slot.resolved)
         {
+            slot.resolved = true;
+            slot.image.clone_from(&image);
+            found = true;
+        }
+        if let Some(slot) = self.frame_images.get_mut(url).filter(|slot| !slot.resolved) {
             slot.resolved = true;
             slot.image.clone_from(&image);
             found = true;
@@ -2020,6 +2086,11 @@ impl Page {
         }
         if any && engine.take_dirty() {
             self.dom_changed();
+        }
+        if any {
+            // What the new documents ask for is known at once, so that the
+            // embedder's next round of requests carries it.
+            self.discover_frame_resources();
         }
         any
     }
@@ -2230,6 +2301,7 @@ impl Page {
         self.dom_changed();
         self.autofocus();
         self.note_preloads();
+        self.discover_frame_resources();
     }
 
     /// La page est chargée : le premier élément `autofocus` prend le focus,
@@ -3444,11 +3516,54 @@ impl Page {
         self.svg_images = kept;
     }
 
+    /// Copy of the document of the frame `element`, as a document of its
+    /// own, and the address its relative addresses are resolved against.
+    fn frame_copy(&self, element: NodeId, document: NodeId) -> (Document, Url) {
+        let mut copy = Document::new();
+        let children: Vec<NodeId> = self.doc.children(document).collect();
+        for child in children {
+            let imported = copy.import(&self.doc, child);
+            let root = copy.root();
+            copy.append_child(root, imported);
+        }
+        let base = self
+            .frames
+            .iter()
+            .find(|frame| frame.element == element)
+            .map_or(&self.url, |frame| &frame.url)
+            .clone();
+        (copy, base)
+    }
+
+    /// Notes the linked style sheets and the images that the documents of
+    /// the frames ask for, so that the embedder fetches them
+    /// ([`Page::pending_stylesheets`], [`Page::pending_images`]).
+    fn discover_frame_resources(&mut self) {
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        let documents = engine.frame_documents(&self.doc);
+        self.frame_sheets
+            .retain(|element, _| documents.iter().any(|(e, _)| e == element));
+        for (element, document) in documents {
+            let (copy, base) = self.frame_copy(element, document);
+            let previous = self.frame_sheets.remove(&element).unwrap_or_default();
+            self.frame_sheets
+                .insert(element, collect_sheets(&copy, &base, previous));
+            for url in frame_image_targets(&copy, &base, self.viewport) {
+                if self.frame_images.len() >= MAX_IMAGES {
+                    break;
+                }
+                self.frame_images.entry(url).or_default();
+            }
+        }
+    }
+
     /// Met en page et peint le document de chaque cadre (`<iframe>`) chargé
     /// qui occupe une place dans `tree`, à la taille de sa boîte de contenu.
     ///
     /// LIMITES : le document du cadre est recopié et remis en page à chaque
-    /// peinture de la page ; ses feuilles de style liées, ses images, ses
+    /// peinture de la page ; ses images de fond, ses polices, ses
     /// animations et les cadres qu'il contient ne sont pas dessinés ; on ne
     /// peut ni y cliquer ni le faire défiler.
     fn paint_frames(
@@ -3457,6 +3572,7 @@ impl Page {
         text: &mut TextContext,
     ) -> HashMap<NodeId, DisplayList> {
         let mut lists = HashMap::new();
+        self.discover_frame_resources();
         let Some(engine) = self.engine.as_mut() else {
             return lists;
         };
@@ -3473,29 +3589,45 @@ impl Page {
             if rect.w <= 0.0 || rect.h <= 0.0 {
                 continue;
             }
-            let mut copy = Document::new();
-            let children: Vec<NodeId> = self.doc.children(*document).collect();
-            for child in children {
-                let imported = copy.import(&self.doc, child);
-                let root = copy.root();
-                copy.append_child(root, imported);
-            }
-            let base = self
-                .frames
-                .iter()
-                .find(|frame| frame.element == element)
-                .map_or(&self.url, |frame| &frame.url);
-            let sheets = usable_sheets(&collect_sheets(&copy, base, Vec::new()));
+            let (copy, base) = self.frame_copy(element, *document);
+            let sheets = match self.frame_sheets.get(&element) {
+                Some(slots) => usable_sheets(slots),
+                None => usable_sheets(&collect_sheets(&copy, &base, Vec::new())),
+            };
             let viewport = Viewport {
                 width: rect.w,
                 height: rect.h,
             };
             let styles = brookite::compute_styles(&copy, &sheets, viewport);
+            // The images of the frame, by element of the copy.
+            let mut shown: HashMap<NodeId, (Image, f32)> = HashMap::new();
+            for node in copy.descendants(copy.root()) {
+                let Some(el) = copy.element(node).filter(|el| el.is_html("img")) else {
+                    continue;
+                };
+                if let Some((url, density)) = image_target(&copy, node, el, &base, self.viewport)
+                    && let Some(image) = self
+                        .frame_images
+                        .get(&url)
+                        .and_then(|slot| slot.image.clone())
+                {
+                    shown.insert(node, (image, density));
+                }
+            }
+            let intrinsic = |node: NodeId| {
+                shown.get(&node).map(|(image, density)| {
+                    (
+                        image.width() as f32 / density,
+                        image.height() as f32 / density,
+                    )
+                })
+            };
             let frame_tree =
-                rutilium_layout::layout_document(&copy, &styles, text, viewport, &|_| None);
+                rutilium_layout::layout_document(&copy, &styles, text, viewport, &intrinsic);
+            let image_of = |node: NodeId| shown.get(&node).map(|(image, _)| image.clone());
             lists.insert(
                 element,
-                rutilium_paint::paint_frame(&frame_tree, viewport, &|_| None),
+                rutilium_paint::paint_frame(&frame_tree, viewport, &image_of),
             );
         }
         lists
@@ -7855,6 +7987,56 @@ mod tests {
                 if *color == background && (rect.y, rect.h) == (0.0, 30.0)
         )));
         assert_eq!(p.document().len(), nodes);
+    }
+
+    #[test]
+    fn a_frame_shows_its_linked_sheets_and_its_images() {
+        use rutilium_paint::DisplayItem;
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<body style='margin:0'>
+             <iframe src='cadre/inner.html' style='border:0;width:100px;height:60px;display:block'></iframe>",
+        );
+        let frame = Url::parse("https://exemple.test/dossier/cadre/inner.html").expect("url");
+        assert_eq!(p.pending_frames(), vec![frame.clone()]);
+        assert!(p.set_frame(
+            &frame,
+            Some(
+                "<link rel=stylesheet href='look.css'><body style='margin:0'>
+                 <div id=box></div><img src='dot.png'>"
+            )
+        ));
+        p.run_scripts();
+        p.load_ready_frames();
+        // Both are asked for as soon as the frame is loaded, before any
+        // paint, at addresses relative to the frame's document.
+        let sheet = Url::parse("https://exemple.test/dossier/cadre/look.css").expect("url");
+        let dot = Url::parse("https://exemple.test/dossier/cadre/dot.png").expect("url");
+        assert_eq!(p.pending_stylesheets(), vec![sheet.clone()]);
+        assert_eq!(p.pending_images(), vec![dot.clone()]);
+        assert!(p.set_stylesheet(
+            &sheet,
+            "#box { width: 40px; height: 10px; background: rgb(1, 2, 3) }"
+        ));
+        let image = Image::from_rgba(4, 3, vec![200u8; 4 * 3 * 4]).expect("image");
+        assert!(p.set_image(&dot, Some(image)));
+        assert!(p.pending_stylesheets().is_empty());
+        assert!(p.pending_images().is_empty());
+        p.update(&mut text, VIEWPORT);
+        let items = &p.display_list().items;
+        assert!(
+            items.iter().any(|item| {
+                matches!(item, DisplayItem::Rect { rect, color, .. }
+                    if *color == Color::rgb(1, 2, 3) && (rect.w, rect.h) == (40.0, 10.0))
+            }),
+            "{items:?}"
+        );
+        assert!(
+            items.iter().any(|item| {
+                matches!(item, DisplayItem::Image { rect, .. } if (rect.w, rect.h) == (4.0, 3.0))
+            }),
+            "{items:?}"
+        );
     }
 
     #[test]

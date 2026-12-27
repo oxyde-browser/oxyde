@@ -231,8 +231,9 @@ Remaining:
   (`consent.example.com` in `www.example.com`) is loaded in the page's process; each window
   then only holds an opaque object in place of the other (`postMessage`, the tree of frames,
   `closed`, a write-only `location`), and messages cross as text, so that no object of one
-  origin reaches the scripts of the other. Limitations: a frame is painted without its
-  linked style sheets and images, and cannot be clicked or scrolled; for lack of a process
+  origin reaches the scripts of the other. Limitations: a frame is painted with its
+  linked style sheets and its images, but without background images or web fonts, and
+  cannot be clicked or scrolled; for lack of a process
   of its own (milestone 5), a frame of another site stays empty unless
   `--cross-site-frames` is given (measurements only: the engine alone then stands between
   the two sites); a frame of another origin has its own storage areas but no cookies yet;

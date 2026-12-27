@@ -63,7 +63,7 @@ State that used to be kept once per page is kept per window or per origin:
 Which frames are loaded at all is the embedder's choice
 (`rutilium_content::set_frame_filter`); the browser accepts those of the page's site.
 
-Known gaps: a frame of another origin has no cookies of its own; `sandbox` gives no opaque origin; transferable objects (ports, buffers) are
+Known gaps: the style sheets and images of a frame are requested in the name of the page, not of the frame's document (the same site as long as only same-site frames are loaded; to be given their own initiator with step 4); a frame of another origin has no cookies of its own; `sandbox` gives no opaque origin; transferable objects (ports, buffers) are
 refused across origins; `X-Frame-Options` and `frame-ancestors` are not enforced; a script
 that kept the window of a frame from before its load keeps the old, empty one.
 
@@ -73,7 +73,7 @@ that kept the window of a frame from before its load keeps the old, empty one.
 | --- | --- | --- | --- |
 | 1 | Boundary between origins in scripts | medium | done |
 | 2 | Frames of the page's site are loaded; `--cross-site-frames` for the others, off by default | small | done |
-| 3 | Complete the painting of frames: linked style sheets, images, scrolling, clicks, typing | medium | to do |
+| 3 | Complete the painting of frames: linked style sheets and images (done), background images, web fonts, scrolling, clicks, typing | medium | started |
 | 4 | A process per site of frame: frame tree in the browser, site lock, remote windows, `postMessage` between processes | large | to do |
 | 5 | Picture of a remote frame: a placeholder in the display list, composited by the browser | medium | to do |
 | 6 | Input routed to a remote frame: clicks, keyboard, focus, wheel, scrolling | medium to large | to do |

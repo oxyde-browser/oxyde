@@ -20,6 +20,8 @@ of the version.
   `naturalHeight` and `complete` report the real state of the image, and an image created
   with `new Image()` is loaded. A script that waits for these events to show an image gets
   them.
+- Frames: the document of an `<iframe>` is drawn with its linked style sheets and its
+  images.
 - Certificate revocation: the revocation list (CRL) named by the server certificate is
   consulted before anything is sent, and a revoked certificate is refused
   (`NET::ERR_CERT_REVOKED`). It soft-fails; intermediates are not checked.
