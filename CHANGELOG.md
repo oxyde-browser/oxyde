@@ -25,7 +25,9 @@ of the version.
   A frame held by a frame is drawn in its place. The pointer moving over a frame, and its
   buttons, reach the frame's document.
 - Find in page reaches the documents of the frames that the page draws: their occurrences
-  are counted and marked, and stepping to one scrolls its frame to it.
+  are counted and marked, and stepping to one scrolls its frame to it. A frame of another
+  site, shown by a process of its own, is searched too: the browser adds up what each
+  process finds and steps from the page's occurrences to those of each frame and back.
 - Frames: a frame of another site than its page now runs, in a renderer process of its own
   locked to its site, and exchanges messages with its page (`postMessage`). The browser
   draws it in the page at the size of the frame, and it takes clicks, the wheel and the

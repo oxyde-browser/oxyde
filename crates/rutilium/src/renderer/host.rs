@@ -71,6 +71,16 @@ pub(crate) struct RemotePage {
     /// Avancement de la recherche dans la page, tel que le processus de
     /// rendu l'a annoncé en dernier.
     found: FindStatus,
+    /// True once the process answered the last search asked of it.
+    find_answered: bool,
+    /// For a page: the text searched for, empty without a search; it is
+    /// also searched in the frames that other processes show.
+    find_query: String,
+    /// For a page: whose document holds the current occurrence, the
+    /// page's (`None`) or that of one of its frames.
+    find_owner: Option<u32>,
+    /// For a page: the progress last worked out over all its documents.
+    find_total: FindStatus,
     /// Vrai si une touche de copie vient de partir : seule une réponse
     /// attendue touche au presse-papiers.
     copy_expected: bool,
@@ -124,6 +134,44 @@ struct WindowMessage {
     origin: String,
 }
 
+/// One document of a search that spans several processes: the page
+/// (`None`) or one of its frames, what its process last said it found,
+/// and whether it answered the search at all.
+type FindPart = (Option<u32>, FindStatus, bool);
+
+/// The document the current occurrence moves to when it leaves the
+/// document `at` of `parts`: the next one that has occurrences, forward
+/// or backward, around and around. `None` if no other has any.
+fn find_turn(parts: &[FindPart], at: usize, forward: bool) -> Option<usize> {
+    let count = parts.len();
+    (1..count)
+        .map(|step| {
+            if forward {
+                (at + step) % count
+            } else {
+                (at + count - step) % count
+            }
+        })
+        .find(|&index| parts[index].1.count > 0)
+}
+
+/// Progress of a search over `parts`, of which `owner` holds the current
+/// occurrence: the occurrences of all, and the rank of the current one
+/// among them.
+fn find_total(parts: &[FindPart], owner: Option<u32>) -> FindStatus {
+    let mut total = FindStatus::default();
+    for (part, status, _) in parts {
+        if *part == owner && status.current > 0 {
+            total.current = total.count.saturating_add(status.current);
+        }
+        total.count = total.count.saturating_add(status.count);
+    }
+    total
+}
+
+/// Occurrences of a search that one process may announce: what a page
+/// finds at most (`rutilium_layout::MAX_MATCHES`).
+const MAX_FOUND: usize = 10_000;
 /// Frames of one page that get a process of their own at most.
 const MAX_REMOTE_FRAMES: usize = 16;
 /// Messages kept for a frame whose document is not committed yet.
@@ -306,6 +354,10 @@ impl RemotePage {
             hover: Cell::new(None),
             over_link: false,
             found: FindStatus::default(),
+            find_answered: false,
+            find_query: String::new(),
+            find_owner: None,
+            find_total: FindStatus::default(),
             copy_expected: false,
             copied: None,
             context_expected: false,
@@ -331,6 +383,152 @@ impl RemotePage {
         if self.sender.send(message).is_err() {
             self.crashed = true;
         }
+    }
+
+    /// Asks the process to search `query` in its documents; empty: to
+    /// drop the search. With `idle`, none of its occurrences is the
+    /// current one.
+    fn search(&mut self, query: &str, idle: bool) {
+        self.found = FindStatus::default();
+        self.find_answered = false;
+        self.send(&ToRenderer::Find {
+            query: query.to_owned(),
+            idle,
+        });
+    }
+
+    /// The documents a search spans, in the order its steps follow: the
+    /// page's, then those of its frames that other processes show, by
+    /// their numbers. Each with what its process last said it found.
+    fn find_parts(&self) -> Vec<FindPart> {
+        let mut parts = vec![(None, self.found, self.find_answered)];
+        let mut frames: Vec<(&u32, &RemoteFrame)> = self.frames.iter().collect();
+        frames.sort_by_key(|(number, _)| **number);
+        parts.extend(
+            frames
+                .into_iter()
+                .filter(|(_, frame)| !frame.page.crashed)
+                .map(|(number, frame)| (Some(*number), frame.page.found, frame.page.find_answered)),
+        );
+        parts
+    }
+
+    /// The process that shows the document `part` of the search.
+    fn find_part(&mut self, part: Option<u32>) -> Option<&mut Self> {
+        match part {
+            None => Some(self),
+            Some(number) => self.frames.get_mut(&number).map(|frame| &mut *frame.page),
+        }
+    }
+
+    /// Tells the process of `part` which of its occurrences is the
+    /// current one: 0 none, 1 its first, 2 its last. What it will answer
+    /// is written down at once, for a step that comes before the answer.
+    fn find_hold(&mut self, part: Option<u32>, hold: u8) {
+        let Some(page) = self.find_part(part) else {
+            return;
+        };
+        page.found.current = match hold {
+            1 => page.found.count.min(1),
+            2 => page.found.count,
+            _ => 0,
+        };
+        page.send(&ToRenderer::FindHold { hold });
+    }
+
+    /// Starts the search of `query` in the page and in its frames of
+    /// other processes; the current occurrence starts in the page.
+    fn find(&mut self, query: &str) {
+        query.clone_into(&mut self.find_query);
+        self.find_owner = None;
+        self.find_total = FindStatus::default();
+        self.search(query, false);
+        for frame in self.frames.values_mut() {
+            frame.page.search(query, true);
+        }
+    }
+
+    /// Steps to the next or the previous occurrence: within the document
+    /// that holds the current one, then on to the next document that has
+    /// occurrences, around and around.
+    fn find_step(&mut self, forward: bool) {
+        let parts = self.find_parts();
+        let at = parts
+            .iter()
+            .position(|(part, ..)| *part == self.find_owner)
+            .unwrap_or(0);
+        let (owner, status, _) = parts[at];
+        let at_end = if forward {
+            status.current >= status.count
+        } else {
+            status.current <= 1
+        };
+        if let Some(next) = find_turn(&parts, at, forward).filter(|_| at_end) {
+            let next = parts[next].0;
+            self.find_hold(owner, 0);
+            self.find_hold(next, if forward { 1 } else { 2 });
+            self.find_owner = next;
+        } else if let Some(page) = self.find_part(owner) {
+            if status.count > 0 {
+                page.found.current = if forward {
+                    status.current % status.count + 1
+                } else if status.current <= 1 {
+                    status.count
+                } else {
+                    status.current - 1
+                };
+            }
+            page.send(&ToRenderer::FindStep { forward });
+        }
+    }
+
+    /// Progress of the search over the page and its frames of other
+    /// processes: the occurrences of all, and the rank of the current one
+    /// among them.
+    fn find_status(&self) -> FindStatus {
+        find_total(&self.find_parts(), self.find_owner)
+    }
+
+    /// Keeps one current occurrence over the documents of the search,
+    /// after what their processes said: a document that has none hands it
+    /// to the next that has some, and a process that marks one without
+    /// holding it is told so. Returns `true` if the progress changed.
+    fn settle_find(&mut self) -> bool {
+        if self.find_query.is_empty() {
+            return false;
+        }
+        let parts = self.find_parts();
+        // The frame that held the current occurrence is gone: the page
+        // takes it back.
+        let mut returned = false;
+        let at = parts
+            .iter()
+            .position(|(part, ..)| *part == self.find_owner)
+            .unwrap_or_else(|| {
+                self.find_owner = None;
+                returned = true;
+                0
+            });
+        let (owner, status, answered) = parts[at];
+        if status.count > 0 {
+            if returned && status.current == 0 {
+                self.find_hold(owner, 1);
+            }
+        } else if answered && let Some(next) = find_turn(&parts, at, true) {
+            let next = parts[next].0;
+            self.find_hold(owner, 0);
+            self.find_hold(next, 1);
+            self.find_owner = next;
+        }
+        for (part, status, _) in parts {
+            if part != self.find_owner && status.current > 0 {
+                self.find_hold(part, 0);
+            }
+        }
+        let total = self.find_status();
+        let changed = total != self.find_total;
+        self.find_total = total;
+        changed
     }
 
     /// Fait charger `url` par le processus de rendu ; la fin du chargement
@@ -586,10 +784,14 @@ impl RemotePage {
                     }
                 }
                 FromRenderer::Found { count, current } => {
+                    // What a process says of its search is bounded here:
+                    // the counts of several processes are added up.
+                    let count = usize::try_from(count).unwrap_or(usize::MAX).min(MAX_FOUND);
                     self.found = FindStatus {
-                        count: usize::try_from(count).unwrap_or(usize::MAX),
-                        current: usize::try_from(current).unwrap_or(usize::MAX),
+                        count,
+                        current: usize::try_from(current).unwrap_or(usize::MAX).min(count),
                     };
+                    self.find_answered = true;
                     redraw = true;
                 }
                 FromRenderer::Copied { text } => {
@@ -649,6 +851,7 @@ impl RemotePage {
             }
         }
         self.pump_frames();
+        redraw |= self.settle_find();
         if self.stale {
             self.compose();
             self.dirty = true;
@@ -864,7 +1067,13 @@ impl RemotePage {
             // A new picture of the frame, or a new document that has none
             // yet: the page's picture is put together again.
             stale |= std::mem::take(&mut frame.page.dirty);
-            stale |= !frame.page.take_commits().is_empty();
+            if !frame.page.take_commits().is_empty() {
+                stale = true;
+                // A new document knows nothing of the search under way.
+                if !self.find_query.is_empty() {
+                    frame.page.search(&self.find_query, true);
+                }
+            }
             stale |= frame.page.crashed && frame.page.shown;
             if frame.page.crashed {
                 frame.page.shown = false;
@@ -1438,12 +1647,7 @@ impl PageHost {
             Self::Local(page) => {
                 page.find(query);
             }
-            Self::Remote(page) => {
-                page.found = FindStatus::default();
-                page.send(&ToRenderer::Find {
-                    query: query.to_owned(),
-                });
-            }
+            Self::Remote(page) => page.find(query),
         }
     }
 
@@ -1453,7 +1657,7 @@ impl PageHost {
             Self::Local(page) => {
                 page.find_step(forward);
             }
-            Self::Remote(page) => page.send(&ToRenderer::FindStep { forward }),
+            Self::Remote(page) => page.find_step(forward),
         }
     }
 
@@ -1461,7 +1665,7 @@ impl PageHost {
     pub(crate) fn find_status(&self) -> FindStatus {
         match self {
             Self::Local(page) => page.find_status(),
-            Self::Remote(page) => page.found,
+            Self::Remote(page) => page.find_status(),
         }
     }
 
@@ -1754,5 +1958,36 @@ mod tests {
         assert!(remote("file:///C:/page.html"));
         assert!(remote("about:crash"));
         assert!(!remote("about:newtab"));
+    }
+
+    #[test]
+    fn a_search_steps_from_one_document_to_the_next_that_has_occurrences() {
+        let part = |part, count, current| (part, FindStatus { count, current }, true);
+        // The page with two occurrences, a frame with none, a frame with
+        // three, of which the second is the current one.
+        let parts = [part(None, 2, 0), part(Some(1), 0, 0), part(Some(4), 3, 2)];
+        assert_eq!(
+            find_total(&parts, Some(4)),
+            FindStatus {
+                count: 5,
+                current: 4
+            }
+        );
+        // The document that does not hold the current occurrence may say
+        // it does: its word is not taken.
+        let lying = [part(None, 2, 2), part(Some(4), 3, 0)];
+        assert_eq!(find_total(&lying, Some(4)).current, 0);
+        // Forward from the page: the frame without occurrences is passed.
+        assert_eq!(find_turn(&parts, 0, true), Some(2));
+        assert_eq!(find_turn(&parts, 2, true), Some(0));
+        assert_eq!(find_turn(&parts, 0, false), Some(2));
+        assert_eq!(find_turn(&parts, 1, false), Some(0));
+        // Alone to have occurrences, a document keeps the current one.
+        let alone = [part(None, 0, 0), part(Some(1), 3, 1)];
+        assert_eq!(find_turn(&alone, 1, true), None);
+        assert_eq!(find_turn(&alone, 0, true), Some(1));
+        // Counts that would overflow add up to the largest number.
+        let huge = [part(None, usize::MAX, 0), part(Some(1), 3, 1)];
+        assert_eq!(find_total(&huge, Some(1)).count, usize::MAX);
     }
 }
