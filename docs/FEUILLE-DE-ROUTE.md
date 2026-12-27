@@ -236,7 +236,8 @@ Remaining:
   takes clicks (a link followed in a frame navigates the frame), but not the other pointer
   events nor the keyboard; a frame of another site runs in a process of its own (milestone 5)
   and exchanges messages with its page; the browser puts its picture in the page's, at the
-  size of the frame, but it takes no input yet (no scrolling, no click) and stays empty
+  size of the frame, and sends it the clicks, the wheel and the keyboard (not yet text
+  selection, the context menu or find in page); it stays empty
   without a renderer process, unless
   `--cross-site-frames` is given (measurements only: the frame then lives in the page's
   process, where the engine alone stands between the two sites); a frame of another origin has its own storage areas but no cookies yet;

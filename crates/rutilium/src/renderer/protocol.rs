@@ -524,6 +524,9 @@ pub(crate) enum FromRenderer {
         target_origin: String,
         origin: String,
     },
+    /// An element of the page's own document took the focus: the page
+    /// takes the keyboard back from a frame of another process.
+    Focused,
 }
 ipc_enum!(FromRenderer {
     0 => Network { id, request },
@@ -538,4 +541,5 @@ ipc_enum!(FromRenderer {
     9 => Socket(order),
     10 => RemoteFrames { frames },
     11 => Message { window, text, target_origin, origin },
+    12 => Focused,
 });

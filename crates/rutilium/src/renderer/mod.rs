@@ -25,8 +25,12 @@
 //! The picture of such a frame is put in its page's by the browser: the
 //! page's picture only keeps the place, and the size, of the frame.
 //!
-//! LIMITES CONNUES : a frame of another site takes no
-//! input yet, the frames of its own document stay empty, and it has no
+//! The browser also decides, from the page's picture, which frame is
+//! under the pointer, and sends that frame's process the click, the wheel
+//! and then the keyboard: the page's process is not asked.
+//!
+//! LIMITES CONNUES : a frame of another site takes no text selection,
+//! context menu or find in page yet, the frames of its own document stay empty, and it has no
 //! cookies at all until they can be kept apart for each embedding site ; deux onglets du
 //! même site ont chacun leur processus ; la
 //! lecture de l'arbre d'accessibilité d'une page distante n'est pas faite.

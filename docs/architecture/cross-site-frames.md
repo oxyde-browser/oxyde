@@ -77,7 +77,7 @@ that kept the window of a frame from before its load keeps the old, empty one.
 | 4a | Remote windows in the engine: a frame the page may not hold, and the window that embeds a page, are opaque windows whose messages are queued for the embedder (`Page::remote_frames`, `set_embedded`, `take_remote_messages`, `deliver_remote_message`) | medium | done |
 | 4b | A process per site of frame: the page's process names its remote frames, the browser starts a process for each, locked to its site, and carries the messages between processes after checking the sender's origin and the target's site | large | done |
 | 5 | Picture of a remote frame: the page's picture keeps the place of the frame (`DisplayItem::Frame`), the browser gives the frame's process the size of that place and puts its picture there (`rutilium_paint::fill_frames`, `RemotePage::compose`) | medium | done |
-| 6 | Input routed to a remote frame: clicks, keyboard, focus, wheel, scrolling | medium to large | to do |
+| 6 | Input routed to a remote frame: the browser finds the frame under the pointer in the page's picture (`rutilium_paint::frame_at`) and sends the click, the mouse events, the hover and the wheel to its process at the point of its own window; the keyboard follows the last click; the frame's scroll positions are written in its picture | medium to large | done, see below |
 | 7 | Find in page, selection, screenshots, accessibility, crashed frame, process limit, `--single-process` | medium | to do |
 
 What step 4a gives a remote window, and what it leaves out: `postMessage` both ways,
@@ -88,9 +88,22 @@ document can be remote, not those of the documents of its frames. The page that 
 message gives its own origin: in step 4b the browser must check it against the site the
 sending process is locked to before it carries the message.
 
-What steps 4b and 5 leave out: a remote frame takes no input (step 6), so it neither
-scrolls nor takes clicks, and what it draws fixed or in a scroll zone stays where it
-starts; the frames of its own document stay empty (one
+What step 6 leaves out: text selection, the context menu, copy and paste, and find in
+page still go to the page's process only; the page's `<iframe>` element gets no focus and
+the page's `document.activeElement` does not change when the frame takes the keyboard; a
+mouse button pressed in a frame and released outside is seen as released by the page only;
+the scroll bars of a frame's document are not drawn.
+
+Who gets the pointer and the keyboard is decided against the frame in case of doubt, so
+that what a user types for the page does not reach another site: a point where the page
+paints anything after the frame (a dialog, a menu, a sticky header, a field) is the page's,
+by the box of what is painted; and when an element of the page's own document takes the
+focus, by a click or by a script, the page's process says so (`FromRenderer::Focused`) and
+the keyboard goes back to the page. A frame never takes the keyboard by itself: only a
+click of the user in it gives it. An element of the page that paints nothing at the point
+(a transparent layer) does not hide the frame from the pointer.
+
+What steps 4b and 5 leave out: the frames of a remote frame's own document stay empty (one
 level of remote frames); without a renderer process (`--single-process`) it stays empty;
 its process has no cookies at all (none sent, none kept, and what its scripts write never leaves the process:
 `SiteLock::keeps_cookies` in `renderer/host.rs` is the one place that decides), so that a

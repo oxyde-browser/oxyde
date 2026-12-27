@@ -24,7 +24,10 @@ of the version.
   images.
 - Frames: a frame of another site than its page now runs, in a renderer process of its own
   locked to its site, and exchanges messages with its page (`postMessage`). The browser
-  draws it in the page at the size of the frame; it does not scroll or take clicks yet.
+  draws it in the page at the size of the frame, and it takes clicks, the wheel and the
+  keyboard.
+- `--input click:X,Y`, `wheel:X,Y,DY` or `key:KEY`, with `--screenshot --page-only
+  --multi-process`: plays a gesture on the page before it is rendered.
 - Frames: a frame whose document is larger than its box scrolls with the wheel, and a click
   in a frame reaches its document; a link followed there navigates the frame.
 - Certificate revocation: the revocation list (CRL) named by the server certificate is
