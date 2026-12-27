@@ -9,14 +9,14 @@ identical to Chromium; progress is measured with the public suites, not by eye.
 |---|---|---|
 | html5lib-tests (tokenizer, tree-construction) | `rutilium-html` | **not wired yet** — `--dump-dom` already produces the expected format |
 | css-parsing-tests | `brookite` | not wired yet |
-| Web Platform Tests, `dom/` directory | `rutilium-dom`, `rutilium-content` | **wired**: 540 fully passing test files out of 774 (69.8%); detail in [wpt.md](wpt.md); tracking of the DOM core migration in [wpt-dom-core.md](wpt-dom-core.md) |
-| Web Platform Tests, `custom-elements/` and `shadow-dom/` directories | `rutilium-dom`, `rutilium-content` | **wired**: 65 fully passing files out of 599 (10.9%), 2,857 subtests out of 5,591; detail in [wpt-composants.md](wpt-composants.md) |
-| Web Platform Tests, layout (flex, grid, positioning, tables, sizing, CSS 2, CSSOM View) | `brookite`, `rutilium-layout` | **wired** for `testharness.js` tests: 587 fully passing files out of 2,269 (25.9%); detail in [wpt-css.md](wpt-css.md) |
-| Web Platform Tests, reference tests of `css/` (image comparison) | `brookite`, `rutilium-layout`, `rutilium-paint`, `rutilium-gpu` | **wired**: 3,485 tests passed out of 7,210 (48.3%), including 81 on a single-color page; 7 fail without having been compared, their reference not being in the local copy; detail in [wpt-reference.md](wpt-reference.md) |
-| Web Platform Tests, transforms, transitions and animations | `brookite`, `rutilium-layout`, `rutilium-content` | **wired** for `testharness.js` tests: 70 fully passing files out of 363 (19.3%); detail in [wpt-animations.md](wpt-animations.md) |
-| Web Platform Tests, `url/` directory | `rutilium-content` | **wired**: 16 fully passing files out of 34; detail in [wpt-url.md](wpt-url.md) |
-| Web Platform Tests, `encoding/` directory | `rutilium-html`, `rutilium-content` | **wired**: 44 fully passing files out of 153 (all encodings are read; encoders other than UTF-8 are missing); detail in [wpt-encoding.md](wpt-encoding.md) |
-| Web Platform Tests, `html/` directory | `rutilium-html`, `rutilium-content` | **wired**: 2,398 fully passing files out of 7,308 (32.8%); detail in [wpt-html.md](wpt-html.md) |
+| Web Platform Tests, `dom/` directory | `rutilium-dom`, `rutilium-content` | **wired**: 544 fully passing test files out of 774 (70.3%); detail in [wpt.md](wpt.md); tracking of the DOM core migration in [wpt-dom-core.md](wpt-dom-core.md) |
+| Web Platform Tests, `custom-elements/` and `shadow-dom/` directories | `rutilium-dom`, `rutilium-content` | **wired**: 94 fully passing files out of 599 (15.7%), 3,446 subtests out of 14,080; detail in [wpt-composants.md](wpt-composants.md) |
+| Web Platform Tests, layout (flex, grid, positioning, tables, sizing, CSS 2, CSSOM View) | `brookite`, `rutilium-layout` | **wired** for `testharness.js` tests: 612 fully passing files out of 2,364 (25.9%); detail in [wpt-css.md](wpt-css.md) |
+| Web Platform Tests, reference tests of `css/` (image comparison) | `brookite`, `rutilium-layout`, `rutilium-paint`, `rutilium-gpu` | **wired**: 5,696 tests passed out of 11,487 (49.6%), including 65 on a single-color page; 2 fail without having been compared, their reference not being in the local copy; the run covers the whole of `css/CSS2` and of the layout, transform, transition and animation directories; detail in [wpt-reference.md](wpt-reference.md) |
+| Web Platform Tests, transforms, transitions and animations | `brookite`, `rutilium-layout`, `rutilium-content` | **wired** for `testharness.js` tests: 80 fully passing files out of 387 (20.7%); detail in [wpt-animations.md](wpt-animations.md) |
+| Web Platform Tests, `url/` directory | `rutilium-content` | **wired**: 17 fully passing files out of 35; detail in [wpt-url.md](wpt-url.md) |
+| Web Platform Tests, `encoding/` directory | `rutilium-html`, `rutilium-content` | **wired**: 46 fully passing files out of 155 (all encodings are read; encoders other than UTF-8 are missing); detail in [wpt-encoding.md](wpt-encoding.md) |
+| Web Platform Tests, `html/` directory | `rutilium-html`, `rutilium-content` | **wired**: 2,694 fully passing files out of 7,610 (35.4%); detail in [wpt-html.md](wpt-html.md) |
 | Reference sites (50 common sites) | the whole browser | **measured** by hand on screenshots: 19 readable home pages and 13 partial out of 50 (15 November 2026); detail in [sites.md](sites.md) |
 | test262 | `anatase` | **wired**: 48,501 tests passed out of 48,795 (99.4%), detail by directory in [test262.md](test262.md) |
 
