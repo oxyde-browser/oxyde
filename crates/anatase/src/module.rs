@@ -56,7 +56,7 @@ fn import_ready(vm: &mut Vm, data: &[Value], _this: &Value, args: &[Value]) -> J
     };
     match args.first() {
         Some(Value::String(message)) => {
-            let thrown = vm.type_error(&format!("module « {specifier} » introuvable : {message}"));
+            let thrown = vm.type_error(&format!("module '{specifier}' not found: {message}"));
             vm.settle(promise, true, thrown);
         }
         _ => {
@@ -368,7 +368,7 @@ fn import_getter(vm: &mut Vm, data: &[Value], _this: &Value, _args: &[Value]) ->
     if dead {
         return Err(vm.error(
             "ReferenceError",
-            &format!("{name} est utilisé avant son initialisation"),
+            &format!("{name} is used before its initialization"),
         ));
     }
     vm.get(&Value::Object(scope), name)
@@ -438,22 +438,22 @@ impl Vm {
             return Ok(None);
         }
         if options.as_object().is_none() {
-            return Err(self.type_error("import() : les options doivent être un objet"));
+            return Err(self.type_error("import(): the options must be an object"));
         }
         let attributes = self.get(options, "with")?;
         if attributes == Value::Undefined {
             return Ok(None);
         }
         let Some(id) = attributes.as_object() else {
-            return Err(self.type_error("import() : « with » doit être un objet"));
+            return Err(self.type_error("import(): 'with' must be an object"));
         };
         let mut kind = None;
         let mut unsupported = None;
         for key in self.enumerable_own_keys(id)? {
             let Value::String(value) = self.get(&attributes, &key)? else {
-                return Err(self.type_error(
-                    "import() : la valeur d'un attribut d'importation doit être une chaîne",
-                ));
+                return Err(
+                    self.type_error("import(): the value of an import attribute must be a string")
+                );
             };
             if &*key == "type" {
                 kind = Some(value);
@@ -463,7 +463,7 @@ impl Vm {
         }
         if let Some(key) = unsupported {
             return Err(self.type_error(&format!(
-                "import() : attribut d'importation « {key} » non pris en charge"
+                "import(): import attribute '{key}' is not supported"
             )));
         }
         Ok(kind)
@@ -508,7 +508,7 @@ impl Vm {
             let thrown = match self.load_only(specifier, referrer) {
                 Ok(()) => self.error(
                     "SyntaxError",
-                    "import.source : ce module n'a pas de source à fournir",
+                    "import.source: this module has no source to provide",
                 ),
                 Err(thrown) => thrown,
             };
@@ -570,16 +570,14 @@ impl Vm {
     fn load_request(&mut self, request: &str, referrer: &str, depth: usize) -> JsResult<JsStr> {
         let (specifier, kind) = split_request(request);
         let Some(loader) = self.module_loader else {
-            return Err(self.type_error(&format!(
-                "module « {specifier} » introuvable : aucun chargeur de modules"
-            )));
+            return Err(
+                self.type_error(&format!("module '{specifier}' not found: no module loader"))
+            );
         };
         let (id, source) = match loader(self, specifier, referrer) {
             Ok(loaded) => loaded,
             Err(message) => {
-                return Err(
-                    self.type_error(&format!("module « {specifier} » introuvable : {message}"))
-                );
+                return Err(self.type_error(&format!("module '{specifier}' not found: {message}")));
             }
         };
         let Some(kind) = kind else {
@@ -592,14 +590,14 @@ impl Vm {
             return Ok(key);
         }
         if self.modules.len() >= MAX_MODULES {
-            return Err(self.error("RangeError", "trop de modules imbriqués ou chargés"));
+            return Err(self.error("RangeError", "too many nested or loaded modules"));
         }
         let value = match kind {
             "json" => self.parse_json_text(&source)?,
             "text" => Value::string(&source),
             other => {
                 return Err(self.type_error(&format!(
-                    "module « {specifier} » : type « {other} » non pris en charge"
+                    "module '{specifier}': type '{other}' is not supported"
                 )));
             }
         };
@@ -757,7 +755,7 @@ impl Vm {
             return Ok(());
         }
         if self.modules.len() >= MAX_MODULES || depth > MAX_DEPTH {
-            return Err(self.error("RangeError", "trop de modules imbriqués ou chargés"));
+            return Err(self.error("RangeError", "too many nested or loaded modules"));
         }
         let parsed = parser::parse_module(source).and_then(|(body, info)| {
             // Liaisons de premier niveau, créées dès le chargement : les
@@ -836,12 +834,12 @@ impl Vm {
             let (scope, info, deps) = (record.scope, Arc::clone(&record.info), record.deps.clone());
             for import in &info.imports {
                 let Some(dep) = deps.get(import.request) else {
-                    return Err(self.type_error(&format!("module {id} : dépendance non chargée")));
+                    return Err(self.type_error(&format!("module {id}: dependency not loaded")));
                 };
                 if import.phase == 1 {
                     return Err(self.error(
                         "SyntaxError",
-                        &format!("import source : le module « {dep} » n'a pas de source à fournir"),
+                        &format!("import source: module '{dep}' has no source to provide"),
                     ));
                 }
                 let property = match &import.name {
@@ -858,13 +856,13 @@ impl Vm {
                         Resolved::Missing => {
                             return Err(self.error(
                                 "SyntaxError",
-                                &format!("le module « {dep} » n'exporte pas « {name} »"),
+                                &format!("module '{dep}' does not export '{name}'"),
                             ));
                         }
                         Resolved::Ambiguous => {
                             return Err(self.error(
                                 "SyntaxError",
-                                &format!("le module « {dep} » exporte « {name} » de deux façons"),
+                                &format!("module '{dep}' exports '{name}' in two ways"),
                             ));
                         }
                     },
@@ -882,7 +880,9 @@ impl Vm {
                 ) {
                     return Err(self.error(
                         "SyntaxError",
-                        &format!("le module « {id} » réexporte « {exported} », absent ou ambigu"),
+                        &format!(
+                            "module '{id}' re-exports '{exported}', which is missing or ambiguous"
+                        ),
                     ));
                 }
             }
@@ -1066,7 +1066,7 @@ impl Vm {
         match self.modules.get_mut(id) {
             Some(record) if deferred => record.deferred_namespace = Some(namespace),
             Some(record) => record.namespace = Some(namespace),
-            None => return Err(self.type_error(&format!("module « {id} » non chargé"))),
+            None => return Err(self.type_error(&format!("module '{id}' not loaded"))),
         }
         if deferred {
             self.deferred_namespaces.insert(namespace, Arc::clone(id));
@@ -1185,9 +1185,7 @@ impl Vm {
             return Ok(());
         }
         if self.evaluating(&id, &mut Vec::new()) {
-            return Err(self.type_error(&format!(
-                "le module différé « {id} » est en cours d'évaluation"
-            )));
+            return Err(self.type_error(&format!("the deferred module '{id}' is being evaluated")));
         }
         self.evaluate_module_sync(&id)?;
         self.deferred_namespaces.remove(&object);
@@ -1251,7 +1249,7 @@ impl Vm {
         depth: usize,
     ) -> JsResult<usize> {
         let Some(record) = self.modules.get_mut(id) else {
-            return Err(self.type_error(&format!("module « {id} » non chargé")));
+            return Err(self.type_error(&format!("module '{id}' not loaded")));
         };
         match &record.state {
             // Déjà évalué, ou en cours (cycle d'importations) : rien à faire.
@@ -1262,7 +1260,7 @@ impl Vm {
             ModuleState::Loaded | ModuleState::Linked => {}
         }
         if depth > MAX_DEPTH {
-            return Err(self.error("RangeError", "modules trop imbriqués"));
+            return Err(self.error("RangeError", "modules nested too deeply"));
         }
         record.state = ModuleState::Evaluating;
         record.dfs_index = index;

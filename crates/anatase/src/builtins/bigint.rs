@@ -20,32 +20,29 @@ pub(crate) fn to_bigint(vm: &mut Vm, value: &Value) -> JsResult<Arc<BigInt>> {
             Some(big) => Ok(Arc::new(big)),
             None => Err(vm.error(
                 "SyntaxError",
-                &format!("« {text} » ne peut pas être converti en BigInt"),
+                &format!("'{text}' cannot be converted to a BigInt"),
             )),
         },
         other => {
             let shown = vm.display(&other);
-            Err(vm.type_error(&format!("{shown} ne peut pas être converti en BigInt")))
+            Err(vm.type_error(&format!("{shown} cannot be converted to a BigInt")))
         }
     }
 }
 
 fn too_big(vm: &mut Vm) -> Value {
-    vm.error("RangeError", "BigInt trop grand")
+    vm.error("RangeError", "BigInt too large")
 }
 
 fn bigint_fn(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     if vm.constructing {
-        return Err(vm.type_error("BigInt n'est pas un constructeur"));
+        return Err(vm.type_error("BigInt is not a constructor"));
     }
     let primitive = vm.to_primitive(&arg(args, 0), false)?;
     if let Value::Number(n) = primitive {
         return match BigInt::from_f64(n) {
             Some(big) => Ok(Value::BigInt(Arc::new(big))),
-            None => Err(vm.error(
-                "RangeError",
-                "seul un nombre entier peut être converti en BigInt",
-            )),
+            None => Err(vm.error("RangeError", "only an integer can be converted to a BigInt")),
         };
     }
     to_bigint(vm, &primitive).map(Value::BigInt)
@@ -59,7 +56,7 @@ fn bit_count(vm: &mut Vm, value: &Value) -> JsResult<u64> {
     let n = vm.to_number(value)?;
     let n = if n.is_nan() { 0.0 } else { n.trunc() };
     if !(0.0..=9_007_199_254_740_991.0).contains(&n) {
-        return Err(vm.error("RangeError", "nombre de bits invalide"));
+        return Err(vm.error("RangeError", "invalid number of bits"));
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -93,9 +90,9 @@ fn this_bigint(vm: &mut Vm, this: &Value) -> JsResult<Arc<BigInt>> {
         Value::BigInt(big) => Ok(Arc::clone(big)),
         Value::Object(id) => match &vm.heap.get(*id).kind {
             Kind::Primitive(Value::BigInt(big)) => Ok(Arc::clone(big)),
-            _ => Err(vm.type_error("un BigInt est attendu")),
+            _ => Err(vm.type_error("a BigInt is expected")),
         },
-        _ => Err(vm.type_error("un BigInt est attendu")),
+        _ => Err(vm.type_error("a BigInt is expected")),
     }
 }
 
@@ -109,7 +106,7 @@ fn bigint_to_string(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         }
     };
     if !(2.0..=36.0).contains(&radix) {
-        return Err(vm.error("RangeError", "la base doit être comprise entre 2 et 36"));
+        return Err(vm.error("RangeError", "the radix must be between 2 and 36"));
     }
     #[expect(
         clippy::cast_possible_truncation,

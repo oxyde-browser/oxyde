@@ -542,9 +542,6 @@
   elementInterface("HTMLImageElement", ["img"], {
     width: integer("width", 0),
     height: integer("height", 0),
-    naturalWidth: accessor(() => 0),
-    naturalHeight: accessor(() => 0),
-    complete: accessor(() => true),
     currentSrc: accessor(function () { return this.src; }),
     loading: keyword("loading", ["lazy", "eager"], "eager"),
     decoding: keyword("decoding", ["sync", "async", "auto"], "auto"),

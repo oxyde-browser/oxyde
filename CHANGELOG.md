@@ -14,6 +14,10 @@ of the version.
 
 - Rutilium logo: icon of the executable and of the window on Windows, symbol in the title bar
   and on the welcome screen, replacing the temporary symbol.
+- Images and scripts: an `<img>` element receives `load` or `error`, `naturalWidth`,
+  `naturalHeight` and `complete` report the real state of the image, and an image created
+  with `new Image()` is loaded. A script that waits for these events to show an image gets
+  them.
 - Certificate revocation: the revocation list (CRL) named by the server certificate is
   consulted before anything is sent, and a revoked certificate is refused
   (`NET::ERR_CERT_REVOKED`). It soft-fails; intermediates are not checked.
@@ -26,6 +30,8 @@ of the version.
   mask over a background colour are no longer solid squares.
 - Global Privacy Control: every request carries `Sec-GPC: 1` and
   `navigator.globalPrivacyControl` is `true`.
+- Compressed web fonts: WOFF and WOFF2 files declared by `@font-face` are read. Icon fonts
+  served in these formats no longer leave empty rectangles.
 - Repository documentation: rewritten README, contribution guide, security policy, wiki pages
   in `docs/wiki/`, release process in `docs/RELEASES.md`.
 
@@ -46,6 +52,8 @@ of the version.
   welcome screen and error pages. French stays available under Settings › Appearance ›
   Language; the choice is kept in the profile. An existing profile is read as before and
   opens in English until French is chosen.
+- JavaScript error messages are now in English (`TypeError: cannot read property 'x' of
+  undefined`, `ReferenceError: x is not defined`…), in the console as in `error.message`.
 
 ### Fixed
 

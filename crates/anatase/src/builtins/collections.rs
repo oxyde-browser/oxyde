@@ -14,14 +14,14 @@ use super::{arg, callable, constructor, getter};
 fn this_map(vm: &mut Vm, this: &Value) -> JsResult<ObjId> {
     match this.as_object() {
         Some(id) if matches!(vm.heap.get(id).kind, Kind::Map(_)) => Ok(id),
-        _ => Err(vm.type_error("cette méthode attend une Map comme receveur")),
+        _ => Err(vm.type_error("this method expects a Map as the receiver")),
     }
 }
 
 fn this_set(vm: &mut Vm, this: &Value) -> JsResult<ObjId> {
     match this.as_object() {
         Some(id) if matches!(vm.heap.get(id).kind, Kind::Set(_)) => Ok(id),
-        _ => Err(vm.type_error("cette méthode attend un Set comme receveur")),
+        _ => Err(vm.type_error("this method expects a Set as the receiver")),
     }
 }
 
@@ -279,16 +279,16 @@ struct SetRecord {
 
 fn set_record(vm: &mut Vm, other: &Value) -> JsResult<SetRecord> {
     if other.as_object().is_none() {
-        return Err(vm.type_error("un objet de type ensemble est attendu"));
+        return Err(vm.type_error("a set-like object is expected"));
     }
     let size = vm.get(other, "size")?;
     let size = vm.to_number(&size)?;
     if size.is_nan() {
-        return Err(vm.type_error("la taille de l'ensemble n'est pas un nombre"));
+        return Err(vm.type_error("the size of the set is not a number"));
     }
     let size = size.trunc();
     if size < 0.0 {
-        return Err(vm.error("RangeError", "la taille de l'ensemble est négative"));
+        return Err(vm.error("RangeError", "the size of the set is negative"));
     }
     let has = vm.get(other, "has")?;
     let has = callable(vm, &has)?;
@@ -321,7 +321,7 @@ fn record_has(vm: &mut Vm, record: &SetRecord, value: &Value) -> JsResult<bool> 
 fn record_keys(vm: &mut Vm, record: &SetRecord) -> JsResult<(Value, Value)> {
     let iterator = vm.call(&record.keys, &record.object, &[])?;
     if iterator.as_object().is_none() {
-        return Err(vm.type_error("« keys » doit rendre un itérateur"));
+        return Err(vm.type_error("'keys' must return an iterator"));
     }
     let next = vm.get(&iterator, "next")?;
     Ok((iterator, next))
@@ -332,7 +332,7 @@ fn next_key(vm: &mut Vm, iterator: &Value, next: &Value) -> JsResult<Option<Valu
     vm.tick(1)?;
     let result = vm.call(next, iterator, &[])?;
     if result.as_object().is_none() {
-        return Err(vm.type_error("le résultat d'un itérateur doit être un objet"));
+        return Err(vm.type_error("the result of an iterator must be an object"));
     }
     if vm.get(&result, "done")?.truthy() {
         return Ok(None);

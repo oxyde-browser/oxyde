@@ -17,7 +17,7 @@ impl Vm {
                 handler: Some(handler),
                 ..
             }) => Ok((*target, *handler)),
-            _ => Err(self.type_error("opération sur un proxy révoqué")),
+            _ => Err(self.type_error("operation on a revoked proxy")),
         }
     }
 
@@ -28,13 +28,13 @@ impl Vm {
             return Ok(None);
         }
         if !is_callable(self, &trap) {
-            return Err(self.type_error(&format!("la trappe « {name} » n'est pas une fonction")));
+            return Err(self.type_error(&format!("trap '{name}' is not a function")));
         }
         Ok(Some(trap))
     }
 
     fn invariant<T>(&mut self, trap: &str, message: &str) -> JsResult<T> {
-        Err(self.type_error(&format!("trappe « {trap} » : {message}")))
+        Err(self.type_error(&format!("trap '{trap}': {message}")))
     }
 
     pub(crate) fn proxy_get_prototype_of(&mut self, id: ObjId) -> JsResult<Option<ObjId>> {
@@ -46,7 +46,7 @@ impl Vm {
         let proto = match result {
             Value::Object(proto) => Some(proto),
             Value::Null => None,
-            _ => return self.invariant("getPrototypeOf", "un objet ou null est attendu"),
+            _ => return self.invariant("getPrototypeOf", "an object or null is expected"),
         };
         if self.is_extensible(target)? {
             return Ok(proto);
@@ -54,7 +54,7 @@ impl Vm {
         if self.get_prototype_of(target)? != proto {
             return self.invariant(
                 "getPrototypeOf",
-                "le prototype d'une cible non extensible ne peut pas différer",
+                "the prototype of a non-extensible target cannot differ",
             );
         }
         Ok(proto)
@@ -86,7 +86,7 @@ impl Vm {
         if self.get_prototype_of(target)? != proto {
             return self.invariant(
                 "setPrototypeOf",
-                "le prototype d'une cible non extensible ne peut pas changer",
+                "the prototype of a non-extensible target cannot change",
             );
         }
         Ok(true)
@@ -101,7 +101,7 @@ impl Vm {
             .call(&trap, &Value::Object(handler), &[Value::Object(target)])?
             .truthy();
         if result != self.is_extensible(target)? {
-            return self.invariant("isExtensible", "le résultat doit être celui de la cible");
+            return self.invariant("isExtensible", "the result must be that of the target");
         }
         Ok(result)
     }
@@ -115,7 +115,7 @@ impl Vm {
             .call(&trap, &Value::Object(handler), &[Value::Object(target)])?
             .truthy();
         if result && self.is_extensible(target)? {
-            return self.invariant("preventExtensions", "la cible est restée extensible");
+            return self.invariant("preventExtensions", "the target is still extensible");
         }
         Ok(result)
     }
@@ -137,7 +137,7 @@ impl Vm {
         if result != Value::Undefined && result.as_object().is_none() {
             return self.invariant(
                 "getOwnPropertyDescriptor",
-                "un objet ou undefined est attendu",
+                "an object or undefined is expected",
             );
         }
         let target_desc = self.get_own_property(target, key)?;
@@ -148,13 +148,13 @@ impl Vm {
             if !target_desc.is_configurable() {
                 return self.invariant(
                     "getOwnPropertyDescriptor",
-                    "une propriété non configurable ne peut pas être cachée",
+                    "a non-configurable property cannot be hidden",
                 );
             }
             if !self.is_extensible(target)? {
                 return self.invariant(
                     "getOwnPropertyDescriptor",
-                    "une propriété d'une cible non extensible ne peut pas être cachée",
+                    "a property of a non-extensible target cannot be hidden",
                 );
             }
             return Ok(None);
@@ -164,26 +164,26 @@ impl Vm {
         if validate_descriptor(target_desc.as_ref(), &result_desc, extensible).is_none() {
             return self.invariant(
                 "getOwnPropertyDescriptor",
-                "descripteur incompatible avec la cible",
+                "descriptor incompatible with the target",
             );
         }
         if !result_desc.is_configurable() {
             let Some(target_desc) = &target_desc else {
                 return self.invariant(
                     "getOwnPropertyDescriptor",
-                    "propriété non configurable absente de la cible",
+                    "non-configurable property missing from the target",
                 );
             };
             if target_desc.is_configurable() {
                 return self.invariant(
                     "getOwnPropertyDescriptor",
-                    "propriété configurable sur la cible",
+                    "property configurable on the target",
                 );
             }
             if result_desc.writable == Some(false) && target_desc.is_writable() {
                 return self.invariant(
                     "getOwnPropertyDescriptor",
-                    "propriété inscriptible sur la cible",
+                    "property writable on the target",
                 );
             }
         }
@@ -217,29 +217,29 @@ impl Vm {
         match &target_desc {
             None => {
                 if !extensible {
-                    return self.invariant("defineProperty", "la cible n'est pas extensible");
+                    return self.invariant("defineProperty", "the target is not extensible");
                 }
                 if setting_non_configurable {
                     return self.invariant(
                         "defineProperty",
-                        "propriété non configurable absente de la cible",
+                        "non-configurable property missing from the target",
                     );
                 }
             }
             Some(target_desc) => {
                 if validate_descriptor(Some(target_desc), &desc, extensible).is_none() {
                     return self
-                        .invariant("defineProperty", "descripteur incompatible avec la cible");
+                        .invariant("defineProperty", "descriptor incompatible with the target");
                 }
                 if setting_non_configurable && target_desc.is_configurable() {
-                    return self.invariant("defineProperty", "propriété configurable sur la cible");
+                    return self.invariant("defineProperty", "property configurable on the target");
                 }
                 if !target_desc.is_accessor()
                     && !target_desc.is_configurable()
                     && target_desc.is_writable()
                     && desc.writable == Some(false)
                 {
-                    return self.invariant("defineProperty", "propriété inscriptible sur la cible");
+                    return self.invariant("defineProperty", "property writable on the target");
                 }
             }
         }
@@ -260,15 +260,12 @@ impl Vm {
             .truthy();
         if !result && let Some(target_desc) = self.get_own_property(target, key)? {
             if !target_desc.is_configurable() {
-                return self.invariant(
-                    "has",
-                    "une propriété non configurable ne peut pas être cachée",
-                );
+                return self.invariant("has", "a non-configurable property cannot be hidden");
             }
             if !self.is_extensible(target)? {
                 return self.invariant(
                     "has",
-                    "une propriété d'une cible non extensible ne peut pas être cachée",
+                    "a property of a non-extensible target cannot be hidden",
                 );
             }
         }
@@ -291,7 +288,7 @@ impl Vm {
             if target_desc.is_accessor() {
                 if target_desc.get == Some(Value::Undefined) && value != Value::Undefined {
                     return self
-                        .invariant("get", "un accesseur sans lecture doit donner undefined");
+                        .invariant("get", "an accessor without a getter must give undefined");
                 }
             } else if !target_desc.is_writable()
                 && !same_value(
@@ -299,10 +296,7 @@ impl Vm {
                     target_desc.value.as_ref().unwrap_or(&Value::Undefined),
                 )
             {
-                return self.invariant(
-                    "get",
-                    "la valeur d'une propriété figée ne peut pas différer",
-                );
+                return self.invariant("get", "the value of a frozen property cannot differ");
             }
         }
         Ok(value)
@@ -339,7 +333,7 @@ impl Vm {
         {
             if target_desc.is_accessor() {
                 if target_desc.set == Some(Value::Undefined) {
-                    return self.invariant("set", "la propriété n'a pas de mutateur");
+                    return self.invariant("set", "the property has no setter");
                 }
             } else if !target_desc.is_writable()
                 && !same_value(
@@ -347,8 +341,7 @@ impl Vm {
                     target_desc.value.as_ref().unwrap_or(&Value::Undefined),
                 )
             {
-                return self
-                    .invariant("set", "la valeur d'une propriété figée ne peut pas changer");
+                return self.invariant("set", "the value of a frozen property cannot change");
             }
         }
         Ok(true)
@@ -375,13 +368,13 @@ impl Vm {
         if !target_desc.is_configurable() {
             return self.invariant(
                 "deleteProperty",
-                "une propriété non configurable ne peut pas être supprimée",
+                "a non-configurable property cannot be deleted",
             );
         }
         if !self.is_extensible(target)? {
             return self.invariant(
                 "deleteProperty",
-                "une propriété d'une cible non extensible ne peut pas être supprimée",
+                "a property of a non-extensible target cannot be deleted",
             );
         }
         Ok(true)
@@ -398,10 +391,10 @@ impl Vm {
             let key = match element {
                 Value::String(name) => PropertyKey::String(name),
                 Value::Symbol(symbol) => PropertyKey::Symbol(symbol),
-                _ => return self.invariant("ownKeys", "chaque clé est une chaîne ou un symbole"),
+                _ => return self.invariant("ownKeys", "each key is a string or a symbol"),
             };
             if keys.contains(&key) {
-                return self.invariant("ownKeys", "clé en double");
+                return self.invariant("ownKeys", "duplicate key");
             }
             keys.push(key);
         }
@@ -420,7 +413,8 @@ impl Vm {
         let mut unchecked = keys.clone();
         for key in &non_configurable {
             let Some(position) = unchecked.iter().position(|k| k == key) else {
-                return self.invariant("ownKeys", "une clé non configurable de la cible manque");
+                return self
+                    .invariant("ownKeys", "a non-configurable key of the target is missing");
             };
             unchecked.remove(position);
         }
@@ -429,12 +423,12 @@ impl Vm {
         }
         for key in &configurable {
             let Some(position) = unchecked.iter().position(|k| k == key) else {
-                return self.invariant("ownKeys", "une clé d'une cible non extensible manque");
+                return self.invariant("ownKeys", "a key of a non-extensible target is missing");
             };
             unchecked.remove(position);
         }
         if !unchecked.is_empty() {
-            return self.invariant("ownKeys", "clé absente d'une cible non extensible");
+            return self.invariant("ownKeys", "key missing from a non-extensible target");
         }
         Ok(keys)
     }
@@ -471,7 +465,7 @@ impl Vm {
             &[Value::Object(target), list, new_target.clone()],
         )?;
         if result.as_object().is_none() {
-            return self.invariant("construct", "un objet est attendu");
+            return self.invariant("construct", "an object is expected");
         }
         Ok(result)
     }
@@ -479,9 +473,7 @@ impl Vm {
     /// `ProxyCreate` (ECMA-262 §10.5.14).
     fn proxy_create(&mut self, target: &Value, handler: &Value) -> JsResult<ObjId> {
         let (Some(target_id), Some(handler_id)) = (target.as_object(), handler.as_object()) else {
-            return Err(
-                self.type_error("Proxy : la cible et le gestionnaire doivent être des objets")
-            );
+            return Err(self.type_error("Proxy: the target and the handler must be objects"));
         };
         let data = ProxyData {
             target: Some(target_id),
@@ -495,7 +487,7 @@ impl Vm {
 
 fn proxy_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     if !vm.constructing {
-        return Err(vm.type_error("Proxy doit être appelé avec « new »"));
+        return Err(vm.type_error("Proxy must be called with 'new'"));
     }
     vm.proxy_create(&arg(args, 0), &arg(args, 1))
         .map(Value::Object)

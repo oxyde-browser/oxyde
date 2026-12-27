@@ -148,7 +148,7 @@ pub fn with_large_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
             // Impossible de créer le fil (ressources épuisées) : on ne peut
             // rien exécuter sans risquer de déborder la pile courante.
             Err(error) => {
-                std::panic::panic_any(format!("création du fil JavaScript impossible : {error}"))
+                std::panic::panic_any(format!("cannot create the JavaScript thread: {error}"))
             }
         }
     })

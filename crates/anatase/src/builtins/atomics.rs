@@ -33,7 +33,7 @@ fn integer_array(
 ) -> JsResult<(ObjId, ElementKind, usize)> {
     let (id, length) = validate(vm, value)?;
     let Some(view) = vm.typed_array(id) else {
-        return Err(vm.type_error("un tableau typé est attendu"));
+        return Err(vm.type_error("a typed array is expected"));
     };
     let accepted = if waitable {
         matches!(view.kind, ElementKind::Int32 | ElementKind::BigInt64)
@@ -51,7 +51,7 @@ fn integer_array(
         )
     };
     if !accepted {
-        return Err(vm.type_error("Atomics : ce type de tableau n'est pas accepté"));
+        return Err(vm.type_error("Atomics: this array type is not accepted"));
     }
     Ok((id, view.kind, length))
 }
@@ -60,7 +60,7 @@ fn integer_array(
 /// tampon du tableau est immuable.
 fn writable_array(vm: &mut Vm, value: &Value) -> JsResult<(ObjId, ElementKind, usize)> {
     if value.as_object().is_some_and(|id| vm.typed_immutable(id)) {
-        return Err(vm.type_error("Atomics : le tampon du tableau est immuable"));
+        return Err(vm.type_error("Atomics: the buffer of the array is immutable"));
     }
     integer_array(vm, value, false)
 }
@@ -69,7 +69,7 @@ fn writable_array(vm: &mut Vm, value: &Value) -> JsResult<(ObjId, ElementKind, u
 fn access_index(vm: &mut Vm, request: &Value, length: usize) -> JsResult<usize> {
     let index = to_index(vm, request)?;
     if index >= length {
-        return Err(vm.error("RangeError", "Atomics : index hors du tableau"));
+        return Err(vm.error("RangeError", "Atomics: index out of the array"));
     }
     Ok(index)
 }
@@ -91,12 +91,14 @@ fn operand(vm: &mut Vm, kind: ElementKind, value: &Value) -> JsResult<Value> {
 /// détacher ou rétrécir le tampon.
 fn element_offset(vm: &mut Vm, id: ObjId, index: usize) -> JsResult<(ObjId, usize)> {
     let Some(view) = vm.typed_array(id) else {
-        return Err(vm.type_error("un tableau typé est attendu"));
+        return Err(vm.type_error("a typed array is expected"));
     };
     match vm.typed_length(id) {
-        None => Err(vm.type_error("le tableau typé est détaché ou hors des bornes de son tampon")),
+        None => {
+            Err(vm.type_error("the typed array is detached or out of the bounds of its buffer"))
+        }
         Some(length) if index >= length => {
-            Err(vm.error("RangeError", "Atomics : index hors du tableau"))
+            Err(vm.error("RangeError", "Atomics: index out of the array"))
         }
         Some(_) => Ok((view.buffer, view.offset + index * view.kind.size())),
     }
@@ -307,7 +309,7 @@ fn wait_request(vm: &mut Vm, args: &[Value], blocking: bool) -> JsResult<WaitReq
         .and_then(|buffer| vm.buffer(buffer))
         .and_then(|b| b.shared.clone());
     let Some(shared) = shared else {
-        return Err(vm.type_error("Atomics : le tampon doit être partagé pour y attendre"));
+        return Err(vm.type_error("Atomics: the buffer must be shared to wait on it"));
     };
     let index = access_index(vm, &arg(args, 1), length)?;
     let expected = operand(vm, kind, &arg(args, 2))?;
@@ -321,7 +323,7 @@ fn wait_request(vm: &mut Vm, args: &[Value], blocking: bool) -> JsResult<WaitReq
         ))
     };
     if blocking && !vm.can_block {
-        return Err(vm.type_error("Atomics.wait : cet agent ne peut pas s'endormir"));
+        return Err(vm.type_error("Atomics.wait: this agent cannot sleep"));
     }
     let (buffer, start) = element_offset(vm, id, index)?;
     let size = kind.size();
@@ -331,7 +333,7 @@ fn wait_request(vm: &mut Vm, args: &[Value], blocking: bool) -> JsResult<WaitReq
     };
     let expected = bits(kind, &expected) & mask;
     let Some(data) = vm.buffer(buffer).cloned() else {
-        return Err(vm.type_error("un tableau typé est attendu"));
+        return Err(vm.type_error("a typed array is expected"));
     };
     Ok(WaitRequest {
         shared,
@@ -439,7 +441,7 @@ fn atomics_pause(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     match arg(args, 0) {
         Value::Undefined => {}
         Value::Number(n) if n.is_finite() && n.fract() == 0.0 => {}
-        _ => return Err(vm.type_error("Atomics.pause : un entier est attendu")),
+        _ => return Err(vm.type_error("Atomics.pause: an integer is expected")),
     }
     std::hint::spin_loop();
     Ok(Value::Undefined)

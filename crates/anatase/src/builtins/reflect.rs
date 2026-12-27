@@ -11,7 +11,7 @@ use crate::vm::{JsResult, NativeFn, Vm};
 fn target(vm: &mut Vm, args: &[Value], method: &str) -> JsResult<ObjId> {
     match arg(args, 0).as_object() {
         Some(id) => Ok(id),
-        None => Err(vm.type_error(&format!("Reflect.{method} : la cible doit être un objet"))),
+        None => Err(vm.type_error(&format!("Reflect.{method}: the target must be an object"))),
     }
 }
 
@@ -20,7 +20,7 @@ pub(crate) fn list_from_array_like(vm: &mut Vm, value: &Value) -> JsResult<Vec<V
     /// Borne la mémoire qu'une « liste » de longueur déclarée peut réserver.
     const MAX_LIST: f64 = 1_000_000.0;
     if value.as_object().is_none() {
-        return Err(vm.type_error("une liste d'arguments (objet de type tableau) est attendue"));
+        return Err(vm.type_error("an argument list (array-like object) is expected"));
     }
     let length = vm.get(value, "length")?;
     let length = vm.to_number(&length)?;
@@ -30,7 +30,7 @@ pub(crate) fn list_from_array_like(vm: &mut Vm, value: &Value) -> JsResult<Vec<V
         length.trunc().max(0.0)
     };
     if length > MAX_LIST {
-        return Err(vm.error("RangeError", "liste d'arguments trop longue"));
+        return Err(vm.error("RangeError", "argument list too long"));
     }
     #[expect(
         clippy::cast_possible_truncation,
@@ -55,7 +55,7 @@ fn reflect_construct(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let constructor = arg(args, 0);
     let new_target = args.get(2).cloned().unwrap_or_else(|| constructor.clone());
     if !vm.is_constructor(&constructor) || !vm.is_constructor(&new_target) {
-        return Err(vm.type_error("Reflect.construct : un constructeur est attendu"));
+        return Err(vm.type_error("Reflect.construct: a constructor is expected"));
     }
     let list = list_from_array_like(vm, &arg(args, 1))?;
     vm.construct(&constructor, &list, &new_target)
@@ -114,7 +114,7 @@ fn reflect_set_prototype_of(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsRes
         Value::Object(proto) => Some(proto),
         _ => {
             return Err(
-                vm.type_error("Reflect.setPrototypeOf : le prototype doit être un objet ou null")
+                vm.type_error("Reflect.setPrototypeOf: the prototype must be an object or null")
             );
         }
     };
