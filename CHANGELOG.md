@@ -73,6 +73,9 @@ of the version.
 
 ### Fixed
 
+- A page loaded from the network could show a local file (`file:///…`) as an image, a
+  background, a style sheet or a frame when the browser loaded it itself (`--single-process`,
+  captures). Refused, as it already was with a renderer process.
 - With a renderer process, a background image named by a style sheet that arrives after the
   page is loaded is now asked for. A font declared by such a sheet is now loaded, in every
   mode.

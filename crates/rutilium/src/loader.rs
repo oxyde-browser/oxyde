@@ -873,6 +873,17 @@ pub(crate) fn fetch_resource(
         return link.get(url, initiator, kind);
     }
     match url.scheme() {
+        // A local file is only read for a local document, or for no
+        // document at all (an address typed by the user). The browser
+        // holds the same rule for its renderer processes; this one covers
+        // the pages it loads itself (`--single-process`, captures).
+        "file" if initiator.is_some_and(|document| document.scheme() != "file") => {
+            Err(LoadError::other(
+                tr("Access denied", "Accès refusé"),
+                format!("{url} — a web page cannot read a local file."),
+                "ERR_ACCESS_DENIED",
+            ))
+        }
         "file" => read_file(url).map(|bytes| (url.clone(), bytes)),
         // Les pages internes (nouvel onglet) sont dessinées par l'interface.
         "about" => Ok((url.clone(), Vec::new())),
@@ -1310,6 +1321,27 @@ pub(crate) fn blank_page() -> Page {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_document_of_the_web_reads_no_local_file() {
+        let path = std::env::temp_dir().join(format!("rutilium-local-{}.txt", std::process::id()));
+        std::fs::write(&path, "local").expect("temporary file");
+        let file = Url::from_file_path(&path).expect("absolute path");
+        let web = Url::parse("https://exemple.test/page.html").expect("url");
+        // Whatever the resource is: an image, a style sheet, a frame.
+        for kind in [Resource::Image, Resource::Style, Resource::Frame] {
+            let refused = fetch_resource(&file, Some(&web), kind).expect_err("refused");
+            assert_eq!(refused.code, "ERR_ACCESS_DENIED");
+        }
+        let many = fetch_many(std::slice::from_ref(&file), &web, Resource::Image);
+        assert!(matches!(many.as_slice(), [Err(error)] if error.code == "ERR_ACCESS_DENIED"));
+        // A local document reads it, and so does an address with no
+        // document behind it.
+        let local = Url::parse("file:///C:/page.html").expect("url");
+        assert!(fetch_resource(&file, Some(&local), Resource::Image).is_ok());
+        assert!(fetch(&file).is_ok());
+        let _ = std::fs::remove_file(&path);
+    }
 
     #[test]
     fn a_script_added_with_a_data_address_runs() {
