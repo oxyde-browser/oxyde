@@ -31,7 +31,7 @@ fn wrap_range(vm: &mut Vm, id: usize) -> Value {
 fn new_range(vm: &mut Vm, start: Boundary, end: Boundary) -> JsResult {
     match host(vm).and_then(|h| h.doc.add_range(start, end)) {
         Some(id) => Ok(wrap_range(vm, id)),
-        None => Err(vm.error("RangeError", "trop de plages créées par cette page")),
+        None => Err(vm.error("RangeError", "too many ranges created by this page")),
     }
 }
 
@@ -44,7 +44,7 @@ fn range_of(vm: &mut Vm, value: &Value) -> JsResult<(usize, LiveRange)> {
         .and_then(|id| Some((id, host(vm)?.doc.range(id)?)));
     match found {
         Some(found) => Ok(found),
-        None => Err(vm.error("TypeError", "receveur attendu : un Range")),
+        None => Err(vm.error("TypeError", "receiver expected: a Range")),
     }
 }
 
@@ -66,7 +66,7 @@ fn apply<T>(
 
 fn need(vm: &mut Vm, args: &[Value], count: usize) -> JsResult<()> {
     if args.len() < count {
-        return Err(vm.error("TypeError", "il manque un argument"));
+        return Err(vm.error("TypeError", "an argument is missing"));
     }
     Ok(())
 }
@@ -79,7 +79,7 @@ fn offset(vm: &mut Vm, value: &Value) -> JsResult<u32> {
 
 pub(super) fn range_ctor(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
     if !vm.is_constructing() {
-        return Err(vm.error("TypeError", "Range doit être appelé avec « new »"));
+        return Err(vm.error("TypeError", "Range must be called with 'new'"));
     }
     let document = host(vm).map_or_else(|| Document::new().root(), |h| h.document);
     new_range(vm, (document, 0), (document, 0))

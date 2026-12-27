@@ -27,11 +27,11 @@ pub enum DecodeError {
 impl std::fmt::Display for DecodeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Truncated => f.write_str("message tronqué"),
-            Self::UnknownVariant(tag) => write!(f, "variante inconnue ({tag})"),
-            Self::InvalidText => f.write_str("texte qui n'est pas de l'UTF-8"),
-            Self::InvalidValue => f.write_str("valeur hors du domaine attendu"),
-            Self::TrailingBytes => f.write_str("octets en trop après le message"),
+            Self::Truncated => f.write_str("truncated message"),
+            Self::UnknownVariant(tag) => write!(f, "unknown variant ({tag})"),
+            Self::InvalidText => f.write_str("text that is not UTF-8"),
+            Self::InvalidValue => f.write_str("value out of the expected domain"),
+            Self::TrailingBytes => f.write_str("extra bytes after the message"),
         }
     }
 }

@@ -370,7 +370,7 @@ impl Client {
                         // Jamais de rétrogradation de https vers http.
                         if current.url.scheme() == "https" && next.scheme() != "https" {
                             return Err(NetError::InvalidRequest(format!(
-                                "redirection non sécurisée vers {next}"
+                                "insecure redirect to {next}"
                             )));
                         }
                         let to_get = status == StatusCode::SEE_OTHER

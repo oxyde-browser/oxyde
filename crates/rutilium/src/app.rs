@@ -126,7 +126,7 @@ fn near(a: (f32, f32), b: (f32, f32)) -> bool {
 /// Place `text` dans le presse-papiers ; un refus du système est signalé.
 fn set_clipboard(text: String) {
     if let Err(error) = arboard::Clipboard::new().and_then(|mut c| c.set_text(text)) {
-        eprintln!("presse-papiers non écrit : {error}");
+        eprintln!("clipboard not written: {error}");
     }
 }
 
@@ -171,10 +171,7 @@ impl App {
         // ceux qu'une autre fenêtre a pu écrire entre-temps.
         if self.browser.is_private() {
             if let Err(error) = profile.merge_bookmarks(&mut self.browser.bookmarks) {
-                eprintln!(
-                    "favoris non enregistrés ({}) : {error}",
-                    profile.dir().display()
-                );
+                eprintln!("bookmarks not saved ({}): {error}", profile.dir().display());
             }
             return;
         }
@@ -189,10 +186,7 @@ impl App {
             .and_then(|()| profile.save_bookmarks(&mut self.browser.bookmarks))
             .and_then(|()| profile.save_settings(&mut self.browser.settings));
         if let Err(error) = result {
-            eprintln!(
-                "profil non enregistré ({}) : {error}",
-                profile.dir().display()
-            );
+            eprintln!("profile not saved ({}): {error}", profile.dir().display());
         }
     }
 
@@ -301,7 +295,7 @@ impl App {
                 Command::CloseWindow => event_loop.exit(),
                 Command::PrivateWindow => {
                     if let Err(error) = self.spawn_private_window() {
-                        eprintln!("fenêtre privée non ouverte : {error}");
+                        eprintln!("private window not opened: {error}");
                     }
                 }
                 Command::ImportBookmarks(file) => {

@@ -116,7 +116,7 @@ impl Client {
                         }
                         if current.url.scheme() == "https" && next.scheme() != "https" {
                             return Err(NetError::InvalidRequest(format!(
-                                "redirection non sécurisée vers {next}"
+                                "insecure redirect to {next}"
                             )));
                         }
                         if status == StatusCode::SEE_OTHER {
@@ -154,9 +154,9 @@ impl Client {
                     Ok(Some(frame)) => frame?,
                 };
                 if let Some(chunk) = frame.data_ref() {
-                    let bytes = inflater
-                        .push(chunk)
-                        .map_err(|_| NetError::Encoding("flux compressé illisible".to_owned()))?;
+                    let bytes = inflater.push(chunk).map_err(|_| {
+                        NetError::Encoding("unreadable compressed stream".to_owned())
+                    })?;
                     if !bytes.is_empty() && !cancelled.load(Ordering::Relaxed) {
                         on_event(StreamEvent::Chunk(bytes));
                     }

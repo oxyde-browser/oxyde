@@ -27,7 +27,7 @@ fn read_definitions(directory: &Path) -> Result<Vec<Definition>, Box<dyn std::er
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args = std::env::args().skip(1);
     let (Some(input), Some(output), None) = (args.next(), args.next(), args.next()) else {
-        return Err("usage : rutilium_bindings <dossier IDL> <fichier Rust produit>".into());
+        return Err("usage: rutilium_bindings <IDL folder> <generated Rust file>".into());
     };
     let definitions = read_definitions(Path::new(&input))?;
     let interfaces = resolve(&definitions)?;

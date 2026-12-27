@@ -805,10 +805,10 @@ fn parse_typed(source: &str, content_type: Option<&str>) -> (Document, Option<&'
         Err(error) => {
             let message = error.to_string().replace('&', "&amp;").replace('<', "&lt;");
             let page = format!(
-                "<!DOCTYPE html><html><head><title>Erreur d'analyse XML</title></head>\
+                "<!DOCTYPE html><html><head><title>XML parsing error</title></head>\
                  <body><parsererror style=\"display:block;white-space:pre-wrap;\
                  border:2px solid #c00;padding:1em;margin:1em;background:#fdd;color:#000\">\
-                 <h3>Ce document XML est mal formé.</h3><div>{message}</div>\
+                 <h3>This XML document is not well formed.</h3><div>{message}</div>\
                  </parsererror></body></html>"
             );
             (rutilium_html::parse_document(&page), None)
@@ -4479,7 +4479,7 @@ mod tests {
         );
         p.run_scripts();
         // Le refus vient du constructeur `Request`, que `fetch` appelle.
-        assert_eq!(body_text(&p), "une requête GET ne peut pas avoir de corps");
+        assert_eq!(body_text(&p), "a GET request cannot have a body");
         let requests = p.take_fetches();
         assert_eq!(requests.len(), 3);
         let pair = |n: &str, v: &str| (n.to_owned(), v.to_owned());

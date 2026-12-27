@@ -56,7 +56,7 @@
   // Interfaces : l'objet global en est l'unique instance.
   const scopeInterface = (label) => {
     const ctor = function () {
-      throw new TypeError("constructeur illégal");
+      throw new TypeError("illegal constructor");
     };
     define(ctor, "name", { value: label });
     define(ctor, Symbol.hasInstance, { value: (value) => value === global });
@@ -74,7 +74,7 @@
     return list === undefined || list === null ? [] : Array.from(list);
   };
   expose("postMessage", function postMessage(message, options = undefined) {
-    if (arguments.length < 1) throw new TypeError("postMessage : un message est requis");
+    if (arguments.length < 1) throw new TypeError("postMessage: a message is required");
     if (!closed) toParent(message, portsOf(options));
   });
   expose("close", function close() {
@@ -86,13 +86,13 @@
       try {
         address = new URL(String(url), global.location.href).href;
       } catch {
-        throw new DOMException("importScripts : adresse invalide", "SyntaxError");
+        throw new DOMException("importScripts: invalid address", "SyntaxError");
       }
       let source = imported.get(address);
       // Address computed by the script: it could not be read ahead of time.
       if (source === undefined) source = readScript(address);
       if (source === undefined) {
-        throw new DOMException("importScripts : « " + address + " » n'a pas pu être chargé", "NetworkError");
+        throw new DOMException("importScripts: ' " + address + " ' could not be loaded", "NetworkError");
       }
       runScript(source);
     }

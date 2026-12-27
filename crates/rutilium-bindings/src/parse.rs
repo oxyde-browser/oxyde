@@ -170,11 +170,11 @@ impl Lexer<'_> {
                                 match self.bump() {
                                     Some('/') if previous == '*' => break,
                                     Some(c) => previous = c,
-                                    None => return self.error("commentaire non fermé"),
+                                    None => return self.error("unterminated comment"),
                                 }
                             }
                         }
-                        _ => return self.error("« / » inattendu"),
+                        _ => return self.error("unexpected '/'"),
                     }
                 }
                 _ => return Ok(()),
@@ -221,7 +221,7 @@ impl Lexer<'_> {
             };
             return match value {
                 Some(value) => Ok(Token::Number(value)),
-                None => self.error(format!("nombre invalide : {text}")),
+                None => self.error(format!("invalid number: {text}")),
             };
         }
         if c == '"' {
@@ -231,7 +231,7 @@ impl Lexer<'_> {
                 match self.bump() {
                     Some('"') => return Ok(Token::Str(text)),
                     Some(c) => text.push(c),
-                    None => return self.error("chaîne non fermée"),
+                    None => return self.error("unterminated string"),
                 }
             }
         }
@@ -244,7 +244,7 @@ impl Lexer<'_> {
                 return Ok(Token::Punct(punct));
             }
         }
-        self.error(format!("caractère inattendu « {c} »"))
+        self.error(format!("unexpected character '{c}'"))
     }
 
     /// Vrai si le point courant commence un nombre (`.5`) et non `...`.
@@ -294,7 +294,7 @@ impl Parser<'_> {
         if self.eat_punct(punct)? {
             Ok(())
         } else {
-            self.error(format!("« {punct} » attendu"))
+            self.error(format!("'{punct}' expected"))
         }
     }
 
@@ -313,7 +313,7 @@ impl Parser<'_> {
     /// Identifiant ; un tiret bas initial (`_interface`) échappe un mot réservé.
     fn identifier(&mut self) -> PResult<String> {
         let Token::Ident(name) = &self.token else {
-            return self.error("identifiant attendu");
+            return self.error("identifier expected");
         };
         let name = name.strip_prefix('_').unwrap_or(name).to_owned();
         self.advance()?;
@@ -335,7 +335,7 @@ impl Parser<'_> {
                         return Ok(());
                     }
                 }
-                Token::Eof => return self.error("attributs étendus non fermés"),
+                Token::Eof => return self.error("unterminated extended attributes"),
                 _ => {}
             }
         }
@@ -344,7 +344,7 @@ impl Parser<'_> {
     /// Type, rendu sous forme de texte normalisé.
     fn ty(&mut self, depth: usize) -> PResult<String> {
         if depth > MAX_TYPE_DEPTH {
-            return self.error("type trop imbriqué");
+            return self.error("type nested too deeply");
         }
         self.extended_attributes()?;
         let mut text = if self.eat_punct("(")? {
@@ -354,7 +354,7 @@ impl Parser<'_> {
             }
             self.expect_punct(")")?;
             if members.len() < 2 {
-                return self.error("un type union a au moins deux membres");
+                return self.error("a union type has at least two members");
             }
             format!("({})", members.join(" or "))
         } else {
@@ -404,7 +404,7 @@ impl Parser<'_> {
                         Token::Punct("," | ")") if depth == 0 => break,
                         Token::Punct("[" | "{" | "(") => depth += 1,
                         Token::Punct("]" | "}" | ")") => depth = depth.saturating_sub(1),
-                        Token::Eof => return self.error("arguments non fermés"),
+                        Token::Eof => return self.error("unterminated arguments"),
                         _ => {}
                     }
                     self.advance()?;
@@ -429,9 +429,9 @@ impl Parser<'_> {
                 "false" => 0.0,
                 "Infinity" => f64::INFINITY,
                 "NaN" => f64::NAN,
-                _ => return self.error("valeur de constante invalide"),
+                _ => return self.error("invalid constant value"),
             },
-            _ => return self.error("valeur de constante attendue"),
+            _ => return self.error("constant value expected"),
         };
         Ok(if negative { -value } else { value })
     }
@@ -441,7 +441,7 @@ impl Parser<'_> {
         loop {
             match self.advance()? {
                 Token::Punct(";") => return Ok(()),
-                Token::Eof => return self.error("« ; » attendu"),
+                Token::Eof => return self.error("';' expected"),
                 _ => {}
             }
         }
@@ -498,7 +498,7 @@ impl Parser<'_> {
             }));
         }
         if readonly {
-            return self.error("« attribute » attendu après « readonly »");
+            return self.error("'attribute' expected after 'readonly'");
         }
         // Opération, éventuellement spéciale (`getter`, `setter`, `deleter`).
         let mut special = false;
@@ -526,7 +526,7 @@ impl Parser<'_> {
                 is_static,
             })),
             None if special => Ok(None),
-            None => self.error("nom d'opération attendu"),
+            None => self.error("operation name expected"),
         }
     }
 
@@ -545,7 +545,7 @@ impl Parser<'_> {
         let mut members = Vec::new();
         while !self.eat_punct("}")? {
             if self.token == Token::Eof {
-                return self.error("« } » attendu");
+                return self.error("'}' expected");
             }
             members.extend(self.member()?);
         }
@@ -567,7 +567,7 @@ impl Parser<'_> {
                 Token::Punct("{") => depth += 1,
                 Token::Punct("}") => depth = depth.saturating_sub(1),
                 Token::Punct(";") if depth == 0 => return Ok(()),
-                Token::Eof => return self.error("définition non fermée"),
+                Token::Eof => return self.error("unterminated definition"),
                 _ => {}
             }
         }
@@ -618,7 +618,7 @@ impl Parser<'_> {
         // `Cible includes Mixin;`
         let target = self.identifier()?;
         if !self.eat_word("includes")? {
-            return self.error(format!("définition inconnue : « {target} »"));
+            return self.error(format!("unknown definition: '{target}'"));
         }
         let mixin = self.identifier()?;
         self.expect_punct(";")?;
@@ -693,10 +693,7 @@ pub fn resolve(definitions: &[Definition]) -> Result<Vec<Interface>, IdlError> {
     let mut resolved: Vec<Interface> = Vec::new();
     for interface in interfaces().filter(|i| !i.partial && i.kind != InterfaceKind::Mixin) {
         if resolved.iter().any(|r| r.name == interface.name) {
-            return Err(error(format!(
-                "interface {} définie deux fois",
-                interface.name
-            )));
+            return Err(error(format!("interface {} defined twice", interface.name)));
         }
         let mut merged = interface.clone();
         merged.members.clear();
@@ -718,7 +715,7 @@ pub fn resolve(definitions: &[Definition]) -> Result<Vec<Interface>, IdlError> {
     for partial in interfaces().filter(|i| i.partial && i.kind != InterfaceKind::Mixin) {
         let Some(target) = resolved.iter_mut().find(|r| r.name == partial.name) else {
             return Err(error(format!(
-                "définition partielle d'une interface inconnue : {}",
+                "partial definition of an unknown interface: {}",
                 partial.name
             )));
         };
@@ -731,11 +728,11 @@ pub fn resolve(definitions: &[Definition]) -> Result<Vec<Interface>, IdlError> {
             continue;
         };
         let Some(members) = mixin_members(mixin) else {
-            return Err(error(format!("mixin inconnu : {mixin}")));
+            return Err(error(format!("unknown mixin: {mixin}")));
         };
         let Some(target) = resolved.iter_mut().find(|r| r.name == *target) else {
             return Err(error(format!(
-                "« {target} includes {mixin} » : interface inconnue"
+                "'{target} includes {mixin}': unknown interface"
             )));
         };
         for member in &members {
@@ -747,7 +744,7 @@ pub fn resolve(definitions: &[Definition]) -> Result<Vec<Interface>, IdlError> {
             && !resolved.iter().any(|r| r.name == *parent)
         {
             return Err(error(format!(
-                "{} hérite d'une interface inconnue : {parent}",
+                "{} inherits from an unknown interface: {parent}",
                 interface.name
             )));
         }

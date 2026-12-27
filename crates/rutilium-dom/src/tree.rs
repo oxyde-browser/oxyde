@@ -104,7 +104,7 @@ impl fmt::Display for DomError {
 
 impl std::error::Error for DomError {}
 
-const NOT_A_CHILD: &str = "le nœud de référence n'est pas un enfant de ce parent";
+const NOT_A_CHILD: &str = "the reference node is not a child of this parent";
 
 impl Document {
     fn is_element_node(&self, node: NodeId) -> bool {
@@ -146,11 +146,11 @@ impl Document {
         replacing: bool,
     ) -> Result<(), DomError> {
         if !self.can_have_children(parent) {
-            return Err(DomError::hierarchy("ce nœud ne peut pas avoir d'enfants"));
+            return Err(DomError::hierarchy("this node cannot have children"));
         }
         if self.contains(node, parent) {
             return Err(DomError::hierarchy(
-                "un nœud ne s'insère pas dans son propre sous-arbre",
+                "a node cannot be inserted into its own subtree",
             ));
         }
         if let Some(c) = child
@@ -161,16 +161,18 @@ impl Document {
         let to_document = self.is_document(parent);
         match &self.node(node).data {
             NodeData::Document | NodeData::Attr(_) => {
-                return Err(DomError::hierarchy("ce nœud ne s'insère pas dans un arbre"));
+                return Err(DomError::hierarchy(
+                    "this node cannot be inserted into a tree",
+                ));
             }
             NodeData::Text(_) | NodeData::CData(_) if to_document => {
                 return Err(DomError::hierarchy(
-                    "un document n'a pas de texte pour enfant",
+                    "a document cannot have a text node as a child",
                 ));
             }
             NodeData::Doctype { .. } if !to_document => {
                 return Err(DomError::hierarchy(
-                    "un DOCTYPE n'est l'enfant que d'un document",
+                    "a DOCTYPE can only be the child of a document",
                 ));
             }
             _ => {}
@@ -195,7 +197,7 @@ impl Document {
         });
         let before_doctype = !replacing && child.is_some_and(|c| self.is_doctype_node(c));
         let refused = Err(DomError::hierarchy(
-            "un document n'a qu'un DOCTYPE, suivi d'un seul élément",
+            "a document has only one DOCTYPE, followed by a single element",
         ));
         match &self.node(node).data {
             NodeData::Fragment => {
@@ -383,7 +385,7 @@ impl Document {
         match self.node(node).parent {
             Some(parent) if self.is_document(parent) => Err(DomError::new(
                 DomErrorKind::NoModificationAllowed,
-                "l'élément racine d'un document ne se remplace pas ainsi",
+                "the root element of a document cannot be replaced this way",
             )),
             parent => Ok(parent),
         }
@@ -427,7 +429,7 @@ impl Document {
     pub fn pre_remove(&mut self, child: NodeId, parent: NodeId) -> Result<(), DomError> {
         if self.node(child).parent != Some(parent) {
             return Err(DomError::not_found(
-                "le nœud n'est pas un enfant de ce parent",
+                "the node is not a child of this parent",
             ));
         }
         self.detach(child);
@@ -451,7 +453,7 @@ impl Document {
             || self.composed_root(parent) != self.composed_root(node)
             || self.contains(node, parent)
         {
-            return Err(DomError::hierarchy("ce nœud ne peut pas être déplacé ici"));
+            return Err(DomError::hierarchy("this node cannot be moved here"));
         }
         if let Some(c) = child
             && self.node(c).parent != Some(parent)
@@ -461,7 +463,7 @@ impl Document {
         let movable = self.is_element_node(node) || self.character_data(node).is_some();
         if !movable || (self.is_text_node(node) && self.is_document(parent)) {
             return Err(DomError::hierarchy(
-                "seuls un élément ou un texte se déplacent",
+                "only an element or a text node can be moved",
             ));
         }
         if self.is_document(parent)

@@ -85,7 +85,7 @@ pub(super) fn animate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         easing: vm.to_string(&arg(args, 7))?.to_string(),
     };
     let Some(animations) = clock(vm) else {
-        return Err(vm.error("TypeError", "animation : la page n'a pas d'horloge"));
+        return Err(vm.error("TypeError", "animation: the page has no clock"));
     };
     let added = animations.script(|animator, now| animator.add_script_animation(node, &spec, now));
     match added {

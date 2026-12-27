@@ -148,7 +148,7 @@ fn launch() -> std::io::Result<rutilium_sandbox::Spawned> {
         match rutilium_sandbox::spawn(&executable, &arguments, rutilium_sandbox::Policy::Locked) {
             Ok(spawned) => return Ok(spawned),
             Err(error) => {
-                eprintln!("bac à sable indisponible, processus de rendu lancé sans lui : {error}");
+                eprintln!("sandbox unavailable, renderer process launched without it: {error}");
             }
         }
     }
@@ -347,7 +347,7 @@ impl RemotePage {
                         // Canal fermé ou message illisible : le processus
                         // est perdu, ou ne mérite plus d'être écouté.
                         if !matches!(error, ChannelError::Closed) {
-                            eprintln!("processus de rendu écarté : {error}");
+                            eprintln!("renderer process discarded: {error}");
                             self.process.kill();
                         }
                         self.crashed = true;
@@ -407,7 +407,7 @@ impl RemotePage {
                             redraw = true;
                         }
                         Err(error) => {
-                            eprintln!("processus de rendu écarté : image illisible ({error})");
+                            eprintln!("renderer process discarded: unreadable image ({error})");
                             self.process.kill();
                             self.crashed = true;
                             return true;
@@ -553,7 +553,7 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
                 // ira dans un processus à lui.
                 lock.redirected = Some(final_url);
                 drop(lock);
-                return refused(target, "redirection vers un autre site.");
+                return refused(target, "redirect to another site.");
             }
             lock.site = Some(final_url.clone());
             NetworkReply::Resource(Ok((final_url.to_string(), Bytes(bytes))))

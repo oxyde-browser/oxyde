@@ -26,7 +26,7 @@
   // ---- Subscriber ----------------------------------------------------------------------------------------------
   const stateOf = (subscriber) => {
     const state = subscribers.get(subscriber);
-    if (state === undefined) throw new TypeError("un Subscriber est attendu");
+    if (state === undefined) throw new TypeError("a Subscriber is expected");
     return state;
   };
   // Ferme l'abonnement : le signal est abandonné, puis les fonctions de
@@ -46,20 +46,20 @@
   }
   class Subscriber {
     constructor(guard) {
-      if (guard !== key) throw new TypeError("Subscriber : constructeur illégal");
+      if (guard !== key) throw new TypeError("Subscriber: illegal constructor");
       subscribers.set(this, {
         active: true, observers: [], teardowns: [], controller: new AbortController(),
       });
     }
     next(value) {
       const state = stateOf(this);
-      if (arguments.length === 0) throw new TypeError("next : un argument est attendu");
+      if (arguments.length === 0) throw new TypeError("next: an argument is expected");
       if (!state.active) return;
       for (const observer of [...state.observers]) observer.next(value);
     }
     error(error) {
       const state = stateOf(this);
-      if (arguments.length === 0) throw new TypeError("error : un argument est attendu");
+      if (arguments.length === 0) throw new TypeError("error: an argument is expected");
       if (!state.active) {
         report(error);
         return;
@@ -75,7 +75,7 @@
     }
     addTeardown(teardown) {
       const state = stateOf(this);
-      if (typeof teardown !== "function") throw new TypeError("addTeardown : une fonction est attendue");
+      if (typeof teardown !== "function") throw new TypeError("addTeardown: a function is expected");
       if (state.active) {
         state.teardowns.push(teardown);
         return;
@@ -93,7 +93,7 @@
   // ---- Abonnement ----------------------------------------------------------------------------------------------
   const callable = (value, name) => {
     if (value !== undefined && typeof value !== "function") {
-      throw new TypeError(name + " : une fonction est attendue");
+      throw new TypeError(name + ": a function is expected");
     }
     return value;
   };
@@ -112,7 +112,7 @@
     let complete;
     if (typeof observer === "function") next = observer;
     else if (observer !== undefined && observer !== null) {
-      if (!isObject(observer)) throw new TypeError("subscribe : un observateur est attendu");
+      if (!isObject(observer)) throw new TypeError("subscribe: an observer is expected");
       complete = callable(observer.complete, "complete");
       error = callable(observer.error, "error");
       next = callable(observer.next, "next");
@@ -125,10 +125,10 @@
   }
   const signalOf = (options) => {
     if (options === undefined || options === null) return undefined;
-    if (!isObject(options)) throw new TypeError("les options sont un dictionnaire");
+    if (!isObject(options)) throw new TypeError("the options are a dictionary");
     const signal = options.signal;
     if (signal !== undefined && !(signal instanceof AbortSignal)) {
-      throw new TypeError("signal : un AbortSignal est attendu");
+      throw new TypeError("signal: an AbortSignal is expected");
     }
     return signal;
   };
@@ -171,7 +171,7 @@
     }
   }
   const thisObservable = (value) => {
-    if (!observables.has(value)) throw new TypeError("un Observable est attendu");
+    if (!observables.has(value)) throw new TypeError("an Observable is expected");
     return value;
   };
   // Observable dont l'abonnement exécute `steps(subscriber)`.
@@ -181,7 +181,7 @@
     return observable;
   };
   const fn = (value, name) => {
-    if (typeof value !== "function") throw new TypeError(name + " : une fonction est attendue");
+    if (typeof value !== "function") throw new TypeError(name + ": a function is expected");
     return value;
   };
   // Entier « unsigned long long » de Web IDL, sans contrôle d'intervalle.
@@ -195,18 +195,18 @@
   const getMethod = (value, name) => {
     const method = value[name];
     if (method === undefined || method === null) return undefined;
-    if (typeof method !== "function") throw new TypeError("la méthode d'itération n'est pas une fonction");
+    if (typeof method !== "function") throw new TypeError("the iteration method is not a function");
     return method;
   };
   const openIterator = (value, method) => {
     const iterator = method.call(value);
-    if (!isObject(iterator)) throw new TypeError("l'itérateur n'est pas un objet");
+    if (!isObject(iterator)) throw new TypeError("the iterator is not an object");
     return { iterator, next: iterator.next };
   };
   // Itérateur asynchrone posé sur un itérateur synchrone.
   const asyncFromSync = (record) => {
     const settle = (result) => {
-      if (!isObject(result)) throw new TypeError("le résultat d'itération n'est pas un objet");
+      if (!isObject(result)) throw new TypeError("the iteration result is not an object");
       const done = Boolean(result.done);
       return Promise.resolve(result.value).then((value) => ({ value, done }));
     };
@@ -233,13 +233,13 @@
   function getIterator(value, isAsync) {
     if (!isAsync) {
       const method = getMethod(value, Symbol.iterator);
-      if (method === undefined) throw new TypeError("la valeur n'est pas itérable");
+      if (method === undefined) throw new TypeError("the value is not iterable");
       return openIterator(value, method);
     }
     const method = getMethod(value, Symbol.asyncIterator);
     if (method !== undefined) {
       const iterator = method.call(value);
-      if (!isObject(iterator)) throw new TypeError("l'itérateur n'est pas un objet");
+      if (!isObject(iterator)) throw new TypeError("the iterator is not an object");
       // Une erreur à la lecture de `next` attend le premier pas.
       try {
         return { iterator, next: iterator.next };
@@ -248,7 +248,7 @@
       }
     }
     const fallback = getMethod(value, Symbol.iterator);
-    if (fallback === undefined) throw new TypeError("la valeur n'est pas itérable");
+    if (fallback === undefined) throw new TypeError("the value is not iterable");
     return asyncFromSync(openIterator(value, fallback));
   }
   function fromIterable(value) {
@@ -271,14 +271,14 @@
         const method = getMethod(record.iterator, "return");
         if (method === undefined) return;
         const result = method.call(record.iterator, signal.reason);
-        if (!isObject(result)) throw new TypeError("return() doit rendre un Object");
+        if (!isObject(result)) throw new TypeError("return() must return an Object");
       });
       for (;;) {
         let done;
         let item;
         try {
           const result = record.next.call(record.iterator);
-          if (!isObject(result)) throw new TypeError("le résultat d'itération n'est pas un objet");
+          if (!isObject(result)) throw new TypeError("the iteration result is not an object");
           done = Boolean(result.done);
           if (!done) item = result.value;
         } catch (error) {
@@ -323,7 +323,7 @@
           return;
         }
         Promise.resolve(result).then((settled) => {
-          if (!isObject(settled)) throw new TypeError("return() doit rendre un Object");
+          if (!isObject(settled)) throw new TypeError("return() must return an Object");
         });
       });
       const step = () => {
@@ -339,7 +339,7 @@
           let done;
           let item;
           try {
-            if (!isObject(result)) throw new TypeError("le résultat d'itération n'est pas un objet");
+            if (!isObject(result)) throw new TypeError("the iteration result is not an object");
             done = Boolean(result.done);
             if (!done) item = result.value;
           } catch (error) {
@@ -363,7 +363,7 @@
     });
   }
   function from(value) {
-    if (!isObject(value)) throw new TypeError("Observable.from : un objet est attendu");
+    if (!isObject(value)) throw new TypeError("Observable.from: an object is expected");
     if (observables.has(value)) return value;
     if (getMethod(value, Symbol.asyncIterator) !== undefined) return fromAsyncIterable(value);
     if (getMethod(value, Symbol.iterator) !== undefined) return fromIterable(value);
@@ -375,7 +375,7 @@
         }, (error) => subscriber.error(error));
       });
     }
-    throw new TypeError("Observable.from : la valeur n'est ni observable, ni itérable, ni une promesse");
+    throw new TypeError("Observable.from: the value is neither observable, nor iterable, nor a promise");
   }
 
   // ---- Opérateurs à promesse -----------------------------------------------------------------------------------
@@ -411,7 +411,7 @@
   // Opérateur qui interroge `predicate` sur chaque valeur.
   const testing = (source, predicate, options, name, onValue, onComplete) => {
     if (typeof predicate !== "function") {
-      return Promise.reject(new TypeError(name + " : une fonction est attendue"));
+      return Promise.reject(new TypeError(name + ": a function is expected"));
     }
     return promised(source, options, (resolve, reject, stop) => {
       let index = 0;
@@ -619,7 +619,7 @@
       let hooks = {};
       if (typeof inspector === "function") hooks.next = inspector;
       else if (inspector !== undefined && inspector !== null) {
-        if (!isObject(inspector)) throw new TypeError("inspect : un dictionnaire est attendu");
+        if (!isObject(inspector)) throw new TypeError("inspect: a dictionary is expected");
         hooks = {
           abort: callable(inspector.abort, "abort"),
           complete: callable(inspector.complete, "complete"),
@@ -756,7 +756,7 @@
           resolve(value);
           stop();
         },
-        complete() { reject(new RangeError("first : l'observable n'a émis aucune valeur")); },
+        complete() { reject(new RangeError("first: the observable emitted no value")); },
       }));
     }
     last(options = {}) {
@@ -770,14 +770,14 @@
           },
           complete() {
             if (found) resolve(latest);
-            else reject(new RangeError("last : l'observable n'a émis aucune valeur"));
+            else reject(new RangeError("last: the observable emitted no value"));
           },
         };
       }, false);
     }
     reduce(reducer, initialValue, options = {}) {
       if (typeof reducer !== "function") {
-        return Promise.reject(new TypeError("reduce : une fonction est attendue"));
+        return Promise.reject(new TypeError("reduce: a function is expected"));
       }
       let seeded = arguments.length > 1;
       let accumulator = initialValue;
@@ -802,7 +802,7 @@
           },
           complete() {
             if (seeded) resolve(accumulator);
-            else reject(new TypeError("reduce : observable vide, sans valeur initiale"));
+            else reject(new TypeError("reduce: empty observable, with no initial value"));
           },
         };
       });

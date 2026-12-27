@@ -40,7 +40,7 @@
   const DONE = 4;
 
   function invalidState(message) {
-    return new Error("InvalidStateError : " + message);
+    return new Error("InvalidStateError: " + message);
   }
 
   class XMLHttpRequest extends EventTargetBase {
@@ -70,10 +70,10 @@
 
     open(method, url, async = true) {
       if (arguments.length < 2) {
-        throw new TypeError("XMLHttpRequest.open : la méthode et l'adresse sont requises");
+        throw new TypeError("XMLHttpRequest.open: the method and the address are required");
       }
       if (async === false) {
-        throw new Error("InvalidAccessError : les requêtes synchrones ne sont pas prises en charge");
+        throw new Error("InvalidAccessError: synchronous requests are not supported");
       }
       this.#generation++;
       stopTimer(this.#timer);
@@ -93,14 +93,14 @@
 
     setRequestHeader(name, value) {
       if (this.readyState !== OPENED || this.#sent) {
-        throw invalidState("setRequestHeader exige une requête ouverte et non envoyée");
+        throw invalidState("setRequestHeader requires an open request that has not been sent");
       }
       this.#headers.push([String(name), String(value)]);
     }
 
     send(body = null) {
       if (this.readyState !== OPENED || this.#sent) {
-        throw invalidState("send exige une requête ouverte et non envoyée");
+        throw invalidState("send requires an open request that has not been sent");
       }
       this.#sent = true;
       const generation = this.#generation;
@@ -200,7 +200,7 @@
 
     overrideMimeType(mime) {
       if (this.readyState >= LOADING) {
-        throw invalidState("overrideMimeType exige une réponse pas encore reçue");
+        throw invalidState("overrideMimeType requires a response that has not been received yet");
       }
       this.#mime = String(mime);
     }

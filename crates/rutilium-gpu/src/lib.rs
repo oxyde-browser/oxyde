@@ -131,7 +131,7 @@ impl Gpu {
             self.renderers
                 .resize_with(self.context.devices.len(), || None);
         }
-        let unknown = || GpuError::Init("périphérique inconnu".to_owned());
+        let unknown = || GpuError::Init("unknown device".to_owned());
         let slot = self.renderers.get_mut(dev_id).ok_or_else(unknown)?;
         if slot.is_none() {
             let device = &self.context.devices.get(dev_id).ok_or_else(unknown)?.device;
@@ -162,7 +162,7 @@ impl Gpu {
         const MAX_SIDE: u32 = 8192;
         if width == 0 || height == 0 || width > MAX_SIDE || height > MAX_SIDE {
             return Err(GpuError::Init(format!(
-                "taille de rendu invalide : {width}×{height}"
+                "invalid render size: {width}×{height}"
             )));
         }
         let dev_id = pollster::block_on(self.context.device(None))
@@ -172,12 +172,12 @@ impl Gpu {
             .context
             .devices
             .get(dev_id)
-            .ok_or_else(|| GpuError::Init("périphérique inconnu".to_owned()))?;
+            .ok_or_else(|| GpuError::Init("unknown device".to_owned()))?;
         let renderer = self
             .renderers
             .get_mut(dev_id)
             .and_then(Option::as_mut)
-            .ok_or_else(|| GpuError::Render("moteur de rendu non initialisé".to_owned()))?;
+            .ok_or_else(|| GpuError::Render("renderer not initialized".to_owned()))?;
 
         let extent = wgpu::Extent3d {
             width,
@@ -293,12 +293,12 @@ impl Gpu {
             .context
             .devices
             .get(surface.inner.dev_id)
-            .ok_or_else(|| GpuError::Render("périphérique inconnu".to_owned()))?;
+            .ok_or_else(|| GpuError::Render("unknown device".to_owned()))?;
         let renderer = self
             .renderers
             .get_mut(surface.inner.dev_id)
             .and_then(Option::as_mut)
-            .ok_or_else(|| GpuError::Render("moteur de rendu non initialisé".to_owned()))?;
+            .ok_or_else(|| GpuError::Render("renderer not initialized".to_owned()))?;
         renderer
             .render_to_texture(
                 &handle.device,

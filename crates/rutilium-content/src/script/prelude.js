@@ -100,7 +100,7 @@
           for (const pair of init) {
             const items = [...pair];
             if (items.length !== 2) {
-              throw new TypeError("URLSearchParams : chaque entrée doit être une paire");
+              throw new TypeError("URLSearchParams: each entry must be a pair");
             }
             this.#list.push([String(items[0]), String(items[1])]);
           }
@@ -166,7 +166,7 @@
     // Le parcours suit la liste telle qu'elle est à chaque pas : une
     // suppression ou un ajout en cours de route se voit.
     forEach(callback, thisArg) {
-      if (typeof callback !== "function") throw new TypeError("forEach : une fonction est attendue");
+      if (typeof callback !== "function") throw new TypeError("forEach: a function is expected");
       for (let i = 0; i < this.#list.length; i++) {
         const [name, value] = this.#list[i];
         callback.call(thisArg, value, name, this);
@@ -191,9 +191,9 @@
     #parts;
     #params = null;
     constructor(url, base) {
-      if (arguments.length === 0) throw new TypeError("URL : une adresse est requise");
+      if (arguments.length === 0) throw new TypeError("URL: an address is required");
       const parts = parseUrl(String(url), optional(base));
-      if (parts === null) throw new TypeError("URL invalide : " + String(url));
+      if (parts === null) throw new TypeError("invalid URL: " + String(url));
       this.#parts = parts;
     }
     static canParse(url, base) {
@@ -211,7 +211,7 @@
     get href() { return this.#parts[HREF]; }
     set href(value) {
       const parts = parseUrl(String(value));
-      if (parts === null) throw new TypeError("URL invalide : " + String(value));
+      if (parts === null) throw new TypeError("invalid URL: " + String(value));
       this.#parts = parts;
       if (this.#params !== null) resetParams(this.#params, parts[SEARCH].slice(1));
     }
@@ -257,12 +257,12 @@
     constructor(init) {
       if (init === undefined || init === null) return;
       if (typeof init !== "object" && typeof init !== "function") {
-        throw new TypeError("Headers : un objet ou une liste de paires est attendu");
+        throw new TypeError("Headers: an object or a list of pairs is expected");
       }
       if (typeof init[Symbol.iterator] === "function") {
         for (const pair of init) {
           const items = [...pair];
-          if (items.length !== 2) throw new TypeError("Headers : chaque entrée doit être une paire");
+          if (items.length !== 2) throw new TypeError("Headers: each entry must be a pair");
           this.append(items[0], items[1]);
         }
       } else {
@@ -271,12 +271,12 @@
     }
     static #name(name) {
       const text = String(name);
-      if (!tokenPattern.test(text)) throw new TypeError("nom d'en-tête invalide : « " + text + " »");
+      if (!tokenPattern.test(text)) throw new TypeError("invalid header name: ' " + text + "'");
       return text.toLowerCase();
     }
     static #value(value) {
       const text = String(value).replace(/^[\t\n\r ]+|[\t\n\r ]+$/g, "");
-      if (/[\0\r\n]/.test(text)) throw new TypeError("valeur d'en-tête invalide");
+      if (/[\0\r\n]/.test(text)) throw new TypeError("invalid header value");
       return text;
     }
     append(name, value) {
@@ -333,7 +333,7 @@
     #callback;
     constructor(callback) {
       if (typeof callback !== "function") {
-        throw new TypeError("MutationObserver : une fonction de rappel est attendue");
+        throw new TypeError("MutationObserver: a callback function is expected");
       }
       this.#callback = callback;
     }
@@ -364,7 +364,7 @@
       try {
         message = String(error);
       } catch (failure) {
-        message = "exception sans description";
+        message = "exception without a description";
       }
     }
     let handled = false;
@@ -383,16 +383,16 @@
         reporting = false;
       }
     }
-    if (!handled) consoleError("Exception non rattrapée : " + message);
+    if (!handled) consoleError("Uncaught exception: " + message);
   }
   function reportError(error) {
-    if (arguments.length === 0) throw new TypeError("reportError : un argument est attendu");
+    if (arguments.length === 0) throw new TypeError("reportError: an argument is expected");
     reportException(error);
   }
   expose("reportError", reportError);
   expose("queueMicrotask", function queueMicrotask(callback) {
     if (typeof callback !== "function") {
-      throw new TypeError("queueMicrotask : une fonction est attendue");
+      throw new TypeError("queueMicrotask: a function is expected");
     }
     then.call(resolved, () => {
       try {
@@ -422,7 +422,7 @@
     for (let i = 0; i < text.length; i += 3) {
       const codes = [text.charCodeAt(i), text.charCodeAt(i + 1), text.charCodeAt(i + 2)];
       for (const code of codes) {
-        if (code > 255) throw invalidCharacter("btoa : caractère hors de la plage Latin-1");
+        if (code > 255) throw invalidCharacter("btoa: character outside the Latin-1 range");
       }
       const [a, b, c] = codes;
       out += alphabet[a >> 2];
@@ -436,7 +436,7 @@
     let text = String(data).replace(/[\t\n\f\r ]/g, "");
     if (text.length % 4 === 0) text = text.replace(/={1,2}$/, "");
     if (text.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(text)) {
-      throw invalidCharacter("atob : la chaîne n'est pas du base64 valide");
+      throw invalidCharacter("atob: the string is not valid base64");
     }
     let out = "";
     let buffer = 0;
@@ -498,7 +498,7 @@
     if (ArrayBuffer.isView(input)) {
       return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
     }
-    throw new TypeError("TextDecoder.decode : un tampon d'octets est attendu");
+    throw new TypeError("TextDecoder.decode: a byte buffer is expected");
   }
   // Marque d'ordre d'octets des encodages qui en ont une.
   const BOMS = { "UTF-8": "\xef\xbb\xbf", "UTF-16LE": "\xff\xfe", "UTF-16BE": "\xfe\xff" };
@@ -516,7 +516,7 @@
     constructor(label = "utf-8", options = {}) {
       const name = encodingName(String(label));
       if (name === null) {
-        throw new RangeError("TextDecoder : encodage non pris en charge : " + String(label));
+        throw new RangeError("TextDecoder: encoding not supported: " + String(label));
       }
       this.#name = name;
       this.#fatal = Boolean(options && options.fatal);
@@ -551,7 +551,7 @@
       const result = decodeBytes(this.#name, data, this.#fatal, stream);
       if (result === null) {
         this.#reset();
-        throw new TypeError("TextDecoder : suite d'octets invalide en " + this.#name);
+        throw new TypeError("TextDecoder: invalid byte sequence in " + this.#name);
       }
       if (!stream) {
         const fresh = result.slice(this.#emitted);
@@ -580,21 +580,21 @@
       const node = init[name + "Container"];
       const offset = init[name + "Offset"];
       if (node === undefined || offset === undefined) {
-        throw new TypeError("StaticRange : " + name + "Container et " + name + "Offset sont requis");
+        throw new TypeError("StaticRange: " + name + "Container and " + name + "Offset are required");
       }
       if (node === null || typeof node !== "object" || typeof node.nodeType !== "number") {
-        throw new TypeError("StaticRange : un nœud est attendu");
+        throw new TypeError("StaticRange: a node is expected");
       }
       // Ni DOCTYPE ni attribut.
       if (node.nodeType === 10 || node.nodeType === 2) {
-        throw new DOMException("ce nœud ne peut pas borner une plage", "InvalidNodeTypeError");
+        throw new DOMException("this node cannot bound a range", "InvalidNodeTypeError");
       }
       return [node, Number(offset) >>> 0];
     };
     class StaticRange {
       constructor(init) {
         if (init === null || typeof init !== "object") {
-          throw new TypeError("StaticRange : un dictionnaire est attendu");
+          throw new TypeError("StaticRange: a dictionary is expected");
         }
         const [endContainer, endOffset] = boundary(init, "end");
         const [startContainer, startOffset] = boundary(init, "start");
@@ -633,12 +633,12 @@
   const signalKey = {};
   const signalState = (signal) => {
     const state = signals.get(signal);
-    if (state === undefined) throw new TypeError("un AbortSignal est attendu");
+    if (state === undefined) throw new TypeError("an AbortSignal is expected");
     return state;
   };
   class AbortSignal extends EventTargetBase {
     constructor(key) {
-      if (key !== signalKey) throw new TypeError("AbortSignal : constructeur illégal");
+      if (key !== signalKey) throw new TypeError("AbortSignal: illegal constructor");
       super();
       signals.set(this, {
         aborted: false, reason: undefined, algorithms: new Set(),
@@ -661,7 +661,7 @@
     static timeout(milliseconds) {
       const signal = new AbortSignal(signalKey);
       startTimer(() => {
-        abortSignal(signal, new DOMException("le délai est écoulé", "TimeoutError"));
+        abortSignal(signal, new DOMException("the timeout has elapsed", "TimeoutError"));
       }, milliseconds);
       return signal;
     }
@@ -692,7 +692,7 @@
     }
   }
   const abortReason = (reason) => (reason === undefined
-    ? new DOMException("l'opération a été abandonnée", "AbortError")
+    ? new DOMException("the operation was aborted", "AbortError")
     : reason);
   // Algorithmes d'abandon, puis événement `abort`.
   function runAbortSteps(signal) {
@@ -790,12 +790,12 @@
   function cloneValue(value, seen) {
     if (value === null || (typeof value !== "object" && typeof value !== "function")) {
       if (typeof value === "symbol") {
-        throw new DOMException("un symbole ne peut pas être cloné", "DataCloneError");
+        throw new DOMException("a symbol cannot be cloned", "DataCloneError");
       }
       return value;
     }
     if (typeof value === "function") {
-      throw new DOMException("une fonction ne peut pas être clonée", "DataCloneError");
+      throw new DOMException("a function cannot be cloned", "DataCloneError");
     }
     if (seen.has(value)) return seen.get(value);
     const brand = brandOf(value);
@@ -845,7 +845,7 @@
       }
       copy.length = value.length;
     } else if (typeof value.nodeType === "number") {
-      throw new DOMException("un nœud du DOM ne peut pas être cloné", "DataCloneError");
+      throw new DOMException("a DOM node cannot be cloned", "DataCloneError");
     } else if (brand === "Blob" || brand === "File") {
       // Immuable : l'objet lui-même tient lieu de copie.
       copy = value;
@@ -855,12 +855,12 @@
       seen.set(value, copy);
       for (const key of Object.keys(value)) copy[key] = cloneValue(value[key], seen);
     } else {
-      throw new DOMException("un objet « " + brand + " » ne peut pas être cloné", "DataCloneError");
+      throw new DOMException("a ' " + brand + " ' object cannot be cloned", "DataCloneError");
     }
     return copy;
   }
   expose("structuredClone", function structuredClone(value, options = undefined) {
-    if (arguments.length < 1) throw new TypeError("structuredClone : une valeur est requise");
+    if (arguments.length < 1) throw new TypeError("structuredClone: a value is required");
     const seen = new Map();
     const list = options === undefined || options === null ? undefined : options.transfer;
     const transferred = [];
@@ -868,7 +868,7 @@
       for (const item of list) {
         const brand = item === null || typeof item !== "object" ? "" : brandOf(item);
         if ((brand !== "ArrayBuffer" && brand !== "MessagePort") || seen.has(item)) {
-          throw new DOMException("cet objet ne peut pas être transféré", "DataCloneError");
+          throw new DOMException("this object cannot be transferred", "DataCloneError");
         }
         if (brand === "ArrayBuffer") {
           // La copie reçoit le contenu une fois le message cloné : c'est
@@ -887,7 +887,7 @@
     const copy = cloneValue(value, seen);
     for (const [buffer, target] of transferred) {
       if (buffer.detached || buffer.byteLength !== target.byteLength) {
-        throw new DOMException("ce tampon est détaché", "DataCloneError");
+        throw new DOMException("this buffer is detached", "DataCloneError");
       }
     }
     for (const [buffer, target] of transferred) {
@@ -918,7 +918,7 @@
             // `view` : une fenêtre, ou rien.
             if (key === "view" && given !== undefined && given !== null
               && (typeof given !== "object" || given.window !== given)) {
-              throw new TypeError(name + " : « view » doit être une fenêtre");
+              throw new TypeError(name + ": 'view' must be a window");
             }
             if (given === undefined) values[key] = fallback;
             else if (typeof fallback === "boolean") values[key] = Boolean(given);
@@ -953,7 +953,7 @@
   const legacyInit = (name, method, fields) => {
     define(global[name].prototype, method, {
       value: { [method](type, bubbles, cancelable, ...rest) {
-        if (arguments.length === 0) throw new TypeError(method + " : le type est attendu");
+        if (arguments.length === 0) throw new TypeError(method + ": the type is expected");
         if (this.eventPhase !== 0) return;
         this.initEvent(type, bubbles, cancelable);
         const values = {};
@@ -1054,7 +1054,7 @@
     constructor(init) {
       if (init === null || typeof init !== "object"
         || init.identifier === undefined || init.target === undefined) {
-        throw new TypeError("Touch : `identifier` et `target` sont requis");
+        throw new TypeError("Touch: `identifier` and `target` are required");
       }
       const number = (name, fallback) => (init[name] === undefined ? fallback : Number(init[name]));
       const fields = {
@@ -1074,7 +1074,7 @@
   expose("Touch", Touch);
   class TouchList {
     constructor(key) {
-      if (key !== touchListKey) throw new TypeError("TouchList : constructeur illégal");
+      if (key !== touchListKey) throw new TypeError("TouchList: illegal constructor");
     }
     item(index) { return this[Math.trunc(Number(index)) || 0] ?? null; }
     [Symbol.iterator]() { return Array.prototype[Symbol.iterator].call(this); }
@@ -1130,7 +1130,7 @@
     value: function createEvent(kind) {
       const name = legacyEvents[String(kind).toLowerCase()];
       if (name === undefined || typeof global[name] !== "function") {
-        throw new DOMException("interface d'événement inconnue : " + String(kind), "NotSupportedError");
+        throw new DOMException("unknown event interface: " + String(kind), "NotSupportedError");
       }
       return new global[name]("");
     },
@@ -1140,14 +1140,14 @@
 
   // ---- Éléments créés par constructeur, sérialisation -------------------------------------------------------------------------
   expose("Image", function Image(width, height) {
-    if (!new.target) throw new TypeError("Image doit être appelé avec « new »");
+    if (!new.target) throw new TypeError("Image must be called with 'new'");
     const image = document.createElement("img");
     if (width !== undefined) image.setAttribute("width", String(width));
     if (height !== undefined) image.setAttribute("height", String(height));
     return image;
   });
   expose("Option", function Option(text, value) {
-    if (!new.target) throw new TypeError("Option doit être appelé avec « new »");
+    if (!new.target) throw new TypeError("Option must be called with 'new'");
     const option = document.createElement("option");
     if (text !== undefined) option.textContent = String(text);
     if (value !== undefined) option.setAttribute("value", String(value));
@@ -1156,7 +1156,7 @@
   class XMLSerializer {
     serializeToString(node) {
       if (node === null || typeof node !== "object" || typeof node.nodeType !== "number") {
-        throw new TypeError("XMLSerializer.serializeToString : un nœud est attendu");
+        throw new TypeError("XMLSerializer.serializeToString: a node is expected");
       }
       const one = (item) => {
         switch (item.nodeType) {
@@ -1248,7 +1248,7 @@
   class MediaQueryList extends EventTargetBase {
     #media;
     constructor(key, media) {
-      if (key !== signalKey) throw new TypeError("MediaQueryList : constructeur illégal");
+      if (key !== signalKey) throw new TypeError("MediaQueryList: illegal constructor");
       super();
       this.#media = media;
     }
@@ -1278,7 +1278,7 @@
     mark(name, options) {
       const given = options !== null && typeof options === "object" ? options : {};
       const startTime = given.startTime === undefined ? performance.now() : Number(given.startTime);
-      if (!(startTime >= 0)) throw new TypeError("performance.mark : startTime doit être positif");
+      if (!(startTime >= 0)) throw new TypeError("performance.mark: startTime must be positive");
       const detail = given.detail === undefined ? null : structuredClone(given.detail);
       const entry = { name: String(name), entryType: "mark", startTime, duration: 0, detail };
       entries.push(entry);
@@ -1290,22 +1290,22 @@
       if (start !== null && typeof start === "object"
         && ["start", "end", "duration", "detail"].some((key) => start[key] !== undefined)) {
         const given = start;
-        if (end !== undefined) throw new TypeError("performance.measure : options et marque de fin à la fois");
+        if (end !== undefined) throw new TypeError("performance.measure: options and an end mark at the same time");
         if (given.start === undefined && given.end === undefined) {
-          throw new TypeError("performance.measure : ni start ni end");
+          throw new TypeError("performance.measure: neither start nor end");
         }
         if (given.start !== undefined && given.end !== undefined && given.duration !== undefined) {
-          throw new TypeError("performance.measure : start, end et duration à la fois");
+          throw new TypeError("performance.measure: start, end and duration at the same time");
         }
         const instant = (bound) => {
           if (typeof bound === "number") {
-            if (!(bound >= 0)) throw new TypeError("performance.measure : instant négatif");
+            if (!(bound >= 0)) throw new TypeError("performance.measure: negative time");
             return bound;
           }
           const found = entries.findLast((e) => e.entryType === "mark" && e.name === String(bound));
           if (found !== undefined) return found.startTime;
           if (String(bound) in performance.timing) return performance.timing[String(bound)] - Math.round(timeOrigin);
-          throw new DOMException("marque inconnue : " + String(bound), "SyntaxError");
+          throw new DOMException("unknown mark: " + String(bound), "SyntaxError");
         };
         const duration = given.duration === undefined ? undefined : Number(given.duration);
         let endTime;
@@ -1329,7 +1329,7 @@
         if (found === undefined) {
           // Un instant de `performance.timing` vaut aussi : compté depuis l'origine.
           if (String(mark) in performance.timing) return performance.timing[String(mark)] - Math.round(timeOrigin);
-          throw new DOMException("marque inconnue : " + String(mark), "SyntaxError");
+          throw new DOMException("unknown mark: " + String(mark), "SyntaxError");
         }
         return found.startTime;
       };
@@ -1423,7 +1423,7 @@
       const parts = parseUrl(String(url), current);
       if (parts === null || parts[ORIGIN] !== here()[ORIGIN]) {
         throw new DOMException(
-          "history : l'adresse doit rester dans l'origine du document",
+          "history: the address must stay within the origin of the document",
           "SecurityError",
         );
       }
@@ -1552,7 +1552,7 @@
   // appelle. Une origine cible qui n'est pas celle de cette fenêtre fait
   // ignorer le message.
   fenetre("postMessage", function postMessage(message, target = "*", transfer = undefined) {
-    if (arguments.length < 1) throw new TypeError("postMessage : un message est requis");
+    if (arguments.length < 1) throw new TypeError("postMessage: a message is required");
     const options = typeof target === "object" && target !== null;
     const wanted = options ? target.targetOrigin ?? "*" : String(target);
     const list = options ? target.transfer : transfer;
@@ -1565,7 +1565,7 @@
       try {
         aimed = new global.URL(wanted).origin;
       } catch {
-        throw new DOMException("postMessage : origine cible invalide", "SyntaxError");
+        throw new DOMException("postMessage: invalid target origin", "SyntaxError");
       }
       if (aimed !== here) return;
     } else if (wanted === "/" && origin !== here) {
@@ -1589,7 +1589,7 @@
       const list = Array.isArray(options) ? options : options?.transfer;
       const ports = list === undefined || list === null ? [] : Array.from(list);
       if (ports.includes(this)) {
-        throw new DOMException("un port ne se transfère pas par lui-même", "DataCloneError");
+        throw new DOMException("a port cannot be transferred through itself", "DataCloneError");
       }
       const data = global.structuredClone(message, { transfer: ports });
       const other = this.#other;
@@ -1646,7 +1646,7 @@
     }
     get name() { return this.#name; }
     postMessage(message) {
-      if (this.#closed) throw new DOMException("le canal est fermé", "InvalidStateError");
+      if (this.#closed) throw new DOMException("the channel is closed", "InvalidStateError");
       const data = global.structuredClone(message);
       for (const other of channels.get(this.#name) ?? []) {
         if (other === this) continue;
@@ -1672,7 +1672,7 @@
   const crypto = {
     getRandomValues(array) {
       if (!integerArrays.some((type) => array instanceof type)) {
-        throw new DOMException("un tableau typé d'entiers est attendu", "TypeMismatchError");
+        throw new DOMException("an integer typed array is expected", "TypeMismatchError");
       }
       if (array.byteLength > 65536) {
         throw new DOMException("au plus 65536 octets par appel", "QuotaExceededError");
@@ -1758,7 +1758,7 @@
     const parts = String(text ?? "0px").trim().split(/\s+/).filter(Boolean);
     if (parts.length === 0) parts.push("0px");
     if (parts.length > 4 || !parts.every((part) => /^-?\d*\.?\d+(px|%)$/.test(part))) {
-      throw new SyntaxError("rootMargin : des longueurs en px ou en % sont attendues");
+      throw new SyntaxError("rootMargin: lengths in px or in % are expected");
     }
     const [top, right = top, bottom = top, left = right] = parts;
     return [top, right, bottom, left];
@@ -1770,7 +1770,7 @@
     #thresholds;
     #targets = new Map();
     constructor(callback, options = {}) {
-      if (typeof callback !== "function") throw new TypeError("IntersectionObserver : une fonction est attendue");
+      if (typeof callback !== "function") throw new TypeError("IntersectionObserver: a function is expected");
       this.#callback = callback;
       this.#root = options?.root ?? null;
       this.#margins = margins(options?.rootMargin);
@@ -1778,14 +1778,14 @@
       this.#thresholds = (Array.isArray(given) ? given.map(Number) : [Number(given)]).sort((a, b) => a - b);
       if (this.#thresholds.length === 0) this.#thresholds = [0];
       if (this.#thresholds.some((value) => !(value >= 0 && value <= 1))) {
-        throw new RangeError("IntersectionObserver : un seuil est compris entre 0 et 1");
+        throw new RangeError("IntersectionObserver: a threshold is between 0 and 1");
       }
     }
     get root() { return this.#root; }
     get rootMargin() { return this.#margins.join(" "); }
     get thresholds() { return this.#thresholds.slice(); }
     observe(target) {
-      if (!(target instanceof Element)) throw new TypeError("IntersectionObserver.observe : un élément est attendu");
+      if (!(target instanceof Element)) throw new TypeError("IntersectionObserver.observe: an element is expected");
       if (!this.#targets.has(target)) this.#targets.set(target, undefined);
       watching.add(this);
       schedule();
@@ -1844,11 +1844,11 @@
     #callback;
     #targets = new Map();
     constructor(callback) {
-      if (typeof callback !== "function") throw new TypeError("ResizeObserver : une fonction est attendue");
+      if (typeof callback !== "function") throw new TypeError("ResizeObserver: a function is expected");
       this.#callback = callback;
     }
     observe(target) {
-      if (!(target instanceof Element)) throw new TypeError("ResizeObserver.observe : un élément est attendu");
+      if (!(target instanceof Element)) throw new TypeError("ResizeObserver.observe: an element is expected");
       if (!this.#targets.has(target)) this.#targets.set(target, "0x0");
       watching.add(this);
       schedule();
@@ -1889,7 +1889,7 @@
   class PerformanceObserver {
     static supportedEntryTypes = Object.freeze([]);
     constructor(callback) {
-      if (typeof callback !== "function") throw new TypeError("PerformanceObserver : une fonction est attendue");
+      if (typeof callback !== "function") throw new TypeError("PerformanceObserver: a function is expected");
     }
     observe() {}
     disconnect() {}

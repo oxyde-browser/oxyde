@@ -136,7 +136,7 @@
     }
     ellipse(m, x, y, rx, ry, rotation, start, end, counterclockwise) {
       if (!finite(x, y, rx, ry, rotation, start, end)) return;
-      if (rx < 0 || ry < 0) throw new DOMException("rayon négatif", "IndexSizeError");
+      if (rx < 0 || ry < 0) throw new DOMException("negative radius", "IndexSizeError");
       // Angle parcouru, ramené à un tour au plus.
       let sweep = end - start;
       if (!counterclockwise) {
@@ -178,12 +178,12 @@
     }
     arc(m, x, y, radius, start, end, counterclockwise) {
       if (!finite(x, y, radius, start, end)) return;
-      if (radius < 0) throw new DOMException("rayon négatif", "IndexSizeError");
+      if (radius < 0) throw new DOMException("negative radius", "IndexSizeError");
       this.ellipse(m, x, y, radius, radius, 0, start, end, counterclockwise);
     }
     arcTo(m, x1, y1, x2, y2, radius) {
       if (!finite(x1, y1, x2, y2, radius)) return;
-      if (radius < 0) throw new DOMException("rayon négatif", "IndexSizeError");
+      if (radius < 0) throw new DOMException("negative radius", "IndexSizeError");
       if (!this.open) this.moveTo(m, x1, y1);
       // Point courant dans le repère de l'appelant.
       const back = invert(m);
@@ -226,10 +226,10 @@
         const pair = typeof radius === "object" && radius !== null
           ? [Number(radius.x), Number(radius.y)] : [Number(radius), Number(radius)];
         if (!finite(pair[0], pair[1])) return null;
-        if (pair[0] < 0 || pair[1] < 0) throw new RangeError("rayon négatif");
+        if (pair[0] < 0 || pair[1] < 0) throw new RangeError("negative radius");
         return pair;
       });
-      if (list.length < 1 || list.length > 4) throw new RangeError("un à quatre rayons sont attendus");
+      if (list.length < 1 || list.length > 4) throw new RangeError("one to four radii are expected");
       if (list.includes(null)) return;
       // Coins : haut gauche, haut droit, bas droit, bas gauche.
       let [tl, tr, br, bl] = list.length === 1 ? [list[0], list[0], list[0], list[0]]
@@ -352,7 +352,7 @@
     let lastCommand = "";
     const number = () => {
       const value = Number(tokens[at]);
-      if (at >= tokens.length || Number.isNaN(value)) throw new Error("nombre attendu");
+      if (at >= tokens.length || Number.isNaN(value)) throw new Error("number expected");
       at++;
       return value;
     };
@@ -472,7 +472,7 @@
             y = startY;
             break;
           default:
-            throw new Error("commande inconnue");
+            throw new Error("unknown command");
         }
         lastControl = control;
         lastCommand = command;
@@ -493,7 +493,7 @@
       else if (path !== undefined) svgPath(outline, path);
     }
     addPath(path, transform = undefined) {
-      if (!(path instanceof Path2D)) throw new TypeError("Path2D.addPath : un tracé est attendu");
+      if (!(path instanceof Path2D)) throw new TypeError("Path2D.addPath: a path is expected");
       const m = transform === undefined || transform === null ? IDENTITY : matrixOf(transform);
       if (!finite(...m)) return;
       outlines.get(this).append(outlines.get(path), m);
@@ -534,13 +534,13 @@
   const gradients = new WeakMap();
   class CanvasGradient {
     constructor() {
-      throw new TypeError("constructeur illégal");
+      throw new TypeError("illegal constructor");
     }
     addColorStop(offset, color) {
       const at = Number(offset);
       if (!(at >= 0 && at <= 1)) throw new DOMException("position hors de [0, 1]", "IndexSizeError");
       const parsed = colorOf(color);
-      if (parsed === null) throw new DOMException("couleur invalide", "SyntaxError");
+      if (parsed === null) throw new DOMException("invalid color", "SyntaxError");
       gradients.get(this).stops.push([at, parsed]);
     }
   }
@@ -554,7 +554,7 @@
   const patterns = new WeakMap();
   class CanvasPattern {
     constructor() {
-      throw new TypeError("constructeur illégal");
+      throw new TypeError("illegal constructor");
     }
     setTransform() {}
   }
@@ -596,7 +596,7 @@
     }
     if (image instanceof ImageBitmap) {
       const bitmap = bitmaps.get(image);
-      if (bitmap.closed) throw new DOMException("image fermée", "InvalidStateError");
+      if (bitmap.closed) throw new DOMException("closed image", "InvalidStateError");
       return { kind: "c", id: bitmap.id, width: bitmap.width, height: bitmap.height };
     }
     if (image instanceof global.HTMLCanvasElement) {
@@ -610,14 +610,14 @@
       const [width, height] = size.split(" ").map(Number);
       return { kind: "i", id, width, height };
     }
-    throw new TypeError("image attendue : un canevas, une image ou une ImageBitmap");
+    throw new TypeError("image expected: a canvas, an image or an ImageBitmap");
   };
 
   // ---- TextMetrics ----------------------------------------------------------------------
   const metrics = new WeakMap();
   class TextMetrics {
     constructor() {
-      throw new TypeError("constructeur illégal");
+      throw new TypeError("illegal constructor");
     }
   }
   for (const name of ["width", "actualBoundingBoxLeft", "actualBoundingBoxRight", "actualBoundingBoxAscent",
@@ -642,19 +642,19 @@
     #width;
     #height;
     constructor(first, second, third = undefined) {
-      if (arguments.length < 2) throw new TypeError("ImageData : deux arguments au moins sont requis");
+      if (arguments.length < 2) throw new TypeError("ImageData: at least two arguments are required");
       if (first instanceof Uint8ClampedArray) {
         const width = Number(second) >>> 0;
         if (width === 0) throw new DOMException("largeur nulle", "IndexSizeError");
         if (first.length === 0 || first.length % 4 !== 0) {
-          throw new DOMException("la longueur des données doit être un multiple de 4", "InvalidStateError");
+          throw new DOMException("the length of the data must be a multiple of 4", "InvalidStateError");
         }
         if ((first.length / 4) % width !== 0) {
-          throw new DOMException("les données ne remplissent pas des lignes entières", "IndexSizeError");
+          throw new DOMException("the data does not fill whole rows", "IndexSizeError");
         }
         const height = first.length / 4 / width;
         if (third !== undefined && typeof third !== "object" && (Number(third) >>> 0) !== height) {
-          throw new DOMException("hauteur incohérente avec les données", "IndexSizeError");
+          throw new DOMException("height inconsistent with the data", "IndexSizeError");
         }
         this.#data = first;
         this.#width = width;
@@ -681,7 +681,7 @@
   const long = (value) => {
     const number = Math.trunc(Number(value));
     if (!Number.isFinite(number) || number < -2147483648 || number > 2147483647) {
-      throw new TypeError("entier de 32 bits attendu");
+      throw new TypeError("32-bit integer expected");
     }
     return number;
   };
@@ -722,7 +722,7 @@
     #stack = [];
     #path = new Outline();
     constructor(canvas, key) {
-      if (key !== contexts) throw new TypeError("constructeur illégal");
+      if (key !== contexts) throw new TypeError("illegal constructor");
       this.#canvas = canvas;
     }
     get canvas() { return this.#canvas; }
@@ -893,25 +893,25 @@
     set filter(value) { this.#state.filter = String(value); }
     createLinearGradient(x0, y0, x1, y1) {
       const coords = [x0, y0, x1, y1].map(Number);
-      if (arguments.length < 4 || !finite(...coords)) throw new TypeError("coordonnées finies attendues");
+      if (arguments.length < 4 || !finite(...coords)) throw new TypeError("finite coordinates expected");
       return makeGradient("l", coords);
     }
     createRadialGradient(x0, y0, r0, x1, y1, r1) {
       const coords = [x0, y0, r0, x1, y1, r1].map(Number);
-      if (arguments.length < 6 || !finite(...coords)) throw new TypeError("coordonnées finies attendues");
-      if (coords[2] < 0 || coords[5] < 0) throw new DOMException("rayon négatif", "IndexSizeError");
+      if (arguments.length < 6 || !finite(...coords)) throw new TypeError("finite coordinates expected");
+      if (coords[2] < 0 || coords[5] < 0) throw new DOMException("negative radius", "IndexSizeError");
       return makeGradient("r", coords);
     }
     createPattern(image, repetition) {
-      if (arguments.length < 2) throw new TypeError("createPattern : deux arguments sont requis");
+      if (arguments.length < 2) throw new TypeError("createPattern: two arguments are required");
       const kind = repetition === null || repetition === "" ? "repeat" : String(repetition);
       if (!["repeat", "repeat-x", "repeat-y", "no-repeat"].includes(kind)) {
-        throw new DOMException("répétition inconnue", "SyntaxError");
+        throw new DOMException("unknown repetition", "SyntaxError");
       }
       const source = sourceOf(image);
       if (source === null) return null;
       if (source.width === 0 || source.height === 0) {
-        throw new DOMException("image sans surface", "InvalidStateError");
+        throw new DOMException("image without a surface", "InvalidStateError");
       }
       const pattern = Object.create(CanvasPattern.prototype);
       patterns.set(pattern, source);
@@ -931,7 +931,7 @@
     fill(first = undefined, second = undefined) {
       const rule = first instanceof Path2D ? second : first;
       if (rule !== undefined && rule !== "nonzero" && rule !== "evenodd") {
-        throw new TypeError("règle de remplissage inconnue");
+        throw new TypeError("unknown fill rule");
       }
       const id = this.#surface();
       if (id === null) return;
@@ -951,7 +951,7 @@
     clip(first = undefined, second = undefined) {
       const rule = first instanceof Path2D ? second : first;
       if (rule !== undefined && rule !== "nonzero" && rule !== "evenodd") {
-        throw new TypeError("règle de remplissage inconnue");
+        throw new TypeError("unknown fill rule");
       }
       const id = this.#surface();
       if (id === null) return;
@@ -961,10 +961,10 @@
       // Deux formes : (x, y, règle) et (tracé, x, y, règle).
       const given = arguments.length >= 4 || (arguments.length === 3 && typeof third !== "string")
         || (typeof first === "object" && first !== null);
-      if (given && !(first instanceof Path2D)) throw new TypeError("isPointInPath : un tracé est attendu");
+      if (given && !(first instanceof Path2D)) throw new TypeError("isPointInPath: a path is expected");
       const [x, y, rule] = given ? [second, third, fourth] : [first, second, third];
       if (rule !== undefined && rule !== "nonzero" && rule !== "evenodd") {
-        throw new TypeError("règle de remplissage inconnue");
+        throw new TypeError("unknown fill rule");
       }
       if (!finite(Number(x), Number(y))) return false;
       return this.#outline(given ? first : undefined).contains(Number(x), Number(y), rule === "evenodd");
@@ -999,11 +999,11 @@
 
     // -- Images
     drawImage(image, ...numbers) {
-      if (![2, 4, 8].includes(numbers.length)) throw new TypeError("drawImage : 3, 5 ou 9 arguments");
+      if (![2, 4, 8].includes(numbers.length)) throw new TypeError("drawImage: 3, 5 or 9 arguments");
       const source = sourceOf(image);
       if (source === null) return;
       if (source.width === 0 || source.height === 0) {
-        throw new DOMException("image sans surface", "InvalidStateError");
+        throw new DOMException("image without a surface", "InvalidStateError");
       }
       let [sx, sy, sw, sh, dx, dy, dw, dh] = numbers.length === 8 ? numbers.map(Number)
         : [0, 0, source.width, source.height, Number(numbers[0]), Number(numbers[1]),
@@ -1034,14 +1034,14 @@
     // -- Pixels
     createImageData(first, second = undefined) {
       if (first instanceof ImageData) return new ImageData(first.width, first.height);
-      if (arguments.length < 2) throw new TypeError("createImageData : une ImageData ou deux tailles");
+      if (arguments.length < 2) throw new TypeError("createImageData: an ImageData or two sizes");
       const width = Math.abs(long(first));
       const height = Math.abs(long(second));
       if (width === 0 || height === 0) throw new DOMException("taille nulle", "IndexSizeError");
       return new ImageData(width, height);
     }
     getImageData(sx, sy, sw, sh) {
-      if (arguments.length < 4) throw new TypeError("getImageData : quatre nombres sont requis");
+      if (arguments.length < 4) throw new TypeError("getImageData: four numbers are required");
       [sx, sy, sw, sh] = [sx, sy, sw, sh].map(long);
       if (sw === 0 || sh === 0) throw new DOMException("taille nulle", "IndexSizeError");
       if (sw < 0) { sx += sw; sw = -sw; }
@@ -1056,7 +1056,7 @@
       return image;
     }
     putImageData(image, dx, dy, dirtyX = 0, dirtyY = 0, dirtyWidth = undefined, dirtyHeight = undefined) {
-      if (!(image instanceof ImageData)) throw new TypeError("putImageData : une ImageData est attendue");
+      if (!(image instanceof ImageData)) throw new TypeError("putImageData: an ImageData is expected");
       let x = Math.trunc(Number(dirtyX));
       let y = Math.trunc(Number(dirtyY));
       let w = dirtyWidth === undefined ? image.width : Math.trunc(Number(dirtyWidth));
@@ -1090,15 +1090,15 @@
         paintText(stroked ? s.stroke : s.fill), this.#stateText(), stroked ? this.#strokeText() : "");
     }
     fillText(text, x, y, maxWidth = undefined) {
-      if (arguments.length < 3) throw new TypeError("fillText : le texte et sa position sont requis");
+      if (arguments.length < 3) throw new TypeError("fillText: the text and its position are required");
       this.#text(text, x, y, maxWidth, false);
     }
     strokeText(text, x, y, maxWidth = undefined) {
-      if (arguments.length < 3) throw new TypeError("strokeText : le texte et sa position sont requis");
+      if (arguments.length < 3) throw new TypeError("strokeText: the text and its position are required");
       this.#text(text, x, y, maxWidth, true);
     }
     measureText(text) {
-      if (arguments.length < 1) throw new TypeError("measureText : un texte est requis");
+      if (arguments.length < 1) throw new TypeError("measureText: a text is required");
       const s = this.#state;
       const measured = canvasMeasure(String(text).replace(/[\t\n\f\r]/g, " "), s.font);
       const [width, ascent, descent] = measured === null ? [0, 0, 0] : measured.split(" ").map(Number);
@@ -1139,7 +1139,7 @@
   // le même comportement : celui de `Context2D`, dont chaque contexte est
   // une instance rattachée ensuite au prototype de son interface.
   const contextInterface = (name) => {
-    const Interface = { [name]: function () { throw new TypeError("constructeur illégal"); } }[name];
+    const Interface = { [name]: function () { throw new TypeError("illegal constructor"); } }[name];
     for (const key of Reflect.ownKeys(Context2D.prototype)) {
       if (key === "constructor") continue;
       define(Interface.prototype, key, Object.getOwnPropertyDescriptor(Context2D.prototype, key));
@@ -1201,7 +1201,7 @@
   });
   define(Canvas.prototype, "toBlob", {
     value: function toBlob(callback) {
-      if (typeof callback !== "function") throw new TypeError("toBlob : une fonction de rappel est attendue");
+      if (typeof callback !== "function") throw new TypeError("toBlob: a callback function is expected");
       const png = pngOf(this);
       global.setTimeout(() => {
         if (png === null) {
@@ -1220,7 +1220,7 @@
   // Taille d'un canevas : un entier non signé de 32 bits.
   const side = (value) => {
     const number = Number(value);
-    if (!Number.isFinite(number) && value !== undefined) throw new TypeError("taille de canevas invalide");
+    if (!Number.isFinite(number) && value !== undefined) throw new TypeError("invalid canvas size");
     return number >>> 0;
   };
   class OffscreenCanvas extends global.EventTarget {
@@ -1228,7 +1228,7 @@
     #height;
     constructor(width, height) {
       super();
-      if (arguments.length < 2) throw new TypeError("OffscreenCanvas : largeur et hauteur requises");
+      if (arguments.length < 2) throw new TypeError("OffscreenCanvas: width and height are required");
       this.#width = side(width);
       this.#height = side(height);
       allocate(this);
@@ -1261,7 +1261,7 @@
       return new Promise((resolve, reject) => {
         const png = pngOf(this);
         if (png === null) {
-          reject(new DOMException("canevas sans surface", "IndexSizeError"));
+          reject(new DOMException("canvas without a surface", "IndexSizeError"));
           return;
         }
         const bytes = new Uint8Array(png.length);
@@ -1270,7 +1270,7 @@
       });
     }
     transferToImageBitmap() {
-      if (!contexts.has(this)) throw new DOMException("canevas sans contexte", "InvalidStateError");
+      if (!contexts.has(this)) throw new DOMException("canvas without a context", "InvalidStateError");
       const bitmap = copyBitmap({ kind: "c", id: surfaceOf(this).id, width: this.#width, height: this.#height });
       // Le canevas repart d'une surface vide.
       surfaces.delete(this);
@@ -1284,7 +1284,7 @@
   // ---- ImageBitmap -----------------------------------------------------------------------
   class ImageBitmap {
     constructor() {
-      throw new TypeError("constructeur illégal");
+      throw new TypeError("illegal constructor");
     }
     get width() {
       const bitmap = bitmaps.get(this);
@@ -1316,7 +1316,7 @@
     const image = makeBitmap(width, height);
     const { id } = bitmaps.get(image);
     if (!canvasResize(id, width, height)) {
-      throw new DOMException("image trop grande ou sans surface", "InvalidStateError");
+      throw new DOMException("image too large or without a surface", "InvalidStateError");
     }
     const m = flip ? [1, 0, 0, -1, 0, height] : IDENTITY;
     canvasImage(id, source.kind, source.id, [sx, sy, sw, sh, 0, 0, width, height].join(" "),
@@ -1325,25 +1325,25 @@
   }
   expose("createImageBitmap", function createImageBitmap(image, ...rest) {
     return new Promise((resolve) => {
-      if (arguments.length < 1) throw new TypeError("createImageBitmap : une source est requise");
+      if (arguments.length < 1) throw new TypeError("createImageBitmap: a source is required");
       const cropped = rest.length >= 4;
-      if (rest.length > 1 && !cropped) throw new TypeError("createImageBitmap : 1, 2, 5 ou 6 arguments");
+      if (rest.length > 1 && !cropped) throw new TypeError("createImageBitmap: 1, 2, 5 or 6 arguments");
       const options = (cropped ? rest[4] : rest[0]) ?? {};
       let [sx, sy, sw, sh] = cropped ? rest.slice(0, 4).map((value) => Math.trunc(Number(value))) : [];
       if (cropped) {
-        if (!finite(sx, sy, sw, sh)) throw new TypeError("rectangle fini attendu");
+        if (!finite(sx, sy, sw, sh)) throw new TypeError("finite rectangle expected");
         if (sw === 0 || sh === 0) throw new RangeError("rectangle de taille nulle");
         if (sw < 0) { sx += sw; sw = -sw; }
         if (sh < 0) { sy += sh; sh = -sh; }
       }
       for (const key of ["resizeWidth", "resizeHeight"]) {
         if (options[key] !== undefined && !((Number(options[key]) >>> 0) > 0)) {
-          throw new DOMException("taille demandée nulle", "InvalidStateError");
+          throw new DOMException("requested size is zero", "InvalidStateError");
         }
       }
       const finish = (source) => {
         if (source === null || source.width === 0 || source.height === 0) {
-          throw new DOMException("source sans surface", "InvalidStateError");
+          throw new DOMException("source without a surface", "InvalidStateError");
         }
         const fromX = cropped ? sx : 0;
         const fromY = cropped ? sy : 0;
@@ -1377,7 +1377,7 @@
           const holder = makeBitmap(0, 0);
           const state = bitmaps.get(holder);
           const size = canvasDecode(state.id, toBinary(new Uint8Array(buffer)));
-          if (size === null) throw new DOMException("image illisible", "InvalidStateError");
+          if (size === null) throw new DOMException("unreadable image", "InvalidStateError");
           [state.width, state.height] = size.split(" ").map(Number);
           return finish({ kind: "c", id: state.id, width: state.width, height: state.height });
         }));

@@ -69,25 +69,25 @@
     #binaryType = "blob";
     constructor(url, protocols = []) {
       super();
-      if (arguments.length < 1) throw new TypeError("WebSocket : l'adresse est requise");
+      if (arguments.length < 1) throw new TypeError("WebSocket: the address is required");
       let target;
       try {
         target = new global.URL(String(url), global.document?.baseURI ?? global.location.href);
       } catch {
-        throw new global.DOMException("WebSocket : adresse invalide", "SyntaxError");
+        throw new global.DOMException("WebSocket: invalid address", "SyntaxError");
       }
       if (target.protocol === "http:") target.protocol = "ws:";
       else if (target.protocol === "https:") target.protocol = "wss:";
       if (target.protocol !== "ws:" && target.protocol !== "wss:") {
-        throw new global.DOMException("WebSocket : le schéma doit être ws ou wss", "SyntaxError");
+        throw new global.DOMException("WebSocket: the scheme must be ws or wss", "SyntaxError");
       }
       if (target.hash !== "") {
-        throw new global.DOMException("WebSocket : l'adresse ne peut pas porter de fragment", "SyntaxError");
+        throw new global.DOMException("WebSocket: the address cannot carry a fragment", "SyntaxError");
       }
       const offered = typeof protocols === "string" ? [protocols] : Array.from(protocols, String);
       for (const [rank, protocol] of offered.entries()) {
         if (!TOKEN.test(protocol) || offered.indexOf(protocol) !== rank) {
-          throw new global.DOMException("WebSocket : sous-protocole invalide ou répété", "SyntaxError");
+          throw new global.DOMException("WebSocket: invalid or repeated subprotocol", "SyntaxError");
         }
       }
       this.#url = target.href;
@@ -141,9 +141,9 @@
       if (value === "blob" || value === "arraybuffer") this.#binaryType = value;
     }
     send(data) {
-      if (arguments.length < 1) throw new TypeError("WebSocket.send : des données sont requises");
+      if (arguments.length < 1) throw new TypeError("WebSocket.send: data is required");
       if (this.#state === CONNECTING) {
-        throw new global.DOMException("la connexion n'est pas encore ouverte", "InvalidStateError");
+        throw new global.DOMException("the connection is not open yet", "InvalidStateError");
       }
       const open = () => this.#state === OPEN && this.#id !== null;
       if (data instanceof global.Blob) {

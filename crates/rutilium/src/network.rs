@@ -549,15 +549,15 @@ fn serve_here(call: Call) -> Answer {
         }
         Call::Send(request) => Answer::Response((|| {
             let url = Url::parse(&request.url)
-                .map_err(|e| NetFailure::other(&format!("adresse invalide : {e}")))?;
+                .map_err(|e| NetFailure::other(&format!("invalid address: {e}")))?;
             // Seul le web passe par ici : les fichiers restent au navigateur.
             if !matches!(url.scheme(), "http" | "https") {
-                return Err(NetFailure::other("protocole refusé par le service réseau"));
+                return Err(NetFailure::other("protocol refused by the network service"));
             }
             let initiator = match request.initiator {
                 Some(text) => Some(
                     Url::parse(&text)
-                        .map_err(|e| NetFailure::other(&format!("émetteur invalide : {e}")))?,
+                        .map_err(|e| NetFailure::other(&format!("invalid initiator: {e}")))?,
                 ),
                 None => None,
             };
@@ -621,7 +621,7 @@ impl Connection {
         let spawned = match rutilium_sandbox::spawn(&executable, &arguments, policy) {
             Ok(spawned) => spawned,
             Err(error) => {
-                eprintln!("bac à sable indisponible, processus réseau lancé sans lui : {error}");
+                eprintln!("sandbox unavailable, network process launched without it: {error}");
                 rutilium_sandbox::spawn_unsandboxed(&executable, &arguments)?
             }
         };
@@ -706,7 +706,7 @@ fn call(call: Call) -> Result<Answer, NetFailure> {
     if !OUT_OF_PROCESS.load(Ordering::Relaxed) {
         return Ok(serve_here(call));
     }
-    let gone = || NetFailure::other("le processus réseau s'est arrêté");
+    let gone = || NetFailure::other("the network process stopped");
     let answer = {
         let mut slot = connection().lock().unwrap_or_else(PoisonError::into_inner);
         // Processus absent ou disparu : on en lance un.
@@ -720,7 +720,7 @@ fn call(call: Call) -> Result<Answer, NetFailure> {
                     // Sans processus réseau, le navigateur sert lui-même
                     // ses requêtes plutôt que de ne rien charger.
                     eprintln!(
-                        "processus réseau indisponible, réseau servi par le navigateur : {error}"
+                        "network process unavailable, network served by the browser: {error}"
                     );
                     OUT_OF_PROCESS.store(false, Ordering::Relaxed);
                     drop(slot);
@@ -892,13 +892,15 @@ fn send_unrecorded(request: &HttpRequest) -> Result<NetResponse, NetFailure> {
     match call(Call::Send(wire))? {
         Answer::Response(Ok(response)) => Ok(NetResponse {
             url: Url::parse(&response.url)
-                .map_err(|e| NetFailure::other(&format!("adresse finale invalide : {e}")))?,
+                .map_err(|e| NetFailure::other(&format!("invalid final address: {e}")))?,
             status: response.status,
             headers: response.headers,
             body: response.body.0,
         }),
         Answer::Response(Err(failure)) => Err(failure),
-        _ => Err(NetFailure::other("réponse inattendue du service réseau")),
+        _ => Err(NetFailure::other(
+            "unexpected answer from the network service",
+        )),
     }
 }
 
@@ -936,7 +938,7 @@ pub(crate) fn run() -> ExitCode {
     let refused = rutilium_sandbox::harden();
     if !refused.is_empty() {
         eprintln!(
-            "processus réseau : protections refusées par le système : {}",
+            "network process: protections refused by the system: {}",
             refused.join(", ")
         );
     }
@@ -948,7 +950,7 @@ pub(crate) fn run() -> ExitCode {
             Ok(message) => message,
             Err(ChannelError::Closed) => return ExitCode::SUCCESS,
             Err(error) => {
-                eprintln!("processus réseau : {error}");
+                eprintln!("network process: {error}");
                 return ExitCode::FAILURE;
             }
         };
@@ -964,7 +966,7 @@ pub(crate) fn run() -> ExitCode {
             });
         if spawned.is_err() {
             let answer = Answer::Response(Err(NetFailure::other(
-                "aucun fil disponible pour la requête",
+                "no thread available for the request",
             )));
             let _ = sender.send(&FromNetwork { id, answer });
         }
@@ -1162,7 +1164,7 @@ mod tests {
             initiator: None,
         });
         match serve_here(call) {
-            Answer::Response(Err(failure)) => assert!(failure.text.contains("protocole refusé")),
+            Answer::Response(Err(failure)) => assert!(failure.text.contains("protocol refused")),
             other => panic!("réponse inattendue : {other:?}"),
         }
         let call = Call::Send(WireRequest {

@@ -30,8 +30,8 @@ const ACCENT: brookite::Color = brookite::Color::rgb(0x00, 0x75, 0xFF);
 /// Libellé d'un bouton `<input>` sans attribut `value`.
 pub(super) fn default_label(kind: &str) -> &'static str {
     match kind {
-        "submit" => "Envoyer",
-        "reset" => "Réinitialiser",
+        "submit" => "Submit",
+        "reset" => "Reset",
         _ => "",
     }
 }

@@ -23,7 +23,7 @@
 //! rutilium --private …
 //!         navigation privée : ni session, ni historique ; seuls les favoris
 //!         ajoutés rejoignent le profil
-//! rutilium --screen historique|favoris|parametres|palette …
+//! rutilium --screen history|bookmarks|settings|palette …
 //!         ouvre l'historique, les favoris, les paramètres ou la palette
 //! rutilium --find TEXTE …
 //!         ouvre la barre de recherche dans la page sur TEXTE
@@ -126,41 +126,39 @@ fn parse_args() -> Result<Args> {
     while let Some(arg) = it.next() {
         match arg.as_str() {
             "--screenshot" => {
-                let path = it
-                    .next()
-                    .context("--screenshot attend un chemin de fichier")?;
+                let path = it.next().context("--screenshot expects a file path")?;
                 args.screenshot = Some(PathBuf::from(path));
             }
-            "--split" => args.split = Some(it.next().context("--split attend une adresse")?),
+            "--split" => args.split = Some(it.next().context("--split expects an address")?),
             "--pin" => args
                 .pinned
-                .push(it.next().context("--pin attend une adresse")?),
+                .push(it.next().context("--pin expects an address")?),
             "--profile" => {
-                let dir = it.next().context("--profile attend un dossier")?;
+                let dir = it.next().context("--profile expects a folder")?;
                 args.profile = Some(PathBuf::from(dir));
             }
             "--no-profile" => args.no_profile = true,
             "--private" => args.private = true,
-            "--find" => args.find = Some(it.next().context("--find attend un texte")?),
+            "--find" => args.find = Some(it.next().context("--find expects a text")?),
             "--screen" => match it.next().as_deref() {
-                Some("historique") => args.screen = Some(LibrarySection::History),
-                Some("favoris") => args.screen = Some(LibrarySection::Bookmarks),
-                Some("parametres") => args.settings = true,
+                Some("history" | "historique") => args.screen = Some(LibrarySection::History),
+                Some("bookmarks" | "favoris") => args.screen = Some(LibrarySection::Bookmarks),
+                Some("settings" | "parametres") => args.settings = true,
                 Some("palette") => args.palette = true,
-                Some("accueil") => args.welcome = true,
+                Some("welcome" | "accueil") => args.welcome = true,
                 _ => bail!(
-                    "--screen attend « historique », « favoris », « parametres » , « palette » ou « accueil »"
+                    "--screen expects 'history', 'bookmarks', 'settings', 'palette' or 'welcome'"
                 ),
             },
             "--page-only" => args.page_only = true,
             "--dump-dom" => args.dump_dom = true,
             "--replay" => {
-                let dir = it.next().context("--replay attend un dossier")?;
+                let dir = it.next().context("--replay expects a folder")?;
                 crate::replay::enable(Path::new(&dir))
                     .with_context(|| format!("enregistrement {dir} illisible"))?;
             }
             "--diagnostic" => {
-                let dir = it.next().context("--diagnostic attend un dossier")?;
+                let dir = it.next().context("--diagnostic expects a folder")?;
                 args.diagnostic = Some(PathBuf::from(dir));
             }
             "--dom-coverage" => args.dom_coverage = true,
@@ -173,11 +171,11 @@ fn parse_args() -> Result<Args> {
                     .split_once('x')
                     .context("--size attend LARGEURxHAUTEUR")?;
                 args.size = (
-                    w.parse().context("largeur invalide")?,
-                    h.parse().context("hauteur invalide")?,
+                    w.parse().context("invalid width")?,
+                    h.parse().context("invalid height")?,
                 );
             }
-            other if other.starts_with("--") => bail!("option inconnue : {other}"),
+            other if other.starts_with("--") => bail!("unknown option: {other}"),
             _ => args.target = Some(arg),
         }
     }
@@ -208,7 +206,7 @@ fn open_browser(args: &Args, deferred: bool) -> Browser {
 
 fn write_png(output: &Path, (width, height): (u32, u32), pixels: &[u8]) -> Result<()> {
     let file = std::fs::File::create(output)
-        .with_context(|| format!("création de {} impossible", output.display()))?;
+        .with_context(|| format!("cannot create {}", output.display()))?;
     let mut encoder = png::Encoder::new(BufWriter::new(file), width, height);
     encoder.set_color(png::ColorType::Rgba);
     encoder.set_depth(png::BitDepth::Eight);
@@ -247,11 +245,11 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
         // Sans l'interface, l'écran d'erreur n'est pas dessiné : l'échec est dit ici.
         if let Some(error) = &loaded.error {
             eprintln!(
-                "échec du chargement : {} — {} ({})",
+                "load failed: {} — {} ({})",
                 error.title, error.detail, error.code
             );
             diagnostic::note(&format!(
-                "échec du chargement : {} — {} ({})",
+                "load failed: {} — {} ({})",
                 error.title, error.detail, error.code
             ));
         }
@@ -353,9 +351,9 @@ fn remote_page(
             // Le récepteur disparaît avec la capture : rien à réveiller alors.
             let _ = wake.send(());
         })
-        .context("lancement du processus de rendu impossible")?;
+        .context("cannot launch the renderer process")?;
         if !remote.is_sandboxed() {
-            eprintln!("processus de rendu hors bac à sable");
+            eprintln!("renderer process outside the sandbox");
         }
         Ok(PageHost::Remote(Box::new(remote)))
     };
@@ -375,7 +373,7 @@ fn remote_page(
         painted |= page.update(text, size);
         if let Some(remote) = page.remote_mut() {
             if remote.is_crashed() {
-                bail!("le processus de rendu s'est arrêté");
+                bail!("the renderer process stopped");
             }
             for commit in remote.take_commits() {
                 if let Some(error) = commit.error {
@@ -419,7 +417,7 @@ fn remote_page(
         }
         if started.elapsed() > LIMIT {
             bail!(
-                "le processus de rendu n'a rien affiché en {} s",
+                "the renderer process displayed nothing in {} s",
                 LIMIT.as_secs()
             );
         }
@@ -484,7 +482,7 @@ fn open_profile(args: &Args) -> Option<Profile> {
         && let Err(error) = profile.adopt(&old)
     {
         eprintln!(
-            "reprise de l'ancien profil impossible ({}) : {error} ; fenêtre ouverte sans profil",
+            "cannot take over the old profile ({}): {error}; window opened without a profile",
             old.display()
         );
         return None;
@@ -524,13 +522,13 @@ fn run() -> Result<()> {
     }
     if let Some(dir) = &args.diagnostic {
         diagnostic::enable(dir)
-            .with_context(|| format!("dossier de diagnostic {} inutilisable", dir.display()))?;
+            .with_context(|| format!("diagnostic folder {} cannot be used", dir.display()))?;
         // Sans capture, le diagnostic charge la page lui-même.
         if args.screenshot.is_none() && !args.dump_dom {
             let mut loaded = loader::load_input(args.target.as_deref().unwrap_or("about:newtab"));
             if let Some(error) = &loaded.error {
                 diagnostic::note(&format!(
-                    "échec du chargement : {} — {} ({})",
+                    "load failed: {} — {} ({})",
                     error.title, error.detail, error.code
                 ));
             }

@@ -2831,7 +2831,7 @@ impl Browser {
                 match RemotePage::spawn(url.clone(), post.cloned(), viewport, wake) {
                     Ok(remote) => tab.page = PageHost::Remote(Box::new(remote)),
                     Err(error) => {
-                        eprintln!("processus de rendu indisponible : {error}");
+                        eprintln!("renderer process unavailable: {error}");
                         return false;
                     }
                 }

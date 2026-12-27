@@ -19,10 +19,10 @@
   const tag = (ctor, name) => {
     define(ctor.prototype, Symbol.toStringTag, { value: name, configurable: true });
   };
-  const illegal = () => { throw new TypeError("constructeur illégal"); };
+  const illegal = () => { throw new TypeError("illegal constructor"); };
   const isNode = (value) => value instanceof global.Node;
   const needNode = (value) => {
-    if (!isNode(value)) throw new TypeError("un nœud du DOM est attendu en argument");
+    if (!isNode(value)) throw new TypeError("a DOM node is expected as an argument");
     return value;
   };
 
@@ -45,7 +45,7 @@
   // « Filter » : ce que le parcours fait du nœud.
   function filterNode(state, node) {
     if (state.active) {
-      throw new global.DOMException("le filtre est déjà en cours d'appel", "InvalidStateError");
+      throw new global.DOMException("the filter is already being called", "InvalidStateError");
     }
     if (!((1 << (node.nodeType - 1)) & state.whatToShow)) return 3;
     const filter = state.filter;
@@ -57,7 +57,7 @@
         result = filter.call(undefined, node);
       } else {
         const accept = filter.acceptNode;
-        if (typeof accept !== "function") throw new TypeError("acceptNode n'est pas une fonction");
+        if (typeof accept !== "function") throw new TypeError("acceptNode is not a function");
         result = accept.call(filter, node);
       }
     } finally {
@@ -68,7 +68,7 @@
   const filterArg = (value) => {
     if (value === null || value === undefined) return null;
     if (typeof value !== "object" && typeof value !== "function") {
-      throw new TypeError("le filtre doit être une fonction ou un objet");
+      throw new TypeError("the filter must be a function or an object");
     }
     return value;
   };
@@ -78,7 +78,7 @@
   const iterators = new WeakMap();
   const iteratorState = (object) => {
     const state = iterators.get(object);
-    if (!state) throw new TypeError("receveur attendu : un NodeIterator");
+    if (!state) throw new TypeError("receiver expected: a NodeIterator");
     return state;
   };
   const following = (node, root) => {
@@ -136,7 +136,7 @@
   const walkers = new WeakMap();
   const walkerState = (object) => {
     const state = walkers.get(object);
-    if (!state) throw new TypeError("receveur attendu : un TreeWalker");
+    if (!state) throw new TypeError("receiver expected: a TreeWalker");
     return state;
   };
   function children(state, first) {
@@ -279,7 +279,7 @@
     define(target, name, { value, writable: true, enumerable: true, configurable: true });
   };
   method(global.Document.prototype, "createNodeIterator", function createNodeIterator(root, whatToShow, filter) {
-    if (arguments.length < 1) throw new TypeError("il manque un argument");
+    if (arguments.length < 1) throw new TypeError("an argument is missing");
     needNode(root);
     const object = Object.create(NodeIterator.prototype);
     iterators.set(object, {
@@ -288,7 +288,7 @@
     return object;
   });
   method(global.Document.prototype, "createTreeWalker", function createTreeWalker(root, whatToShow, filter) {
-    if (arguments.length < 1) throw new TypeError("il manque un argument");
+    if (arguments.length < 1) throw new TypeError("an argument is missing");
     needNode(root);
     const object = Object.create(TreeWalker.prototype);
     walkers.set(object, {
@@ -301,7 +301,7 @@
   const selections = new WeakMap();
   const selected = (object) => {
     const state = selections.get(object);
-    if (!state) throw new TypeError("receveur attendu : un Selection");
+    if (!state) throw new TypeError("receiver expected: a Selection");
     return state;
   };
   const isRange = (value) => value instanceof global.Range;
@@ -321,20 +321,20 @@
     getRangeAt(index) {
       const r = selected(this).range;
       if (index >>> 0 !== 0 || !r) {
-        throw new global.DOMException("aucune plage à ce rang", "IndexSizeError");
+        throw new global.DOMException("no range at this index", "IndexSizeError");
       }
       return r;
     }
     addRange(range) {
-      if (!isRange(range)) throw new TypeError("une plage est attendue en argument");
+      if (!isRange(range)) throw new TypeError("a range is expected as an argument");
       const state = selected(this);
       if (!state.range && range.startContainer.getRootNode() === global.document) state.range = range;
     }
     removeRange(range) {
-      if (!isRange(range)) throw new TypeError("une plage est attendue en argument");
+      if (!isRange(range)) throw new TypeError("a range is expected as an argument");
       const state = selected(this);
       if (state.range !== range) {
-        throw new global.DOMException("cette plage n'est pas sélectionnée", "NotFoundError");
+        throw new global.DOMException("this range is not selected", "NotFoundError");
       }
       state.range = null;
     }
@@ -354,17 +354,17 @@
     setPosition(node, offset = 0) { this.collapse(node, offset); }
     collapseToStart() {
       const r = selected(this).range;
-      if (!r) throw new global.DOMException("la sélection est vide", "InvalidStateError");
+      if (!r) throw new global.DOMException("the selection is empty", "InvalidStateError");
       this.collapse(r.startContainer, r.startOffset);
     }
     collapseToEnd() {
       const r = selected(this).range;
-      if (!r) throw new global.DOMException("la sélection est vide", "InvalidStateError");
+      if (!r) throw new global.DOMException("the selection is empty", "InvalidStateError");
       this.collapse(r.endContainer, r.endOffset);
     }
     extend(node, offset = 0) {
       const state = selected(this);
-      if (!state.range) throw new global.DOMException("la sélection est vide", "InvalidStateError");
+      if (!state.range) throw new global.DOMException("the selection is empty", "InvalidStateError");
       const range = global.document.createRange();
       range.setStart(state.range.startContainer, state.range.startOffset);
       range.setEnd(needNode(node), offset);

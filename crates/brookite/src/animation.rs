@@ -911,23 +911,22 @@ impl Animator {
     ) -> Result<u64, &'static str> {
         let count: usize = self.scripted.values().map(Vec::len).sum();
         if count >= MAX_SCRIPT_ANIMATIONS {
-            return Err("trop d'animations en cours");
+            return Err("too many running animations");
         }
-        let easing =
-            Easing::parse(&tokenize(&spec.easing)).ok_or("fonction de temporisation invalide")?;
+        let easing = Easing::parse(&tokenize(&spec.easing)).ok_or("invalid timing function")?;
         let direction = match spec.direction.as_str() {
             "normal" => Direction::Normal,
             "reverse" => Direction::Reverse,
             "alternate" => Direction::Alternate,
             "alternate-reverse" => Direction::AlternateReverse,
-            _ => return Err("direction invalide"),
+            _ => return Err("invalid direction"),
         };
         let fill = match spec.fill.as_str() {
             "none" | "auto" => FillMode::None,
             "forwards" => FillMode::Forwards,
             "backwards" => FillMode::Backwards,
             "both" => FillMode::Both,
-            _ => return Err("remplissage invalide"),
+            _ => return Err("invalid fill"),
         };
         // Les comparaisons écartent aussi NaN.
         let valid = spec.duration >= 0.0
@@ -935,7 +934,7 @@ impl Animator {
             && spec.iterations >= 0.0
             && spec.delay.is_finite();
         if !valid {
-            return Err("durée, délai ou nombre d'itérations invalide");
+            return Err("invalid duration, delay or iteration count");
         }
         let mut frames: Vec<Keyframe> = spec
             .frames

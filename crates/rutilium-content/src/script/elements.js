@@ -61,7 +61,7 @@
 
   // Crée l'interface `name` des éléments de balises `tags`.
   function elementInterface(name, tags, members = {}) {
-    const Interface = function () { throw new TypeError("constructeur illégal"); };
+    const Interface = function () { throw new TypeError("illegal constructor"); };
     define(Interface, "name", { value: name, configurable: true });
     Interface.prototype = Object.create(HTMLElement.prototype, {
       constructor: { value: Interface, writable: true, configurable: true },
@@ -157,10 +157,10 @@
     ),
     show: method(function show() {
       if (this.hasAttribute("open")) {
-        if (modals.includes(this)) throw invalidState("la boîte de dialogue est déjà ouverte en mode modal");
+        if (modals.includes(this)) throw invalidState("the dialog is already open as a modal");
         return;
       }
-      if (openPopovers.includes(this)) throw invalidState("l'élément est affiché comme popover");
+      if (openPopovers.includes(this)) throw invalidState("the element is shown as a popover");
       this.setAttribute("open", "");
       previousFocus.set(this, document.activeElement);
       focusInside(this);
@@ -168,10 +168,10 @@
     showModal: method(function showModal() {
       if (this.hasAttribute("open")) {
         if (modals.includes(this)) return;
-        throw invalidState("la boîte de dialogue est déjà ouverte");
+        throw invalidState("the dialog is already open");
       }
-      if (!this.isConnected) throw invalidState("la boîte de dialogue n'est pas dans le document");
-      if (openPopovers.includes(this)) throw invalidState("l'élément est affiché comme popover");
+      if (!this.isConnected) throw invalidState("the dialog is not in the document");
+      if (openPopovers.includes(this)) throw invalidState("the element is shown as a popover");
       this.setAttribute("open", "");
       modals.push(this);
       setElementState(this, "modal", true);
@@ -194,10 +194,10 @@
   });
   function hidePopover(element, strict) {
     if (popoverKind(element) === null && !openPopovers.includes(element)) {
-      throw new DOMException("l'élément n'est pas un popover", "NotSupportedError");
+      throw new DOMException("the element is not a popover", "NotSupportedError");
     }
     if (!openPopovers.includes(element)) {
-      if (strict) throw invalidState("le popover n'est pas affiché");
+      if (strict) throw invalidState("the popover is not shown");
       return;
     }
     // Les popovers ouverts depuis celui-ci se ferment avec lui.
@@ -214,11 +214,11 @@
   }
   function showPopover(element) {
     const kind = popoverKind(element);
-    if (kind === null) throw new DOMException("l'élément n'est pas un popover", "NotSupportedError");
-    if (!element.isConnected) throw invalidState("le popover n'est pas dans le document");
-    if (openPopovers.includes(element)) throw invalidState("le popover est déjà affiché");
+    if (kind === null) throw new DOMException("the element is not a popover", "NotSupportedError");
+    if (!element.isConnected) throw invalidState("the popover is not in the document");
+    if (openPopovers.includes(element)) throw invalidState("the popover is already shown");
     if (element.localName === "dialog" && element.hasAttribute("open")) {
-      throw invalidState("la boîte de dialogue est déjà ouverte");
+      throw invalidState("the dialog is already open");
     }
     if (!element.dispatchEvent(toggled("beforetoggle", true, true))) return;
     if (openPopovers.includes(element) || !element.isConnected) return;
@@ -250,7 +250,7 @@
       if (showing && wanted !== true) hidePopover(this, true);
       else if (!showing && wanted !== false) showPopover(this);
       else if (popoverKind(this) === null) {
-        throw new DOMException("l'élément n'est pas un popover", "NotSupportedError");
+        throw new DOMException("the element is not a popover", "NotSupportedError");
       }
       return openPopovers.includes(this);
     }),
@@ -370,7 +370,7 @@
     return [...head, ...body, ...foot];
   };
   const rank = (index, fallback) => (index === undefined ? fallback : Math.trunc(Number(index)) || 0);
-  const outOfRange = () => new DOMException("rang hors du tableau", "IndexSizeError");
+  const outOfRange = () => new DOMException("index out of the table", "IndexSizeError");
   // Insère un nouvel élément `name` au rang `index` parmi `items`, enfants
   // de `parent` ; -1 : à la fin.
   function insertAt(parent, items, index, name) {
@@ -397,7 +397,7 @@
     function () { return childrenNamed(this, [name])[0] ?? null; },
     function (value) {
       if (value !== null && (value?.nodeType !== 1 || value.localName !== name)) {
-        throw new TypeError("un élément <" + name + "> est attendu");
+        throw new TypeError("a <" + name + "> element is expected");
       }
       childrenNamed(this, [name])[0]?.remove();
       if (value === null) return;
@@ -600,7 +600,7 @@
   elementInterface("HTMLAudioElement", ["audio"], mediaMembers);
   define(global, "Audio", {
     value: function Audio(source) {
-      if (!new.target) throw new TypeError("Audio doit être appelé avec « new »");
+      if (!new.target) throw new TypeError("Audio must be called with 'new'");
       const audio = document.createElement("audio");
       if (source !== undefined) audio.setAttribute("src", String(source));
       return audio;
@@ -784,18 +784,18 @@
     customError(control) { return (customErrors.get(control) ?? "") !== ""; },
   };
   const MESSAGES = {
-    valueMissing: "Veuillez renseigner ce champ.",
-    typeMismatch: "La valeur n'a pas la forme attendue.",
-    patternMismatch: "La valeur ne respecte pas le format demandé.",
-    rangeUnderflow: "La valeur est trop petite.",
-    rangeOverflow: "La valeur est trop grande.",
-    stepMismatch: "La valeur ne tombe pas sur un pas autorisé.",
+    valueMissing: "Please fill out this field.",
+    typeMismatch: "The value does not have the expected form.",
+    patternMismatch: "The value does not match the requested format.",
+    rangeUnderflow: "The value is too small.",
+    rangeOverflow: "The value is too large.",
+    stepMismatch: "The value does not fall on an allowed step.",
   };
   const flawsOf = (control) => (barred(control) ? []
     : Object.keys(FLAWS).filter((name) => FLAWS[name](control)));
   const states = new WeakMap();
   const owners = new WeakMap();
-  const ValidityState = function ValidityState() { throw new TypeError("constructeur illégal"); };
+  const ValidityState = function ValidityState() { throw new TypeError("illegal constructor"); };
   for (const name of Object.keys(FLAWS)) {
     define(ValidityState.prototype, name, {
       get() { return FLAWS[name](owners.get(this)); }, enumerable: true, configurable: true,
@@ -830,14 +830,14 @@
       const flaws = flawsOf(this);
       if (flaws.length === 0) return "";
       if (flaws.includes("customError")) return customErrors.get(this);
-      return MESSAGES[flaws[0]] ?? "La valeur est invalide.";
+      return MESSAGES[flaws[0]] ?? "The value is invalid.";
     }),
     checkValidity: method(function checkValidity() { return check(this); }),
     reportValidity: method(function reportValidity() {
       return check(this, (control) => control.focus?.());
     }),
     setCustomValidity: method(function setCustomValidity(message) {
-      if (arguments.length === 0) throw new TypeError("setCustomValidity : un message est attendu");
+      if (arguments.length === 0) throw new TypeError("setCustomValidity: a message is expected");
       customErrors.set(this, String(message));
     }),
   };
@@ -1118,7 +1118,7 @@
     constructor(form, submitter = null) {
       if (form === undefined) return;
       if (form === null || form.localName !== "form") {
-        throw new TypeError("FormData : un élément <form> est attendu");
+        throw new TypeError("FormData: a <form> element is expected");
       }
       this.#list = entryList(form, submitter);
     }

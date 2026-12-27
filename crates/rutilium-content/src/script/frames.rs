@@ -108,7 +108,7 @@ pub(super) fn ensure(vm: &mut Vm, element: NodeId) -> Option<FrameContext> {
     vm.set_realm(realm);
     let installed = (|| -> JsResult<Value> {
         let url = Url::parse("about:blank")
-            .map_err(|_| vm.error("TypeError", "adresse de cadre invalide"))?;
+            .map_err(|_| vm.error("TypeError", "invalid frame address"))?;
         install(vm, &url)?;
         if let Some(h) = host(vm) {
             h.document = document;

@@ -107,10 +107,7 @@ fn require_new(vm: &mut Vm, name: &str) -> JsResult<()> {
     if vm.is_constructing() {
         Ok(())
     } else {
-        Err(vm.error(
-            "TypeError",
-            &format!("{name} doit être appelé avec « new »"),
-        ))
+        Err(vm.error("TypeError", &format!("{name} must be called with 'new'")))
     }
 }
 
@@ -303,7 +300,7 @@ fn implementation_document(vm: &mut Vm, this: &Value) -> JsResult<NodeId> {
         .and_then(|wrapper| node_of(vm, &wrapper));
     match document {
         Some(document) => Ok(document),
-        None => Err(vm.error("TypeError", "receveur attendu : un DOMImplementation")),
+        None => Err(vm.error("TypeError", "receiver expected: a DOMImplementation")),
     }
 }
 

@@ -29,12 +29,12 @@ fn invalid_node_type(message: &'static str) -> DomError {
 fn index_size() -> DomError {
     DomError::new(
         DomErrorKind::IndexSize,
-        "la position dépasse la longueur du nœud",
+        "the offset is past the length of the node",
     )
 }
 
 fn unknown_range() -> DomError {
-    DomError::new(DomErrorKind::InvalidState, "plage inconnue")
+    DomError::new(DomErrorKind::InvalidState, "unknown range")
 }
 
 // ---- Géométrie de l'arbre --------------------------------------------------------------
@@ -150,7 +150,7 @@ impl Document {
         edge: BoundaryEdge,
     ) -> Result<(), DomError> {
         if self.is_doctype_node(node) {
-            return Err(invalid_node_type("un DOCTYPE ne borne pas une plage"));
+            return Err(invalid_node_type("a DOCTYPE cannot bound a range"));
         }
         if offset > self.node_length(node) {
             return Err(index_size());
@@ -192,7 +192,7 @@ impl Document {
         after: bool,
     ) -> Result<(), DomError> {
         let Some(parent) = self.node(node).parent else {
-            return Err(invalid_node_type("le nœud n'a pas de parent"));
+            return Err(invalid_node_type("the node has no parent"));
         };
         let index = self.index_of(node) + u32::from(after);
         self.range_set_boundary(id, parent, index, edge)
@@ -218,7 +218,7 @@ impl Document {
     /// `InvalidNodeType` si `node` n'a pas de parent.
     pub fn range_select_node(&mut self, id: usize, node: NodeId) -> Result<(), DomError> {
         let Some(parent) = self.node(node).parent else {
-            return Err(invalid_node_type("le nœud n'a pas de parent"));
+            return Err(invalid_node_type("the node has no parent"));
         };
         let index = self.index_of(node);
         self.set_range(
@@ -238,7 +238,7 @@ impl Document {
     /// `InvalidNodeType` pour un DOCTYPE.
     pub fn range_select_node_contents(&mut self, id: usize, node: NodeId) -> Result<(), DomError> {
         if self.is_doctype_node(node) {
-            return Err(invalid_node_type("un DOCTYPE n'a pas de contenu"));
+            return Err(invalid_node_type("a DOCTYPE has no content"));
         }
         let length = self.node_length(node);
         self.set_range(
@@ -273,14 +273,14 @@ impl Document {
         if how > 3 {
             return Err(DomError::new(
                 DomErrorKind::NotSupported,
-                "comparaison inconnue : attendu une valeur de 0 à 3",
+                "unknown comparison: a value from 0 to 3 is expected",
             ));
         }
         let (range, source) = (self.live_range(id)?, self.live_range(source)?);
         if self.tree_root(range.start.0) != self.tree_root(source.start.0) {
             return Err(DomError::new(
                 DomErrorKind::WrongDocument,
-                "les deux plages ne sont pas dans le même arbre",
+                "the two ranges are not in the same tree",
             ));
         }
         let (ours, theirs) = match how {
@@ -295,7 +295,7 @@ impl Document {
     /// Contrôle d'un point passé à `isPointInRange` ou `comparePoint`.
     fn check_point(&self, node: NodeId, offset: u32) -> Result<(), DomError> {
         if self.is_doctype_node(node) {
-            return Err(invalid_node_type("un DOCTYPE n'est pas un point"));
+            return Err(invalid_node_type("a DOCTYPE is not a point"));
         }
         if offset > self.node_length(node) {
             return Err(index_size());
@@ -344,7 +344,7 @@ impl Document {
         if self.tree_root(node) != self.tree_root(range.start.0) {
             return Err(DomError::new(
                 DomErrorKind::WrongDocument,
-                "le point n'est pas dans l'arbre de la plage",
+                "the point is not in the tree of the range",
             ));
         }
         self.check_point(node, offset)?;
@@ -423,9 +423,7 @@ impl Document {
             return Ok(fragment);
         }
         if depth > MAX_DEPTH {
-            return Err(DomError::hierarchy(
-                "arbre trop profond pour cette opération",
-            ));
+            return Err(DomError::hierarchy("tree too deep for this operation"));
         }
         let ((first_node, first_offset), (last_node, last_offset)) = (start, end);
         if first_node == last_node && self.has_data(first_node) {
@@ -466,7 +464,7 @@ impl Document {
             .collect();
         if inner.iter().any(|c| self.is_doctype_node(*c)) {
             return Err(DomError::hierarchy(
-                "un DOCTYPE ne s'extrait pas d'un document",
+                "a DOCTYPE cannot be extracted from a document",
             ));
         }
         match first_partial {
@@ -528,7 +526,7 @@ impl Document {
     /// `HierarchyRequest` si la plage contient un DOCTYPE.
     pub fn range_extract_contents(&mut self, id: usize) -> Result<NodeId, DomError> {
         let Some(range) = self.range(id) else {
-            return Err(DomError::hierarchy("plage inconnue"));
+            return Err(DomError::hierarchy("unknown range"));
         };
         let same_data = range.start.0 == range.end.0 && self.has_data(range.start.0);
         let point = self.collapse_point(range.start, range.end);
@@ -635,7 +633,7 @@ impl Document {
             || start_node == node;
         if refused {
             return Err(DomError::hierarchy(
-                "rien ne s'insère à cet endroit de la plage",
+                "nothing can be inserted at this place of the range",
             ));
         }
         let mut reference = if text_start {
@@ -698,14 +696,14 @@ impl Document {
         if lopsided(start, end) || lopsided(end, start) {
             return Err(DomError::new(
                 DomErrorKind::InvalidState,
-                "la plage coupe un nœud qui n'est pas un texte",
+                "the range cuts a node that is not a text node",
             ));
         }
         if matches!(
             self.node(new_parent).data,
             NodeData::Document | NodeData::Doctype { .. } | NodeData::Fragment
         ) {
-            return Err(invalid_node_type("ce nœud ne peut pas entourer un contenu"));
+            return Err(invalid_node_type("this node cannot surround contents"));
         }
         let fragment = self.range_extract_contents(id)?;
         if self.node(new_parent).first_child.is_some() {

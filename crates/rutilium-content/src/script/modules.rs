@@ -119,7 +119,7 @@ pub(super) fn prepare(vm: &mut Vm, specifier: &str, referrer: &str, ready: &Valu
             .and_then(Option::as_ref)
             .is_some_and(|state| state.waiting == 0)
     }) {
-        finish(vm, load, Some("trop de requêtes en cours".to_owned()));
+        finish(vm, load, Some("too many requests in progress".to_owned()));
     }
     true
 }
@@ -155,7 +155,7 @@ pub(super) fn loaded(
                 .strip_prefix('\u{feff}')
                 .map_or(text.clone(), str::to_owned))
         }
-        Ok(response) => Err(format!("le serveur a répondu {}", response.status)),
+        Ok(response) => Err(format!("the server answered {}", response.status)),
         Err(message) => Err(message),
     };
     let mut wanted = Vec::new();

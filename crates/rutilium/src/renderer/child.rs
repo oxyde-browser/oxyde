@@ -584,7 +584,7 @@ pub(crate) fn run() -> ExitCode {
     let refused = rutilium_sandbox::harden();
     if !refused.is_empty() {
         eprintln!(
-            "processus de rendu : protections refusées par le système : {}",
+            "renderer process: protections refused by the system: {}",
             refused.join(", ")
         );
     }
@@ -617,7 +617,7 @@ pub(crate) fn run() -> ExitCode {
         // Le navigateur a fermé le canal : fin normale.
         Ok(()) | Err(ChannelError::Closed) => ExitCode::SUCCESS,
         Err(error) => {
-            eprintln!("processus de rendu : {error}");
+            eprintln!("renderer process: {error}");
             ExitCode::FAILURE
         }
     }

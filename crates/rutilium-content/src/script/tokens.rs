@@ -86,7 +86,7 @@ fn this_list(vm: &mut Vm, this: &Value) -> JsResult<(NodeId, &'static List)> {
         .and_then(|(_, data)| decode(&host(vm)?.doc, data));
     match found {
         Some(found) => Ok(found),
-        None => Err(vm.error("TypeError", "receveur attendu : un DOMTokenList")),
+        None => Err(vm.error("TypeError", "receiver expected: a DOMTokenList")),
     }
 }
 
@@ -204,10 +204,7 @@ pub(super) fn item(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 pub(super) fn supports(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let (_, list) = this_list(vm, this)?;
     let Some(supported) = list.supported else {
-        return Err(vm.error(
-            "TypeError",
-            "cette liste n'a pas de jetons pris en charge à vérifier",
-        ));
+        return Err(vm.error("TypeError", "this list has no supported tokens to check"));
     };
     let token = vm.to_string(&arg(args, 0))?.to_ascii_lowercase();
     Ok(Value::Bool(supported.contains(&token.as_str())))

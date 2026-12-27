@@ -47,7 +47,7 @@
     if (ArrayBuffer.isView(source)) {
       return new Uint8Array(source.buffer.slice(source.byteOffset, source.byteOffset + source.byteLength));
     }
-    throw new TypeError(what + " : un tampon d'octets est attendu");
+    throw new TypeError(what + ": a byte buffer is expected");
   };
   const base64url = (bytes) => global.btoa(toBinary(bytes)).replace(/\+/g, "-").replace(/\//g, "_")
     .replace(/=+$/, "");
@@ -55,7 +55,7 @@
     try {
       return fromBinary(global.atob(String(text).replace(/-/g, "+").replace(/_/g, "/")));
     } catch {
-      throw fail("DataError", "clé JWK illisible");
+      throw fail("DataError", "unreadable JWK key");
     }
   };
 
@@ -66,15 +66,15 @@
   const normalize = (algorithm) => {
     const given = typeof algorithm === "string" ? { name: algorithm } : algorithm;
     if (given === null || typeof given !== "object" || given.name === undefined) {
-      throw new TypeError("algorithme attendu : un nom ou un objet avec `name`");
+      throw new TypeError("algorithm expected: a name or an object with `name`");
     }
     const wanted = String(given.name).toUpperCase();
     const name = NAMES.find((known) => known === wanted);
-    if (name === undefined) throw fail("NotSupportedError", "algorithme non pris en charge : " + given.name);
+    if (name === undefined) throw fail("NotSupportedError", "algorithm not supported: " + given.name);
     return { ...given, name };
   };
   const hashOf = (algorithm) => {
-    if (algorithm.hash === undefined) throw new TypeError("l'algorithme doit nommer sa fonction de hachage");
+    if (algorithm.hash === undefined) throw new TypeError("the algorithm must name its hash function");
     const hash = normalize(algorithm.hash).name;
     if (!(hash in HASHES)) throw fail("NotSupportedError", "fonction de hachage non prise en charge");
     return hash;
@@ -89,7 +89,7 @@
     #algorithm;
     #usages;
     constructor(type, extractable, algorithm, usages) {
-      if (!building) throw new TypeError("constructeur illégal");
+      if (!building) throw new TypeError("illegal constructor");
       this.#type = type;
       this.#extractable = extractable;
       this.#algorithm = Object.freeze(algorithm);
@@ -111,9 +111,9 @@
     const list = Array.from(usages ?? [], String);
     const allowed = USAGES[algorithm.name];
     if (list.some((usage) => !allowed.includes(usage))) {
-      throw fail("SyntaxError", "usage de clé incompatible avec " + algorithm.name);
+      throw fail("SyntaxError", "key usage incompatible with " + algorithm.name);
     }
-    if (list.length === 0) throw fail("SyntaxError", "une clé secrète doit avoir au moins un usage");
+    if (list.length === 0) throw fail("SyntaxError", "a secret key must have at least one usage");
     building = true;
     let key;
     try {
@@ -127,12 +127,12 @@
   // Octets de `key`, après contrôle de son algorithme et de son usage.
   const secretOf = (key, name, usage) => {
     const bytes = secrets.get(key);
-    if (bytes === undefined) throw new TypeError("une clé (CryptoKey) est attendue");
+    if (bytes === undefined) throw new TypeError("a key (CryptoKey) is expected");
     if (key.algorithm.name !== name) {
-      throw fail("InvalidAccessError", "cette clé n'est pas une clé " + name);
+      throw fail("InvalidAccessError", "this key is not a key for " + name);
     }
     if (!key.usages.includes(usage)) {
-      throw fail("InvalidAccessError", "cette clé ne permet pas « " + usage + " »");
+      throw fail("InvalidAccessError", "this key does not allow ' " + usage + "'");
     }
     return bytes;
   };
@@ -141,34 +141,34 @@
     if (algorithm.name === "HMAC") {
       const hash = hashOf(algorithm);
       const bits = algorithm.length === undefined ? (length ?? HASHES[hash]) : Number(algorithm.length);
-      if (!(bits > 0)) throw fail("DataError", "longueur de clé HMAC invalide");
+      if (!(bits > 0)) throw fail("DataError", "invalid HMAC key length");
       return { name: "HMAC", hash: { name: hash }, length: bits };
     }
     if (algorithm.name === "AES-GCM") {
       const bits = length ?? Number(algorithm.length);
-      if (bits === 192) throw fail("NotSupportedError", "AES à clé de 192 bits non pris en charge");
-      if (bits !== 128 && bits !== 256) throw fail("DataError", "une clé AES fait 128 ou 256 bits");
+      if (bits === 192) throw fail("NotSupportedError", "AES with a 192-bit key is not supported");
+      if (bits !== 128 && bits !== 256) throw fail("DataError", "an AES key is 128 or 256 bits long");
       return { name: "AES-GCM", length: bits };
     }
     if (algorithm.name === "PBKDF2" || algorithm.name === "HKDF") return { name: algorithm.name };
-    throw fail("NotSupportedError", algorithm.name + " n'a pas de clé");
+    throw fail("NotSupportedError", algorithm.name + " has no key");
   };
 
   // ---- Opérations ------------------------------------------------------------------------
   const derive = (algorithm, baseKey, length) => {
     const bytes = Math.floor(length / 8);
-    if (!(length > 0) || length % 8 !== 0) throw fail("OperationError", "longueur à dériver invalide");
+    if (!(length > 0) || length % 8 !== 0) throw fail("OperationError", "invalid length to derive");
     const hash = hashOf(algorithm);
     let out;
     if (algorithm.name === "PBKDF2") {
       const iterations = Number(algorithm.iterations);
-      if (!(iterations >= 1)) throw fail("OperationError", "nombre d'itérations invalide");
+      if (!(iterations >= 1)) throw fail("OperationError", "invalid iteration count");
       out = cryptoPbkdf2(hash, toBinary(baseKey), toBinary(bytesOf(algorithm.salt, "sel")), iterations, bytes);
     } else {
       out = cryptoHkdf(hash, toBinary(baseKey), toBinary(bytesOf(algorithm.salt, "sel")),
         toBinary(bytesOf(algorithm.info, "info")), bytes);
     }
-    if (out === null) throw fail("OperationError", "dérivation refusée");
+    if (out === null) throw fail("OperationError", "derivation refused");
     return fromBinary(out);
   };
   // Chaque méthode rend une promesse : une faute devient un rejet.
@@ -176,12 +176,12 @@
 
   class SubtleCrypto {
     constructor() {
-      if (!building) throw new TypeError("constructeur illégal");
+      if (!building) throw new TypeError("illegal constructor");
     }
     digest(algorithm, data) {
       return promised(() => {
         const name = normalize(algorithm).name;
-        if (!(name in HASHES)) throw fail("NotSupportedError", name + " n'est pas une fonction de hachage");
+        if (!(name in HASHES)) throw fail("NotSupportedError", name + " is not a hash function");
         return fromBinary(cryptoDigest(name, toBinary(bytesOf(data, "digest")))).buffer;
       });
     }
@@ -189,7 +189,7 @@
       return promised(() => {
         const wanted = normalize(algorithm);
         if (wanted.name === "PBKDF2" || wanted.name === "HKDF") {
-          throw fail("NotSupportedError", wanted.name + " n'engendre pas de clé");
+          throw fail("NotSupportedError", wanted.name + " does not generate a key");
         }
         const stored = keyAlgorithm(wanted);
         const bytes = global.crypto.getRandomValues(new Uint8Array(Math.ceil(stored.length / 8)));
@@ -204,30 +204,30 @@
           bytes = bytesOf(keyData, "importKey");
         } else if (format === "jwk") {
           if (keyData === null || typeof keyData !== "object" || keyData.kty !== "oct") {
-            throw fail("DataError", "clé JWK attendue, de type « oct »");
+            throw fail("DataError", "JWK key expected, of type 'oct'");
           }
           if (wanted.name !== "HMAC" && wanted.name !== "AES-GCM") {
-            throw fail("NotSupportedError", "format JWK non pris en charge pour " + wanted.name);
+            throw fail("NotSupportedError", "JWK format not supported for " + wanted.name);
           }
           bytes = fromBase64url(keyData.k);
         } else {
-          throw fail("NotSupportedError", "format de clé non pris en charge : " + format);
+          throw fail("NotSupportedError", "key format not supported: " + format);
         }
         if (wanted.name === "PBKDF2" || wanted.name === "HKDF") {
-          if (extractable) throw fail("SyntaxError", "une clé " + wanted.name + " n'est pas extractible");
+          if (extractable) throw fail("SyntaxError", "a key for " + wanted.name + " is not extractable");
           return makeKey(bytes, { name: wanted.name }, false, usages);
         }
-        if (bytes.length === 0) throw fail("DataError", "clé vide");
+        if (bytes.length === 0) throw fail("DataError", "empty key");
         return makeKey(bytes, keyAlgorithm(wanted, bytes.length * 8), extractable, usages);
       });
     }
     exportKey(format, key) {
       return promised(() => {
         const bytes = secrets.get(key);
-        if (bytes === undefined) throw new TypeError("une clé (CryptoKey) est attendue");
-        if (!key.extractable) throw fail("InvalidAccessError", "cette clé n'est pas extractible");
+        if (bytes === undefined) throw new TypeError("a key (CryptoKey) is expected");
+        if (!key.extractable) throw fail("InvalidAccessError", "this key is not extractable");
         if (format === "raw") return bytes.slice().buffer;
-        if (format !== "jwk") throw fail("NotSupportedError", "format de clé non pris en charge : " + format);
+        if (format !== "jwk") throw fail("NotSupportedError", "key format not supported: " + format);
         const alg = key.algorithm.name === "HMAC"
           ? JWK_HMAC[key.algorithm.hash.name]
           : "A" + key.algorithm.length + "GCM";
@@ -237,7 +237,7 @@
     sign(algorithm, key, data) {
       return promised(() => {
         const wanted = normalize(algorithm);
-        if (wanted.name !== "HMAC") throw fail("NotSupportedError", wanted.name + " ne signe pas");
+        if (wanted.name !== "HMAC") throw fail("NotSupportedError", wanted.name + " does not sign");
         const secret = secretOf(key, "HMAC", "sign");
         const mac = cryptoHmac(key.algorithm.hash.name, toBinary(secret), toBinary(bytesOf(data, "sign")));
         return fromBinary(mac).buffer;
@@ -246,7 +246,7 @@
     verify(algorithm, key, signature, data) {
       return promised(() => {
         const wanted = normalize(algorithm);
-        if (wanted.name !== "HMAC") throw fail("NotSupportedError", wanted.name + " ne vérifie pas");
+        if (wanted.name !== "HMAC") throw fail("NotSupportedError", wanted.name + " does not verify");
         const secret = secretOf(key, "HMAC", "verify");
         const mac = cryptoHmac(key.algorithm.hash.name, toBinary(secret), toBinary(bytesOf(data, "verify")));
         return cryptoEqual(mac, toBinary(bytesOf(signature, "verify")));
@@ -254,17 +254,17 @@
     }
     #cipher(encrypting, algorithm, key, data) {
       const wanted = normalize(algorithm);
-      if (wanted.name !== "AES-GCM") throw fail("NotSupportedError", wanted.name + " ne chiffre pas");
+      if (wanted.name !== "AES-GCM") throw fail("NotSupportedError", wanted.name + " does not encrypt");
       const secret = secretOf(key, "AES-GCM", encrypting ? "encrypt" : "decrypt");
       const iv = bytesOf(wanted.iv, "iv");
       if (wanted.tagLength !== undefined && Number(wanted.tagLength) !== 128) {
-        throw fail("NotSupportedError", "seul un sceau de 128 bits est pris en charge");
+        throw fail("NotSupportedError", "only a 128-bit tag is supported");
       }
-      if (iv.length !== 12) throw fail("NotSupportedError", "seul un vecteur de 12 octets est pris en charge");
+      if (iv.length !== 12) throw fail("NotSupportedError", "only a 12-byte vector is supported");
       const aad = wanted.additionalData === undefined ? new Uint8Array(0) : bytesOf(wanted.additionalData, "aad");
       const out = cryptoAesGcm(encrypting, toBinary(secret), toBinary(iv),
         toBinary(bytesOf(data, encrypting ? "encrypt" : "decrypt")), toBinary(aad));
-      if (out === null) throw fail("OperationError", encrypting ? "chiffrement refusé" : "déchiffrement refusé");
+      if (out === null) throw fail("OperationError", encrypting ? "encryption refused" : "decryption refused");
       return fromBinary(out).buffer;
     }
     encrypt(algorithm, key, data) {
@@ -277,7 +277,7 @@
       return promised(() => {
         const wanted = normalize(algorithm);
         if (wanted.name !== "PBKDF2" && wanted.name !== "HKDF") {
-          throw fail("NotSupportedError", wanted.name + " ne dérive pas");
+          throw fail("NotSupportedError", wanted.name + " does not derive");
         }
         return derive(wanted, secretOf(baseKey, wanted.name, "deriveBits"), Number(length)).buffer;
       });
@@ -286,10 +286,10 @@
       return promised(() => {
         const wanted = normalize(algorithm);
         if (wanted.name !== "PBKDF2" && wanted.name !== "HKDF") {
-          throw fail("NotSupportedError", wanted.name + " ne dérive pas");
+          throw fail("NotSupportedError", wanted.name + " does not derive");
         }
         const stored = keyAlgorithm(normalize(derivedKeyAlgorithm));
-        if (stored.length === undefined) throw fail("NotSupportedError", "clé dérivée sans longueur");
+        if (stored.length === undefined) throw fail("NotSupportedError", "derived key without a length");
         const bytes = derive(wanted, secretOf(baseKey, wanted.name, "deriveKey"), stored.length);
         return makeKey(bytes, stored, extractable, usages);
       });
