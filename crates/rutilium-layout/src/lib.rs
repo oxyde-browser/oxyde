@@ -189,6 +189,9 @@ pub struct LayoutTree {
     /// s'en sert pour ordonner les boîtes positionnées, que la mise en page
     /// range sous leur bloc conteneur et non à leur place dans l'arbre.
     pub order: Vec<u32>,
+    /// The `<body>` of the document, child of the root element: the canvas
+    /// takes its background when the root element has none.
+    pub body: Option<NodeId>,
 }
 
 impl LayoutTree {
@@ -290,8 +293,13 @@ pub fn layout_document(
         b.border_box.y + b.border_box.h + px(b.style.margin.bottom, viewport.width)
     });
     let order = document_order(doc, styles);
+    let body = root.as_ref().and_then(|b| b.node).and_then(|html| {
+        doc.children(html)
+            .find(|child| doc.element(*child).is_some_and(|e| e.is_html("body")))
+    });
     LayoutTree {
         order,
+        body,
         grids: engine.grids,
         root: root.map(Fragment::Box),
         width: viewport.width,

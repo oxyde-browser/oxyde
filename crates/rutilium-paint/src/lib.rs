@@ -494,12 +494,12 @@ fn canvas_background(tree: &LayoutTree) -> Option<Color> {
     if root.style.background_color.a > 0 {
         return Some(root.style.background_color);
     }
-    // The body is the first box of the root in the flow: the absolute and
-    // fixed boxes that layout stores under the root do not colour the canvas.
+    // The body is a child of the root, in the flow or not; the other
+    // absolute and fixed boxes that layout stores under the root do not
+    // colour the canvas.
+    let node = tree.body?;
     let body = root.children.iter().find_map(|c| match c {
-        Fragment::Box(b) if !matches!(b.style.position, Position::Absolute | Position::Fixed) => {
-            Some(b)
-        }
+        Fragment::Box(b) if b.node == Some(node) => Some(b),
         _ => None,
     })?;
     (body.style.background_color.a > 0).then_some(body.style.background_color)
@@ -1895,6 +1895,11 @@ mod tests {
             canvas("<html style='background:#f00'><body>a</body></html>"),
             red
         );
+        // A body that is itself out of flow still colours the canvas.
+        for position in ["fixed", "absolute", "relative"] {
+            let html = format!("<body style='position:{position};background:#f00'>a</body>");
+            assert_eq!(canvas(&html), red, "body {position}");
+        }
         // A fixed or absolute box, stored under the root, is not the body.
         for position in ["fixed", "absolute"] {
             let html = format!(
