@@ -652,13 +652,20 @@ impl Backgrounds {
     /// Relève les images de fond des styles `styles` qui ne sont pas
     /// encore connues.
     fn discover(&mut self, doc: &Document, styles: &StyleMap, base: &Url) {
+        use brookite::PseudoElement::{After, Before};
         for node in doc.descendants(doc.root()) {
-            let Some(style) = styles.get(node) else {
-                continue;
-            };
+            // The element, then its `::before` and `::after` boxes.
+            let boxes = [
+                styles.get(node),
+                styles.pseudo(node, Before),
+                styles.pseudo(node, After),
+            ];
             // Les images de masque se chargent comme celles de fond.
-            let layers = [style.background.as_deref(), style.mask.as_deref()];
-            for image in layers.into_iter().flatten().flat_map(|l| &l.images) {
+            let layers = boxes
+                .into_iter()
+                .flatten()
+                .flat_map(|style| [style.background.as_deref(), style.mask.as_deref()]);
+            for image in layers.flatten().flat_map(|l| &l.images) {
                 let brookite::BgImage::Url(raw) = image else {
                     continue;
                 };
@@ -7694,6 +7701,24 @@ mod tests {
             doc.element(body).and_then(|e| e.attr("data-out")),
             Some("rgb(1, 2, 3)|url(\"#g\") rgb(255, 0, 0)|2px|4px, 2px|evenodd|butt|1|30|20")
         );
+    }
+
+    #[test]
+    fn pseudo_element_backgrounds_are_requested() {
+        let mut p = page(
+            "<body><style>
+               #a::before { content: ''; background-image: url(before.png) }
+               #a::after { content: ''; mask-image: url(after.png) }
+               #b::after { background-image: url(unused.png) }
+             </style><div id=a></div><div id=b></div>",
+        );
+        let pending = p.pending_images();
+        let names: Vec<&str> = pending
+            .iter()
+            .filter_map(|url| url.path_segments()?.next_back())
+            .collect();
+        // `#b::after` has no content, hence no box and no request.
+        assert_eq!(names, ["before.png", "after.png"]);
     }
 
     #[test]
