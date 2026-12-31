@@ -2419,14 +2419,22 @@ fn active_rules(sheet: &Stylesheet, viewport: Viewport) -> Vec<usize> {
         .collect()
 }
 
+/// What the active rules of the browser and of `sheets` look at.
+fn dependencies_of(sheets: &[Stylesheet], viewport: Viewport) -> Dependencies {
+    let mut dependencies = Dependencies::default();
+    for sheet in std::iter::once(&*UA_SHEET).chain(sheets) {
+        for at in active_rules(sheet, viewport) {
+            for selector in &sheet.rules[at].selectors {
+                dependencies.add(selector);
+            }
+        }
+    }
+    dependencies
+}
+
 impl Prepared {
-    /// `dependencies`: also records there what the active rules look at.
-    fn new(
-        sheets: &[Stylesheet],
-        viewport: Viewport,
-        mut dependencies: Option<&mut Dependencies>,
-    ) -> Self {
-        let mut index = |sheet: &Stylesheet| {
+    fn new(sheets: &[Stylesheet], viewport: Viewport) -> Self {
+        let index = |sheet: &Stylesheet| {
             let active = active_rules(sheet, viewport);
             let generated: Vec<usize> = active
                 .iter()
@@ -2438,11 +2446,6 @@ impl Prepared {
                         .any(|selector| selector.pseudo_element().is_some())
                 })
                 .collect();
-            if let Some(dependencies) = dependencies.as_deref_mut() {
-                for selector in active.iter().flat_map(|at| &sheet.rules[*at].selectors) {
-                    dependencies.add(selector);
-                }
-            }
             (
                 RuleIndex::new(&sheet.rules, &active),
                 RuleIndex::new(&sheet.rules, &generated),
@@ -2480,9 +2483,13 @@ struct Kept {
     version: u64,
     sheets: Vec<Stylesheet>,
     prepared: Prepared,
-    dependencies: Dependencies,
-    /// By node index; only the elements in the tree have one.
-    entries: Vec<Option<Entry>>,
+    /// What the active rules look at; read when these sheets are used a
+    /// second time, which sheets that a script keeps changing never are.
+    dependencies: Option<Dependencies>,
+    /// By node index; only the elements in the tree have one. Boxed: a
+    /// page that lives long has many more indexes than elements, and each
+    /// computation goes through all of them.
+    entries: Vec<Option<Box<Entry>>>,
 }
 
 /// The style of an element, and what it was computed from.
@@ -2529,7 +2536,7 @@ pub fn compute_styles(
     author_sheets: &[Stylesheet],
     viewport: Viewport,
 ) -> StyleMap {
-    let prepared = Prepared::new(author_sheets, viewport, None);
+    let prepared = Prepared::new(author_sheets, viewport);
     cascade(doc, author_sheets, &prepared, None, None)
 }
 
@@ -2544,7 +2551,7 @@ pub fn compute_styles_at(
     animator: &mut Animator,
     now: f64,
 ) -> StyleMap {
-    let prepared = Prepared::new(author_sheets, viewport, None);
+    let prepared = Prepared::new(author_sheets, viewport);
     animator.begin(doc.len());
     let map = cascade(doc, author_sheets, &prepared, Some((animator, now)), None);
     animator.end();
@@ -2571,22 +2578,21 @@ pub fn compute_styles_cached(
                 .zip(author_sheets)
                 .all(|(a, b)| a.is_copy_of(b))
     });
-    let mut kept = kept.unwrap_or_else(|| {
-        let mut dependencies = Dependencies::default();
-        let prepared = Prepared::new(author_sheets, viewport, Some(&mut dependencies));
-        Kept {
-            document: 0,
-            version: 0,
-            sheets: author_sheets.to_vec(),
-            prepared,
-            dependencies,
-            entries: Vec::new(),
-        }
+    let mut kept = kept.unwrap_or_else(|| Kept {
+        document: 0,
+        version: 0,
+        sheets: author_sheets.to_vec(),
+        prepared: Prepared::new(author_sheets, viewport),
+        dependencies: None,
+        entries: Vec::new(),
     });
     let stale = if kept.document == doc.identity() {
         let entries = &kept.entries;
         let known = |node: NodeId| entries.get(node.index()).is_some_and(Option::is_some);
-        stale_elements(doc, kept.version, &kept.dependencies, entries.len(), known)
+        let dependencies = kept
+            .dependencies
+            .get_or_insert_with(|| dependencies_of(&kept.sheets, viewport));
+        stale_elements(doc, kept.version, dependencies, entries.len(), known)
     } else {
         None
     };
@@ -2621,10 +2627,10 @@ pub fn compute_styles_cached(
 /// What a computation of the styles takes from the last one, and leaves to
 /// the next.
 struct Reuse {
-    old: Vec<Option<Entry>>,
+    old: Vec<Option<Box<Entry>>>,
     /// Elements whose rules are to look up again; `None`: all of them.
     stale: Option<Stale>,
-    new: Vec<Option<Entry>>,
+    new: Vec<Option<Box<Entry>>>,
     /// By node index, for the elements already seen.
     differences: Vec<Difference>,
 }
@@ -2632,7 +2638,7 @@ struct Reuse {
 impl Reuse {
     /// Last entry of `node`, if its rules and those of its generated
     /// content are the same as then.
-    fn same_rules(&mut self, node: NodeId) -> Option<Entry> {
+    fn same_rules(&mut self, node: NodeId) -> Option<Box<Entry>> {
         if self.stale.as_ref()?.contains(node) {
             return None;
         }
@@ -2663,7 +2669,7 @@ impl Reuse {
             *slot = difference;
         }
         if let Some(slot) = self.new.get_mut(node.index()) {
-            *slot = Some(entry);
+            *slot = Some(Box::new(entry));
         }
     }
 }

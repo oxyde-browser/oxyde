@@ -398,30 +398,45 @@ struct SnapshotSheets {
 /// document: the same text gives the same sheet, whose rules are shared,
 /// and the styles computed from it still hold.
 #[derive(Debug, Default)]
-struct InlineSheets(std::sync::Mutex<(HashMap<String, Stylesheet>, usize)>);
+struct InlineSheets(std::sync::Mutex<KeptSheets>);
 
-/// Most bytes of text whose sheets [`InlineSheets`] keeps.
-const MAX_INLINE_SHEETS: usize = 8 << 20;
+#[derive(Debug, Default)]
+struct KeptSheets {
+    /// By text: the sheet, and the last reading of a document that used it.
+    sheets: HashMap<String, (Stylesheet, u64)>,
+    /// Number of readings so far.
+    readings: u64,
+}
+
+/// Readings after which a sheet that none of them used is forgotten: a
+/// script that changes a sheet again and again leaves its former texts
+/// behind. The page, its script engine and its frames read in turn.
+const KEPT_READINGS: u64 = 32;
 
 impl InlineSheets {
-    fn parse(&self, text: String) -> Stylesheet {
-        let mut kept = self
-            .0
+    fn lock(&self) -> std::sync::MutexGuard<'_, KeptSheets> {
+        self.0
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let (sheets, bytes) = &mut *kept;
-        if let Some(sheet) = sheets.get(&text) {
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Starts a reading of the sheets of a document.
+    fn start_reading(&self) {
+        let mut kept = self.lock();
+        kept.readings += 1;
+        let oldest = kept.readings.saturating_sub(KEPT_READINGS);
+        kept.sheets.retain(|_, (_, used)| *used >= oldest);
+    }
+
+    fn parse(&self, text: String) -> Stylesheet {
+        let mut kept = self.lock();
+        let now = kept.readings;
+        if let Some((sheet, used)) = kept.sheets.get_mut(&text) {
+            *used = now;
             return sheet.clone();
         }
         let sheet = parse_stylesheet(&text);
-        if *bytes + text.len() > MAX_INLINE_SHEETS {
-            sheets.clear();
-            *bytes = 0;
-        }
-        if text.len() <= MAX_INLINE_SHEETS {
-            *bytes += text.len();
-            sheets.insert(text, sheet.clone());
-        }
+        kept.sheets.insert(text, (sheet.clone(), now));
         sheet
     }
 }
@@ -1727,6 +1742,7 @@ fn collect_sheets(
     inline: &InlineSheets,
     previous: Vec<SheetSlot>,
 ) -> Vec<SheetSlot> {
+    inline.start_reading();
     let mut loaded: Vec<(Url, Option<Stylesheet>)> = previous
         .into_iter()
         .filter_map(|slot| match slot {
@@ -4808,6 +4824,19 @@ mod tests {
 
     /// An off-screen capture advances the page's clock faster than real
     /// time: `Date` follows it, like `performance.now()` and the timers.
+    #[test]
+    fn former_texts_of_a_sheet_are_forgotten() {
+        let kept = InlineSheets::default();
+        for i in 0..100 {
+            kept.start_reading();
+            let _ = kept.parse("p { color: red }".to_owned());
+            let _ = kept.parse(format!("p {{ width: {i}px }}"));
+        }
+        let sheets = &kept.lock().sheets;
+        assert!(sheets.contains_key("p { color: red }"));
+        assert!(sheets.len() <= 40, "{} sheets", sheets.len());
+    }
+
     #[test]
     fn date_follows_the_page_clock() {
         let mut p = page(

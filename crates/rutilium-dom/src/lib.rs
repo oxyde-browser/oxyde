@@ -749,7 +749,9 @@ impl Document {
     /// Moves the version on for a change of [`Change::State`].
     fn note_state(&mut self) {
         self.version = self.version.wrapping_add(1);
-        self.changes.push(self.version, Change::State);
+        if self.changes.wants(self.version) {
+            self.changes.push(self.version, Change::State);
+        }
     }
 
     /// Vrai si l'élément `node` porte l'état `flag`.
@@ -957,16 +959,22 @@ impl Document {
 
     fn log(&mut self, mutation: impl FnOnce() -> Mutation) {
         self.version = self.version.wrapping_add(1);
-        let mutation = mutation();
-        if !self
+        let recorded = self.changes.wants(self.version);
+        let observed = self
             .mutations
             .as_ref()
-            .is_some_and(|log| log.len() < MAX_MUTATIONS)
-        {
+            .is_some_and(|log| log.len() < MAX_MUTATIONS);
+        if !recorded && !observed {
+            return;
+        }
+        let mutation = mutation();
+        if !observed {
             self.changes.push_mutation(self.version, mutation);
             return;
         }
-        self.changes.push_mutation(self.version, mutation.clone());
+        if recorded {
+            self.changes.push_mutation(self.version, mutation.clone());
+        }
         let target = match &mutation {
             Mutation::Attribute { target, .. } | Mutation::Text { target, .. } => *target,
             Mutation::Children { parent, .. } => *parent,

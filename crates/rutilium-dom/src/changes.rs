@@ -7,7 +7,7 @@
 //! entries or [`MAX_BYTES`] of old values it starts afresh, and a reader
 //! that lags behind is told that the changes it asks for are not known.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use crate::{Document, Mutation, Namespace, NodeId};
 
@@ -71,6 +71,10 @@ pub(crate) struct ChangeLog {
     bytes: usize,
     /// Version from which every later change is in `entries`.
     floor: u64,
+    /// The log overflowed and nobody has read it since: changes are not
+    /// recorded until someone does, so that a script that builds a large
+    /// document does not pay for a log that no one reads.
+    asleep: AtomicBool,
 }
 
 fn fresh_identity() -> u64 {
@@ -85,6 +89,7 @@ impl Default for ChangeLog {
             entries: Vec::new(),
             bytes: 0,
             floor: 0,
+            asleep: AtomicBool::new(false),
         }
     }
 }
@@ -98,11 +103,22 @@ impl Clone for ChangeLog {
             entries: Vec::new(),
             bytes: 0,
             floor: self.entries.last().map_or(self.floor, |(at, _)| *at),
+            asleep: AtomicBool::new(false),
         }
     }
 }
 
 impl ChangeLog {
+    /// True if a change that gives the document `version` is to be
+    /// recorded; otherwise it is only counted as forgotten.
+    pub(crate) fn wants(&mut self, version: u64) -> bool {
+        if *self.asleep.get_mut() {
+            self.floor = version;
+            return false;
+        }
+        true
+    }
+
     /// Records `change`, which gave the document `version`.
     pub(crate) fn push(&mut self, version: u64, change: Change) {
         let size = match &change {
@@ -117,6 +133,7 @@ impl ChangeLog {
             self.bytes = 0;
             // This very change is forgotten along with the others.
             self.floor = version;
+            *self.asleep.get_mut() = true;
             return;
         }
         self.bytes += size;
@@ -168,6 +185,7 @@ impl Document {
     /// The changes made after the document was at `version`, oldest first;
     /// `None` if they are not all known any more.
     pub fn changes_since(&self, version: u64) -> Option<impl Iterator<Item = &Change>> {
+        self.changes.asleep.store(false, Ordering::Relaxed);
         (version >= self.changes.floor).then(|| {
             let start = self
                 .changes
@@ -251,6 +269,32 @@ mod tests {
             doc.set_attr(a, "title", &long);
         }
         assert!(doc.changes_since(recent).is_none());
+    }
+
+    #[test]
+    fn a_log_that_nobody_reads_goes_to_sleep() {
+        let mut doc = Document::new();
+        let a = doc.create_element("p", Namespace::Html, Vec::new());
+        let start = doc.version();
+        for i in 0..3 * MAX_CHANGES {
+            doc.set_attr(a, "id", if i % 2 == 0 { "x" } else { "y" });
+        }
+        assert!(doc.changes.entries.is_empty());
+        // What it slept through is not known; what follows a reading is.
+        let end = doc.version();
+        assert!(doc.changes_since(start).is_none());
+        assert!(doc.changes_since(end - 1).is_none());
+        doc.set_attr(a, "id", "z");
+        doc.set_focus(Some(a), 0);
+        assert_eq!(doc.changes_since(end).expect("in the log").count(), 2);
+        // Asleep again: a version it slept through never passes for one
+        // after which nothing happened.
+        for _ in 0..=MAX_CHANGES {
+            doc.set_attr(a, "id", "w");
+        }
+        let asleep = doc.version();
+        doc.set_attr(a, "id", "v");
+        assert!(doc.changes_since(asleep).is_none());
     }
 
     #[test]
