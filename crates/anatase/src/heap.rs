@@ -960,6 +960,10 @@ pub(crate) struct Object {
     /// personnalisé) : une propriété de sa chaîne de prototypes passe
     /// avant celle que l'hôte servirait.
     pub(crate) custom_proto: bool,
+    /// `[[IsHTMLDDA]]` (ECMA-262 annex B.3.6), the case of `document.all`:
+    /// false in a condition, `"undefined"` for `typeof`, loosely equal to
+    /// `undefined` and `null`.
+    pub(crate) undetectable: bool,
     /// Royaume dans lequel l'objet a été créé ; pour une fonction, celui
     /// dans lequel elle s'exécute.
     pub(crate) realm: u16,
@@ -975,6 +979,7 @@ impl Object {
             extensible: true,
             deleted_virtual: 0,
             custom_proto: false,
+            undetectable: false,
             realm: 0,
         }
     }
@@ -1015,6 +1020,9 @@ impl Object {
 const GC_MIN_THRESHOLD: usize = 4096;
 
 pub(crate) struct Heap {
+    /// True once an object was marked `[[IsHTMLDDA]]`: before that, no
+    /// conversion to a boolean reads the heap.
+    has_undetectable: bool,
     objects: Vec<Option<Object>>,
     /// Nombre de fois où chaque emplacement a été libéré : ce qui distingue
     /// un objet de celui qui a repris sa place (références faibles).
@@ -1053,7 +1061,24 @@ impl Heap {
             collections: 0,
             realm: 0,
             append_only: false,
+            has_undetectable: false,
         }
+    }
+
+    /// Marks `id` as `[[IsHTMLDDA]]`.
+    pub(crate) fn mark_undetectable(&mut self, id: ObjId) {
+        self.has_undetectable = true;
+        self.get_mut(id).undetectable = true;
+    }
+
+    /// True if `value` is an object marked by [`Heap::mark_undetectable`].
+    pub(crate) fn is_undetectable(&self, value: &Value) -> bool {
+        self.has_undetectable && matches!(value, Value::Object(id) if self.get(*id).undetectable)
+    }
+
+    /// `ToBoolean` (ECMA-262 §7.1.2), annex B included.
+    pub(crate) fn truthy(&self, value: &Value) -> bool {
+        value.truthy() && !self.is_undetectable(value)
     }
 
     pub(crate) fn alloc(&mut self, mut object: Object) -> ObjId {

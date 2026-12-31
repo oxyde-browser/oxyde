@@ -31,8 +31,6 @@ What remains in A, B and C comes down to a few fundamental limitations:
 
 - **UTF-8 strings**: a string cannot carry a lone surrogate (one half of a UTF-16 pair),
   which skews `codePointAt`, `isWellFormed`, `encodeURI` and `JSON.stringify` on those cases.
-- **`document.all`-like objects** (`$262.IsHTMLDDA`): falsy in a condition, with `typeof`
-  giving `"undefined"`; to be done with the DOM.
 - **`this` captured by arrow functions** before `super()`: the arrow keeps the value seen
   when it was created.
 - **Modules**: temporal dead zone of imported bindings, ambiguous exports, `import()` of a
@@ -1041,8 +1039,8 @@ the page display, can one sign in, can one perform the main action?
 - [ ] The 294 remaining test262 tests: Unicode tables of regular expression properties (94:
       the tables of the `icu_properties` 2.4 crate are more recent than the test262 revision
       of the repository, at Unicode 17 — to be settled by updating test262, which requires a
-      download), UTF-16 strings (lone surrogates), dense arrays, `document.all`-like object
-      (27), modules (about a dozen: `source` phase, `AbstractModuleSource`; import of bytes,
+      download), UTF-16 strings (lone surrogates), dense arrays,
+      modules (about a dozen: `source` phase, `AbstractModuleSource`; import of bytes,
       which the loader, returning text, cannot provide), decorators and auto-accessors
       (`accessor`, 27), tail calls (6), `yield*` returning the iterator's result object as
       is, `for (let in …)` outside strict mode, and a long tail of isolated cases.

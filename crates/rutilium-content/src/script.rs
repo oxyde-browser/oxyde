@@ -3103,6 +3103,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("hostGet", 2, attribute_get)),
         Value::Object(vm.new_function("hostSet", 3, attribute_set)),
         Value::Object(vm.new_function("setInterface", 2, set_interface)),
+        Value::Object(vm.new_function("documentAll", 1, lists::document_all)),
     ];
     let accessors = vm.call(&components, &Value::Undefined, &helpers)?;
     let global = vm.global();
