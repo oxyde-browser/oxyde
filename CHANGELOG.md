@@ -119,8 +119,6 @@ of the version.
 - An inline-block or a form control whose width is a percentage no longer stretches the box
   that is sized to its content: a flex item holding a `width: 100%` button took a million
   pixels and pushed its neighbours off the page.
-- A positioned `::before` or `::after` is stacked at its place in the document: it no longer
-  covers the content that follows it at the same `z-index`.
 - Only the root element and `<body>` give their background to the whole page: the first
   absolutely positioned or fixed box with a background no longer colours it.
 - A script that writes a `data-*` or `aria-*` attribute and then reads a position or a size
@@ -129,6 +127,8 @@ of the version.
   18,000 elements each such read cost about 60 ms, and 200 of them now take 64 ms in all. This
   holds however many such attributes a page writes: only the 64 changed last are tracked, and
   a cached geometry older than a forgotten change is computed again.
+- A positioned `::before` or `::after` is stacked at its place in the document: it no longer
+  covers the content that follows it at the same `z-index`.
 - A read of a position or a size no longer parses and copies every style sheet of the page:
   the parsed sheets are kept from one read to the next while the document names the same
   `<style>` texts and style sheet links.
