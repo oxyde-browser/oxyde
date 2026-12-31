@@ -80,6 +80,20 @@ impl Process {
         }
     }
 
+    /// Exit code of the process, `None` while it runs or when the system
+    /// gives none. Under Windows, a code in `0xC…` is the reason the system
+    /// had to stop the process, or to refuse to start it.
+    pub fn exit_code(&mut self) -> Option<u32> {
+        match &mut self.inner {
+            Inner::Plain(child) => {
+                let status = child.try_wait().ok().flatten()?;
+                status.code().map(i32::cast_unsigned)
+            }
+            #[cfg(windows)]
+            Inner::Restricted(child) => child.exit_code(),
+        }
+    }
+
     /// Attend la fin du processus.
     pub fn wait(&mut self) {
         match &mut self.inner {

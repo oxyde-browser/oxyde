@@ -1,0 +1,44 @@
+name: Sandbox experiment
+on:
+  push:
+    branches: [feat/project-thread-vhatsh]
+permissions:
+  contents: read
+jobs:
+  essai:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: windows-x-${{ hashFiles('Cargo.lock') }}
+          restore-keys: windows-
+      - run: cargo test -p rutilium-sandbox
+        continue-on-error: true
+      - run: cargo build -p rutilium-sandbox --example launch; cargo build -p rutilium
+      - shell: pwsh
+        run: |
+          $l=(Resolve-Path target\debug\examples\launch.exe).Path
+          $e=(Resolve-Path target\debug\rutilium.exe).Path
+          icacls $e
+          "== where built"; & $l $e --type=renderer
+          net localgroup CodexSandboxUsers /add
+          foreach ($case in "private","codex","users","public") {
+            $d="$env:USERPROFILE\essai-$case"; New-Item -ItemType Directory $d | Out-Null
+            icacls $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F" | Out-Null
+            if ($case -eq "codex") { icacls $d /grant "CodexSandboxUsers:(OI)(CI)RX" | Out-Null }
+            if ($case -eq "users") { icacls $d /grant "*S-1-5-32-545:(OI)(CI)RX" | Out-Null }
+            if ($case -eq "public") { icacls $d /grant "*S-1-15-2-1:(OI)(CI)RX" | Out-Null }
+            Copy-Item $e $d; Copy-Item $l $d
+            "== $case"; icacls "$d\rutilium.exe"
+            & "$d\launch.exe" "$d\rutilium.exe" --type=renderer
+            & "$d\launch.exe" "C:\Windows\System32\whoami.exe" /groups
+          }
+          "== imports"; & (Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select -First 1).FullName /dependents $e
+          exit 0

@@ -19,6 +19,7 @@ use crate::Policy;
 
 use windows_sys::Win32::Foundation::{
     ERROR_INSUFFICIENT_BUFFER, GetLastError, HANDLE, HANDLE_FLAG_INHERIT, SetHandleInformation,
+    WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::{
     CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, GetLengthSid,
@@ -38,7 +39,7 @@ use windows_sys::Win32::System::JobObjects::{
 };
 use windows_sys::Win32::System::Threading::{
     CREATE_SUSPENDED, CreateProcessAsUserW, DeleteProcThreadAttributeList,
-    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, INFINITE, InitializeProcThreadAttributeList,
+    EXTENDED_STARTUPINFO_PRESENT, GetCurrentProcess, GetExitCodeProcess, INFINITE, InitializeProcThreadAttributeList,
     OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, PROCESS_INFORMATION,
     ProcessChildProcessPolicy, ProcessDynamicCodePolicy, ProcessExtensionPointDisablePolicy,
     ProcessImageLoadPolicy, ResumeThread, STARTF_USESTDHANDLES, STARTUPINFOEXW,
@@ -426,6 +427,21 @@ impl Restricted {
     pub(crate) fn wait(&mut self) {
         // SAFETY: `process` est une poignée ouverte sur le processus.
         unsafe { WaitForSingleObject(self.process.as_raw_handle(), INFINITE) };
+    }
+
+    /// Exit code of the process, `None` while it runs.
+    pub(crate) fn exit_code(&self) -> Option<u32> {
+        // SAFETY: `process` is an open handle on the process; a zero delay
+        // only reads its state.
+        let state = unsafe { WaitForSingleObject(self.process.as_raw_handle(), 0) };
+        if state != WAIT_OBJECT_0 {
+            return None;
+        }
+        let mut code = 0u32;
+        // SAFETY: the handle is open, with every right on the process, and
+        // `code` is writable.
+        let ok = unsafe { GetExitCodeProcess(self.process.as_raw_handle(), &raw mut code) };
+        (ok != 0).then_some(code)
     }
 }
 
