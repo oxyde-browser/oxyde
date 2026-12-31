@@ -5,8 +5,8 @@
 //! gagne. Sous Windows, [`spawn`] lance le processus avec :
 //!
 //! - un **jeton restreint** : privilèges retirés, accès limité aux objets
-//!   ouverts à tous, aux utilisateurs ou à la session — ni les fichiers du
-//!   profil de l'utilisateur, ni son registre ;
+//!   ouverts à tous, aux utilisateurs ou à la session, donc pas les
+//!   fichiers du profil de l'utilisateur ;
 //! - un **niveau d'intégrité bas** : aucune écriture vers ce que
 //!   l'utilisateur peut modifier ;
 //! - un **objet de travail** : il meurt avec le navigateur, ne lance aucun
@@ -22,7 +22,8 @@
 //!
 //! LIMITES CONNUES : ce n'est pas un `AppContainer` — le processus peut
 //! encore lire ce qui est lisible par tous (fichiers du système, dossiers
-//! partagés) et ouvrir des connexions réseau ; le verrouillage de `win32k`
+//! partagés) et ouvrir des connexions réseau ; it can also read the registry
+//! of the user, except the keys that Windows closes to restricted tokens ; le verrouillage de `win32k`
 //! n'est pas appliqué. Hors de Windows, le processus est lancé sans bac à
 //! sable, et [`Process::is_sandboxed`] le dit.
 

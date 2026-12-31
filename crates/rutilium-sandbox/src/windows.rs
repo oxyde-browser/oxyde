@@ -251,8 +251,9 @@ enum Access {
 ///
 /// - tous les privilèges retirés ;
 /// - accès restreint aux objets ouverts à tout le monde, aux utilisateurs
-///   ou à la session — donc ni les fichiers du profil de l'utilisateur, ni
-///   son registre ;
+///   ou à la session, donc pas aux fichiers du profil de l'utilisateur.
+///   Windows opens most of the registry of the user, for reading, to
+///   restricted tokens: only the keys it closes to them are refused;
 /// - niveau d'intégrité bas : aucune écriture vers ce que l'utilisateur
 ///   peut modifier.
 ///
@@ -794,8 +795,8 @@ pub(crate) fn harden() -> Vec<&'static str> {
         eprintln!("sandbox: {}", last_error("starting token kept"));
         std::process::abort();
     }
-    // A library may have opened the registry of the user with that access:
-    // `advapi32` would keep serving it from its cache.
+    // `advapi32` keeps the registry of the user open once a library has used
+    // it, here with that access: this closes it, and keeps it closed.
     // SAFETY: no precondition.
     let status = unsafe { RegDisablePredefinedCacheEx() };
     if status != 0 {
@@ -867,7 +868,6 @@ pub(crate) mod tests {
             Some("attente") => {
                 let _ = io::stdin().read_to_end(&mut Vec::new());
             }
-            Some("cache") => cache(),
             Some("jeton") => {
                 let thread = arguments.next().and_then(|id| id.parse().ok());
                 probe_token(thread.expect("thread"));
@@ -957,11 +957,7 @@ pub(crate) mod tests {
 
     /// Whether [`PRIVATE_KEY`] opens.
     pub(crate) fn private_key_opens() -> bool {
-        opens(PRIVATE_KEY)
-    }
-
-    fn opens(name: &str) -> bool {
-        let name = wide(name);
+        let name = wide(PRIVATE_KEY);
         let mut key = null_mut();
         // SAFETY: `name` ends with a zero; `key` receives a handle closed
         // right after.
@@ -971,61 +967,6 @@ pub(crate) mod tests {
         unsafe { RegCloseKey(key) };
         status == 0
     }
-
-    // EXPERIMENT-BEGIN
-    #[allow(
-        clippy::all,
-        clippy::undocumented_unsafe_blocks,
-        clippy::multiple_unsafe_ops_per_block,
-        clippy::print_stdout
-    )]
-    fn cache() {
-        let count = || {
-            let mut n = 0u32;
-            unsafe {
-                windows_sys::Win32::System::Threading::GetProcessHandleCount(
-                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
-                    &raw mut n,
-                )
-            };
-            n
-        };
-        let look = || {
-            format!(
-                "env {} private {}",
-                opens("Environment"),
-                private_key_opens()
-            )
-        };
-        println!("start {}", count());
-        println!("{} -> {}", look(), count());
-        unsafe { RevertToSelf() };
-        println!("reverted {} -> {}", look(), count());
-        unsafe { RegDisablePredefinedCacheEx() };
-        println!("disabled {}", count());
-        println!("{} -> {}", look(), count());
-        unsafe { RegCloseKey(HKEY_CURRENT_USER) };
-        println!("closed {}", count());
-        println!("{} -> {}", look(), count());
-    }
-
-    #[test]
-    #[allow(clippy::all, clippy::unwrap_used, clippy::print_stdout)]
-    fn experiment() {
-        create_private_key();
-        for off in [false, true] {
-            NO_STARTING_TOKEN.set(off);
-            let exe = std::env::current_exe().unwrap();
-            let (mut c, i, mut o) = spawn(&exe, &["--sonde", "cache"], Policy::Locked).unwrap();
-            drop(i);
-            let mut t = String::new();
-            o.read_to_string(&mut t).unwrap();
-            c.wait();
-            println!("== no starting token: {off}\n{t}");
-        }
-        remove_private_key();
-    }
-    // EXPERIMENT-END
 
     /// Probe: what a taken renderer would do to one that starts.
     #[expect(clippy::print_stdout, reason = "the probe reports on its output")]
