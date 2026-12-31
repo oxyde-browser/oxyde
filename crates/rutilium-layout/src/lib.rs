@@ -1668,7 +1668,7 @@ impl Engine<'_> {
             children
                 .iter()
                 .filter(|c| !matches!(c, Fragment::Box(b) if b.style.is_out_of_flow()))
-                .map(|c| self.max_content(c, available))
+                .map(|c| flex::item_contribution(style, c, self.max_content(c, available)))
                 .sum::<f32>()
                 + gaps
         } else {
@@ -1792,6 +1792,9 @@ impl Engine<'_> {
                 // and `aspect-ratio`, say), the percentage stands.
                 if let (Some((w, _)), Size::Percent(_)) = (intrinsic, b.style.width) {
                     return bounded_width(&b.style, w, extras).min(b.border_box.w) + margins;
+                }
+                if let Some(width) = flex::specified_width(b) {
+                    return width + margins;
                 }
                 if matches!(b.style.width, Size::Px(_)) || intrinsic.is_some() {
                     return b.border_box.w + margins;
@@ -2769,6 +2772,78 @@ mod tests {
             300.0,
         );
         assert_eq!(rect(&doc, &tree, "b").y, 10.0);
+    }
+
+    #[test]
+    fn an_image_sized_by_its_container_does_not_widen_a_flex_item() {
+        // A card holding a picture larger than the card: the automatic
+        // minimum size of the item leaves the picture out.
+        for (css, wide) in [
+            ("display:block; width:100%", 300.0),
+            ("width:100%", 300.0),
+            ("max-width:100%", 300.0),
+            ("width:600px; max-width:100%", 300.0),
+            ("width:calc(100% - 20px)", 280.0),
+            ("width:600px", 600.0),
+        ] {
+            let doc = rutilium_html::parse_document(&format!(
+                "<style>body{{margin:0}} #row{{display:flex; flex-direction:row-reverse;\
+                 width:500px}} #side{{flex:0 0 200px}}\
+                 #card{{flex:0 0 300px}} img{{{css}}}</style>\
+                 <div id=row><div id=side>x</div><div id=card><p>some text</p>\
+                 <a><img id=pic></a></div></div>"
+            ));
+            let viewport = Viewport {
+                width: 500.0,
+                height: 600.0,
+            };
+            let sheets = brookite::collect_style_elements(&doc);
+            let styles = brookite::compute_styles(&doc, &sheets, viewport);
+            let picture = |node: NodeId| {
+                doc.element(node)
+                    .is_some_and(|e| e.name == "img")
+                    .then_some((1400.0, 800.0))
+            };
+            let tree = layout_document(&doc, &styles, &mut TextContext::new(), viewport, &picture);
+            assert_eq!(rect(&doc, &tree, "pic").w, wide, "{css}");
+            let card = rect(&doc, &tree, "card");
+            let expected = if wide > 300.0 { 600.0 } else { 300.0 };
+            assert_eq!((card.x, card.w), (300.0 - expected, expected), "{css}");
+        }
+    }
+
+    #[test]
+    fn a_flexed_item_counts_for_its_own_width_in_a_track() {
+        // The title of a list row takes what the version leaves it: laid
+        // out wide while the track is measured, it asks for nothing.
+        let (doc, tree) = layout(
+            "<style>body{margin:0} #g{display:grid; grid-template-columns:1fr 1fr;\
+             width:600px} .row{display:flex; width:100%} .title{flex-grow:1; width:0;\
+             overflow:hidden; white-space:nowrap}</style>\
+             <div id=g><div id=a><div class=row><div class=title>a rather long title</div>\
+             <div>1.0</div></div></div><div id=b>b</div></div>",
+            600.0,
+        );
+        let (a, b) = (rect(&doc, &tree, "a"), rect(&doc, &tree, "b"));
+        assert_eq!((a.x, a.w), (0.0, 300.0));
+        assert_eq!((b.x, b.w), (300.0, 300.0));
+    }
+
+    #[test]
+    fn an_item_that_cannot_grow_counts_for_its_flex_basis() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} .row{display:flex; float:left; clear:left}\
+             .row div{width:200px; height:10px}</style>\
+             <div class=row id=none><div style='flex:0'></div></div>\
+             <div class=row id=fixed><div style='flex:0 0 250px'></div></div>\
+             <div class=row id=grown><div style='flex:1 1 50px'></div></div>",
+            600.0,
+        );
+        let width = |id| rect(&doc, &tree, id).w;
+        assert_eq!(
+            (width("none"), width("fixed"), width("grown")),
+            (0.0, 250.0, 200.0)
+        );
     }
 
     #[test]

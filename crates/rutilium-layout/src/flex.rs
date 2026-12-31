@@ -773,14 +773,77 @@ impl Engine<'_> {
             .max(min.map_or(0.0, outer))
     }
 
+    /// Width that a replaced element or a form control asks for at least when
+    /// its width or its maximum width depends on its container: it shrinks
+    /// with it, so percentages count against zero (CSS Sizing 3 §5.2.2).
+    /// `None` for any other box.
+    fn compressed_width(&self, b: &BoxFragment) -> Option<f32> {
+        let relative = |size: Size| !matches!(size, Size::Auto | Size::Px(_));
+        if !relative(b.style.width) && !relative(b.style.max_width)
+            || b.node
+                .is_none_or(|n| self.intrinsic_size(n, &b.style).is_none())
+        {
+            return None;
+        }
+        let at_zero = |size: Size| size.resolve(0.0).map(|w| w.max(0.0));
+        let pad = edges_px(b.style.padding, 0.0);
+        let bw = b.style.border_widths();
+        let extras = pad.left + pad.right + bw.left + bw.right;
+        let content = |outer: f32| {
+            if b.style.border_box {
+                (outer - extras).max(0.0)
+            } else {
+                outer
+            }
+        };
+        let laid_out = (b.border_box.w - extras).max(0.0);
+        let mut inner = at_zero(b.style.width)
+            .filter(|_| relative(b.style.width))
+            .map_or(laid_out, content);
+        if relative(b.style.max_width)
+            && let Some(max) = at_zero(b.style.max_width)
+        {
+            inner = inner.min(content(max));
+        }
+        Some(crate::bounded_width(&b.style, inner, extras))
+    }
+
     /// Largeur minimale de contenu de `fragment` : celle du mot le plus long
     /// pour un texte, la plus grande de ses enfants pour une boîte.
     pub(crate) fn min_content(&self, fragment: &Fragment) -> f32 {
         match fragment {
-            Fragment::Text(t) => t.layout.calculate_content_widths().min.ceil(),
+            Fragment::Text(t) => {
+                // A compressible inline box counts for its edges only, not
+                // for the width it was laid out at.
+                let compressed: Vec<(u64, f32)> = t
+                    .boxes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, inline)| {
+                        matches!(inline, Fragment::Box(b) if self.compressed_width(b).is_some())
+                    })
+                    .map(|(i, inline)| (i as u64, self.min_content(inline)))
+                    .collect();
+                if compressed.is_empty() {
+                    return t.layout.calculate_content_widths().min.ceil();
+                }
+                let mut layout = (*t.layout).clone();
+                for inline in layout.inline_boxes_mut() {
+                    if let Some((_, width)) = compressed.iter().find(|(id, _)| *id == inline.id) {
+                        inline.width = *width;
+                    }
+                }
+                layout.calculate_content_widths().min.ceil()
+            }
             Fragment::Box(b) => {
                 let margins = b.style.margin.left.resolve(0.0).unwrap_or(0.0)
                     + b.style.margin.right.resolve(0.0).unwrap_or(0.0);
+                if let Some(width) = self.compressed_width(b) {
+                    return width + margins;
+                }
+                if let Some(width) = specified_width(b) {
+                    return width + margins;
+                }
                 if matches!(b.style.width, Size::Px(_))
                     || b.node
                         .is_some_and(|n| self.intrinsic_size(n, &b.style).is_some())
@@ -798,7 +861,7 @@ impl Engine<'_> {
                     None => b
                         .children
                         .iter()
-                        .map(|c| self.min_content(c))
+                        .map(|c| item_contribution(&b.style, c, self.min_content(c)))
                         .fold(0.0_f32, f32::max),
                 };
                 let extras = pad.left + pad.right + bw.left + bw.right;
@@ -806,6 +869,68 @@ impl Engine<'_> {
             }
         }
     }
+}
+
+/// Contribution of `fragment`, whose outer width for its own sake is `width`,
+/// to the intrinsic width of its container of style `container` (Flexbox
+/// §9.9.3): in a row, an item sized in pixels counts for no more than its
+/// `flex-basis` if it cannot grow, for no less if it cannot shrink.
+pub(crate) fn item_contribution(container: &ComputedStyle, fragment: &Fragment, width: f32) -> f32 {
+    let Fragment::Box(b) = fragment else {
+        return width;
+    };
+    if !container.flex_container || !container.flex_direction.is_row() {
+        return width;
+    }
+    let basis = match b.style.flex_basis {
+        Some(Size::Px(basis)) => basis,
+        // `flex: 0` and `flex: 1` give a basis of zero.
+        Some(Size::Percent(0.0)) => 0.0,
+        _ => return width,
+    };
+    let Some(own) = specified_width(b) else {
+        return width;
+    };
+    let based = border_box_width(b, basis);
+    let mut clamped = own;
+    if b.style.flex_grow <= 0.0 {
+        clamped = clamped.min(based);
+    }
+    if b.style.flex_shrink <= 0.0 {
+        clamped = clamped.max(based);
+    }
+    width - own + clamped
+}
+
+/// Border-box width of `b` for the value `width` of its `width` property,
+/// within its minimum and maximum.
+fn border_box_width(b: &BoxFragment, width: f32) -> f32 {
+    let pad = edges_px(b.style.padding, 0.0);
+    let bw = b.style.border_widths();
+    let extras = pad.left + pad.right + bw.left + bw.right;
+    let inner = if b.style.border_box {
+        (width - extras).max(0.0)
+    } else {
+        width
+    };
+    crate::bounded_width(&b.style, inner, extras)
+}
+
+/// Border-box width that `b` asks for when its style gives it in pixels, as a
+/// basis for intrinsic sizes: a flex item may have been laid out wider or
+/// narrower than that (`width: 0; flex-grow: 1`). `None` for another width,
+/// and for a table or a cell, which its content can widen.
+pub(crate) fn specified_width(b: &BoxFragment) -> Option<f32> {
+    let Size::Px(width) = b.style.width else {
+        return None;
+    };
+    if matches!(
+        b.style.display,
+        brookite::Display::Table | brookite::Display::TableCell
+    ) {
+        return None;
+    }
+    Some(border_box_width(b, width))
 }
 
 /// « Resolving flexible lengths » (§9.7) pour les éléments `line`, dans
