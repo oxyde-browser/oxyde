@@ -392,6 +392,25 @@ impl Document {
         }
     }
 
+    /// `root` is a fresh copy (`cloneNode`, `importNode`): the elements whose
+    /// document defines them are upgraded, even though the copy is detached
+    /// (DOM Standard, "clone a single node", which creates each element).
+    pub(crate) fn reactions_after_copy(&mut self, root: NodeId) {
+        if self.custom.definitions.is_empty() {
+            return;
+        }
+        let copies: Vec<NodeId> = std::iter::once(root)
+            .chain(self.descendants(root))
+            .collect();
+        for element in copies {
+            if let Some(definition) = self.custom_definition_for(element)
+                && !self.inside_template(element)
+            {
+                self.enqueue_reaction(element, Reaction::Upgrade(definition));
+            }
+        }
+    }
+
     /// `node` va être détaché : ses éléments personnalisés reliés à un
     /// document recevront `Disconnected`.
     pub(crate) fn reactions_before_removal(&mut self, node: NodeId) {
