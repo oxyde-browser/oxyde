@@ -112,11 +112,6 @@ of the version.
 - Inline elements paint their background and borders over their whole box, padding included,
   with rounded corners and background images, line by line when they wrap: labels, badges,
   inline code and bordered links no longer show as a flat colour behind the letters only.
-- An image or a form control as wide as its container (`width: 100%`, `max-width: 100%`) no
-  longer stretches the flex item, grid column or table cell that holds it to the image's own
-  size.
-- A flex item that grows from a small width (`width: 0; flex-grow: 1`) no longer gives a grid
-  column a width of a million pixels.
 - An image, a frame or a form control given `display: inline` by a page stays one box in the
   line.
 - A `position: fixed` element inside an absolutely positioned or fixed box is drawn: it was
@@ -124,6 +119,11 @@ of the version.
 - An inline-block or a form control whose width is a percentage no longer stretches the box
   that is sized to its content: a flex item holding a `width: 100%` button took a million
   pixels and pushed its neighbours off the page.
+- An image or a form control as wide as its container (`width: 100%`, `max-width: 100%`) no
+  longer stretches the flex item, grid column or table cell that holds it to the image's own
+  size.
+- A flex item that grows from a small width (`width: 0; flex-grow: 1`) no longer gives a grid
+  column a width of a million pixels.
 - Only the root element and `<body>` give their background to the whole page: the first
   absolutely positioned or fixed box with a background no longer colours it.
 - A script that writes a `data-*` or `aria-*` attribute and then reads a position or a size
