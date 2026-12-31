@@ -827,7 +827,7 @@ impl Engine<'_> {
                 if compressed.is_empty() {
                     return t.layout.calculate_content_widths().min.ceil();
                 }
-                let mut layout = t.layout.clone();
+                let mut layout = (*t.layout).clone();
                 for inline in layout.inline_boxes_mut() {
                     if let Some((_, width)) = compressed.iter().find(|(id, _)| *id == inline.id) {
                         inline.width = *width;
