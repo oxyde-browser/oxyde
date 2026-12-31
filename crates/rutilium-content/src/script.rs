@@ -4425,6 +4425,10 @@ fn navigate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let target = frames::navigated_realm(vm, &name);
     let in_frame = target != 0;
     let request = match &*kind {
+        "stop" => {
+            frames::stop(vm, target);
+            return Ok(Value::Undefined);
+        }
         "reload" if in_frame => {
             if let Some(url) = host(vm).map(|h| h.url.clone()) {
                 frames::go(vm, target, url);

@@ -726,6 +726,8 @@ pub(super) fn go(vm: &mut Vm, realm: usize, url: Url) {
     let Some(current) = realm_url(vm, realm) else {
         return;
     };
+    // Only a local document may ask for another one, whatever page holds it.
+    let local = origin_url(vm, realm).is_some_and(|origin| origin.scheme() == "file");
     let Some(h) = host(vm) else { return };
     let Some((key, parent)) = h
         .frames
@@ -750,13 +752,29 @@ pub(super) fn go(vm: &mut Vm, realm: usize, url: Url) {
         }
     }
     let page = h.parked.get(&0).map_or(&h.url, |parked| &parked.url);
-    let readable = matches!(url.scheme(), "http" | "https")
-        || (url.scheme() == "file" && page.scheme() == "file");
+    let readable = matches!(url.scheme(), "http" | "https") || (url.scheme() == "file" && local);
     if !readable || !crate::frame_allowed(&url, page) || surrounds(h, parent, &url) {
         return;
     }
     if let Some(element) = h.doc.id_from_index(key as usize) {
         h.frame_requests.push((element, url));
+    }
+}
+
+/// `window.stop()` in the frame whose window is that of `realm`: the
+/// document it was about to go to is not asked for.
+///
+/// LIMIT: a document already asked for replaces the current one.
+pub(super) fn stop(vm: &mut Vm, realm: usize) {
+    let Some(h) = host(vm) else { return };
+    let key = h
+        .frames
+        .iter()
+        .find(|(_, frame)| frame.realm == realm)
+        .map(|(key, _)| *key);
+    if let Some(key) = key {
+        h.frame_requests
+            .retain(|(element, _)| index(*element) != key);
     }
 }
 

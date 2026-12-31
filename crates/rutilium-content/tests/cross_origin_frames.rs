@@ -468,3 +468,17 @@ fn a_frame_does_not_leave_for_a_document_the_page_may_not_hold() {
         assert_eq!(page.pending_frames(), Vec::new(), "{address}");
     }
 }
+
+#[test]
+fn stop_cancels_the_navigation_of_a_frame() {
+    let frame = "<body><script>location.search = '?1'; stop();</script>";
+    let mut page = load(
+        LISTENS,
+        &[
+            (SILENT, frame),
+            ("https://login.exemple.test/silent?1", RELAY),
+        ],
+    );
+    assert_eq!(page.pending_frames(), Vec::new());
+    assert_eq!(journal(&page), "");
+}
