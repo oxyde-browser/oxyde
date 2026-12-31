@@ -111,6 +111,8 @@ of the version.
 - An image or a form control as wide as its container (`width: 100%`, `max-width: 100%`) no
   longer stretches the flex item, grid column or table cell that holds it to the image's own
   size.
+- A flex item that grows from a small width (`width: 0; flex-grow: 1`) no longer gives a grid
+  column a width of a million pixels.
 - An image, a frame or a form control given `display: inline` by a page stays one box in the
   line.
 - A `position: fixed` element inside an absolutely positioned or fixed box is drawn: it was

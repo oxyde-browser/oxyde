@@ -1851,6 +1851,9 @@ impl Engine<'_> {
                 if let (Some((w, _)), Size::Percent(_)) = (intrinsic, b.style.width) {
                     return bounded_width(&b.style, w, extras).min(b.border_box.w) + margins;
                 }
+                if let Some(width) = flex::specified_width(b) {
+                    return width + margins;
+                }
                 if matches!(b.style.width, Size::Px(_)) || intrinsic.is_some() {
                     return b.border_box.w + margins;
                 }
@@ -2865,6 +2868,23 @@ mod tests {
             let expected = if wide > 300.0 { 600.0 } else { 300.0 };
             assert_eq!((card.x, card.w), (300.0 - expected, expected), "{css}");
         }
+    }
+
+    #[test]
+    fn a_flexed_item_counts_for_its_own_width_in_a_track() {
+        // The title of a list row takes what the version leaves it: laid
+        // out wide while the track is measured, it asks for nothing.
+        let (doc, tree) = layout(
+            "<style>body{margin:0} #g{display:grid; grid-template-columns:1fr 1fr;\
+             width:600px} .row{display:flex; width:100%} .title{flex-grow:1; width:0;\
+             overflow:hidden; white-space:nowrap}</style>\
+             <div id=g><div id=a><div class=row><div class=title>a rather long title</div>\
+             <div>1.0</div></div></div><div id=b>b</div></div>",
+            600.0,
+        );
+        let (a, b) = (rect(&doc, &tree, "a"), rect(&doc, &tree, "b"));
+        assert_eq!((a.x, a.w), (0.0, 300.0));
+        assert_eq!((b.x, b.w), (300.0, 300.0));
     }
 
     #[test]

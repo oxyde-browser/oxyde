@@ -841,6 +841,9 @@ impl Engine<'_> {
                 if let Some(width) = self.compressed_width(b) {
                     return width + margins;
                 }
+                if let Some(width) = specified_width(b) {
+                    return width + margins;
+                }
                 if matches!(b.style.width, Size::Px(_))
                     || b.node
                         .is_some_and(|n| self.intrinsic_size(n, &b.style).is_some())
@@ -866,6 +869,31 @@ impl Engine<'_> {
             }
         }
     }
+}
+
+/// Border-box width that `b` asks for when its style gives it in pixels, as a
+/// basis for intrinsic sizes: a flex item may have been laid out wider or
+/// narrower than that (`width: 0; flex-grow: 1`). `None` for another width,
+/// and for a table or a cell, which its content can widen.
+pub(crate) fn specified_width(b: &BoxFragment) -> Option<f32> {
+    let Size::Px(width) = b.style.width else {
+        return None;
+    };
+    if matches!(
+        b.style.display,
+        brookite::Display::Table | brookite::Display::TableCell
+    ) {
+        return None;
+    }
+    let pad = edges_px(b.style.padding, 0.0);
+    let bw = b.style.border_widths();
+    let extras = pad.left + pad.right + bw.left + bw.right;
+    let inner = if b.style.border_box {
+        (width - extras).max(0.0)
+    } else {
+        width
+    };
+    Some(crate::bounded_width(&b.style, inner, extras))
 }
 
 /// « Resolving flexible lengths » (§9.7) pour les éléments `line`, dans
