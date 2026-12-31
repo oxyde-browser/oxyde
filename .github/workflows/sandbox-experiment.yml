@@ -1,0 +1,12 @@
+name: Sandbox experiment
+on:
+  push:
+    branches: [feat/project-thread-vhatsh]
+permissions:
+  contents: read
+jobs:
+  essai:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test -p rutilium-sandbox -- --nocapture --test-threads=1

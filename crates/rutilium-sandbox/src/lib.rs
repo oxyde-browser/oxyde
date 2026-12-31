@@ -200,9 +200,9 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    // Le binaire de test sert lui-même d'enfant : relancé sur l'un des tests
-    // « sonde » ci-dessous (ignorés en temps normal), il rapporte sur sa
-    // sortie ce que le bac à sable lui laisse faire.
+    // The test binary is its own child: started with `--sonde`, it runs one
+    // of the probes before `main` (see `windows::tests`) and reports on its
+    // output what the sandbox lets it do.
 
     fn secret() -> PathBuf {
         std::env::temp_dir().join("rutilium-bac-a-sable-secret.txt")
@@ -213,15 +213,17 @@ mod tests {
     }
 
     /// Sonde : tente ce qu'un processus de rendu pris voudrait faire.
-    #[test]
-    #[ignore = "sonde lancée par `sandboxed_child_is_confined`"]
     #[expect(clippy::print_stdout, reason = "la sonde rapporte sur sa sortie")]
-    fn probe() {
+    pub(crate) fn probe() {
+        let reads = || std::fs::read_to_string(secret()).is_ok_and(|text| text == "confidentiel");
+        let registry = windows::tests::user_registry_opens;
         println!("SONDE vivante");
+        println!("SONDE lecture-avant {}", reads());
+        println!("SONDE registre-avant {}", registry());
         // What the starting token allows ends here, as for a renderer.
         println!("SONDE durcissement {:?}", harden());
-        let read = std::fs::read_to_string(secret()).is_ok_and(|text| text == "confidentiel");
-        println!("SONDE lecture {read}");
+        println!("SONDE lecture {}", reads());
+        println!("SONDE registre {}", registry());
         let written = std::fs::write(intruder(), "intrus").is_ok();
         println!("SONDE ecriture {written}");
         let launched = std::env::current_exe()
@@ -230,29 +232,11 @@ mod tests {
         println!("SONDE lancement {launched}");
     }
 
-    /// Sonde : attend la fin de son entrée standard.
-    #[test]
-    #[ignore = "sonde lancée par `killing_a_sandboxed_child_closes_its_pipes`"]
-    fn wait_for_input() {
-        let mut sink = Vec::new();
-        let _ = io::stdin().read_to_end(&mut sink);
-    }
-
-    fn probe_arguments(name: &str) -> Vec<String> {
-        vec![
-            "--ignored".to_owned(),
-            "--exact".to_owned(),
-            format!("tests::{name}"),
-            "--nocapture".to_owned(),
-        ]
-    }
-
     /// Lance la sonde `probe` et rend ses constats : (nom, valeur).
     fn run_probe(policy: Option<Policy>) -> Vec<(String, String)> {
         let sandboxed = policy.is_some();
         let exe = std::env::current_exe().expect("binaire de test");
-        let arguments = probe_arguments("probe");
-        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let arguments = ["--sonde", "confinement"];
         let mut spawned = match policy {
             Some(policy) => spawn(&exe, &arguments, policy),
             None => spawn_unsandboxed(&exe, &arguments),
@@ -296,6 +280,15 @@ mod tests {
                 .any(|(name, _)| name == "vivante" || name == "lecture"),
             "la sonde n'a rien rapporté : {inside:?}"
         );
+        // Control: the main thread did start with the access of the user,
+        // which `harden` then took away.
+        assert_eq!(finding(&inside, "lecture-avant"), "true");
+        assert_eq!(finding(&inside, "registre-avant"), "true");
+        assert_eq!(
+            finding(&inside, "registre"),
+            "false",
+            "registry of the user read"
+        );
         assert_eq!(
             finding(&inside, "lecture"),
             "false",
@@ -336,8 +329,7 @@ mod tests {
     #[test]
     fn killing_a_sandboxed_child_closes_its_pipes() {
         let exe = std::env::current_exe().expect("binaire de test");
-        let arguments = probe_arguments("wait_for_input");
-        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let arguments = ["--sonde", "attente"];
         let mut spawned = spawn(&exe, &arguments, Policy::Locked).expect("lancement");
         // L'entrée reste ouverte : la sonde attend. On la tue.
         spawned.process.kill();
