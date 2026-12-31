@@ -1091,11 +1091,12 @@
     const action = pick("formaction", "action") ?? "";
     const parts = parseUrl(action === "" ? locationHref() : action, form.baseURI);
     if (parts === null) return;
+    const window = pick("formtarget", "target") ?? "";
     if (requestMethod === "post") {
-      navigate("post", parts[HREF], urlEncoded(list));
+      navigate("post", parts[HREF], urlEncoded(list), window);
     } else {
       const target = changeUrl(parts[HREF], SEARCH, urlEncoded(list));
-      navigate("assign", target === null ? parts[HREF] : target[HREF]);
+      navigate("assign", target === null ? parts[HREF] : target[HREF], undefined, window);
     }
   }
 
