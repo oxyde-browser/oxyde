@@ -1,0 +1,444 @@
+//! Styles computed with a cache are those computed without.
+
+use std::sync::Arc;
+
+use rutilium_dom::{Document, Namespace, NodeId};
+
+use crate::animation::Animator;
+use crate::selector::PseudoElement;
+use crate::style::{StyleCache, StyleMap, compute_styles, compute_styles_cached};
+use crate::stylesheet::{Stylesheet, Viewport, parse_stylesheet};
+
+const VIEWPORT: Viewport = Viewport {
+    width: 800.0,
+    height: 600.0,
+};
+
+/// Rules of every kind that looks beyond the element it selects.
+const SHEET: &str = "
+    .a { color: red } .b .c { color: blue } .a > .b { width: 1px } #x .a { width: 2px }
+    .a + p { margin-left: 1px } .b ~ .c { margin-left: 2px } .b ~ div .a { margin-left: 3px }
+    p:first-child { height: 1px } div:last-child { height: 2px } :nth-child(2n+1) { top: 1px }
+    span:only-child { top: 2px } p:nth-last-child(2) .c { top: 3px } p:first-of-type { left: 1px }
+    div:last-of-type .a { left: 2px } :empty { right: 1px } div:empty + .c { right: 2px }
+    .a:has(.b) { bottom: 1px } div:has(> .c) p { bottom: 2px } p:has(+ .a) { bottom: 3px }
+    body:has(input:checked) .c { bottom: 4px } div:has(:empty) { bottom: 5px }
+    :not(.a) > .c { min-width: 1px } :is(.b .a, #y) { min-width: 2px }
+    p:not(.b .a, :first-child) { min-width: 3px } .c:not(:has(.a)) { min-width: 4px }
+    [data-x] .c { min-height: 1px } [data-x='1'] + * { min-height: 2px } [class*=b] p { min-height: 3px }
+    [title] { min-height: 4px } a:link .c { max-width: 9px } input:disabled { max-width: 8px }
+    input:enabled ~ .a { max-width: 7px } fieldset:disabled .b { max-width: 6px }
+    :lang(fr) { max-height: 9px } :lang(en) .a { max-height: 8px } :dir(rtl) { max-height: 7px }
+    input:required + .b { padding: 1px } form:invalid .a { padding: 2px } input:invalid { padding: 3px }
+    :focus { padding: 4px } div:focus-within .b { padding: 5px } dialog:modal + .c { padding: 6px }
+    input:placeholder-shown { padding: 7px } input:read-only ~ p { padding: 8px }
+    .a { --k: 3px } .b { --k: 4px } .c { border: var(--k) solid; font-size: 1.5em }
+    .b > * { width: inherit; background-color: inherit } #x { font-size: 20px } #y { opacity: .5 }
+    .a::before { content: 'a' attr(title); width: 2em } .b .c::after { content: 'c'; color: inherit }
+    p:first-child::before { content: 'p' } .c { transition: opacity 1s }
+    .b :has(.c) { z-index: 1 } .a > :last-child { z-index: 2 } :is(.a, .b .c):has(p) { z-index: 3 }
+    .c :empty { z-index: 4 } .a.b > :focus-within { z-index: 5 } .a { &:first-child { order: 1 } .c & { order: 2 } }
+    :where(.b, #x) + :is(p, .a) { order: 3 } .c .a > div > :not(:first-child) { order: 4 }
+    div:has(.a + .b) { order: 5 } p:has(.a .c) { order: 6 } .a:has(:is(p, .c) > [title]) { order: 7 }
+    span:has(input:has(+ p)) { order: 8 } .c:has(+ span) { order: 10 } #y:has(~ .b) { order: 11 } div:has(:focus) { order: 9 }
+    @media (min-width: 9000px) { .a .b { display: none } }
+";
+
+/// A few rules of `sheet`: with all of them, some rule makes up for what
+/// another one is forgotten for.
+fn some_rules(sheet: &str, random: &mut Random) -> Stylesheet {
+    let (mut kept, mut rule, mut depth) = (String::new(), String::new(), 0);
+    for c in sheet.chars() {
+        rule.push(c);
+        depth += match c {
+            '{' => 1,
+            '}' => -1,
+            _ => 0,
+        };
+        if c == '}' && depth == 0 {
+            if random.below(12) == 0 {
+                kept += &rule;
+            }
+            rule.clear();
+        }
+    }
+    parse_stylesheet(&kept)
+}
+
+struct Random(u64);
+
+impl Random {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        usize::try_from(self.0 % n as u64).expect("in the test page")
+    }
+
+    fn pick<'a>(&mut self, list: &[&'a str]) -> &'a str {
+        list[self.below(list.len())]
+    }
+}
+
+fn assert_same(doc: &Document, cached: &StyleMap, fresh: &StyleMap, step: &str) {
+    for node in (0..doc.len()).filter_map(|i| doc.id_from_index(i)) {
+        assert_eq!(cached.get(node), fresh.get(node), "{node:?} after {step}");
+        for which in [PseudoElement::Before, PseudoElement::After] {
+            assert_eq!(
+                cached.pseudo(node, which),
+                fresh.pseudo(node, which),
+                "{node:?} {which:?} after {step}"
+            );
+        }
+    }
+}
+
+/// One change taken at random; tells which.
+fn mutate(doc: &mut Document, nodes: &mut Vec<NodeId>, random: &mut Random) -> String {
+    const TAGS: [&str; 11] = [
+        "p", "div", "span", "a", "input", "fieldset", "legend", "form", "table", "td", "slot",
+    ];
+    let node = nodes[random.below(nodes.len())];
+    match random.below(14) {
+        0..=2 => {
+            let class = random.pick(&["", "a", "b", "c", "a b", "b c", "a c", "a b c"]);
+            doc.set_attr(node, "class", class);
+            format!("class {class:?} on {node:?}")
+        }
+        3 => {
+            let id = random.pick(&["x", "y", "z"]);
+            doc.set_attr(node, "id", id);
+            format!("id {id} on {node:?}")
+        }
+        4..=5 => {
+            let name = random.pick(&[
+                "data-x",
+                "title",
+                "href",
+                "disabled",
+                "required",
+                "value",
+                "lang",
+                "dir",
+                "checked",
+                "readonly",
+                "placeholder",
+                "slot",
+                "name",
+                "cellpadding",
+                "width",
+            ]);
+            let value = random.pick(&["", "1", "fr", "en", "rtl", "ltr"]);
+            doc.set_attr(node, name, value);
+            format!("{name}={value:?} on {node:?}")
+        }
+        6 => {
+            let name = random.pick(&[
+                "class", "id", "data-x", "disabled", "lang", "style", "title",
+            ]);
+            doc.remove_attr(node, name);
+            format!("no {name} on {node:?}")
+        }
+        7 => {
+            let style = random.pick(&[
+                "",
+                "color: green",
+                "font-size: 30px",
+                "opacity: .2",
+                "transform: translate(3px)",
+                "width: 7px; --k: 9px",
+            ]);
+            doc.set_attr(node, "style", style);
+            format!("style {style:?} on {node:?}")
+        }
+        8 => {
+            let new = doc.create_element(random.pick(&TAGS), Namespace::Html, Vec::new());
+            doc.set_attr(new, "class", random.pick(&["a", "b", "c", "b c"]));
+            nodes.push(new);
+            let before = doc.children(node).next().filter(|_| random.below(2) == 0);
+            doc.insert_before(node, new, before);
+            format!("{new:?} into {node:?}")
+        }
+        9 => {
+            doc.detach(node);
+            format!("{node:?} out")
+        }
+        10 | 11 => {
+            let target = nodes[random.below(nodes.len())];
+            if !doc.contains(node, target) {
+                let before = doc.children(target).nth(random.below(3));
+                doc.insert_before(target, node, before.filter(|b| *b != node));
+            }
+            format!("{node:?} moved to {target:?}")
+        }
+        12 => {
+            let first = doc.children(node).find(|c| doc.text(*c).is_some());
+            match first {
+                Some(text) => doc.set_text(text, random.pick(&["", "t"])),
+                None => doc.insert_text(node, None, "t"),
+            }
+            format!("text in {node:?}")
+        }
+        _ => {
+            if random.below(2) == 0 {
+                doc.set_focus(Some(node), 0);
+            } else {
+                let on = random.below(2) == 0;
+                doc.set_state(node, rutilium_dom::STATE_MODAL, on);
+            }
+            format!("state of {node:?}")
+        }
+    }
+}
+
+#[test]
+fn cached_styles_are_the_computed_ones() {
+    for seed in 1..=200u64 {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut doc = rutilium_html::parse_document(
+            "<!doctype html><body><div class=a><p class=b><span class=c>t</span></p><p>u</p></div>\
+             <form><input required><fieldset><legend><input></legend><input></fieldset></form>\
+             <dialog></dialog><table><tr><td>c</table>",
+        );
+        let sheets = [
+            some_rules(SHEET, &mut random),
+            parse_stylesheet(".c .a { color: lime }"),
+        ];
+        let mut nodes: Vec<NodeId> = doc
+            .descendants(doc.root())
+            .filter(|n| doc.element(*n).is_some_and(|e| !e.is_html("html")))
+            .collect();
+        let mut cache = StyleCache::default();
+        for step in 0..60 {
+            let mut done = format!("seed {seed} step {step}:");
+            for _ in 0..=random.below(4) {
+                done += " ";
+                done += &mutate(&mut doc, &mut nodes, &mut random);
+            }
+            let fresh = compute_styles(&doc, &sheets, VIEWPORT);
+            let cached = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache);
+            assert_same(&doc, &cached, &fresh, &done);
+        }
+    }
+}
+
+/// Rules of a shadow tree.
+const INNER: &str = "
+    :host { color: red } :host(.a) { width: 1px } :host(.b) .c { width: 2px } :host(:dir(rtl)) p { width: 3px }
+    :host(:first-child) .a { height: 1px } :host(:has(.c)) .b { height: 2px } :host([title]) > div { height: 3px }
+    ::slotted(.a) { left: 1px } .b::slotted(p) { left: 2px } .c ::slotted(*) { left: 3px }
+    ::slotted(:last-child) { top: 1px } slot { display: contents } .a > .b { top: 2px } p + slot { top: 3px }
+    :host.b :first-child { z-index: 1 } :host(.a) :has(.c) { z-index: 2 }
+    .c::before { content: 'c' } #x .b { right: 1px }
+";
+
+#[test]
+fn cached_styles_follow_shadow_trees() {
+    for seed in 1..=200u64 {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut doc = rutilium_html::parse_document(
+            "<!doctype html><body><div class=a><p class=b>t</p><p slot=1>u</p></div>\
+             <div><span class=c></span></div><p>v</p>",
+        );
+        let hosts: Vec<NodeId> = doc
+            .descendants(doc.root())
+            .filter(|n| doc.element(*n).is_some_and(|e| e.is_html("div")))
+            .collect();
+        let mut nodes: Vec<NodeId> = doc
+            .descendants(doc.root())
+            .filter(|n| doc.element(*n).is_some_and(|e| !e.is_html("html")))
+            .collect();
+        let mut sheets = vec![some_rules(SHEET, &mut random)];
+        let inner = some_rules(INNER, &mut random);
+        let mut cache = StyleCache::default();
+        for step in 0..60 {
+            let mut done = format!("seed {seed} step {step}:");
+            // The shadow trees come one after the other.
+            if step == 5 || step == 40 {
+                let host = hosts[usize::from(step == 40)];
+                let root = doc.attach_shadow(host, true).expect("in the test page");
+                for (tag, class) in [("div", "b"), ("slot", "b"), ("p", "c"), ("slot", "a")] {
+                    let node = doc.create_element(tag, Namespace::Html, Vec::new());
+                    doc.set_attr(node, "class", class);
+                    doc.append_child(root, node);
+                    nodes.push(node);
+                }
+                sheets.push(Stylesheet {
+                    scope: Some(root),
+                    ..inner.clone()
+                });
+                done += " new shadow tree";
+            }
+            for _ in 0..=random.below(4) {
+                done += " ";
+                done += &mutate(&mut doc, &mut nodes, &mut random);
+            }
+            let fresh = compute_styles(&doc, &sheets, VIEWPORT);
+            let cached = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache);
+            assert_same(&doc, &cached, &fresh, &done);
+        }
+    }
+}
+
+fn style_ptr(map: &StyleMap, node: NodeId) -> *const crate::ComputedStyle {
+    Arc::as_ptr(map.get(node).expect("in the test page"))
+}
+
+#[test]
+fn only_what_a_change_touches_is_computed_again() {
+    let mut doc = rutilium_html::parse_document(
+        "<!doctype html><body><div id=one><p>t</p></div><div id=two><p class=k>u</p></div>",
+    );
+    let find = |doc: &Document, name: &str| {
+        doc.descendants(doc.root())
+            .find(|n| doc.element(*n).is_some_and(|e| e.id() == Some(name)))
+            .expect("in the test page")
+    };
+    let (one, two) = (find(&doc, "one"), find(&doc, "two"));
+    let (first, second) = (
+        doc.children(one).next().expect("in the test page"),
+        doc.children(two).next().expect("in the test page"),
+    );
+    let sheets = [parse_stylesheet(
+        ".on .k { color: red } p { color: inherit }",
+    )];
+    let mut cache = StyleCache::default();
+    let start = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache);
+
+    // A transform is not inherited: the child keeps its very style.
+    doc.set_attr(one, "style", "transform: translate(4px)");
+    let moved = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache);
+    assert_ne!(style_ptr(&start, one), style_ptr(&moved, one));
+    assert_eq!(style_ptr(&start, second), style_ptr(&moved, second));
+    // The child of `one` reads its parent's colour, which has not moved.
+    assert_eq!(start.get(first), moved.get(first));
+
+    // The class matters to `.k` elements below, and to them only.
+    doc.set_attr(two, "class", "on");
+    let on = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache);
+    assert_eq!(
+        on.get(second).expect("in the test page").color,
+        crate::Color::rgb(255, 0, 0)
+    );
+    assert_eq!(style_ptr(&moved, first), style_ptr(&on, first));
+
+    // Other sheets, or another window: nothing is kept.
+    let other = [parse_stylesheet(".k { color: blue }")];
+    let blue = compute_styles_cached(&doc, &other, VIEWPORT, None, &mut cache);
+    assert_eq!(
+        blue.get(second).expect("in the test page").color,
+        crate::Color::rgb(0, 0, 255)
+    );
+    let none: [Stylesheet; 0] = [];
+    let plain = compute_styles_cached(&doc, &none, VIEWPORT, None, &mut cache);
+    assert_eq!(
+        plain.get(second),
+        compute_styles(&doc, &none, VIEWPORT).get(second)
+    );
+}
+
+#[test]
+fn a_copy_of_the_document_does_not_reuse_its_styles() {
+    let mut doc = rutilium_html::parse_document("<!doctype html><body><p>t</p>");
+    let p = doc
+        .find_html_element(doc.root(), "p")
+        .expect("in the test page");
+    let sheets = [parse_stylesheet(".a { color: red } .b { color: blue }")];
+    let mut cache = StyleCache::default();
+    let mut copy = doc.clone();
+    doc.set_attr(p, "class", "a");
+    let _ = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache);
+    copy.set_attr(p, "class", "b");
+    let map = compute_styles_cached(&copy, &sheets, VIEWPORT, None, &mut cache);
+    assert_eq!(
+        map.get(p).expect("in the test page").color,
+        crate::Color::rgb(0, 0, 255)
+    );
+}
+
+#[test]
+fn transitions_run_on_kept_styles() {
+    let mut doc = rutilium_html::parse_document("<!doctype html><body><p><b>t</b></p>");
+    let p = doc
+        .find_html_element(doc.root(), "p")
+        .expect("in the test page");
+    let b = doc
+        .find_html_element(doc.root(), "b")
+        .expect("in the test page");
+    let sheets = [parse_stylesheet(
+        "p { font-size: 10px; transition: font-size 1s linear } .big { font-size: 20px }",
+    )];
+    let mut cache = StyleCache::default();
+    let mut animator = Animator::new();
+    let mut at = |doc: &Document, now: f64| {
+        let animation = Some((&mut animator, now));
+        let map = compute_styles_cached(doc, &sheets, VIEWPORT, animation, &mut cache);
+        (
+            map.get(p).expect("in the test page").font_size,
+            map.get(b).expect("in the test page").font_size,
+        )
+    };
+    assert_eq!(at(&doc, 0.0), (10.0, 10.0));
+    doc.set_attr(p, "class", "big");
+    assert_eq!(at(&doc, 0.0), (10.0, 10.0));
+    // The document does not change any more; time alone passes.
+    assert_eq!(at(&doc, 500.0), (15.0, 15.0));
+    assert_eq!(at(&doc, 2000.0), (20.0, 20.0));
+}
+
+#[test]
+fn what_stands_between_siblings_counts_for_has() {
+    let mut doc = rutilium_html::parse_document(
+        "<!doctype html><body><p id=a></p><hr><p id=b></p><p id=c></p>",
+    );
+    let nodes: Vec<NodeId> = doc
+        .descendants(doc.root())
+        .filter(|n| doc.element(*n).is_some_and(|e| e.is_html("p")))
+        .collect();
+    let between = doc
+        .find_html_element(doc.root(), "hr")
+        .expect("in the test page");
+    let sheets = [parse_stylesheet("#a:has(+ #b) { top: 1px }")];
+    let mut cache = StyleCache::default();
+    let mut top = |doc: &Document| {
+        let map = compute_styles_cached(doc, &sheets, VIEWPORT, None, &mut cache);
+        map.get(nodes[0]).expect("in the test page").inset.top
+    };
+    assert_eq!(top(&doc), crate::Size::Auto);
+    doc.detach(between);
+    assert_eq!(top(&doc), crate::Size::Px(1.0));
+    let body = doc.node(nodes[0]).parent.expect("in the test page");
+    doc.insert_before(body, between, Some(nodes[1]));
+    assert_eq!(top(&doc), crate::Size::Auto);
+}
+
+#[test]
+fn a_slot_that_moves_changes_what_it_shows() {
+    let mut doc = rutilium_html::parse_document("<!doctype html><body><div><p>t</p></div>");
+    let host = doc
+        .find_html_element(doc.root(), "div")
+        .expect("in the test page");
+    let slotted = doc
+        .find_html_element(doc.root(), "p")
+        .expect("in the test page");
+    let root = doc.attach_shadow(host, true).expect("in the test page");
+    let add = |doc: &mut Document, tag: &str| {
+        let node = doc.create_element(tag, Namespace::Html, Vec::new());
+        doc.append_child(root, node);
+        node
+    };
+    let (around, slot) = (add(&mut doc, "div"), add(&mut doc, "slot"));
+    doc.set_attr(around, "class", "c");
+    let sheets = [Stylesheet {
+        scope: Some(root),
+        ..parse_stylesheet(".c ::slotted(*) { left: 3px }")
+    }];
+    let mut cache = StyleCache::default();
+    let mut left = |doc: &Document| {
+        let map = compute_styles_cached(doc, &sheets, VIEWPORT, None, &mut cache);
+        map.get(slotted).expect("in the test page").inset.left
+    };
+    assert_eq!(left(&doc), crate::Size::Auto);
+    doc.append_child(around, slot);
+    assert_eq!(left(&doc), crate::Size::Px(3.0));
+}
