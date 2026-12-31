@@ -77,6 +77,10 @@ of the version.
 
 ### Changed
 
+- Layout is faster on pages that read their geometry while they change: a paragraph whose
+  styles and text did not change is no longer shaped again at each layout, and a box nested
+  in shrink-to-fit containers is no longer laid out again at each level. On a recording of
+  the GitHub home page, the 48 layouts of the load take 7.3 s instead of 18.9 s.
 - The project is now called Rutilium. The executable becomes `rutilium`, the `User-Agent`
   header announces `Rutilium/0.1`, the logging variable becomes `RUTILIUM_JOURNAL` and the
   release archive `rutilium-<version>-windows-x86_64`. The JavaScript engine is called

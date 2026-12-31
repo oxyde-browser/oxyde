@@ -30,6 +30,7 @@ pub use controls::{PASSWORD_MASK, area_caret_at, field_caret_at};
 pub use find::{MAX_MATCHES, TextMatch, clip_around, find_matches, find_text};
 pub use selection::{TextSelection, select_all, select_between, select_word};
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use brookite::{
@@ -245,6 +246,7 @@ pub fn layout_document(
     viewport: Viewport,
     intrinsic: IntrinsicSize<'_>,
 ) -> LayoutTree {
+    text.shaped.next_pass();
     let mut engine = Engine {
         doc,
         styles,
@@ -252,6 +254,7 @@ pub fn layout_document(
         intrinsic,
         block_child_cache: vec![None; doc.len()],
         shrink_depth: 0,
+        shrink_peak: 0,
         out_of_flow: Vec::new(),
         overlays: Vec::new(),
         inline_origin: (0.0, 0.0),
@@ -630,12 +633,17 @@ struct ItemKey {
     mode: (u8, u32),
     cb_h: Option<u32>,
     fixed_h: Option<u32>,
-    shrink_depth: usize,
+    /// Depth of shrink-to-fit passes the layout started at, when it ran
+    /// into `MAX_SHRINK_DEPTH`; `None` when it stayed clear of the limit:
+    /// the result is then the same at any depth that leaves it as clear.
+    shrink_depth: Option<usize>,
 }
 
 /// Résultat mémorisé de la mise en page d'un élément flex ou grille, avec
 /// ce qu'elle a laissé dans le moteur.
 struct CachedItem {
+    /// How many shrink-to-fit passes deep the layout went below its start.
+    reach: usize,
     fragment: BoxFragment,
     /// Boîtes hors flux mises en attente pendant la mise en page.
     out_of_flow: Vec<OutOfFlow>,
@@ -935,6 +943,9 @@ struct Engine<'a> {
     /// Cache : l'élément en ligne contient-il un enfant de niveau bloc ?
     block_child_cache: Vec<Option<bool>>,
     shrink_depth: usize,
+    /// Deepest `shrink_depth` a box was laid out at since an item's layout
+    /// started: tells whether that layout came near `MAX_SHRINK_DEPTH`.
+    shrink_peak: usize,
     /// Boîtes hors flux rencontrées, en attente de leur bloc conteneur.
     out_of_flow: Vec<OutOfFlow>,
     /// Fragments à peindre par-dessus toute la page (liste déroulée d'un
@@ -1191,7 +1202,21 @@ impl Engine<'_> {
             },
             cb_h: space.cb_h.map(f32::to_bits),
             fixed_h: space.fixed_h.map(f32::to_bits),
-            shrink_depth: self.shrink_depth,
+            shrink_depth: None,
+        };
+        // The depth of shrink-to-fit passes only matters through its
+        // limit: a layout that stayed below it is reused at any depth
+        // where it stays below it again. Nested shrink-to-fit boxes lay
+        // their content out twice, one pass deeper the second time, and
+        // would otherwise never find what the first pass computed.
+        let start = self.shrink_depth;
+        let exact = ItemKey {
+            shrink_depth: Some(start),
+            ..key
+        };
+        let key = match self.item_cache.get(&key) {
+            Some(cached) if start + cached.reach < MAX_SHRINK_DEPTH => key,
+            _ => exact,
         };
         if let Some(cached) = self.item_cache.get(&key) {
             self.out_of_flow.extend(cached.out_of_flow.iter().cloned());
@@ -1199,11 +1224,19 @@ impl Engine<'_> {
                 self.grids.insert(*grid, tracks.clone());
                 self.grid_log.push(*grid);
             }
+            self.shrink_peak = self.shrink_peak.max(start + cached.reach);
             return cached.fragment.clone();
         }
         let waiting = self.out_of_flow.len();
         let logged = self.grid_log.len();
+        let outer_peak = std::mem::replace(&mut self.shrink_peak, start);
         let fragment = self.layout_box(node, style, space, depth);
+        let reach = self.shrink_peak - start;
+        self.shrink_peak = self.shrink_peak.max(outer_peak);
+        let key = ItemKey {
+            shrink_depth: (start + reach >= MAX_SHRINK_DEPTH).then_some(start),
+            ..key
+        };
         let out_of_flow = self.out_of_flow.get(waiting..).unwrap_or_default().to_vec();
         // Chaque grille une seule fois : un réemploi rejoue les siennes, et
         // le journal les compterait sinon à chaque niveau.
@@ -1220,6 +1253,7 @@ impl Engine<'_> {
         self.item_cache.insert(
             key,
             CachedItem {
+                reach,
                 fragment: fragment.clone(),
                 out_of_flow,
                 grids,
@@ -1244,6 +1278,7 @@ impl Engine<'_> {
             cb_h,
             fixed_h,
         } = space;
+        self.shrink_peak = self.shrink_peak.max(self.shrink_depth);
         let pad = edges_px(style.padding, cb_w);
         let bw = style.border_widths();
         let extras_w = pad.left + pad.right + bw.left + bw.right;
@@ -2265,6 +2300,11 @@ impl Engine<'_> {
             .text
             .layouts
             .tree_builder(&mut self.text.fonts, 1.0, true, &root);
+        // Everything the paragraph is shaped from, in order: the shaped
+        // paragraph is kept under this key from one layout to the next.
+        // Each entry opens with a control character and text carries its
+        // length, so that two different sequences never read the same.
+        let mut key = format!("{root:?}");
         let mut source = String::new();
         // Cale de fin de chaque élément en ligne ouvert.
         let mut closing: Vec<(f32, bool, bool)> = Vec::new();
@@ -2303,7 +2343,9 @@ impl Engine<'_> {
                 spacer!($width, $wraps, SPACER)
             };
             ($width:expr, $wraps:expr, $mark:expr) => {{
-                builder.push_style_span(spacer_style($width, $wraps, brushes.last().copied()));
+                let spacer = spacer_style($width, $wraps, brushes.last().copied());
+                let _ = write!(key, "\u{1}{spacer:?}\u{2}1:{}\u{3}", $mark);
+                builder.push_style_span(spacer);
                 builder.push_text($mark.encode_utf8(&mut [0; 4]));
                 builder.pop_style_span();
                 source.push($mark);
@@ -2319,7 +2361,9 @@ impl Engine<'_> {
                 InlineItem::Start { style, node } => {
                     let (before, after) = inline_edges(style, width);
                     let wraps = style.white_space.wraps();
-                    builder.push_style_span(text_style(style, family, brush(style, *node, false)));
+                    let span = text_style(style, family, brush(style, *node, false));
+                    let _ = write!(key, "\u{1}{span:?}");
+                    builder.push_style_span(span);
                     brushes.push(brush(style, *node, false));
                     if is_decorated(style) {
                         decorated.push(Decorated {
@@ -2339,6 +2383,7 @@ impl Engine<'_> {
                         spacer!(after, wraps);
                     }
                     brushes.pop();
+                    key.push('\u{3}');
                     builder.pop_style_span();
                 }
                 InlineItem::Text(text) => {
@@ -2361,20 +2406,24 @@ impl Engine<'_> {
                             || (collapses && text.ends_with(COLLAPSIBLE));
                     }
                     source.push_str(text);
+                    let _ = write!(key, "\u{2}{}:{text}", text.len());
                     builder.push_text(text);
                     if indent > 0.0 && style.text_indent_each_line && text == "\u{2028}" {
                         spacer!(indent, root_wraps);
                     }
                 }
-                InlineItem::Anchor(index) => builder.push_inline_box(InlineBox {
-                    id: ANCHOR_BASE + *index as u64,
-                    kind: InlineBoxKind::InFlow,
-                    index: 0,
-                    width: 0.0,
-                    height: 0.0,
-                    baseline: None,
-                    vertical_align: VerticalAlign::BASELINE,
-                }),
+                InlineItem::Anchor(index) => {
+                    let _ = write!(key, "\u{4}{index}");
+                    builder.push_inline_box(InlineBox {
+                        id: ANCHOR_BASE + *index as u64,
+                        kind: InlineBoxKind::InFlow,
+                        index: 0,
+                        width: 0.0,
+                        height: 0.0,
+                        baseline: None,
+                        vertical_align: VerticalAlign::BASELINE,
+                    });
+                }
                 InlineItem::Box(index) => {
                     let Some(Fragment::Box(b)) = boxes.get(*index) else {
                         continue;
@@ -2386,7 +2435,7 @@ impl Engine<'_> {
                     // ligne de texte (CSS 2 §10.8.1) ; à défaut, son bord inférieur.
                     // À ce stade le fragment est en (marge gauche, marge haute), donc
                     // les ordonnées sont déjà relatives au haut de la boîte de marge.
-                    builder.push_inline_box(InlineBox {
+                    let placed = InlineBox {
                         id: *index as u64,
                         kind: InlineBoxKind::InFlow,
                         index: 0,
@@ -2394,11 +2443,23 @@ impl Engine<'_> {
                         height: b.border_box.h + margin.top + margin.bottom,
                         baseline: last_baseline(&b.children),
                         vertical_align: VerticalAlign::BASELINE,
-                    });
+                    };
+                    let _ = write!(key, "\u{5}{placed:?}");
+                    builder.push_inline_box(placed);
                 }
             }
         }
-        let (mut layout, built) = builder.build();
+        // Shaping is the expensive part: a paragraph built from the same
+        // styles, text and boxes as in the previous layout is taken from
+        // there, and only broken into lines again.
+        let (mut layout, built) = if let Some(kept) = self.text.shaped.get(&key) {
+            drop(builder);
+            kept
+        } else {
+            let (layout, built) = builder.build();
+            self.text.shaped.put(key, &layout, &built);
+            (layout, built)
+        };
         if self.floats.is_empty() {
             layout.break_all_lines(Some(width));
         } else {
@@ -3482,6 +3543,76 @@ mod tests {
             .find(|n| doc.element(*n).is_some_and(|e| e.id() == Some("lien")));
         assert!(link.is_some(), "le clic doit tomber dans le lien");
         assert!(hit_test(&doc, root, 10.0, 500.0).is_none());
+    }
+
+    #[test]
+    fn nested_shrink_to_fit_items_are_reused_across_passes() {
+        // A shrink-to-fit box lays its content out twice, one pass deeper
+        // the second time: what the first pass computed for the items
+        // inside is reused, and the boxes still fit their content.
+        for depth in [6, 12] {
+            let html = format!(
+                "<style>body{{margin:0}} div{{display:inline-flex}} \
+                 #f{{display:block; width:50px; height:20px}}</style>{}<div id=f></div>{}",
+                "<div><div>".repeat(depth),
+                "</div></div>".repeat(depth),
+            );
+            let (doc, tree) = layout(&html, 800.0);
+            let leaf = rect(&doc, &tree, "f");
+            assert_eq!((leaf.w, leaf.h), (50.0, 20.0), "{depth}");
+            let outer = rect(&doc, &tree, "div");
+            assert_eq!((outer.x, outer.w), (0.0, 50.0), "{depth}");
+        }
+    }
+
+    #[test]
+    fn shaped_paragraphs_are_reused_from_one_layout_to_the_next() {
+        // The same text context lays the page out again and again, as a
+        // page that reads its geometry between two changes: each result
+        // is the one a fresh context gives.
+        let page = |second: &str, width: f32| {
+            let html = format!(
+                "<body style='margin:0;font-size:16px'><p>A first paragraph that is long \
+                 enough to be <b style='padding:0 4px'>broken</b> into several lines.</p>\
+                 <p>{second} <span style='display:inline-block;width:30px;height:10px'>\
+                 </span> end</p></body>"
+            );
+            let doc = rutilium_html::parse_document(&html);
+            let viewport = Viewport {
+                width,
+                height: 600.0,
+            };
+            let sheets = brookite::collect_style_elements(&doc);
+            let styles = brookite::compute_styles(&doc, &sheets, viewport);
+            (doc, styles, viewport)
+        };
+        let mut kept = TextContext::new();
+        let mut sizes = Vec::new();
+        for (second, width) in [
+            ("Second", 300.0),
+            ("Second", 300.0),
+            ("Second", 120.0),
+            ("Changed text", 120.0),
+            ("Second", 300.0),
+        ] {
+            let (doc, styles, viewport) = page(second, width);
+            let again = layout_document(&doc, &styles, &mut kept, viewport, &|_| None);
+            let fresh =
+                layout_document(&doc, &styles, &mut TextContext::new(), viewport, &|_| None);
+            assert_eq!(
+                format!("{again:?}"),
+                format!("{fresh:?}"),
+                "{second} {width}"
+            );
+            sizes.push(kept.shaped.len());
+        }
+        // Nothing accumulates: a paragraph that is no longer laid out is
+        // dropped after one more pass.
+        assert_eq!(sizes[0], sizes[1]);
+        assert_eq!(sizes[4], sizes[0] + 1, "{sizes:?}");
+        let (doc, styles, viewport) = page("Second", 300.0);
+        layout_document(&doc, &styles, &mut kept, viewport, &|_| None);
+        assert_eq!(kept.shaped.len(), sizes[0]);
     }
 
     #[test]
