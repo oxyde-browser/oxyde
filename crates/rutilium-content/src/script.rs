@@ -206,6 +206,8 @@ struct DomHost {
     layout_env: Option<crate::LayoutEnv>,
     /// Géométrie de la dernière mise en page demandée par un script.
     geometry: Option<geometry::Geometry>,
+    /// Boxes kept from one of those layouts to the next.
+    layout_cache: rutilium_layout::LayoutCache,
     /// Polices et tampons de texte de ces mises en page.
     text: Option<rutilium_text::TextContext>,
     /// Prototype des objets rendus par `getComputedStyle`.
@@ -2829,6 +2831,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             base_cache: None,
             layout_env: None,
             geometry: None,
+            layout_cache: rutilium_layout::LayoutCache::default(),
             text: None,
             computed_proto: None,
             cookies: String::new(),
