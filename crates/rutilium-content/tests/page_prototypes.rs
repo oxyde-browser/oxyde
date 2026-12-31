@@ -111,3 +111,44 @@ fn a_copied_component_is_upgraded_while_detached() {
         "true undefined true undefined"
     );
 }
+
+#[test]
+fn document_all_is_there_and_says_it_is_not() {
+    assert_eq!(
+        run("const all = document.all, nothing = undefined;
+             seen.push(typeof all, all ? 'yes' : 'no', !all, Boolean(all), all == null, all === undefined);
+             // What a page compares a missing value with.
+             seen.push(nothing === document.all, all === document.all, 'all' in document);"),
+        "undefined no true false true false false true true"
+    );
+}
+
+#[test]
+fn document_all_is_a_live_collection() {
+    assert_eq!(
+        run("const all = document.all, before = all.length;
+             const added = document.createElement('i');
+             added.id = 'late';
+             document.body.appendChild(added);
+             seen.push(all.length - before, all[0].localName, all.item(1).localName);
+             seen.push(all.late === added, all.namedItem('late') === added, all.item('late') === added);
+             seen.push(all.item(9999), all.item(), Array.from(all).length === all.length);
+             seen.push(Object.prototype.toString.call(all), all instanceof HTMLAllCollection);"),
+        "1 html head true true true   true [object HTMLAllCollection] true"
+            .replace("   ", " null null ")
+    );
+}
+
+#[test]
+fn the_computed_size_is_that_of_the_box_that_box_sizing_names() {
+    assert_eq!(
+        run("for (const sizing of ['border-box', 'content-box']) {
+               const box = document.createElement('div');
+               box.style.cssText = 'width:100px;height:50px;padding:5px;border:1px solid;box-sizing:' + sizing;
+               document.body.appendChild(box);
+               const style = getComputedStyle(box);
+               seen.push(style.width, style.height, box.offsetWidth);
+             }"),
+        "100px 50px 100 100px 50px 112"
+    );
+}

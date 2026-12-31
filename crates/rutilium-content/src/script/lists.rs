@@ -7,7 +7,9 @@
 //! document n'a pas changé.
 //!
 //! LIMITES CONNUES : une collection n'est jamais libérée avant la fin de la
-//! page ; les propriétés nommées d'une `HTMLCollection` ne s'énumèrent pas.
+//! page ; les propriétés nommées d'une `HTMLCollection` ne s'énumèrent pas ;
+//! `document.all` is not callable, and gives the first element of a name that
+//! several have, not a collection of them.
 
 use anatase::{HostKey, JsResult, Value, Vm};
 use rutilium_dom::{Document, Namespace, NodeId, QuirksMode};
@@ -256,6 +258,30 @@ pub(super) fn keys(vm: &mut Vm, data: u64) -> Vec<String> {
         }
     }
     keys
+}
+
+/// `documentAll(document)`: the live collection behind `document.all`, always
+/// the same object for a document, with the behaviour that the standard gives
+/// it (`typeof` says `"undefined"`, a condition finds it false).
+pub(super) fn document_all(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let document = arg(args, 0);
+    let root = this_node(vm, &document)?;
+    let Some(wrapper) = document.as_object() else {
+        return Ok(Value::Null);
+    };
+    if let Some(existing) = vm.slot(wrapper, "document.all") {
+        return Ok(existing);
+    }
+    let query = Query::TagNameNs {
+        ns: None,
+        local: "*".to_owned(),
+    };
+    let list = new_list(vm, root, query, true)?;
+    if let Some(id) = list.as_object() {
+        vm.mark_undetectable(id);
+        vm.set_slot(wrapper, "document.all", list.clone());
+    }
+    Ok(list)
 }
 
 pub(super) fn get_elements_by_tag_name(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {

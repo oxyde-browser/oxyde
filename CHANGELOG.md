@@ -106,6 +106,14 @@ of the version.
 
 - Windows: a compromised renderer process can no longer read the registry of the user, nor
   the memory of the other tabs and of the network process.
+- The icons of YouTube's side menu show. `document.all` exists, with the behaviour that the
+  standard gives it: a page that compares a missing value with it no longer takes every
+  missing value for a suspicious one.
+- A button centres its content in both directions, and the width and height given to it
+  include its borders. Form controls no longer take the letter case, the spacing or the line
+  height of the page around them.
+- `getComputedStyle` gives the width and the height of a `box-sizing: border-box` element with
+  its padding and borders, as it was specified.
 - A script or a form in a frame navigates that frame instead of the whole tab, unless it
   targets `_top` or `_parent`: a hidden sign-in frame no longer replaces the page.
 - Windows: every tab could show "This tab crashed" on machines where the desktop is refused

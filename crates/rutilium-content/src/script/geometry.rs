@@ -839,7 +839,9 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
             "content-box"
         }
         .to_owned(),
+        // The used size is that of the box `box-sizing` names.
         "width" => match laid_out {
+            Some(rect) if style.border_box => px(rect.w),
             Some(rect) => px((rect.w
                 - borders.left
                 - borders.right
@@ -849,6 +851,7 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
             None => size(style.width, base, "auto"),
         },
         "height" => match laid_out {
+            Some(rect) if style.border_box => px(rect.h),
             Some(rect) => px((rect.h
                 - borders.top
                 - borders.bottom

@@ -16,6 +16,7 @@
 //   markCustomElement(élément)  -> l'élément est personnalisé : ses mutations réagissent ;
 //   setInterface(object, prototype) -> gives a host object the prototype of its own interface,
 //                                  which does not count as a change made by the page;
+//   documentAll(document)       -> the live collection of `document.all`, false in a condition;
 //   setReactionHandler(fonction) -> la fonction que le moteur appelle pour chaque réaction.
 //
 // LIMITES CONNUES
@@ -51,7 +52,7 @@
 (function (parseHtmlDocument, attachShadowRoot, shadowRootOf, shadowHostOf, assignedSlotOf,
   assignedNodesOf, deepFocused, shadowRootList, parseXmlDocument, defineCustomElement,
   markCustomElement, setReactionHandler, setSheetText, hostServes, hostGet, hostSet,
-  setInterface) {
+  setInterface, documentAll) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -994,6 +995,28 @@
   getter(documentProto, "pictureInPictureEnabled", () => false);
   getter(documentProto, "pointerLockElement", () => null);
   member(documentProto, "exitFullscreen", function exitFullscreen() { return Promise.resolve(); });
+  // `document.all`. Pages that never use it still compare with it: without it,
+  // `value === document.all` was true of every missing value.
+  const HTMLAllCollection = illegal("HTMLAllCollection");
+  const allProto = HTMLAllCollection.prototype;
+  const namedItem = global.HTMLCollection.prototype.namedItem;
+  define(allProto, "constructor", { value: HTMLAllCollection, writable: true, configurable: true });
+  define(allProto, Symbol.iterator, {
+    value: Array.prototype[Symbol.iterator], writable: true, configurable: true,
+  });
+  member(allProto, "namedItem", function (name) { return Reflect.apply(namedItem, this, [name]); });
+  member(allProto, "item", function item(nameOrIndex) {
+    if (nameOrIndex === undefined) return null;
+    const key = String(nameOrIndex);
+    return /^(0|[1-9]\d*)$/.test(key) ? this[key] ?? null : this.namedItem(key);
+  });
+  tag(HTMLAllCollection, "HTMLAllCollection");
+  expose("HTMLAllCollection", HTMLAllCollection);
+  getter(documentProto, "all", function () {
+    const all = documentAll(this);
+    if (Object.getPrototypeOf(all) !== allProto) setInterface(all, allProto);
+    return all;
+  });
   // Editing commands: none is supported, and each says so.
   member(documentProto, "execCommand", function execCommand() { return false; });
   member(documentProto, "queryCommandSupported", function queryCommandSupported() { return false; });
