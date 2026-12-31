@@ -152,7 +152,7 @@ pub(crate) fn build(p: &mut Painter<'_>, state: &ChromeState<'_>, view: &Library
     p.outline(panel, theme::PANEL_BORDER, 12.0, 1.0);
     p.list.items.push(DisplayItem::PushClip {
         rect: panel,
-        radius: 12.0,
+        radius: 12.0.into(),
     });
 
     let inner_w = (panel.w - 48.0)

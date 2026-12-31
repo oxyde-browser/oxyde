@@ -21,7 +21,7 @@ use kurbo::{BezPath, PathEl, Point};
 use rutilium_ipc::{Bytes, DecodeError, ipc_enum, ipc_struct};
 use rutilium_text::parley::FontData;
 
-use crate::{DisplayItem, DisplayList, GlyphPos, GlyphRun, Image, Rect, Scroller};
+use crate::{DisplayItem, DisplayList, GlyphPos, GlyphRun, Image, Radii, Rect, Scroller};
 
 /// Plafond de mémoire des ressources gardées par un [`ResourceStore`].
 const MAX_RESOURCE_BYTES: usize = 1 << 30;
@@ -88,13 +88,13 @@ enum WireItem {
     Rect {
         rect: [f32; 4],
         color: [u8; 4],
-        radius: f32,
+        radius: [[f32; 2]; 4],
     },
     StrokeRect {
         rect: [f32; 4],
         color: [u8; 4],
         width: f32,
-        radius: f32,
+        radius: [[f32; 2]; 4],
     },
     Glyphs {
         font: u64,
@@ -114,7 +114,7 @@ enum WireItem {
     },
     PushClip {
         rect: [f32; 4],
-        radius: f32,
+        radius: [[f32; 2]; 4],
     },
     PushOpacity {
         rect: [f32; 4],
@@ -159,7 +159,7 @@ enum WireItem {
     },
     Gradient {
         rect: [f32; 4],
-        radius: f32,
+        radius: [[f32; 2]; 4],
         radial: bool,
         start: [f32; 2],
         end: [f32; 2],
@@ -168,15 +168,15 @@ enum WireItem {
     },
     Shadow {
         rect: [f32; 4],
-        radius: f32,
+        radius: [[f32; 2]; 4],
         blur: f32,
         color: [u8; 4],
         hole: [f32; 4],
-        hole_radius: f32,
+        hole_radius: [[f32; 2]; 4],
     },
     Pattern {
         rect: [f32; 4],
-        radius: f32,
+        radius: [[f32; 2]; 4],
         image: u64,
         origin: [f32; 2],
         size: [f32; 2],
@@ -303,7 +303,7 @@ impl ResourceSender {
                 } => WireItem::Rect {
                     rect: rect_out(*rect),
                     color: color_out(*color),
-                    radius: *radius,
+                    radius: radius.0,
                 },
                 DisplayItem::StrokeRect {
                     rect,
@@ -314,7 +314,7 @@ impl ResourceSender {
                     rect: rect_out(*rect),
                     color: color_out(*color),
                     width: *width,
-                    radius: *radius,
+                    radius: radius.0,
                 },
                 DisplayItem::Glyphs(run) => {
                     let id = run.font.data.id();
@@ -349,7 +349,7 @@ impl ResourceSender {
                 },
                 DisplayItem::PushClip { rect, radius } => WireItem::PushClip {
                     rect: rect_out(*rect),
-                    radius: *radius,
+                    radius: radius.0,
                 },
                 DisplayItem::PushOpacity { rect, alpha } => WireItem::PushOpacity {
                     rect: rect_out(*rect),
@@ -367,7 +367,7 @@ impl ResourceSender {
                 DisplayItem::PushFixed => WireItem::PushFixed,
                 DisplayItem::Gradient { rect, radius, fill } => WireItem::Gradient {
                     rect: rect_out(*rect),
-                    radius: *radius,
+                    radius: radius.0,
                     radial: fill.radial,
                     start: [fill.start.0, fill.start.1],
                     end: [fill.end.0, fill.end.1],
@@ -397,7 +397,7 @@ impl ResourceSender {
                     }
                     WireItem::Pattern {
                         rect: rect_out(*rect),
-                        radius: *radius,
+                        radius: radius.0,
                         image: id,
                         origin: [origin.0, origin.1],
                         size: [size.0, size.1],
@@ -412,11 +412,11 @@ impl ResourceSender {
                     hole_radius,
                 } => WireItem::Shadow {
                     rect: rect_out(*rect),
-                    radius: *radius,
+                    radius: radius.0,
                     blur: *blur,
                     color: color_out(*color),
                     hole: rect_out(*hole),
-                    hole_radius: *hole_radius,
+                    hole_radius: hole_radius.0,
                 },
                 DisplayItem::PushSticky(sticky) => WireItem::PushSticky {
                     scroller: sticky.scroller,
@@ -548,7 +548,7 @@ impl ResourceStore {
                 } => DisplayItem::Rect {
                     rect: rect_in(rect),
                     color: color_in(color),
-                    radius,
+                    radius: Radii(radius),
                 },
                 WireItem::StrokeRect {
                     rect,
@@ -559,7 +559,7 @@ impl ResourceStore {
                     rect: rect_in(rect),
                     color: color_in(color),
                     width,
-                    radius,
+                    radius: Radii(radius),
                 },
                 WireItem::Glyphs {
                     font,
@@ -600,7 +600,7 @@ impl ResourceStore {
                 },
                 WireItem::PushClip { rect, radius } => DisplayItem::PushClip {
                     rect: rect_in(rect),
-                    radius,
+                    radius: Radii(radius),
                 },
                 WireItem::PushOpacity { rect, alpha } => DisplayItem::PushOpacity {
                     rect: rect_in(rect),
@@ -630,7 +630,7 @@ impl ResourceStore {
                     }
                     DisplayItem::Gradient {
                         rect: rect_in(rect),
-                        radius,
+                        radius: Radii(radius),
                         fill: crate::GradientFill {
                             radial,
                             start: (start[0], start[1]),
@@ -651,7 +651,7 @@ impl ResourceStore {
                     size,
                 } => DisplayItem::Pattern {
                     rect: rect_in(rect),
-                    radius,
+                    radius: Radii(radius),
                     image: self
                         .images
                         .get(&image)
@@ -669,11 +669,11 @@ impl ResourceStore {
                     hole_radius,
                 } => DisplayItem::Shadow {
                     rect: rect_in(rect),
-                    radius,
+                    radius: Radii(radius),
                     blur,
                     color: color_in(color),
                     hole: rect_in(hole),
-                    hole_radius,
+                    hole_radius: Radii(hole_radius),
                 },
                 WireItem::PushSticky {
                     scroller,

@@ -739,6 +739,15 @@ fn size(value: Size, base: f32, auto: &str) -> String {
     }
 }
 
+/// Computed value of a radius: a percentage stays one.
+fn radius_text(value: Size) -> String {
+    match value {
+        Size::Percent(percent) => format!("{percent}%"),
+        Size::Calc { px, percent } => format!("calc({percent}% + {px}px)"),
+        _ => px(value.resolve(0.0).unwrap_or(0.0)),
+    }
+}
+
 fn display_name(display: Display) -> &'static str {
     match display {
         Display::None => "none",
@@ -877,6 +886,39 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
                 [pad(p.top), pad(p.right), pad(p.bottom), pad(p.left)],
                 name,
             ))
+        }
+        "border-top-left-radius"
+        | "border-top-right-radius"
+        | "border-bottom-right-radius"
+        | "border-bottom-left-radius" => {
+            let [tl, tr, br, bl] = style.border_radius;
+            let (x, y) = match name {
+                "border-top-left-radius" => tl,
+                "border-top-right-radius" => tr,
+                "border-bottom-right-radius" => br,
+                _ => bl,
+            };
+            let (x, y) = (radius_text(x), radius_text(y));
+            if x == y { x } else { format!("{x} {y}") }
+        }
+        "border-radius" => {
+            // As short as the shorthand can be written.
+            let list = |values: [String; 4]| {
+                let mut kept = &values[..];
+                if values[3] == values[1] {
+                    kept = &values[..3];
+                    if values[2] == values[0] {
+                        kept = &values[..2];
+                        if values[1] == values[0] {
+                            kept = &values[..1];
+                        }
+                    }
+                }
+                kept.join(" ")
+            };
+            let x = list(style.border_radius.map(|(x, _)| radius_text(x)));
+            let y = list(style.border_radius.map(|(_, y)| radius_text(y)));
+            if x == y { x } else { format!("{x} / {y}") }
         }
         "border-top-width" | "border-right-width" | "border-bottom-width" | "border-left-width" => {
             let trimmed = name.trim_end_matches("-width");
@@ -1264,6 +1306,8 @@ const COMPUTED_NAMES: &[&str] = &[
     "aspect-ratio",
     "background-color",
     "border-bottom-color",
+    "border-bottom-left-radius",
+    "border-bottom-right-radius",
     "border-bottom-style",
     "border-bottom-width",
     "border-left-color",
@@ -1273,6 +1317,8 @@ const COMPUTED_NAMES: &[&str] = &[
     "border-right-style",
     "border-right-width",
     "border-top-color",
+    "border-top-left-radius",
+    "border-top-right-radius",
     "border-top-style",
     "border-top-width",
     "bottom",
