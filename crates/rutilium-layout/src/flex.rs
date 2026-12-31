@@ -861,7 +861,7 @@ impl Engine<'_> {
                     None => b
                         .children
                         .iter()
-                        .map(|c| self.min_content(c))
+                        .map(|c| item_contribution(&b.style, c, self.min_content(c)))
                         .fold(0.0_f32, f32::max),
                 };
                 let extras = pad.left + pad.right + bw.left + bw.right;
@@ -869,6 +869,51 @@ impl Engine<'_> {
             }
         }
     }
+}
+
+/// Contribution of `fragment`, whose outer width for its own sake is `width`,
+/// to the intrinsic width of its container of style `container` (Flexbox
+/// §9.9.3): in a row, an item sized in pixels counts for no more than its
+/// `flex-basis` if it cannot grow, for no less if it cannot shrink.
+pub(crate) fn item_contribution(container: &ComputedStyle, fragment: &Fragment, width: f32) -> f32 {
+    let Fragment::Box(b) = fragment else {
+        return width;
+    };
+    if !container.flex_container || !container.flex_direction.is_row() {
+        return width;
+    }
+    let basis = match b.style.flex_basis {
+        Some(Size::Px(basis)) => basis,
+        // `flex: 0` and `flex: 1` give a basis of zero.
+        Some(Size::Percent(0.0)) => 0.0,
+        _ => return width,
+    };
+    let Some(own) = specified_width(b) else {
+        return width;
+    };
+    let based = border_box_width(b, basis);
+    let mut clamped = own;
+    if b.style.flex_grow <= 0.0 {
+        clamped = clamped.min(based);
+    }
+    if b.style.flex_shrink <= 0.0 {
+        clamped = clamped.max(based);
+    }
+    width - own + clamped
+}
+
+/// Border-box width of `b` for the value `width` of its `width` property,
+/// within its minimum and maximum.
+fn border_box_width(b: &BoxFragment, width: f32) -> f32 {
+    let pad = edges_px(b.style.padding, 0.0);
+    let bw = b.style.border_widths();
+    let extras = pad.left + pad.right + bw.left + bw.right;
+    let inner = if b.style.border_box {
+        (width - extras).max(0.0)
+    } else {
+        width
+    };
+    crate::bounded_width(&b.style, inner, extras)
 }
 
 /// Border-box width that `b` asks for when its style gives it in pixels, as a
@@ -885,15 +930,7 @@ pub(crate) fn specified_width(b: &BoxFragment) -> Option<f32> {
     ) {
         return None;
     }
-    let pad = edges_px(b.style.padding, 0.0);
-    let bw = b.style.border_widths();
-    let extras = pad.left + pad.right + bw.left + bw.right;
-    let inner = if b.style.border_box {
-        (width - extras).max(0.0)
-    } else {
-        width
-    };
-    Some(crate::bounded_width(&b.style, inner, extras))
+    Some(border_box_width(b, width))
 }
 
 /// « Resolving flexible lengths » (§9.7) pour les éléments `line`, dans

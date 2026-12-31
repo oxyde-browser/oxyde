@@ -1726,7 +1726,7 @@ impl Engine<'_> {
             children
                 .iter()
                 .filter(|c| !matches!(c, Fragment::Box(b) if b.style.is_out_of_flow()))
-                .map(|c| self.max_content(c, available))
+                .map(|c| flex::item_contribution(style, c, self.max_content(c, available)))
                 .sum::<f32>()
                 + gaps
         } else {
@@ -2885,6 +2885,23 @@ mod tests {
         let (a, b) = (rect(&doc, &tree, "a"), rect(&doc, &tree, "b"));
         assert_eq!((a.x, a.w), (0.0, 300.0));
         assert_eq!((b.x, b.w), (300.0, 300.0));
+    }
+
+    #[test]
+    fn an_item_that_cannot_grow_counts_for_its_flex_basis() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} .row{display:flex; float:left; clear:left}\
+             .row div{width:200px; height:10px}</style>\
+             <div class=row id=none><div style='flex:0'></div></div>\
+             <div class=row id=fixed><div style='flex:0 0 250px'></div></div>\
+             <div class=row id=grown><div style='flex:1 1 50px'></div></div>",
+            600.0,
+        );
+        let width = |id| rect(&doc, &tree, id).w;
+        assert_eq!(
+            (width("none"), width("fixed"), width("grown")),
+            (0.0, 250.0, 200.0)
+        );
     }
 
     #[test]
