@@ -883,6 +883,219 @@ pub(crate) mod tests {
 
     /// Security descriptor described by `rules`, never freed.
     fn descriptor(rules: &str) -> SECURITY_ATTRIBUTES {
+        let rules = wide(rules);
+        let mut descriptor = null_mut();
+        // SAFETY: `rules` ends with a zero; `descriptor` receives a block
+        // that this test leaves to the end of its process.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                rules.as_ptr(),
+                SDDL_REVISION_1,
+                &raw mut descriptor,
+                null_mut(),
+            )
+        };
+        assert_ne!(ok, 0, "{}", last_error("security descriptor"));
+        SECURITY_ATTRIBUTES {
+            nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).expect("size"),
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        }
+    }
+
+    /// Key of the user's registry that only the user may open, as Windows
+    /// protects the secrets it keeps there.
+    const PRIVATE_KEY: &str = "Rutilium-sandbox-test";
+
+    /// Creates [`PRIVATE_KEY`], which the system forgets with the session at
+    /// the latest.
+    pub(crate) fn create_private_key() {
+        let user = user_sid(&process_token().expect("token")).expect("user");
+        let mut text = null_mut();
+        // SAFETY: `user` is a valid identifier; `text` receives a block left
+        // to the end of the process.
+        let ok = unsafe { ConvertSidToStringSidW(user.as_ptr(), &raw mut text) };
+        assert_ne!(ok, 0, "{}", last_error("identifier"));
+        let mut sid = String::new();
+        loop {
+            // SAFETY: the block ends with a zero, where the loop stops.
+            let unit = unsafe { text.read() };
+            if unit == 0 {
+                break;
+            }
+            sid.push(char::from(u8::try_from(unit).expect("identifier")));
+            // SAFETY: the zero that ends the block is not reached yet.
+            text = unsafe { text.add(1) };
+        }
+        let attributes = descriptor(&format!("D:P(A;;KA;;;{sid})"));
+        let name = wide(PRIVATE_KEY);
+        let mut key = null_mut();
+        // SAFETY: `name` ends with a zero, `attributes` is complete; `key`
+        // receives a handle left to the end of the process.
+        let status = unsafe {
+            RegCreateKeyExW(
+                HKEY_CURRENT_USER,
+                name.as_ptr(),
+                0,
+                null(),
+                REG_OPTION_VOLATILE,
+                KEY_ALL_ACCESS,
+                &raw const attributes,
+                &raw mut key,
+                null_mut(),
+            )
+        };
+        assert_eq!(status, 0, "private key");
+    }
+
+    /// Removes [`PRIVATE_KEY`].
+    pub(crate) fn remove_private_key() {
+        let name = wide(PRIVATE_KEY);
+        // SAFETY: `name` ends with a zero.
+        unsafe { RegDeleteKeyW(HKEY_CURRENT_USER, name.as_ptr()) };
+    }
+
+    /// Whether [`PRIVATE_KEY`] opens.
+    pub(crate) fn private_key_opens() -> bool {
+        opens(PRIVATE_KEY)
+    }
+
+    fn opens(name: &str) -> bool {
+        let name = wide(name);
+        let mut key = null_mut();
+        // SAFETY: `name` ends with a zero; `key` receives a handle closed
+        // right after.
+        let status =
+            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_READ, &raw mut key) };
+        // SAFETY: a handle this function opened, or null, which is refused.
+        unsafe { RegCloseKey(key) };
+        status == 0
+    }
+
+    // EXPERIMENT-BEGIN
+    #[allow(
+        clippy::all,
+        clippy::undocumented_unsafe_blocks,
+        clippy::multiple_unsafe_ops_per_block,
+        clippy::print_stdout
+    )]
+    fn cache() {
+        let count = || {
+            let mut n = 0u32;
+            unsafe {
+                windows_sys::Win32::System::Threading::GetProcessHandleCount(
+                    windows_sys::Win32::System::Threading::GetCurrentProcess(),
+                    &raw mut n,
+                )
+            };
+            n
+        };
+        let look = || {
+            format!(
+                "env {} private {}",
+                opens("Environment"),
+                private_key_opens()
+            )
+        };
+        println!("start {}", count());
+        println!("{} -> {}", look(), count());
+        unsafe { RevertToSelf() };
+        println!("reverted {} -> {}", look(), count());
+        unsafe { RegDisablePredefinedCacheEx() };
+        println!("disabled {}", count());
+        println!("{} -> {}", look(), count());
+        unsafe { RegCloseKey(HKEY_CURRENT_USER) };
+        println!("closed {}", count());
+        println!("{} -> {}", look(), count());
+    }
+
+    #[test]
+    #[allow(clippy::all, clippy::unwrap_used, clippy::print_stdout)]
+    fn experiment() {
+        create_private_key();
+        for off in [false, true] {
+            NO_STARTING_TOKEN.set(off);
+            let exe = std::env::current_exe().unwrap();
+            let (mut c, i, mut o) = spawn(&exe, &["--sonde", "cache"], Policy::Locked).unwrap();
+            drop(i);
+            let mut t = String::new();
+            o.read_to_string(&mut t).unwrap();
+            c.wait();
+            println!("== no starting token: {off}\n{t}");
+        }
+        remove_private_key();
+    }
+    // EXPERIMENT-END
+
+    /// Probe: what a taken renderer would do to one that starts.
+    #[expect(clippy::print_stdout, reason = "the probe reports on its output")]
+    fn probe_token(thread: u32) {
+        let _ = crate::harden();
+        // SAFETY: no precondition; the handle is left to the end of the
+        // process.
+        let thread = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, thread) };
+        println!("SONDE fil {}", !thread.is_null());
+        for (name, access) in [("lecture", TOKEN_QUERY), ("reprise", TOKEN_IMPERSONATE)] {
+            let mut token = null_mut();
+            // SAFETY: `token` receives a handle left to the end of the
+            // process; a null `thread` is refused by the system.
+            let ok = unsafe { OpenThreadToken(thread, access, 1, &raw mut token) };
+            println!("SONDE {name} {}", ok != 0);
+        }
+    }
+
+    /// What `probe_token` finds on a locked process that has not called
+    /// [`harden`] yet: thread opened, token queried, token taken.
+    fn steal(locked: bool) -> String {
+        let exe = std::env::current_exe().expect("test binary");
+        let (mut victim, _stdin, _stdout) =
+            spawn(&exe, &["--sonde", "attente"], Policy::Locked).expect("victim");
+        let thread = victim.main_thread.to_string();
+        let arguments = ["--sonde", "jeton", &thread];
+        let mut thief = if locked {
+            crate::spawn(&exe, &arguments, Policy::Locked)
+        } else {
+            crate::spawn_unsandboxed(&exe, &arguments)
+        }
+        .expect("thief");
+        let mut found = String::new();
+        thief.stdout.read_to_string(&mut found).expect("output");
+        thief.process.wait();
+        victim.kill();
+        victim.wait();
+        found
+            .replace("SONDE ", "")
+            .replace(['\r', '\n'], " ")
+            .trim()
+            .to_owned()
+    }
+
+    #[test]
+    fn a_locked_process_cannot_take_the_token_of_one_that_starts() {
+        // Control: the token is there, and the user may query it.
+        assert_eq!(steal(false), "fil true lecture true reprise false");
+        // Control: with the access list the system gives, it is taken.
+        DEFAULT_ACCESS_LIST.set(true);
+        assert_eq!(steal(true), "fil true lecture true reprise true");
+        DEFAULT_ACCESS_LIST.set(false);
+        assert_eq!(steal(true), "fil true lecture false reprise false");
+    }
+
+    /// Exit code of a system program linked to `user32`, once locked.
+    fn windowed_program() -> Option<u32> {
+        let program = Path::new(r"C:\Windows\System32\whoami.exe");
+        let (mut child, stdin, mut stdout) = spawn(program, &[], Policy::Locked).expect("launch");
+        drop(stdin);
+        let _ = stdout.read_to_end(&mut Vec::new());
+        child.wait();
+        child.exit_code()
+    }
+
+    /// Creates a desktop open to every full token of the machine, but to
+    /// none of the identifiers a locked token is restricted to.
+    fn closed_desktop() -> Vec<u16> {
+        let name = wide(&format!("rutilium-test-{}", std::process::id()));
+        // Every access to authenticated users, at a low integrity.
         let attributes = descriptor("D:(A;;GA;;;AU)S:(ML;;NW;;;LW)");
         // SAFETY: `name` ends with a zero, `attributes` is complete. The
         // desktop lives as long as the handle, never closed here.
