@@ -354,7 +354,13 @@ enum SheetSlot {
     /// `<style>`
     Inline(Stylesheet),
     /// `<link rel=stylesheet>` ; `None` tant que la ressource n'est pas chargée.
-    External { url: Url, sheet: Option<Stylesheet> },
+    External {
+        url: Url,
+        /// `media` attribute of the element, as it stands now: a page may
+        /// change it once the sheet is there (`onload="this.media='all'"`).
+        media: brookite::MediaList,
+        sheet: Option<Stylesheet>,
+    },
 }
 
 /// Ce qu'il faut, outre le document, pour le mettre en page : ses feuilles
@@ -463,6 +469,7 @@ fn sheet_sources(doc: &Document, base: &Url) -> u64 {
                 continue;
             }
             (node, scope, in_noscript(doc, node)).hash(&mut hasher);
+            el.attr("media").hash(&mut hasher);
             if style {
                 doc.sheet_text(node).hash(&mut hasher);
             } else {
@@ -687,6 +694,7 @@ fn collect_fonts(slots: &[SheetSlot], base: &Url, previous: Vec<FontSlot>) -> Ve
             SheetSlot::External {
                 url,
                 sheet: Some(sheet),
+                ..
             } => (sheet, url),
             SheetSlot::External { sheet: None, .. } => continue,
         };
@@ -758,10 +766,15 @@ fn usable_sheets(slots: &[SheetSlot]) -> Vec<Stylesheet> {
     slots
         .iter()
         .filter_map(|s| match s {
-            SheetSlot::Inline(sheet)
-            | SheetSlot::External {
-                sheet: Some(sheet), ..
-            } => Some(sheet.clone()),
+            SheetSlot::Inline(sheet) => Some(sheet.clone()),
+            SheetSlot::External {
+                sheet: Some(sheet),
+                media,
+                ..
+            } => Some(Stylesheet {
+                media: media.clone(),
+                ..sheet.clone()
+            }),
             SheetSlot::External { sheet: None, .. } => None,
         })
         .collect()
@@ -1749,7 +1762,7 @@ fn collect_sheets(
     let mut loaded: Vec<(Url, Option<Stylesheet>)> = previous
         .into_iter()
         .filter_map(|slot| match slot {
-            SheetSlot::External { url, sheet } => Some((url, sheet)),
+            SheetSlot::External { url, sheet, .. } => Some((url, sheet)),
             SheetSlot::Inline(_) => None,
         })
         .collect();
@@ -1776,6 +1789,7 @@ fn collect_sheets(
         if brookite::is_style_element(el) {
             sheets.push(SheetSlot::Inline(Stylesheet {
                 scope,
+                media: brookite::media_attribute(el),
                 ..inline.parse(doc.sheet_text(node))
             }));
         } else if scope.is_none()
@@ -1793,7 +1807,11 @@ fn collect_sheets(
                 .position(|(u, _)| *u == target)
                 // The order is kept: a sheet linked twice stays in its place.
                 .and_then(|i| loaded.remove(i).1);
-            sheets.push(SheetSlot::External { url: target, sheet });
+            sheets.push(SheetSlot::External {
+                url: target,
+                media: brookite::media_attribute(el),
+                sheet,
+            });
         }
     }
     sheets
@@ -1995,7 +2013,9 @@ impl Page {
             .iter()
             .chain(self.frame_sheets.values().flatten())
         {
-            if let SheetSlot::External { url, sheet: None } = slot
+            if let SheetSlot::External {
+                url, sheet: None, ..
+            } = slot
                 && !urls.contains(url)
             {
                 urls.push(url.clone());
@@ -2023,7 +2043,7 @@ impl Page {
     fn resolve_stylesheet(&mut self, url: &Url, css: &str, event: &'static str) -> bool {
         let mut found = false;
         for slot in &mut self.sheets {
-            if let SheetSlot::External { url: u, sheet } = slot
+            if let SheetSlot::External { url: u, sheet, .. } = slot
                 && u == url
                 && sheet.is_none()
             {
@@ -2037,7 +2057,7 @@ impl Page {
         // The same sheet may be awaited by the document of a frame.
         let mut in_frame = false;
         for slot in self.frame_sheets.values_mut().flatten() {
-            if let SheetSlot::External { url: u, sheet } = slot
+            if let SheetSlot::External { url: u, sheet, .. } = slot
                 && u == url
                 && sheet.is_none()
             {

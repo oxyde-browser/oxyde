@@ -54,7 +54,9 @@ pub use style::{
     WordBreak, collect_style_elements, compute_styles, compute_styles_at, compute_styles_cached,
     is_style_element, ua_attributes,
 };
-pub use stylesheet::{FontFace, Stylesheet, Viewport, parse_stylesheet};
+pub use stylesheet::{
+    FontFace, MediaList, Stylesheet, Viewport, media_attribute, parse_stylesheet,
+};
 pub use svg::{SvgLineCap, SvgLineJoin, SvgPaint, SvgStyle, TransformBox};
 pub use transform::{Affine, TransformFunction};
 

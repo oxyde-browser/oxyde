@@ -442,3 +442,19 @@ fn a_slot_that_moves_changes_what_it_shows() {
     doc.append_child(around, slot);
     assert_eq!(left(&doc), crate::Size::Px(3.0));
 }
+
+#[test]
+fn a_change_of_the_media_of_a_sheet_is_seen() {
+    let doc = rutilium_html::parse_document("<!doctype html><body><p class=a>t</p>");
+    let sheet = parse_stylesheet("p { color: red } .a::before { content: 'x' }");
+    let mut cache = StyleCache::default();
+    for media in ["print", "all", "(max-width: 1px)", "screen", "print"] {
+        let sheets = [Stylesheet {
+            media: crate::stylesheet::parse_media_list(&crate::syntax::tokenize(media)),
+            ..sheet.clone()
+        }];
+        let fresh = compute_styles(&doc, &sheets, VIEWPORT);
+        let cached = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache);
+        assert_same(&doc, &cached, &fresh, media);
+    }
+}
