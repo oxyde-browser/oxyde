@@ -91,6 +91,12 @@ pub struct BoxFragment {
     pub border_box: Rect,
     /// Fragments enfants, dans l'ordre de peinture.
     pub children: Vec<Fragment>,
+    /// Rank of the node in document order (flat tree), `u32::MAX` for an
+    /// anonymous box; set once the page is laid out. An out-of-flow box is
+    /// stored under its containing block, not at its place in the tree:
+    /// painting orders the positioned boxes of one `z-index` by rank. Kept
+    /// by a generated box whose node is forgotten.
+    pub rank: u32,
 }
 
 /// Fragment de texte : un contexte de mise en forme en ligne complet.
@@ -194,11 +200,6 @@ pub struct LayoutTree {
     pub width: f32,
     /// Hauteur du contenu.
     pub height: f32,
-    /// Rang de chaque nœud dans l'ordre du document (arbre aplati), par
-    /// index de nœud ; `u32::MAX` pour un nœud hors du document. La peinture
-    /// s'en sert pour ordonner les boîtes positionnées, que la mise en page
-    /// range sous leur bloc conteneur et non à leur place dans l'arbre.
-    pub order: Vec<u32>,
     /// The `<body>` of the document, child of the root element: the canvas
     /// takes its background when the root element has none.
     pub body: Option<NodeId>,
@@ -231,7 +232,6 @@ impl LayoutTree {
             }
         }
         self.grids.retain(|node, _| node.index() < len);
-        self.order.truncate(len);
     }
 }
 
@@ -268,7 +268,7 @@ pub fn layout_document(
         grid_log: Vec::new(),
     };
     engine.measure_controls();
-    let root = doc
+    let mut root = doc
         .children(doc.root())
         .find(|n| doc.element(*n).is_some())
         .and_then(|n| Some((n, styles.get(n)?)))
@@ -311,18 +311,36 @@ pub fn layout_document(
     let height = root.as_ref().map_or(0.0, |b| {
         b.border_box.y + b.border_box.h + px(b.style.margin.bottom, viewport.width)
     });
-    let order = document_order(doc, styles);
+    if let Some(root) = &mut root {
+        rank_boxes(root, &document_order(doc, styles));
+    }
     let body = root.as_ref().and_then(|b| b.node).and_then(|html| {
         doc.children(html)
             .find(|child| doc.element(*child).is_some_and(|e| e.is_html("body")))
     });
     LayoutTree {
-        order,
         body,
         grids: engine.grids,
         root: root.map(Fragment::Box),
         width: viewport.width,
         height,
+    }
+}
+
+/// Gives each box under `root` the rank of its node in `order`.
+fn rank_boxes(root: &mut BoxFragment, order: &[u32]) {
+    let mut boxes = vec![root];
+    while let Some(b) = boxes.pop() {
+        if let Some(rank) = b.node.and_then(|node| order.get(node.index())) {
+            b.rank = *rank;
+        }
+        let mut fragments: Vec<&mut Fragment> = b.children.iter_mut().collect();
+        while let Some(fragment) = fragments.pop() {
+            match fragment {
+                Fragment::Box(b) => boxes.push(b),
+                Fragment::Text(t) => fragments.extend(t.boxes.iter_mut()),
+            }
+        }
     }
 }
 
@@ -371,23 +389,23 @@ pub fn paint_order(children: &[Fragment]) -> Vec<&Fragment> {
     // Une boîte transformée s'empile comme une boîte positionnée.
     let layer = |fragment: &Fragment| match fragment {
         Fragment::Box(b) if b.style.is_positioned() || b.style.is_transformed() => {
-            Some(b.style.z_index.unwrap_or(0))
+            Some((b.style.z_index.unwrap_or(0), b.rank))
         }
         _ => None,
     };
-    let mut below: Vec<(i32, &Fragment)> = Vec::new();
-    let mut above: Vec<(i32, &Fragment)> = Vec::new();
+    let mut below: Vec<((i32, u32), &Fragment)> = Vec::new();
+    let mut above: Vec<((i32, u32), &Fragment)> = Vec::new();
     let mut ordered: Vec<&Fragment> = Vec::with_capacity(children.len());
     for child in children {
         match layer(child) {
-            Some(z) if z < 0 => below.push((z, child)),
-            Some(z) => above.push((z, child)),
+            Some(level) if level.0 < 0 => below.push((level, child)),
+            Some(level) => above.push((level, child)),
             None => ordered.push(child),
         }
     }
-    // Tris stables : l'ordre du document départage les indices égaux.
-    below.sort_by_key(|(z, _)| *z);
-    above.sort_by_key(|(z, _)| *z);
+    // L'ordre du document départage les indices égaux.
+    below.sort_by_key(|(level, _)| *level);
+    above.sort_by_key(|(level, _)| *level);
     let mut out: Vec<&Fragment> = below.into_iter().map(|(_, f)| f).collect();
     out.append(&mut ordered);
     out.extend(above.into_iter().map(|(_, f)| f));
@@ -921,6 +939,7 @@ fn decoration_boxes(
             let bottom = (y + piece.baseline + descent + padding.bottom + bw.bottom).round();
             let (left, right) = ((x + left).round(), (x + right).round());
             Some(BoxFragment {
+                rank: u32::MAX,
                 node: Some(element.node),
                 style,
                 border_box: Rect {
@@ -1580,6 +1599,7 @@ impl Engine<'_> {
         }
 
         BoxFragment {
+            rank: u32::MAX,
             node: Some(node),
             style: Arc::clone(style),
             border_box,

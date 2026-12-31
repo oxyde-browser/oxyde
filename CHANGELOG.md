@@ -115,6 +115,8 @@ of the version.
 - An inline-block or a form control whose width is a percentage no longer stretches the box
   that is sized to its content: a flex item holding a `width: 100%` button took a million
   pixels and pushed its neighbours off the page.
+- A positioned `::before` or `::after` is stacked at its place in the document: it no longer
+  covers the content that follows it at the same `z-index`.
 - Only the root element and `<body>` give their background to the whole page: the first
   absolutely positioned or fixed box with a background no longer colours it.
 - A script that writes a `data-*` or `aria-*` attribute and then reads a position or a size

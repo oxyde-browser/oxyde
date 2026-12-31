@@ -4842,6 +4842,42 @@ mod tests {
     }
 
     #[test]
+    fn a_generated_box_stacks_at_its_place_in_the_document() {
+        // The backdrop of a section, drawn by `::before`, has the same
+        // `z-index` as the content that follows it: the content is above,
+        // for the eye and for the pointer. `::after` comes last.
+        let mut p = page(
+            "<style>body{margin:0} #s{position:relative; height:100px}
+               #s::before{content:''; position:absolute; inset:0; z-index:1; background:#f00}
+               #s::after{content:''; position:absolute; inset:0 0 50px; z-index:1; background:#00f}
+               a{display:block; position:relative; z-index:1; height:100px; background:#0f0}
+             </style><div id=s><a href=/in>x</a></div>",
+        );
+        let mut text = TextContext::new();
+        assert!(p.update(&mut text, VIEWPORT));
+        let colors: Vec<Color> = p
+            .display_list()
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Rect { color, .. } if color.a > 0 => Some(*color),
+                _ => None,
+            })
+            .collect();
+        let (red, green, blue) = (
+            Color::rgb(255, 0, 0),
+            Color::rgb(0, 255, 0),
+            Color::rgb(0, 0, 255),
+        );
+        let painted: Vec<Color> = colors
+            .into_iter()
+            .filter(|c| [red, green, blue].contains(c))
+            .collect();
+        assert_eq!(painted, [red, green, blue]);
+        assert!(p.link_at(200.0, 80.0).is_some());
+    }
+
+    #[test]
     fn animations_ask_for_frames_and_move_the_paint() {
         let mut p = page(
             "<style>body{margin:0} @keyframes glisse { from { width: 100px } to { width: 300px } }             div{height:10px;background:red;animation:glisse 1s linear}</style><div></div>",
