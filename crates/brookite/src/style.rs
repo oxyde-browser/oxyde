@@ -4,8 +4,8 @@
 //! directe : pour chaque élément, on rassemble les déclarations applicables,
 //! on les trie (origine, importance, spécificité, ordre) et on les applique.
 //!
-//! LIMITES CONNUES : pas d'index de règles (chaque élément teste toutes les
-//! règles).
+//! [`compute_styles_cached`] garde les styles d'un calcul à l'autre et ne
+//! refait que ceux qu'un changement du document peut toucher.
 
 use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
@@ -15,6 +15,7 @@ use rutilium_dom::{Document, ElementData, NodeId};
 use crate::animation::{AnimationStyle, Animator, Direction, FillMode, TransitionStyle};
 use crate::background::{BackgroundStyle, BoxShadow};
 use crate::grid::{GridAreas, GridLine, TrackList, TrackSize};
+use crate::invalidation::{Dependencies, Stale, stale_elements};
 use crate::properties::{ContentItem, Declaration, Longhand, Side, Value, parse_declarations};
 use crate::selector::PseudoElement;
 use crate::stylesheet::{Stylesheet, Viewport, parse_stylesheet};
@@ -2147,13 +2148,13 @@ type Matched<'a> = (u8, u32, u32, &'a Declaration);
 ///
 /// Sans index, chaque élément essaie chaque règle : des milliers de règles
 /// par des milliers d'éléments, à chaque calcul des styles.
-#[derive(Default)]
-struct RuleIndex<'a> {
-    ids: HashMap<&'a str, Vec<usize>>,
-    classes: HashMap<&'a str, Vec<usize>>,
-    tags: HashMap<&'a str, Vec<usize>>,
+#[derive(Debug, Default)]
+struct RuleIndex {
+    ids: HashMap<Box<str>, Vec<usize>>,
+    classes: HashMap<Box<str>, Vec<usize>>,
+    tags: HashMap<Box<str>, Vec<usize>>,
     /// Rules whose subject asks for an attribute, by its lower-case name.
-    attrs: HashMap<&'a str, Vec<usize>>,
+    attrs: HashMap<Box<str>, Vec<usize>>,
     /// Rules whose subject is `:root`.
     root: Vec<usize>,
     any: Vec<usize>,
@@ -2162,9 +2163,26 @@ struct RuleIndex<'a> {
     all: Vec<usize>,
 }
 
-impl<'a> RuleIndex<'a> {
+/// Files the rule `at` in `bucket`. Une règle à plusieurs sélecteurs de même
+/// exigence n'entre qu'une fois (les règles arrivent dans l'ordre).
+fn file(bucket: &mut Vec<usize>, at: usize) {
+    if bucket.last() != Some(&at) {
+        bucket.push(at);
+    }
+}
+
+/// Files the rule `at` under `name`.
+fn file_under(map: &mut HashMap<Box<str>, Vec<usize>>, name: &str, at: usize) {
+    if let Some(bucket) = map.get_mut(name) {
+        file(bucket, at);
+    } else {
+        map.insert(name.into(), vec![at]);
+    }
+}
+
+impl RuleIndex {
     /// Range les règles `active` de `rules`.
-    fn new(rules: &'a [crate::stylesheet::Rule], active: &[usize]) -> Self {
+    fn new(rules: &[crate::stylesheet::Rule], active: &[usize]) -> Self {
         use crate::selector::SubjectKey;
         let mut index = Self {
             all: active.to_vec(),
@@ -2175,19 +2193,14 @@ impl<'a> RuleIndex<'a> {
                 continue;
             };
             for selector in &rule.selectors {
-                let bucket = match selector.subject_key() {
-                    SubjectKey::Id(id) => index.ids.entry(id).or_default(),
-                    SubjectKey::Class(class) => index.classes.entry(class).or_default(),
-                    SubjectKey::Tag(tag) => index.tags.entry(tag).or_default(),
-                    SubjectKey::Attr(name) => index.attrs.entry(name).or_default(),
-                    SubjectKey::Root => &mut index.root,
-                    SubjectKey::Any => &mut index.any,
-                };
-                // Une règle à plusieurs sélecteurs de même exigence n'entre
-                // qu'une fois (les règles arrivent dans l'ordre).
-                if bucket.last() != Some(&at) {
-                    bucket.push(at);
-                }
+                selector.each_subject_key(&mut |key| match key {
+                    SubjectKey::Id(id) => file_under(&mut index.ids, id, at),
+                    SubjectKey::Class(class) => file_under(&mut index.classes, class, at),
+                    SubjectKey::Tag(tag) => file_under(&mut index.tags, tag, at),
+                    SubjectKey::Attr(name) => file_under(&mut index.attrs, name, at),
+                    SubjectKey::Root => file(&mut index.root, at),
+                    SubjectKey::Any => file(&mut index.any, at),
+                });
             }
         }
         index
@@ -2383,6 +2396,145 @@ pub fn collect_style_elements(doc: &Document) -> Vec<Stylesheet> {
     sheets
 }
 
+/// The active rules of a set of style sheets, filed so that an element
+/// only tries those that can match it.
+#[derive(Debug)]
+struct Prepared {
+    viewport: Viewport,
+    /// Browser rules, then those of each author sheet.
+    agent: RuleIndex,
+    author: Vec<RuleIndex>,
+    /// Generated content is looked up for every element: only the rules
+    /// with a `::before` or `::after` selector are filed here, a small
+    /// share of a large sheet.
+    agent_generated: RuleIndex,
+    author_generated: Vec<RuleIndex>,
+    /// False if no rule has a `::before` or `::after` selector.
+    generates: bool,
+}
+
+/// Ranks of the rules of `sheet` that apply in `viewport`.
+fn active_rules(sheet: &Stylesheet, viewport: Viewport) -> Vec<usize> {
+    if !sheet.media.matches(viewport) {
+        return Vec::new();
+    }
+    sheet
+        .rules
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| r.media.iter().all(|m| m.matches(viewport)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// What the active rules of the browser and of `sheets` look at.
+fn dependencies_of(sheets: &[Stylesheet], viewport: Viewport) -> Dependencies {
+    let mut dependencies = Dependencies::default();
+    for sheet in std::iter::once(&*UA_SHEET).chain(sheets) {
+        for at in active_rules(sheet, viewport) {
+            for selector in &sheet.rules[at].selectors {
+                dependencies.add(selector);
+            }
+        }
+    }
+    dependencies
+}
+
+impl Prepared {
+    fn new(sheets: &[Stylesheet], viewport: Viewport) -> Self {
+        let index = |sheet: &Stylesheet| {
+            let active = active_rules(sheet, viewport);
+            let generated: Vec<usize> = active
+                .iter()
+                .copied()
+                .filter(|at| {
+                    sheet.rules[*at]
+                        .selectors
+                        .iter()
+                        .any(|selector| selector.pseudo_element().is_some())
+                })
+                .collect();
+            (
+                RuleIndex::new(&sheet.rules, &active),
+                RuleIndex::new(&sheet.rules, &generated),
+            )
+        };
+        let (agent, agent_generated) = index(&UA_SHEET);
+        let (author, author_generated): (Vec<RuleIndex>, Vec<RuleIndex>) =
+            sheets.iter().map(index).unzip();
+        // Sans règle de pseudo-élément, rien à chercher pour chaque élément.
+        let generates = !agent_generated.all.is_empty()
+            || author_generated.iter().any(|index| !index.all.is_empty());
+        Self {
+            viewport,
+            agent,
+            author,
+            agent_generated,
+            author_generated,
+            generates,
+        }
+    }
+}
+
+/// Styles kept from one computation to the next (see
+/// [`compute_styles_cached`]): one for each document whose styles are
+/// computed again and again.
+#[derive(Debug, Default)]
+pub struct StyleCache {
+    kept: Option<Kept>,
+}
+
+#[derive(Debug)]
+struct Kept {
+    /// The document and its version ([`Document::identity`]).
+    document: u64,
+    version: u64,
+    sheets: Vec<Stylesheet>,
+    prepared: Prepared,
+    /// What the active rules look at; read when these sheets are used a
+    /// second time, which sheets that a script keeps changing never are.
+    dependencies: Option<Dependencies>,
+    /// By node index; only the elements in the tree have one. Boxed: a
+    /// page that lives long has many more indexes than elements, and each
+    /// computation goes through all of them.
+    entries: Vec<Option<Box<Entry>>>,
+}
+
+/// The style of an element, and what it was computed from.
+#[derive(Clone, Debug)]
+struct Entry {
+    /// Style given by the cascade, before animations.
+    base: Arc<ComputedStyle>,
+    important: Arc<[Longhand]>,
+    /// Style of the element, animations included.
+    output: Arc<ComputedStyle>,
+    /// `::before` and `::after`, when they have a content.
+    generated: [Option<Arc<ComputedStyle>>; 2],
+    /// False if no rule reaches `::before` nor `::after`.
+    has_generated_rules: bool,
+    /// A declaration names a value of the parent (`inherit`): the style
+    /// hangs on more of the parent than its inherited properties.
+    reads_parent: bool,
+    /// Parent it inherits from, `None` for a root element.
+    parent: Option<NodeId>,
+    /// Shadow tree it carried and slot it was in: they decide which sheets
+    /// concern it.
+    own_shadow: Option<NodeId>,
+    slot: Option<NodeId>,
+    /// Font size of the root element that `rem` stood for.
+    root_font_size: f32,
+}
+
+/// How the style of a parent differs from the last computation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Difference {
+    None,
+    /// None of the properties its children inherit.
+    NotInherited,
+    /// Some of them, or not known.
+    Inherited,
+}
+
 /// Calcule le style de chaque élément de `doc`.
 ///
 /// `author_sheets` : feuilles d'auteur dans l'ordre du document.
@@ -2392,7 +2544,8 @@ pub fn compute_styles(
     author_sheets: &[Stylesheet],
     viewport: Viewport,
 ) -> StyleMap {
-    cascade(doc, author_sheets, viewport, None)
+    let prepared = Prepared::new(author_sheets, viewport);
+    cascade(doc, author_sheets, &prepared, None, None)
 }
 
 /// Comme [`compute_styles`], animations et transitions comprises : le style
@@ -2406,66 +2559,159 @@ pub fn compute_styles_at(
     animator: &mut Animator,
     now: f64,
 ) -> StyleMap {
+    let prepared = Prepared::new(author_sheets, viewport);
     animator.begin(doc.len());
-    let map = cascade(doc, author_sheets, viewport, Some((animator, now)));
+    let map = cascade(doc, author_sheets, &prepared, Some((animator, now)), None);
     animator.end();
     map
+}
+
+/// Like [`compute_styles`], or [`compute_styles_at`] with an `animation`,
+/// but computes again only the styles that the changes of `doc` since the
+/// last call with `cache` can alter. The result is the same.
+#[must_use]
+pub fn compute_styles_cached(
+    doc: &Document,
+    author_sheets: &[Stylesheet],
+    viewport: Viewport,
+    animation: Option<(&mut Animator, f64)>,
+    cache: &mut StyleCache,
+) -> StyleMap {
+    let kept = cache.kept.take().filter(|kept| {
+        kept.prepared.viewport == viewport
+            && kept.sheets.len() == author_sheets.len()
+            && kept
+                .sheets
+                .iter()
+                .zip(author_sheets)
+                .all(|(a, b)| a.is_copy_of(b))
+    });
+    let mut kept = kept.unwrap_or_else(|| Kept {
+        document: 0,
+        version: 0,
+        sheets: author_sheets.to_vec(),
+        prepared: Prepared::new(author_sheets, viewport),
+        dependencies: None,
+        entries: Vec::new(),
+    });
+    let stale = if kept.document == doc.identity() {
+        let entries = &kept.entries;
+        let known = |node: NodeId| entries.get(node.index()).is_some_and(Option::is_some);
+        let dependencies = kept
+            .dependencies
+            .get_or_insert_with(|| dependencies_of(&kept.sheets, viewport));
+        stale_elements(doc, kept.version, dependencies, entries.len(), known)
+    } else {
+        None
+    };
+    let mut reuse = Reuse {
+        old: std::mem::take(&mut kept.entries),
+        stale,
+        new: vec![None; doc.len()],
+        differences: vec![Difference::Inherited; doc.len()],
+    };
+    let map = match animation {
+        Some((animator, now)) => {
+            animator.begin(doc.len());
+            let map = cascade(
+                doc,
+                author_sheets,
+                &kept.prepared,
+                Some((&mut *animator, now)),
+                Some(&mut reuse),
+            );
+            animator.end();
+            map
+        }
+        None => cascade(doc, author_sheets, &kept.prepared, None, Some(&mut reuse)),
+    };
+    kept.entries = reuse.new;
+    kept.document = doc.identity();
+    kept.version = doc.version();
+    cache.kept = Some(kept);
+    map
+}
+
+/// What a computation of the styles takes from the last one, and leaves to
+/// the next.
+struct Reuse {
+    old: Vec<Option<Box<Entry>>>,
+    /// Elements whose rules are to look up again; `None`: all of them.
+    stale: Option<Stale>,
+    new: Vec<Option<Box<Entry>>>,
+    /// By node index, for the elements already seen.
+    differences: Vec<Difference>,
+}
+
+impl Reuse {
+    /// Last entry of `node`, if its rules and those of its generated
+    /// content are the same as then.
+    fn same_rules(&mut self, node: NodeId) -> Option<Box<Entry>> {
+        if self.stale.as_ref()?.contains(node) {
+            return None;
+        }
+        self.old.get_mut(node.index())?.take()
+    }
+
+    /// `style`, or the equal style that `old` holds: what is computed from
+    /// it is then known to hold still.
+    fn settle(old: Option<&Arc<ComputedStyle>>, style: Arc<ComputedStyle>) -> Arc<ComputedStyle> {
+        match old {
+            Some(old) if Arc::ptr_eq(old, &style) || **old == *style => Arc::clone(old),
+            _ => style,
+        }
+    }
+
+    fn store(&mut self, node: NodeId, old: Option<&Arc<ComputedStyle>>, entry: Entry) {
+        let difference = match old {
+            Some(old) if Arc::ptr_eq(old, &entry.output) => Difference::None,
+            Some(old)
+                if ComputedStyle::inherit_from(old)
+                    == ComputedStyle::inherit_from(&entry.output) =>
+            {
+                Difference::NotInherited
+            }
+            _ => Difference::Inherited,
+        };
+        if let Some(slot) = self.differences.get_mut(node.index()) {
+            *slot = difference;
+        }
+        if let Some(slot) = self.new.get_mut(node.index()) {
+            *slot = Some(Box::new(entry));
+        }
+    }
+}
+
+/// An element, and what decides which sheets concern it.
+#[derive(Clone, Copy)]
+struct Place<'a> {
+    node: NodeId,
+    element: &'a ElementData,
+    /// Has no parent element.
+    top: bool,
+    /// Tree of the element, shadow tree it carries, slot where it is
+    /// distributed and the tree of that slot.
+    tree: Option<NodeId>,
+    own_shadow: Option<NodeId>,
+    slot: Option<NodeId>,
+    slot_tree: Option<NodeId>,
 }
 
 fn cascade(
     doc: &Document,
     author_sheets: &[Stylesheet],
-    viewport: Viewport,
+    prepared: &Prepared,
     mut animation: Option<(&mut Animator, f64)>,
+    mut reuse: Option<&mut Reuse>,
 ) -> StyleMap {
+    let viewport = prepared.viewport;
     let initial = ComputedStyle::initial();
     let mut map = StyleMap {
         styles: vec![None; doc.len()],
         pseudo: HashMap::new(),
     };
     let mut root_font_size = initial.font_size;
-
-    // Règles actives, avec leur rang d'origine (0 = navigateur, 1 = auteur).
-    let active = |sheet: &'_ Stylesheet| -> Vec<usize> {
-        if !sheet.media.matches(viewport) {
-            return Vec::new();
-        }
-        sheet
-            .rules
-            .iter()
-            .enumerate()
-            .filter(|(_, r)| r.media.iter().all(|m| m.matches(viewport)))
-            .map(|(i, _)| i)
-            .collect()
-    };
-    let ua_index = RuleIndex::new(&UA_SHEET.rules, &active(&UA_SHEET));
-    let author_indexes: Vec<RuleIndex<'_>> = author_sheets
-        .iter()
-        .map(|sheet| RuleIndex::new(&sheet.rules, &active(sheet)))
-        .collect();
     let mut candidates = Vec::new();
-    // Generated content is looked up for every element: only the rules
-    // with a `::before` or `::after` selector are tried there, a small
-    // share of a large sheet.
-    let generated = |sheet: &'_ Stylesheet| -> Vec<usize> {
-        active(sheet)
-            .into_iter()
-            .filter(|at| {
-                sheet.rules[*at]
-                    .selectors
-                    .iter()
-                    .any(|selector| selector.pseudo_element().is_some())
-            })
-            .collect()
-    };
-    let ua_generated = RuleIndex::new(&UA_SHEET.rules, &generated(&UA_SHEET));
-    let author_generated: Vec<RuleIndex<'_>> = author_sheets
-        .iter()
-        .map(|sheet| RuleIndex::new(&sheet.rules, &generated(sheet)))
-        .collect();
-    // Sans règle de pseudo-élément, rien à chercher pour chaque élément.
-    let pseudo_rules =
-        !ua_generated.all.is_empty() || author_generated.iter().any(|index| !index.all.is_empty());
 
     // Avec des arbres fantômes, c'est l'arbre aplati qui hérite et qui
     // s'affiche ; sans eux, c'est l'arbre du document.
@@ -2500,84 +2746,77 @@ fn cascade(
         } else {
             (None, None, None)
         };
-        let slot_tree = slot.and_then(|slot| doc.containing_shadow_root(slot));
+        let place = Place {
+            node,
+            element: el,
+            top,
+            tree,
+            own_shadow,
+            slot,
+            slot_tree: slot.and_then(|slot| doc.containing_shadow_root(slot)),
+        };
         let is_root = parent_style.is_none();
         let parent = parent_style.as_deref().unwrap_or(&initial);
 
-        // (rang, spécificité, ordre, déclaration)
-        let mut matched: Vec<(u8, u32, u32, &Declaration)> = Vec::new();
-        let mut order = 0u32;
-        ua_index.candidates(el, top, &mut candidates);
-        collect_matching(
-            doc,
-            node,
-            &UA_SHEET.rules,
-            &candidates,
-            (Role::Agent, None),
-            &mut order,
-            &mut matched,
-        );
-        // Tableau d'une cellule : au plus trois niveaux au-dessus d'elle.
-        let table = matches!(el.name.as_str(), "td" | "th")
-            .then(|| {
-                doc.ancestors(node)
-                    .take(3)
-                    .filter_map(|a| doc.element(a))
-                    .find(|a| a.name == "table")
-            })
-            .flatten();
-        let hints = presentational_hints(el, table);
-        let hint_base = order;
-        for (sheet, index) in author_sheets.iter().zip(&author_indexes) {
-            // Une feuille ne vaut que dans son arbre ; celle d'un arbre
-            // fantôme atteint aussi son hôte et ce qu'il y distribue.
-            let role = if sheet.scope == tree {
-                Role::Member
-            } else if sheet.scope.is_some() && sheet.scope == own_shadow {
-                Role::Host
-            } else if let (true, Some(slot)) =
-                (sheet.scope.is_some() && sheet.scope == slot_tree, slot)
-            {
-                Role::Slotted(slot)
-            } else {
-                continue;
-            };
-            if role == Role::Member {
-                index.candidates(el, top, &mut candidates);
-            } else {
-                candidates.clone_from(&index.all);
+        // What the last computation found for this element: `old` even if
+        // its rules may differ, `same_rules` if they do not.
+        let old_output = reuse
+            .as_ref()
+            .and_then(|r| r.old.get(node.index())?.as_ref())
+            .map(|entry| (Arc::clone(&entry.base), Arc::clone(&entry.output)));
+        let same_rules = reuse
+            .as_mut()
+            // What moves a slot, or what it is in, also counts for what it
+            // shows (`.a ::slotted(*)`).
+            .filter(|r| slot.is_none_or(|slot| r.stale.as_ref().is_some_and(|s| !s.contains(slot))))
+            .and_then(|r| r.same_rules(node))
+            .filter(|entry| entry.own_shadow == own_shadow && entry.slot == slot);
+        let difference = match (&reuse, parent_node) {
+            (Some(reuse), Some(parent)) if !is_root => reuse
+                .differences
+                .get(parent.index())
+                .copied()
+                .unwrap_or(Difference::Inherited),
+            _ => Difference::None,
+        };
+        // Nothing is inherited from a parent without a style.
+        let parent_node = parent_node.filter(|_| !is_root);
+        let same_base = same_rules.as_ref().filter(|entry| {
+            entry.parent == parent_node
+                && (is_root || entry.root_font_size.to_bits() == root_font_size.to_bits())
+                && match difference {
+                    Difference::None => true,
+                    Difference::NotInherited => !entry.reads_parent,
+                    Difference::Inherited => false,
+                }
+        });
+        let (base, important, reads_parent) = if let Some(entry) = same_base {
+            if is_root {
+                root_font_size = entry.base.font_size;
             }
-            collect_matching(
+            (
+                Arc::clone(&entry.base),
+                Arc::clone(&entry.important),
+                entry.reads_parent,
+            )
+        } else {
+            let cascaded = element_style(
                 doc,
-                node,
-                &sheet.rules,
-                &candidates,
-                (role, None),
-                &mut order,
-                &mut matched,
+                author_sheets,
+                prepared,
+                &place,
+                parent,
+                is_root,
+                &mut root_font_size,
+                &mut candidates,
             );
-        }
-        // Indications de présentation : origine auteur, spécificité nulle, avant toute règle.
-        for d in &hints {
-            matched.push((RANK_AUTHOR, 0, hint_base, d));
-        }
-        let inline = el
-            .attr("style")
-            .map(|s| parse_declarations(&tokenize(s)))
-            .unwrap_or_default();
-        for d in &inline {
-            order = order.saturating_add(1);
-            let rank = if d.important {
-                RANK_AUTHOR_IMPORTANT
-            } else {
-                RANK_AUTHOR
+            let base = Arc::new(cascaded.style);
+            let base = match &old_output {
+                Some((old, _)) => Reuse::settle(Some(old), base),
+                None => base,
             };
-            matched.push((rank, u32::MAX, order, d));
-        }
-        matched.sort_by_key(|(rank, spec, ord, _)| (*rank, *spec, *ord));
-
-        let (style, important) =
-            style_from(&matched, parent, &mut root_font_size, is_root, viewport);
+            (base, Arc::from(cascaded.important), cascaded.reads_parent)
+        };
         let cx = Context {
             parent,
             root_font_size,
@@ -2586,59 +2825,237 @@ fn cascade(
         // Le style d'un élément sans `animation` ni `transition` n'a pas
         // d'entrée dans ces listes : les mots-clés seuls n'en créent pas.
         let style = match animation.as_mut() {
-            Some((animator, now)) => {
-                animator.animate(node, style, author_sheets, &cx, &important, *now)
-            }
-            None => Arc::new(style),
+            Some((animator, now)) => animator.animate(
+                node,
+                Arc::clone(&base),
+                author_sheets,
+                &cx,
+                &important,
+                *now,
+            ),
+            None => Arc::clone(&base),
+        };
+        let style = match &old_output {
+            Some((_, old)) => Reuse::settle(Some(old), style),
+            None => style,
         };
         // Contenu généré : le style de `::before` et de `::after`, s'ils ont
         // un contenu. Ils héritent de l'élément.
-        if pseudo_rules {
-            for which in [PseudoElement::Before, PseudoElement::After] {
-                let mut matched: Vec<Matched<'_>> = Vec::new();
-                let mut order = 0u32;
-                ua_generated.candidates(el, top, &mut candidates);
-                collect_matching(
-                    doc,
-                    node,
-                    &UA_SHEET.rules,
-                    &candidates,
-                    (Role::Agent, Some(which)),
-                    &mut order,
-                    &mut matched,
-                );
-                for (sheet, index) in author_sheets.iter().zip(&author_generated) {
-                    if sheet.scope != tree || index.all.is_empty() {
-                        continue;
-                    }
-                    index.candidates(el, top, &mut candidates);
-                    collect_matching(
-                        doc,
-                        node,
-                        &sheet.rules,
-                        &candidates,
-                        (Role::Member, Some(which)),
-                        &mut order,
-                        &mut matched,
-                    );
-                }
-                if matched.is_empty() {
-                    continue;
-                }
-                matched.sort_by_key(|(rank, spec, ord, _)| (*rank, *spec, *ord));
-                let mut size = root_font_size;
-                let (generated, _) = style_from(&matched, &style, &mut size, false, viewport);
-                if generated.content.is_some() {
-                    map.pseudo
-                        .insert((node.index(), which), Arc::new(generated));
-                }
+        let kept_generated = same_rules.as_ref().filter(|entry| {
+            !entry.has_generated_rules
+                || (Arc::ptr_eq(&entry.output, &style)
+                    && entry.root_font_size.to_bits() == root_font_size.to_bits())
+        });
+        let (generated, has_generated_rules) = if let Some(entry) = kept_generated {
+            (entry.generated.clone(), entry.has_generated_rules)
+        } else if prepared.generates {
+            generated_styles(
+                doc,
+                author_sheets,
+                prepared,
+                &place,
+                &style,
+                root_font_size,
+                &mut candidates,
+            )
+        } else {
+            ([None, None], false)
+        };
+        for (which, generated) in GENERATED.into_iter().zip(&generated) {
+            if let Some(generated) = generated {
+                map.pseudo
+                    .insert((node.index(), which), Arc::clone(generated));
             }
+        }
+        if let Some(reuse) = reuse.as_mut() {
+            let entry = Entry {
+                base,
+                important,
+                output: Arc::clone(&style),
+                generated,
+                has_generated_rules,
+                reads_parent,
+                parent: parent_node,
+                own_shadow,
+                slot,
+                root_font_size,
+            };
+            reuse.store(node, old_output.as_ref().map(|(_, output)| output), entry);
         }
         if let Some(slot) = map.styles.get_mut(node.index()) {
             *slot = Some(style);
         }
     }
     map
+}
+
+/// Pseudo-elements that can have a content.
+const GENERATED: [PseudoElement; 2] = [PseudoElement::Before, PseudoElement::After];
+
+/// Style of the element at `place`, child of an element of style `parent`,
+/// animations left out.
+#[expect(clippy::too_many_arguments, reason = "the state of one cascade")]
+fn element_style(
+    doc: &Document,
+    author_sheets: &[Stylesheet],
+    prepared: &Prepared,
+    place: &Place<'_>,
+    parent: &ComputedStyle,
+    is_root: bool,
+    root_font_size: &mut f32,
+    candidates: &mut Vec<usize>,
+) -> Cascaded {
+    let Place {
+        node,
+        element: el,
+        top,
+        ..
+    } = *place;
+    // (rang, spécificité, ordre, déclaration)
+    let mut matched: Vec<Matched<'_>> = Vec::new();
+    let mut order = 0u32;
+    prepared.agent.candidates(el, top, candidates);
+    collect_matching(
+        doc,
+        node,
+        &UA_SHEET.rules,
+        candidates,
+        (Role::Agent, None),
+        &mut order,
+        &mut matched,
+    );
+    // Tableau d'une cellule : au plus trois niveaux au-dessus d'elle.
+    let table = matches!(el.name.as_str(), "td" | "th")
+        .then(|| {
+            doc.ancestors(node)
+                .take(3)
+                .filter_map(|a| doc.element(a))
+                .find(|a| a.name == "table")
+        })
+        .flatten();
+    let hints = presentational_hints(el, table);
+    let hint_base = order;
+    for (sheet, index) in author_sheets.iter().zip(&prepared.author) {
+        // Une feuille ne vaut que dans son arbre ; celle d'un arbre
+        // fantôme atteint aussi son hôte et ce qu'il y distribue.
+        let role = if sheet.scope == place.tree {
+            Role::Member
+        } else if sheet.scope.is_some() && sheet.scope == place.own_shadow {
+            Role::Host
+        } else if let (true, Some(slot)) = (
+            sheet.scope.is_some() && sheet.scope == place.slot_tree,
+            place.slot,
+        ) {
+            Role::Slotted(slot)
+        } else {
+            continue;
+        };
+        if role == Role::Member {
+            index.candidates(el, top, candidates);
+        } else {
+            candidates.clone_from(&index.all);
+        }
+        collect_matching(
+            doc,
+            node,
+            &sheet.rules,
+            candidates,
+            (role, None),
+            &mut order,
+            &mut matched,
+        );
+    }
+    // Indications de présentation : origine auteur, spécificité nulle, avant toute règle.
+    for d in &hints {
+        matched.push((RANK_AUTHOR, 0, hint_base, d));
+    }
+    let inline = el
+        .attr("style")
+        .map(|s| parse_declarations(&tokenize(s)))
+        .unwrap_or_default();
+    for d in &inline {
+        order = order.saturating_add(1);
+        let rank = if d.important {
+            RANK_AUTHOR_IMPORTANT
+        } else {
+            RANK_AUTHOR
+        };
+        matched.push((rank, u32::MAX, order, d));
+    }
+    matched.sort_by_key(|(rank, spec, ord, _)| (*rank, *spec, *ord));
+    style_from(&matched, parent, root_font_size, is_root, prepared.viewport)
+}
+
+/// Styles of the `::before` and `::after` of the element at `place`, of
+/// style `style`, when they have a content; and whether any rule reaches
+/// them.
+fn generated_styles(
+    doc: &Document,
+    author_sheets: &[Stylesheet],
+    prepared: &Prepared,
+    place: &Place<'_>,
+    style: &ComputedStyle,
+    root_font_size: f32,
+    candidates: &mut Vec<usize>,
+) -> ([Option<Arc<ComputedStyle>>; 2], bool) {
+    let Place {
+        node,
+        element: el,
+        top,
+        tree,
+        ..
+    } = *place;
+    let mut out = [None, None];
+    let mut reached = false;
+    for (which, slot) in GENERATED.into_iter().zip(&mut out) {
+        let mut matched: Vec<Matched<'_>> = Vec::new();
+        let mut order = 0u32;
+        prepared.agent_generated.candidates(el, top, candidates);
+        collect_matching(
+            doc,
+            node,
+            &UA_SHEET.rules,
+            candidates,
+            (Role::Agent, Some(which)),
+            &mut order,
+            &mut matched,
+        );
+        for (sheet, index) in author_sheets.iter().zip(&prepared.author_generated) {
+            if sheet.scope != tree || index.all.is_empty() {
+                continue;
+            }
+            index.candidates(el, top, candidates);
+            collect_matching(
+                doc,
+                node,
+                &sheet.rules,
+                candidates,
+                (Role::Member, Some(which)),
+                &mut order,
+                &mut matched,
+            );
+        }
+        if matched.is_empty() {
+            continue;
+        }
+        reached = true;
+        matched.sort_by_key(|(rank, spec, ord, _)| (*rank, *spec, *ord));
+        let mut size = root_font_size;
+        let generated = style_from(&matched, style, &mut size, false, prepared.viewport).style;
+        if generated.content.is_some() {
+            *slot = Some(Arc::new(generated));
+        }
+    }
+    (out, reached)
+}
+
+/// What the cascade gives an element.
+struct Cascaded {
+    style: ComputedStyle,
+    /// Properties declared `!important`.
+    important: Vec<Longhand>,
+    /// A declaration names a value of the parent.
+    reads_parent: bool,
 }
 
 /// Style que les déclarations `matched`, triées dans l'ordre de la cascade,
@@ -2651,7 +3068,7 @@ fn style_from(
     root_font_size: &mut f32,
     is_root: bool,
     viewport: Viewport,
-) -> (ComputedStyle, Vec<Longhand>) {
+) -> Cascaded {
     // Propriétés personnalisées d'abord : les `var()` des autres
     // déclarations en dépendent.
     let own_custom: Vec<(&Arc<str>, &crate::custom::Tokens)> = matched
@@ -2742,7 +3159,15 @@ fn style_from(
         .filter(|(rank, _)| *rank >= RANK_AUTHOR_IMPORTANT)
         .map(|(_, declaration)| declaration.property)
         .collect();
-    (style, important)
+    // `unset` only takes from the parent what is inherited anyway.
+    let reads_parent = list
+        .iter()
+        .any(|(_, declaration)| matches!(declaration.value, Value::Inherit));
+    Cascaded {
+        style,
+        important,
+        reads_parent,
+    }
 }
 
 #[cfg(test)]

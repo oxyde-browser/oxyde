@@ -23,10 +23,13 @@ pub mod background;
 mod color;
 pub mod custom;
 pub mod grid;
+mod invalidation;
 pub mod math;
 pub mod properties;
 pub mod selector;
 pub mod style;
+#[cfg(test)]
+mod style_cache_tests;
 pub mod stylesheet;
 pub mod svg;
 pub mod syntax;
@@ -47,8 +50,9 @@ pub use selector::PseudoElement;
 pub use style::{
     Alignment, BorderStyle, Clear, ComputedStyle, Display, Edges, FlexDirection, FlexWrap, Float,
     LineHeight, ListStyle, Overflow, OverflowWrap, Overscroll, Position, Size, SizeKeyword,
-    StyleMap, TextAlign, TextTransform, VerticalAlign, Visibility, WhiteSpace, WordBreak,
-    collect_style_elements, compute_styles, compute_styles_at, is_style_element, ua_attributes,
+    StyleCache, StyleMap, TextAlign, TextTransform, VerticalAlign, Visibility, WhiteSpace,
+    WordBreak, collect_style_elements, compute_styles, compute_styles_at, compute_styles_cached,
+    is_style_element, ua_attributes,
 };
 pub use stylesheet::{
     FontFace, MediaList, Stylesheet, Viewport, media_attribute, parse_stylesheet,

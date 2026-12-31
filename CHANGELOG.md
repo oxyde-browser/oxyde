@@ -105,13 +105,17 @@ of the version.
 
 ### Fixed
 
-- The `media` attribute of `<link rel=stylesheet>` and `<style>` is honoured: a sheet meant for
-  printing no longer applies on screen, where it erased the backgrounds of a page.
+- Windows: every tab could show "This tab crashed" on machines where the desktop is refused
+  to the sandboxed renderer process. The process now starts with a wider access, which it
+  gives up before any content. When a renderer process stops by itself, its exit code is
+  written to the error output.
 - Inline elements paint their background and borders over their whole box, padding included,
   with rounded corners and background images, line by line when they wrap: labels, badges,
   inline code and bordered links no longer show as a flat colour behind the letters only.
 - An image, a frame or a form control given `display: inline` by a page stays one box in the
   line.
+- The `media` attribute of `<link rel=stylesheet>` and `<style>` is honoured: a sheet meant for
+  printing no longer applies on screen, where it erased the backgrounds of a page.
 - A `position: fixed` element inside an absolutely positioned or fixed box is drawn: it was
   dropped at layout, so a fixed menu or dialog declared in such a box never showed.
 - An inline-block or a form control whose width is a percentage no longer stretches the box
@@ -128,6 +132,11 @@ of the version.
 - A read of a position or a size no longer parses and copies every style sheet of the page:
   the parsed sheets are kept from one read to the next while the document names the same
   `<style>` texts and style sheet links.
+- After a change to the page, only the elements that the change can reach have their style
+  computed again, instead of the whole document; the others keep the style they had. A page
+  that writes and reads its geometry in turn (GitHub, YouTube) appears much sooner.
+- A style sheet linked twice keeps its place in the order of the sheets each time the styles
+  are computed.
 - Styles are computed faster on pages with large style sheets: a rule whose selector ends
   with an attribute test (`[data-mode=dark]`) or with `:root` is tried only on the elements
   that carry the attribute or have no parent, and generated content only tries the rules

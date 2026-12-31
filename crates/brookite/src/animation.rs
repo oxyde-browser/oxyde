@@ -1147,13 +1147,12 @@ impl Animator {
     pub(crate) fn animate(
         &mut self,
         node: NodeId,
-        base: ComputedStyle,
+        base: Arc<ComputedStyle>,
         sheets: &[Stylesheet],
         cx: &Context<'_>,
         important: &[Longhand],
         now: f64,
     ) -> Arc<ComputedStyle> {
-        let base = Arc::new(base);
         let previous = self.previous.get(node.index()).cloned().flatten();
         if let Some(slot) = self.current.get_mut(node.index()) {
             *slot = Some(Arc::clone(&base));

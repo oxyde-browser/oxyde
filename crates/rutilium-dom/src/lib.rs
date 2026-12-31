@@ -32,6 +32,7 @@ impl fmt::Debug for NodeId {
 
 mod attr_ops;
 mod attrs;
+mod changes;
 mod node_ops;
 mod range_ops;
 mod ranges;
@@ -44,6 +45,7 @@ pub use attr_ops::{
     is_valid_namespace_prefix,
 };
 pub use attrs::{AttrData, HTML_NS, MATHML_NS, SVG_NS, XML_NS, XMLNS_NS};
+pub use changes::{Change, OldValue};
 pub use node_ops::{
     EventPathStep, POSITION_CONTAINED_BY, POSITION_CONTAINS, POSITION_DISCONNECTED,
     POSITION_FOLLOWING, POSITION_IMPLEMENTATION_SPECIFIC, POSITION_PRECEDING, is_xml_name,
@@ -285,6 +287,8 @@ pub struct Document {
     /// Version of the latest change whose name was dropped from
     /// `quiet_names`: what changed at or before it is no longer known.
     quiet_floor: u64,
+    /// The latest changes (see [`Document::changes_since`]).
+    changes: changes::ChangeLog,
     /// Élément qui a le focus, s'il y en a un.
     focus: Option<NodeId>,
     /// Position du curseur dans la valeur du champ de texte qui a le focus,
@@ -389,6 +393,7 @@ impl Document {
             quiet_changes: 0,
             quiet_names: Vec::new(),
             quiet_floor: 0,
+            changes: changes::ChangeLog::default(),
             focus: None,
             caret: 0,
             anchor: 0,
@@ -632,7 +637,7 @@ impl Document {
             self.focus = node;
             self.caret = caret;
             self.anchor = anchor;
-            self.version = self.version.wrapping_add(1);
+            self.note_state();
         }
     }
 
@@ -663,7 +668,7 @@ impl Document {
         let root = self.create_fragment();
         self.shadow_roots.insert(host, root);
         self.shadow_hosts.insert(root, (host, open));
-        self.version = self.version.wrapping_add(1);
+        self.note_state();
         Some(root)
     }
 
@@ -738,7 +743,15 @@ impl Document {
         } else {
             self.states.insert(node, next);
         }
+        self.note_state();
+    }
+
+    /// Moves the version on for a change of [`Change::State`].
+    fn note_state(&mut self) {
         self.version = self.version.wrapping_add(1);
+        if self.changes.wants(self.version) {
+            self.changes.push(self.version, Change::State);
+        }
     }
 
     /// Vrai si l'élément `node` porte l'état `flag`.
@@ -946,14 +959,22 @@ impl Document {
 
     fn log(&mut self, mutation: impl FnOnce() -> Mutation) {
         self.version = self.version.wrapping_add(1);
-        if !self
+        let recorded = self.changes.wants(self.version);
+        let observed = self
             .mutations
             .as_ref()
-            .is_some_and(|log| log.len() < MAX_MUTATIONS)
-        {
+            .is_some_and(|log| log.len() < MAX_MUTATIONS);
+        if !recorded && !observed {
             return;
         }
         let mutation = mutation();
+        if !observed {
+            self.changes.push_mutation(self.version, mutation);
+            return;
+        }
+        if recorded {
+            self.changes.push_mutation(self.version, mutation.clone());
+        }
         let target = match &mutation {
             Mutation::Attribute { target, .. } | Mutation::Text { target, .. } => *target,
             Mutation::Children { parent, .. } => *parent,

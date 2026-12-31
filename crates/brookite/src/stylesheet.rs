@@ -8,6 +8,8 @@
 //! des couches n'est pas appliqué) ; une déclaration placée après une règle
 //! imbriquée est rangée avant elle ; `&` hors de toute règle ne désigne rien.
 
+use std::sync::Arc;
+
 use crate::properties::{Declaration, parse_declarations};
 use crate::selector::{Selector, parse_selector_list};
 use crate::syntax::{Token, matching_close, split_top_level, tokenize, trim};
@@ -198,11 +200,13 @@ pub struct Rule {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Stylesheet {
     /// Règles dans l'ordre du source.
-    pub rules: Vec<Rule>,
+    ///
+    /// Shared: a copy of the sheet does not copy them.
+    pub rules: Arc<Vec<Rule>>,
     /// Polices déclarées par `@font-face`, dans l'ordre du source.
     pub font_faces: Vec<FontFace>,
     /// Règles `@keyframes`, dans l'ordre du source.
-    pub keyframes: Vec<crate::animation::Keyframes>,
+    pub keyframes: Arc<Vec<crate::animation::Keyframes>>,
     /// Racine fantôme dont la feuille est issue : ses règles ne valent que
     /// dans cet arbre (et, par `:host` et `::slotted()`, pour son hôte et
     /// les nœuds qu'il y distribue). `None` : feuille du document.
@@ -217,13 +221,24 @@ pub struct Stylesheet {
 }
 
 impl Stylesheet {
+    /// True if this sheet and `other` are copies of one another, under the same
+    /// `media` attribute: the same
+    /// rules, in the same tree. Two sheets parsed from the same text apart
+    /// are not.
+    pub(crate) fn is_copy_of(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.rules, &other.rules)
+            && Arc::ptr_eq(&self.keyframes, &other.keyframes)
+            && self.scope == other.scope
+            && self.media == other.media
+    }
+
     /// Récrit l'adresse de chaque image de fond (`url(…)`) des règles :
     /// `rewrite` rend la nouvelle adresse, ou `None` pour garder l'ancienne.
     /// Sert à rapporter les adresses relatives à l'adresse de la feuille.
     pub fn rewrite_image_urls(&mut self, rewrite: impl Fn(&str) -> Option<String>) {
         use crate::background::BgImage;
         use crate::properties::Value;
-        for rule in &mut self.rules {
+        for rule in Arc::make_mut(&mut self.rules) {
             for declaration in &mut rule.declarations {
                 let Value::Images(images) = &mut declaration.value else {
                     continue;
@@ -232,7 +247,7 @@ impl Stylesheet {
                     if let BgImage::Url(url) = image
                         && let Some(absolute) = rewrite(url)
                     {
-                        *url = std::sync::Arc::from(absolute);
+                        *url = Arc::from(absolute);
                     }
                 }
             }
@@ -386,9 +401,13 @@ const MAX_NESTING: usize = 16;
 pub fn parse_stylesheet(source: &str) -> Stylesheet {
     let tokens = tokenize(source);
     let mut sheet = Stylesheet::default();
-    parse_rules(&tokens, &[], &mut sheet.rules, 0);
+    let mut rules = Vec::new();
+    parse_rules(&tokens, &[], &mut rules, 0);
+    sheet.rules = Arc::new(rules);
     collect_font_faces(&tokens, &mut sheet.font_faces, 0);
-    collect_keyframes(&tokens, &mut sheet.keyframes, 0);
+    let mut keyframes = Vec::new();
+    collect_keyframes(&tokens, &mut keyframes, 0);
+    sheet.keyframes = Arc::new(keyframes);
     for (at, token) in tokens.iter().enumerate() {
         if !matches!(token, Token::OpenBracket)
             && !matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("attr"))
