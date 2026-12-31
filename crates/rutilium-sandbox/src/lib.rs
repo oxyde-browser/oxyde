@@ -5,8 +5,11 @@
 //! gagne. Sous Windows, [`spawn`] lance le processus avec :
 //!
 //! - un **jeton restreint** : privilèges retirés, accès limité aux objets
-//!   ouverts à tous, aux utilisateurs ou à la session, donc pas les
-//!   fichiers du profil de l'utilisateur ;
+//!   ouverts à tous, aux utilisateurs ou à la session, donc ni les
+//!   fichiers du profil de l'utilisateur, ni son registre ;
+//! - its own **access list**: the process, open to the user and to the
+//!   system, is closed to the other locked processes, which cannot read its
+//!   memory ;
 //! - un **niveau d'intégrité bas** : aucune écriture vers ce que
 //!   l'utilisateur peut modifier ;
 //! - un **objet de travail** : il meurt avec le navigateur, ne lance aucun
@@ -22,8 +25,9 @@
 //!
 //! LIMITES CONNUES : ce n'est pas un `AppContainer` — le processus peut
 //! encore lire ce qui est lisible par tous (fichiers du système, dossiers
-//! partagés) et ouvrir des connexions réseau ; it can also read the registry
-//! of the user, except the keys that Windows closes to restricted tokens ; le verrouillage de `win32k`
+//! partagés) et ouvrir des connexions réseau ; a [`Policy::Networked`]
+//! process can open the other processes of the sandbox, and read the registry
+//! of the user ; le verrouillage de `win32k`
 //! n'est pas appliqué. Hors de Windows, le processus est lancé sans bac à
 //! sable, et [`Process::is_sandboxed`] le dit.
 
@@ -217,7 +221,7 @@ mod tests {
     #[expect(clippy::print_stdout, reason = "la sonde rapporte sur sa sortie")]
     pub(crate) fn probe() {
         let reads = || std::fs::read_to_string(secret()).is_ok_and(|text| text == "confidentiel");
-        let registry = windows::tests::private_key_opens;
+        let registry = windows::tests::user_key_opens;
         println!("SONDE vivante");
         println!("SONDE lecture-avant {}", reads());
         println!("SONDE registre-avant {}", registry());
@@ -270,10 +274,16 @@ mod tests {
     fn sandboxed_child_is_confined() {
         std::fs::write(secret(), "confidentiel").expect("fichier témoin");
         let _ = std::fs::remove_file(intruder());
-        windows::tests::create_private_key();
+        windows::tests::create_user_key();
+
+        // Control: a token restricted to `RESTRICTED` reads that key.
+        windows::tests::RESTRICTED_CODE.set(true);
+        let wider = run_probe(Some(Policy::Locked));
+        windows::tests::RESTRICTED_CODE.set(false);
+        assert_eq!(finding(&wider, "registre"), "true");
 
         let inside = run_probe(Some(Policy::Locked));
-        windows::tests::remove_private_key();
+        windows::tests::remove_user_key();
         let wrote = intruder().exists();
         let _ = std::fs::remove_file(intruder());
         // La sonde a bien tourné, par ses tubes, dans le bac à sable.

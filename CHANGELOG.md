@@ -104,6 +104,8 @@ of the version.
 
 ### Fixed
 
+- Windows: a compromised renderer process can no longer read the registry of the user, nor
+  the memory of the other tabs and of the network process.
 - A script or a form in a frame navigates that frame instead of the whole tab, unless it
   targets `_top` or `_parent`: a hidden sign-in frame no longer replaces the page.
 - Windows: every tab could show "This tab crashed" on machines where the desktop is refused
