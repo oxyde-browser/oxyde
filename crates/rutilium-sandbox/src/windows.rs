@@ -22,11 +22,12 @@ use windows_sys::Win32::Foundation::{
     WAIT_OBJECT_0,
 };
 use windows_sys::Win32::Security::{
-    CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, GetLengthSid,
-    GetTokenInformation, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES, SetTokenInformation,
-    TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY, TOKEN_DUPLICATE, TOKEN_GROUPS,
-    TOKEN_MANDATORY_LABEL, TOKEN_QUERY, TokenGroups, TokenIntegrityLevel, WELL_KNOWN_SID_TYPE,
-    WinBuiltinUsersSid, WinLowLabelSid, WinRestrictedCodeSid, WinWorldSid,
+    CreateRestrictedToken, CreateWellKnownSid, DISABLE_MAX_PRIVILEGE, DuplicateTokenEx,
+    GetLengthSid, GetTokenInformation, RevertToSelf, SECURITY_MAX_SID_SIZE, SID_AND_ATTRIBUTES,
+    SecurityImpersonation, SetTokenInformation, TOKEN_ADJUST_DEFAULT, TOKEN_ASSIGN_PRIMARY,
+    TOKEN_DUPLICATE, TOKEN_GROUPS, TOKEN_IMPERSONATE, TOKEN_MANDATORY_LABEL, TOKEN_QUERY,
+    TOKEN_USER, TokenGroups, TokenImpersonation, TokenIntegrityLevel, TokenUser,
+    WELL_KNOWN_SID_TYPE, WinBuiltinUsersSid, WinLowLabelSid, WinRestrictedCodeSid, WinWorldSid,
 };
 use windows_sys::Win32::System::JobObjects::{
     AssignProcessToJobObject, CreateJobObjectW, JOB_OBJECT_LIMIT_ACTIVE_PROCESS,
@@ -43,8 +44,8 @@ use windows_sys::Win32::System::Threading::{
     InitializeProcThreadAttributeList, OpenProcessToken, PROC_THREAD_ATTRIBUTE_HANDLE_LIST,
     PROCESS_INFORMATION, ProcessChildProcessPolicy, ProcessDynamicCodePolicy,
     ProcessExtensionPointDisablePolicy, ProcessImageLoadPolicy, ResumeThread, STARTF_USESTDHANDLES,
-    STARTUPINFOEXW, SetProcessMitigationPolicy, TerminateProcess, UpdateProcThreadAttribute,
-    WaitForSingleObject,
+    STARTUPINFOEXW, SetProcessMitigationPolicy, SetThreadToken, TerminateProcess,
+    UpdateProcThreadAttribute, WaitForSingleObject,
 };
 
 /// Attribut d'un groupe de jeton : identifiant de la session d'ouverture.
@@ -111,9 +112,8 @@ fn process_token() -> io::Result<OwnedHandle> {
     Ok(unsafe { own(token) })
 }
 
-/// Identifiant de la session d'ouverture de `token` : il donne accès au
-/// bureau et à la station de fenêtres, pas aux fichiers de l'utilisateur.
-fn logon_sid(token: &OwnedHandle) -> io::Result<Option<Sid>> {
+/// Groups of `token`, with their attributes.
+fn token_groups(token: &OwnedHandle) -> io::Result<Vec<(Sid, u32)>> {
     let mut needed = 0u32;
     // SAFETY: tampon nul de longueur nulle : l'appel ne fait que rendre la
     // taille nécessaire dans `needed`.
@@ -165,8 +165,9 @@ fn logon_sid(token: &OwnedHandle) -> io::Result<Option<Sid>> {
     // SAFETY: `count` éléments tiennent dans le tampon (vérifié ci-dessus),
     // et le système les a initialisés.
     let entries = unsafe { std::slice::from_raw_parts(first_entry, count) };
+    let mut found = Vec::with_capacity(count);
     for entry in entries {
-        if entry.Attributes & SE_GROUP_LOGON_ID != SE_GROUP_LOGON_ID || entry.Sid.is_null() {
+        if entry.Sid.is_null() {
             continue;
         }
         // SAFETY: `entry.Sid` désigne un identifiant valide, rendu par le
@@ -180,9 +181,66 @@ fn logon_sid(token: &OwnedHandle) -> io::Result<Option<Sid>> {
         // système) et inscriptibles à la destination (vérifié ci-dessus) ;
         // les deux zones sont distinctes.
         unsafe { std::ptr::copy_nonoverlapping(entry.Sid.cast::<u8>(), sid.0.as_mut_ptr(), len) };
-        return Ok(Some(sid));
+        found.push((sid, entry.Attributes));
     }
-    Ok(None)
+    Ok(found)
+}
+
+/// Identifiant de la session d'ouverture de `token` : il donne accès au
+/// bureau et à la station de fenêtres, pas aux fichiers de l'utilisateur.
+fn logon_sid(token: &OwnedHandle) -> io::Result<Option<Sid>> {
+    Ok(token_groups(token)?
+        .into_iter()
+        .find(|(_, attributes)| attributes & SE_GROUP_LOGON_ID == SE_GROUP_LOGON_ID)
+        .map(|(sid, _)| sid))
+}
+
+/// Identifier of the user of `token`.
+fn user_sid(token: &OwnedHandle) -> io::Result<Sid> {
+    // `u64`: aligned for `TOKEN_USER`, and larger than it and its identifier.
+    let mut buffer = [0u64; 32];
+    let mut size = 0u32;
+    let room = u32::try_from(size_of_val(&buffer)).map_err(io::Error::other)?;
+    // SAFETY: `buffer` is `room` writable bytes.
+    let ok = unsafe {
+        GetTokenInformation(
+            token.as_raw_handle(),
+            TokenUser,
+            buffer.as_mut_ptr().cast(),
+            room,
+            &raw mut size,
+        )
+    };
+    if ok == 0 {
+        return Err(last_error("token user unreadable"));
+    }
+    // SAFETY: the call succeeded: the buffer starts with a valid
+    // `TOKEN_USER`, and is aligned for it.
+    let source = unsafe { (*buffer.as_ptr().cast::<TOKEN_USER>()).User.Sid };
+    // SAFETY: `source` is a valid identifier, in the buffer still alive.
+    let len = unsafe { GetLengthSid(source) } as usize;
+    let mut sid = Sid([0; SECURITY_MAX_SID_SIZE as usize]);
+    if len == 0 || len > sid.0.len() {
+        return Err(io::Error::other("token user inconsistent"));
+    }
+    // SAFETY: `len` bytes are readable at the source and writable at the
+    // destination (checked above); the two areas are distinct.
+    unsafe { std::ptr::copy_nonoverlapping(source.cast::<u8>(), sid.0.as_mut_ptr(), len) };
+    Ok(sid)
+}
+
+/// Access of a token given to a child.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Access {
+    /// What [`Policy::Locked`] leaves for good.
+    Locked,
+    /// What [`Policy::Networked`] leaves for good.
+    Networked,
+    /// What a locked process starts with, until [`harden`]: restricted, but
+    /// to every identifier of the user, so to nothing less than
+    /// `Networked`. It must be a restricted token: the system does not let
+    /// a process whose token is restricted take on one that is not.
+    Starting,
 }
 
 /// Jeton pour le processus de rendu, tiré de celui du navigateur :
@@ -197,16 +255,30 @@ fn logon_sid(token: &OwnedHandle) -> io::Result<Option<Sid>> {
 /// Avec [`Policy::Networked`], l'accès n'est pas restreint par identifiants :
 /// la résolution de noms et les connexions passent par des services du
 /// système qui refusent un jeton ainsi restreint.
-fn restricted_token(policy: Policy) -> io::Result<OwnedHandle> {
+fn restricted_token(access: Access) -> io::Result<OwnedHandle> {
     let token = process_token()?;
     let mut sids = Vec::new();
-    if policy == Policy::Locked {
+    if access == Access::Starting {
+        sids.push(user_sid(&token)?);
+        sids.push(Sid::well_known(WinRestrictedCodeSid)?);
+        sids.extend(
+            token_groups(&token)?
+                .into_iter()
+                .filter(|(_, attributes)| attributes & SE_GROUP_INTEGRITY == 0)
+                .map(|(sid, _)| sid),
+        );
+    }
+    if access == Access::Locked {
         sids.extend([
             Sid::well_known(WinBuiltinUsersSid)?,
             Sid::well_known(WinWorldSid)?,
             Sid::well_known(WinRestrictedCodeSid)?,
         ]);
-        if let Some(logon) = logon_sid(&token)? {
+        #[cfg(test)]
+        let session = !tests::NO_SESSION.get();
+        #[cfg(not(test))]
+        let session = true;
+        if let Some(logon) = logon_sid(&token)?.filter(|_| session) {
             sids.push(logon);
         }
     }
@@ -272,6 +344,32 @@ fn restricted_token(policy: Policy) -> io::Result<OwnedHandle> {
         return Err(last_error("integrity level cannot be lowered"));
     }
     Ok(restricted)
+}
+
+/// Token the main thread of a locked process starts with. The libraries it
+/// is linked to initialize before its first instruction, and those of the
+/// windows (`user32`) must open the desktop: where the locked token cannot,
+/// the system ends the process there (`0xC0000142`).
+fn starting_token() -> io::Result<OwnedHandle> {
+    let primary = restricted_token(Access::Starting)?;
+    let mut token: HANDLE = null_mut();
+    // SAFETY: `primary` is open; `token` receives a handle taken in charge
+    // right after.
+    let ok = unsafe {
+        DuplicateTokenEx(
+            primary.as_raw_handle(),
+            TOKEN_IMPERSONATE | TOKEN_QUERY,
+            null(),
+            SecurityImpersonation,
+            TokenImpersonation,
+            &raw mut token,
+        )
+    };
+    if ok == 0 {
+        return Err(last_error("starting token cannot be created"));
+    }
+    // SAFETY: the call succeeded: `token` is a new handle, ours.
+    Ok(unsafe { own(token) })
 }
 
 /// Objet de travail du processus de rendu : il meurt avec le navigateur, ne
@@ -493,7 +591,16 @@ pub(crate) fn spawn(
     arguments: &[&str],
     policy: Policy,
 ) -> io::Result<(Restricted, PipeWriter, PipeReader)> {
-    let token = restricted_token(policy)?;
+    let token = restricted_token(match policy {
+        Policy::Locked => Access::Locked,
+        Policy::Networked => Access::Networked,
+    })?;
+    let starting = match policy {
+        #[cfg(test)]
+        Policy::Locked if tests::NO_STARTING_TOKEN.get() => None,
+        Policy::Locked => Some(starting_token()?),
+        Policy::Networked => None,
+    };
     let job = job()?;
     let (child_stdin, to_child) = io::pipe()?;
     let (from_child, child_stdout) = io::pipe()?;
@@ -579,6 +686,17 @@ pub(crate) fn spawn(
         child.kill();
         return Err(error);
     }
+    if let Some(starting) = &starting {
+        let target = thread.as_raw_handle();
+        // SAFETY: `target` is the open handle of the suspended main thread,
+        // and `starting` an open impersonation token.
+        let ok = unsafe { SetThreadToken(&raw const target, starting.as_raw_handle()) };
+        if ok == 0 {
+            let error = last_error("starting token refused");
+            child.kill();
+            return Err(error);
+        }
+    }
     // SAFETY: `thread` est le fil principal, suspendu, du processus enfant.
     if unsafe { ResumeThread(thread.as_raw_handle()) } == u32::MAX {
         let error = last_error("cannot start the process");
@@ -593,6 +711,7 @@ pub(crate) fn spawn(
 /// Durcit le processus courant : à appeler par le processus de rendu avant
 /// de traiter le moindre contenu.
 ///
+/// - the wider access the main thread started with is given up;
 /// - pas de code produit à l'exécution (le moteur JavaScript est un
 ///   interpréteur) ;
 /// - pas de points d'extension du système (bibliothèques injectées par des
@@ -602,6 +721,13 @@ pub(crate) fn spawn(
 ///
 /// Renvoie le nom des politiques que le système a refusées.
 pub(crate) fn harden() -> Vec<&'static str> {
+    // SAFETY: no precondition; without effect on a thread that has no token
+    // of its own.
+    if unsafe { RevertToSelf() } == 0 {
+        // Going on would run the content of the web with that access.
+        eprintln!("sandbox: {}", last_error("starting token kept"));
+        std::process::abort();
+    }
     let policies = [
         (ProcessDynamicCodePolicy, 1u32, "dynamic code"),
         (ProcessExtensionPointDisablePolicy, 1, "extension points"),
@@ -621,4 +747,46 @@ pub(crate) fn harden() -> Vec<&'static str> {
         }
     }
     refused
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    use std::io::Read;
+
+    thread_local! {
+        /// Leaves the session out of the locked token: the desktop is then
+        /// refused to it, as some machines do with the full token.
+        pub(super) static NO_SESSION: Cell<bool> = const { Cell::new(false) };
+        /// Starts a locked process without its starting token.
+        pub(super) static NO_STARTING_TOKEN: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Exit code of a system program linked to `user32`, once locked.
+    fn windowed_program() -> Option<u32> {
+        let program = Path::new(r"C:\Windows\System32\whoami.exe");
+        let (mut child, stdin, mut stdout) = spawn(program, &[], Policy::Locked).expect("launch");
+        drop(stdin);
+        let _ = stdout.read_to_end(&mut Vec::new());
+        child.wait();
+        child.exit_code()
+    }
+
+    /// `STATUS_DLL_INIT_FAILED`.
+    const LIBRARY_REFUSED: u32 = 0xC000_0142;
+
+    #[test]
+    fn a_locked_process_starts_where_the_desktop_is_refused() {
+        NO_SESSION.set(true);
+        // Control: without its starting token the process does not start.
+        NO_STARTING_TOKEN.set(true);
+        assert_eq!(windowed_program(), Some(LIBRARY_REFUSED));
+        NO_STARTING_TOKEN.set(false);
+        let code = windowed_program();
+        assert!(
+            code.is_some_and(|code| code < 0xC000_0000),
+            "exit code {code:x?}"
+        );
+    }
 }

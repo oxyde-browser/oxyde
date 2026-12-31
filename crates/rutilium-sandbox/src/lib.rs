@@ -14,6 +14,9 @@
 //! - seulement les **poignées** qu'on lui destine (ses tubes).
 //!
 //! Le processus appelle ensuite [`harden`] sur lui-même, avant tout contenu.
+//! Until then, the main thread of a [`Policy::Locked`] process can read what
+//! the user can: the system libraries would not all initialize otherwise.
+//!
 //! Un processus qui doit parler au réseau reçoit un bac à sable moins
 //! serré : voir [`Policy`].
 //!
@@ -215,6 +218,8 @@ mod tests {
     #[expect(clippy::print_stdout, reason = "la sonde rapporte sur sa sortie")]
     fn probe() {
         println!("SONDE vivante");
+        // What the starting token allows ends here, as for a renderer.
+        println!("SONDE durcissement {:?}", harden());
         let read = std::fs::read_to_string(secret()).is_ok_and(|text| text == "confidentiel");
         println!("SONDE lecture {read}");
         let written = std::fs::write(intruder(), "intrus").is_ok();
@@ -223,7 +228,6 @@ mod tests {
             .and_then(|exe| Command::new(exe).arg("--list").output())
             .is_ok();
         println!("SONDE lancement {launched}");
-        println!("SONDE durcissement {:?}", harden());
     }
 
     /// Sonde : attend la fin de son entrée standard.
