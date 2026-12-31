@@ -84,7 +84,7 @@
     ["HTMLDListElement", ["dl"]], ["HTMLQuoteElement", ["blockquote", "q"]],
     ["HTMLTableCaptionElement", ["caption"]],
     ["HTMLFieldSetElement", ["fieldset"]], ["HTMLLegendElement", ["legend"]],
-    ["HTMLStyleElement", ["style"]], ["HTMLTemplateElement", ["template"]],
+    ["HTMLTemplateElement", ["template"]],
     ["HTMLPictureElement", ["picture"]], ["HTMLDetailsElement", ["details"]],
     ["HTMLTimeElement", ["time"]], ["HTMLDataListElement", ["datalist"]],
     ["HTMLMapElement", ["map"]], ["HTMLMenuElement", ["menu"]],
@@ -618,6 +618,7 @@
     as: text("as"), media: text("media"), integrity: text("integrity"),
     crossOrigin: text("crossorigin"), hreflang: text("hreflang"), disabled: flag("disabled"),
   });
+  elementInterface("HTMLStyleElement", ["style"], { media: text("media") });
   elementInterface("HTMLMetaElement", ["meta"], {
     content: text("content"), httpEquiv: text("http-equiv"), media: text("media"),
   });

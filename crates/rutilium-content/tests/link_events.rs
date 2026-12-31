@@ -79,3 +79,20 @@ fn a_print_sheet_applies_once_its_media_becomes_all() {
     settle(&mut p);
     assert_eq!(p.title(), "start 10 30");
 }
+
+#[test]
+fn a_script_turns_a_style_element_on_by_its_media() {
+    let mut p = page(
+        "<title>start</title><style>p { height: 10px; margin: 0 }</style>
+         <style id=s media=print>p { height: 30px }</style><p id=p>x</p>
+         <script>
+           const height = () => document.getElementById('p').offsetHeight;
+           const style = document.getElementById('s');
+           document.title += ' ' + style.media + ' ' + height();
+           style.media = 'all';
+           document.title += ' ' + style.getAttribute('media') + ' ' + height();
+         </script>",
+    );
+    p.run_scripts();
+    assert_eq!(p.title(), "start print 10 all 30");
+}
