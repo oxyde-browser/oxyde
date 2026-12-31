@@ -830,9 +830,13 @@ pub(crate) mod tests {
     use std::io::Read;
     use windows_sys::Win32::Foundation::GENERIC_ALL;
     use windows_sys::Win32::Security::Authorization::{
-        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+        ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW,
+        SDDL_REVISION_1,
     };
-    use windows_sys::Win32::System::Registry::{HKEY_CURRENT_USER, KEY_READ, RegOpenKeyExW};
+    use windows_sys::Win32::System::Registry::{
+        HKEY_CURRENT_USER, KEY_ALL_ACCESS, KEY_READ, REG_OPTION_VOLATILE, RegCloseKey,
+        RegCreateKeyExW, RegDeleteKeyW, RegOpenKeyExW,
+    };
     use windows_sys::Win32::System::StationsAndDesktops::CreateDesktopW;
     use windows_sys::Win32::System::Threading::{
         OpenThread, OpenThreadToken, THREAD_QUERY_LIMITED_INFORMATION,
@@ -863,6 +867,7 @@ pub(crate) mod tests {
             Some("attente") => {
                 let _ = io::stdin().read_to_end(&mut Vec::new());
             }
+            Some("cache") => cache(),
             Some("jeton") => {
                 let thread = arguments.next().and_then(|id| id.parse().ok());
                 probe_token(thread.expect("thread"));
@@ -872,105 +877,13 @@ pub(crate) mod tests {
         std::process::exit(0);
     }
 
-    /// Whether the registry of the user opens.
-    pub(crate) fn user_registry_opens() -> bool {
-        let name: Vec<u16> = "Environment".encode_utf16().chain([0]).collect();
-        let mut key = null_mut();
-        // SAFETY: `name` ends with a zero; `key` receives a handle left to
-        // the end of the process.
-        let status =
-            unsafe { RegOpenKeyExW(HKEY_CURRENT_USER, name.as_ptr(), 0, KEY_READ, &raw mut key) };
-        status == 0
+    fn wide(text: &str) -> Vec<u16> {
+        text.encode_utf16().chain([0]).collect()
     }
 
-    /// Probe: what a taken renderer would do to one that starts.
-    #[expect(clippy::print_stdout, reason = "the probe reports on its output")]
-    fn probe_token(thread: u32) {
-        let _ = crate::harden();
-        // SAFETY: no precondition; the handle is left to the end of the
-        // process.
-        let thread = unsafe { OpenThread(THREAD_QUERY_LIMITED_INFORMATION, 0, thread) };
-        println!("SONDE fil {}", !thread.is_null());
-        for (name, access) in [("lecture", TOKEN_QUERY), ("reprise", TOKEN_IMPERSONATE)] {
-            let mut token = null_mut();
-            // SAFETY: `token` receives a handle left to the end of the
-            // process; a null `thread` is refused by the system.
-            let ok = unsafe { OpenThreadToken(thread, access, 1, &raw mut token) };
-            println!("SONDE {name} {}", ok != 0);
-        }
-    }
-
-    /// What `probe_token` finds on a locked process that has not called
-    /// [`harden`] yet: thread opened, token queried, token taken.
-    fn steal(locked: bool) -> String {
-        let exe = std::env::current_exe().expect("test binary");
-        let (mut victim, _stdin, _stdout) =
-            spawn(&exe, &["--sonde", "attente"], Policy::Locked).expect("victim");
-        let thread = victim.main_thread.to_string();
-        let arguments = ["--sonde", "jeton", &thread];
-        let mut thief = if locked {
-            crate::spawn(&exe, &arguments, Policy::Locked)
-        } else {
-            crate::spawn_unsandboxed(&exe, &arguments)
-        }
-        .expect("thief");
-        let mut found = String::new();
-        thief.stdout.read_to_string(&mut found).expect("output");
-        thief.process.wait();
-        victim.kill();
-        victim.wait();
-        found
-            .replace("SONDE ", "")
-            .replace(['\r', '\n'], " ")
-            .trim()
-            .to_owned()
-    }
-
-    #[test]
-    fn a_locked_process_cannot_take_the_token_of_one_that_starts() {
-        // Control: the token is there, and the user may query it.
-        assert_eq!(steal(false), "fil true lecture true reprise false");
-        let closed = steal(true);
-        DEFAULT_ACCESS_LIST.set(true);
-        let open = steal(true);
-        println!("own list: {closed}; default list: {open}");
-        assert!(closed.ends_with("lecture false reprise false"), "{closed}");
-    }
-
-    /// Exit code of a system program linked to `user32`, once locked.
-    fn windowed_program() -> Option<u32> {
-        let program = Path::new(r"C:\Windows\System32\whoami.exe");
-        let (mut child, stdin, mut stdout) = spawn(program, &[], Policy::Locked).expect("launch");
-        drop(stdin);
-        let _ = stdout.read_to_end(&mut Vec::new());
-        child.wait();
-        child.exit_code()
-    }
-
-    /// Creates a desktop open to every full token of the machine, but to
-    /// none of the identifiers a locked token is restricted to.
-    fn closed_desktop() -> Vec<u16> {
-        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
-        let name = wide(&format!("rutilium-test-{}", std::process::id()));
-        // Every access to authenticated users, at a low integrity.
-        let rules = wide("D:(A;;GA;;;AU)S:(ML;;NW;;;LW)");
-        let mut descriptor = null_mut();
-        // SAFETY: `rules` ends with a zero; `descriptor` receives a block
-        // that this test leaves to the end of its process.
-        let ok = unsafe {
-            ConvertStringSecurityDescriptorToSecurityDescriptorW(
-                rules.as_ptr(),
-                SDDL_REVISION_1,
-                &raw mut descriptor,
-                null_mut(),
-            )
-        };
-        assert_ne!(ok, 0, "{}", last_error("security descriptor"));
-        let attributes = SECURITY_ATTRIBUTES {
-            nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).expect("size"),
-            lpSecurityDescriptor: descriptor,
-            bInheritHandle: 0,
-        };
+    /// Security descriptor described by `rules`, never freed.
+    fn descriptor(rules: &str) -> SECURITY_ATTRIBUTES {
+        let attributes = descriptor("D:(A;;GA;;;AU)S:(ML;;NW;;;LW)");
         // SAFETY: `name` ends with a zero, `attributes` is complete. The
         // desktop lives as long as the handle, never closed here.
         let desktop = unsafe {

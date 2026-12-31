@@ -216,7 +216,7 @@ mod tests {
     #[expect(clippy::print_stdout, reason = "la sonde rapporte sur sa sortie")]
     pub(crate) fn probe() {
         let reads = || std::fs::read_to_string(secret()).is_ok_and(|text| text == "confidentiel");
-        let registry = windows::tests::user_registry_opens;
+        let registry = windows::tests::private_key_opens;
         println!("SONDE vivante");
         println!("SONDE lecture-avant {}", reads());
         println!("SONDE registre-avant {}", registry());
@@ -269,8 +269,10 @@ mod tests {
     fn sandboxed_child_is_confined() {
         std::fs::write(secret(), "confidentiel").expect("fichier témoin");
         let _ = std::fs::remove_file(intruder());
+        windows::tests::create_private_key();
 
         let inside = run_probe(Some(Policy::Locked));
+        windows::tests::remove_private_key();
         let wrote = intruder().exists();
         let _ = std::fs::remove_file(intruder());
         // La sonde a bien tourné, par ses tubes, dans le bac à sable.
