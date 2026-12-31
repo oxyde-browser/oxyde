@@ -62,9 +62,8 @@ of the version.
   consulted before anything is sent, and a revoked certificate is refused
   (`NET::ERR_CERT_REVOKED`). It soft-fails; intermediates are not checked.
 - Frames of another origin but of the same site as their page (a consent window on
-  `consent.example.com`, a player on `player.example.com`) are now loaded. Frames of another
-  site stay empty, unless Rutilium is started with `--cross-site-frames`, an option meant
-  for measurements that gives up the separation between sites for those frames.
+  `consent.example.com`, a player on `player.example.com`) are now loaded. With
+  `--single-process`, frames of another site stay empty.
 - CSS masks: `mask-image`, `mask-position`, `mask-size`, `mask-repeat` and the `mask`
   shorthand (with their `-webkit-` prefixes), from images and gradients. Icons drawn by a
   mask over a background colour are no longer solid squares.

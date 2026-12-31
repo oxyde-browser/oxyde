@@ -238,9 +238,7 @@ Remaining:
   and exchanges messages with its page; the browser puts its picture in the page's, at the
   size of the frame, and sends it the clicks, the wheel and the keyboard (not yet text
   selection, the context menu or find in page); it stays empty
-  without a renderer process, unless
-  `--cross-site-frames` is given (measurements only: the frame then lives in the page's
-  process, where the engine alone stands between the two sites); a frame of another origin has its own storage areas but no cookies yet;
+  without a renderer process; a frame of another origin has its own storage areas but no cookies yet;
   `sandbox` gives no opaque origin; transferable objects do not cross
   origins; `X-Frame-Options` and `frame-ancestors` are not enforced.
 - **Tied to layout (milestone 6)**: painting of and typing into form controls and focus
