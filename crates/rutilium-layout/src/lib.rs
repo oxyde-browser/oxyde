@@ -18,6 +18,7 @@
 //! - une hauteur en pourcentage n'est résolue que si la hauteur du bloc
 //!   conteneur est imposée (sinon elle vaut `auto`).
 
+mod cache;
 mod controls;
 mod find;
 mod flex;
@@ -26,6 +27,7 @@ mod grid;
 mod selection;
 mod table;
 
+pub use cache::LayoutCache;
 pub use controls::{PASSWORD_MASK, area_caret_at, field_caret_at};
 pub use find::{MAX_MATCHES, TextMatch, clip_around, find_matches, find_text};
 pub use selection::{TextSelection, select_all, select_between, select_word};
@@ -89,8 +91,9 @@ pub struct BoxFragment {
     pub style: Arc<ComputedStyle>,
     /// Boîte de bordure.
     pub border_box: Rect,
-    /// Fragments enfants, dans l'ordre de peinture.
-    pub children: Vec<Fragment>,
+    /// Fragments enfants, dans l'ordre de peinture. Shared: a fragment kept
+    /// from one layout to the next is not copied.
+    pub children: Arc<Vec<Fragment>>,
 }
 
 /// Fragment de texte : un contexte de mise en forme en ligne complet.
@@ -101,7 +104,7 @@ pub struct TextFragment {
     /// Origine (coin supérieur gauche) de la mise en page.
     pub y: f32,
     /// Lignes coupées et alignées.
-    pub layout: TextLayout,
+    pub layout: Arc<TextLayout>,
     /// Texte mis en forme, dans les indices d'octets de `layout` ; vide pour
     /// un texte qui n'appartient pas au document (puce de liste).
     pub text: String,
@@ -132,7 +135,7 @@ impl Fragment {
             Self::Box(b) => {
                 b.border_box.x += dx;
                 b.border_box.y += dy;
-                for c in &mut b.children {
+                for c in Arc::make_mut(&mut b.children) {
                     c.translate(dx, dy);
                 }
             }
@@ -210,28 +213,62 @@ impl LayoutTree {
     /// a porté sur une copie du document augmentée de nœuds (le contenu
     /// généré) que le document d'origine ne connaît pas.
     pub fn forget_nodes_from(&mut self, len: usize) {
-        // Parcours itératif : la profondeur de l'arbre n'est pas bornée ici.
-        let mut pending: Vec<&mut Fragment> = self.root.iter_mut().collect();
-        while let Some(fragment) = pending.pop() {
-            match fragment {
-                Fragment::Box(b) => {
-                    if b.node.is_some_and(|node| node.index() >= len) {
-                        b.node = None;
-                    }
-                    pending.extend(b.children.iter_mut());
-                }
-                Fragment::Text(t) => {
-                    for d in &mut t.decorations {
-                        if d.node.is_some_and(|node| node.index() >= len) {
-                            d.node = None;
-                        }
-                    }
-                    pending.extend(t.boxes.iter_mut());
-                }
-            }
+        if let Some(root) = &mut self.root
+            && let Some(new) = without_nodes(root, len)
+        {
+            *root = new;
         }
         self.grids.retain(|node, _| node.index() < len);
         self.order.truncate(len);
+    }
+}
+
+/// `fragment` where the boxes whose node has an index of at least `len` are
+/// anonymous; `None` if it holds none, and can stay shared as it is.
+fn without_nodes(fragment: &Fragment, len: usize) -> Option<Fragment> {
+    let foreign = |b: &BoxFragment| b.node.is_some_and(|node| node.index() >= len);
+    let inside = |fragments: &[Fragment]| {
+        let mut changed: Option<Vec<Fragment>> = None;
+        for (index, child) in fragments.iter().enumerate() {
+            if let Some(new) = without_nodes(child, len)
+                && let Some(slot) = changed
+                    .get_or_insert_with(|| fragments.to_vec())
+                    .get_mut(index)
+            {
+                *slot = new;
+            }
+        }
+        changed
+    };
+    match fragment {
+        Fragment::Box(b) => {
+            let children = inside(&b.children);
+            if children.is_none() && !foreign(b) {
+                return None;
+            }
+            Some(Fragment::Box(BoxFragment {
+                node: b.node.filter(|_| !foreign(b)),
+                style: Arc::clone(&b.style),
+                border_box: b.border_box,
+                children: children.map_or_else(|| Arc::clone(&b.children), Arc::new),
+            }))
+        }
+        Fragment::Text(t) => {
+            let boxes = inside(&t.boxes);
+            if boxes.is_none() && !t.decorations.iter().any(foreign) {
+                return None;
+            }
+            let mut text = t.clone();
+            if let Some(boxes) = boxes {
+                text.boxes = boxes;
+            }
+            for d in &mut text.decorations {
+                if foreign(d) {
+                    d.node = None;
+                }
+            }
+            Some(Fragment::Text(text))
+        }
     }
 }
 
@@ -246,7 +283,23 @@ pub fn layout_document(
     viewport: Viewport,
     intrinsic: IntrinsicSize<'_>,
 ) -> LayoutTree {
+    let mut cache = LayoutCache::default();
+    layout_document_cached(doc, styles, text, viewport, intrinsic, &mut cache)
+}
+
+/// Like [`layout_document`], but takes from `cache` the boxes that are still
+/// what they were. [`LayoutCache::prepare`] must have been called with the
+/// document to lay out, styles and sizes included.
+pub fn layout_document_cached(
+    doc: &Document,
+    styles: &StyleMap,
+    text: &mut TextContext,
+    viewport: Viewport,
+    intrinsic: IntrinsicSize<'_>,
+    cache: &mut LayoutCache,
+) -> LayoutTree {
     text.shaped.next_pass();
+    cache.begin(doc.len());
     let mut engine = Engine {
         doc,
         styles,
@@ -264,8 +317,10 @@ pub fn layout_document(
         table_sizes: std::collections::HashMap::new(),
         cell_sizes: std::collections::HashMap::new(),
         control_widths: std::collections::HashMap::new(),
-        item_cache: std::collections::HashMap::new(),
+        cache,
+        depth_peak: 0,
         grid_log: Vec::new(),
+        table_log: Vec::new(),
     };
     engine.measure_controls();
     let root = doc
@@ -301,11 +356,13 @@ pub fn layout_document(
                 }
                 for item in pending {
                     let placed = engine.layout_out_of_flow(item, initial);
-                    root.children.push(placed);
+                    Arc::make_mut(&mut root.children).push(placed);
                 }
             }
             // Par-dessus tout le reste.
-            root.children.append(&mut engine.overlays);
+            if !engine.overlays.is_empty() {
+                Arc::make_mut(&mut root.children).append(&mut engine.overlays);
+            }
             root
         });
     let height = root.as_ref().map_or(0.0, |b| {
@@ -447,7 +504,7 @@ pub fn scrollable_extent(b: &BoxFragment) -> (f32, f32) {
                 *right = right.max(b.border_box.x + b.border_box.w);
                 *bottom = bottom.max(b.border_box.y + b.border_box.h);
                 if !clips_content(&b.style) {
-                    for child in &b.children {
+                    for child in b.children.iter() {
                         reach(child, right, bottom);
                     }
                 }
@@ -463,7 +520,7 @@ pub fn scrollable_extent(b: &BoxFragment) -> (f32, f32) {
     }
     let port = padding_box(b);
     let (mut right, mut bottom) = (port.x + port.w, port.y + port.h);
-    for child in &b.children {
+    for child in b.children.iter() {
         reach(child, &mut right, &mut bottom);
     }
     (right - port.x, bottom - port.y)
@@ -620,35 +677,6 @@ struct OutOfFlow {
     static_x: f32,
     static_y: f32,
     depth: usize,
-}
-
-/// Clé de la mémoire des éléments flex et grille : l'élément et tout ce
-/// dont sa mise en page dépend (les flottants des décimaux sont comparés
-/// bit à bit).
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
-struct ItemKey {
-    node: NodeId,
-    cb_w: u32,
-    /// Règle de largeur : sa nature, et la largeur imposée s'il y en a une.
-    mode: (u8, u32),
-    cb_h: Option<u32>,
-    fixed_h: Option<u32>,
-    /// Depth of shrink-to-fit passes the layout started at, when it ran
-    /// into `MAX_SHRINK_DEPTH`; `None` when it stayed clear of the limit:
-    /// the result is then the same at any depth that leaves it as clear.
-    shrink_depth: Option<usize>,
-}
-
-/// Résultat mémorisé de la mise en page d'un élément flex ou grille, avec
-/// ce qu'elle a laissé dans le moteur.
-struct CachedItem {
-    /// How many shrink-to-fit passes deep the layout went below its start.
-    reach: usize,
-    fragment: BoxFragment,
-    /// Boîtes hors flux mises en attente pendant la mise en page.
-    out_of_flow: Vec<OutOfFlow>,
-    /// Pistes des grilles dimensionnées pendant la mise en page.
-    grids: Vec<(NodeId, GridTracks)>,
 }
 
 /// Résout une hauteur : un pourcentage n'a de sens que si la hauteur du bloc
@@ -929,7 +957,7 @@ fn decoration_boxes(
                     w: right - left,
                     h: bottom - top,
                 },
-                children: Vec::new(),
+                children: Arc::default(),
             })
         })
         .collect()
@@ -967,11 +995,15 @@ struct Engine<'a> {
     control_widths: std::collections::HashMap<NodeId, f32>,
     /// Largeurs de contenu minimale et maximale des cellules déjà mesurées.
     cell_sizes: std::collections::HashMap<NodeId, (f32, f32)>,
-    /// Éléments flex et grille déjà mis en page, par contraintes.
-    item_cache: std::collections::HashMap<ItemKey, CachedItem>,
+    /// Boxes already laid out, in this layout or in the ones before.
+    cache: &'a mut LayoutCache,
+    /// Deepest `depth` a box was laid out at (see `shrink_peak`).
+    depth_peak: usize,
     /// Grilles dimensionnées, dans l'ordre : ce qu'une mise en page
     /// mémorisée doit rejouer.
     grid_log: Vec<NodeId>,
+    /// The same for the tables measured.
+    table_log: Vec<NodeId>,
 }
 
 fn px(size: Size, base: f32) -> f32 {
@@ -1172,98 +1204,8 @@ impl Engine<'_> {
         result
     }
 
-    /// Met en page un élément flex ou grille, en mémorisant le résultat.
-    ///
-    /// Un conteneur met en page chacun de ses éléments plusieurs fois (mesure
-    /// du contenu, puis taille finale, puis étirement) : sans mémoire, des
-    /// conteneurs imbriqués multiplient le travail à chaque niveau. Un tel
-    /// élément ouvre son propre contexte de formatage : sa mise en page ne
-    /// dépend que de `space` ; ce qu'elle laisse dans le moteur (boîtes hors
-    /// flux en attente, pistes des grilles) est rejoué à chaque réemploi.
-    fn layout_item(
-        &mut self,
-        node: NodeId,
-        style: &Arc<ComputedStyle>,
-        space: Space,
-        depth: usize,
-    ) -> BoxFragment {
-        // Seules les positions nulles sont mémorisées : c'est ainsi que les
-        // conteneurs flex et grille mettent en page leurs éléments.
-        if space.cb_x != 0.0 || space.y != 0.0 {
-            return self.layout_box(node, style, space, depth);
-        }
-        let key = ItemKey {
-            node,
-            cb_w: space.cb_w.to_bits(),
-            mode: match space.mode {
-                Width::Stretch => (0, 0),
-                Width::ShrinkToFit => (1, 0),
-                Width::Fixed(w) => (2, w.to_bits()),
-            },
-            cb_h: space.cb_h.map(f32::to_bits),
-            fixed_h: space.fixed_h.map(f32::to_bits),
-            shrink_depth: None,
-        };
-        // The depth of shrink-to-fit passes only matters through its
-        // limit: a layout that stayed below it is reused at any depth
-        // where it stays below it again. Nested shrink-to-fit boxes lay
-        // their content out twice, one pass deeper the second time, and
-        // would otherwise never find what the first pass computed.
-        let start = self.shrink_depth;
-        let exact = ItemKey {
-            shrink_depth: Some(start),
-            ..key
-        };
-        let key = match self.item_cache.get(&key) {
-            Some(cached) if start + cached.reach < MAX_SHRINK_DEPTH => key,
-            _ => exact,
-        };
-        if let Some(cached) = self.item_cache.get(&key) {
-            self.out_of_flow.extend(cached.out_of_flow.iter().cloned());
-            for (grid, tracks) in &cached.grids {
-                self.grids.insert(*grid, tracks.clone());
-                self.grid_log.push(*grid);
-            }
-            self.shrink_peak = self.shrink_peak.max(start + cached.reach);
-            return cached.fragment.clone();
-        }
-        let waiting = self.out_of_flow.len();
-        let logged = self.grid_log.len();
-        let outer_peak = std::mem::replace(&mut self.shrink_peak, start);
-        let fragment = self.layout_box(node, style, space, depth);
-        let reach = self.shrink_peak - start;
-        self.shrink_peak = self.shrink_peak.max(outer_peak);
-        let key = ItemKey {
-            shrink_depth: (start + reach >= MAX_SHRINK_DEPTH).then_some(start),
-            ..key
-        };
-        let out_of_flow = self.out_of_flow.get(waiting..).unwrap_or_default().to_vec();
-        // Chaque grille une seule fois : un réemploi rejoue les siennes, et
-        // le journal les compterait sinon à chaque niveau.
-        let mut logged_grids: Vec<NodeId> =
-            self.grid_log.get(logged..).unwrap_or_default().to_vec();
-        logged_grids.sort_unstable();
-        logged_grids.dedup();
-        self.grid_log.truncate(logged);
-        self.grid_log.extend(logged_grids.iter().copied());
-        let grids = logged_grids
-            .iter()
-            .filter_map(|grid| Some((*grid, self.grids.get(grid)?.clone())))
-            .collect();
-        self.item_cache.insert(
-            key,
-            CachedItem {
-                reach,
-                fragment: fragment.clone(),
-                out_of_flow,
-                grids,
-            },
-        );
-        fragment
-    }
-
     /// Met en page une boîte dans l'espace de contraintes `space`.
-    fn layout_box(
+    fn layout_box_anew(
         &mut self,
         node: NodeId,
         style: &Arc<ComputedStyle>,
@@ -1583,7 +1525,7 @@ impl Engine<'_> {
             node: Some(node),
             style: Arc::clone(style),
             border_box,
-            children,
+            children: Arc::new(children),
         }
     }
 
@@ -2155,7 +2097,7 @@ impl Engine<'_> {
         Some(Fragment::Text(Box::new(TextFragment {
             x: marker_x,
             y,
-            layout,
+            layout: Arc::new(layout),
             text: String::new(),
             preserves_space: false,
             boxes: Vec::new(),
@@ -2522,7 +2464,7 @@ impl Engine<'_> {
         TextFragment {
             x,
             y,
-            layout,
+            layout: Arc::new(layout),
             text: source,
             preserves_space: !style.white_space.collapses(),
             boxes,

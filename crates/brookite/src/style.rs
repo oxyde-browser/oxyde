@@ -2347,6 +2347,33 @@ impl StyleMap {
         !self.pseudo.is_empty()
     }
 
+    /// Calls `f` with the index of each node whose style is not the one it
+    /// has in `before`, and with the pseudo-element if it is the style of
+    /// one.
+    pub fn each_difference(&self, before: &Self, mut f: impl FnMut(usize, Option<PseudoElement>)) {
+        let differ = |a: Option<&Arc<ComputedStyle>>, b: Option<&Arc<ComputedStyle>>| match (a, b) {
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b) && a != b,
+            (None, None) => false,
+            _ => true,
+        };
+        for index in 0..self.styles.len().max(before.styles.len()) {
+            let new = self.styles.get(index).and_then(Option::as_ref);
+            if differ(new, before.styles.get(index).and_then(Option::as_ref)) {
+                f(index, None);
+            }
+        }
+        for (key, style) in &self.pseudo {
+            if differ(Some(style), before.pseudo.get(key)) {
+                f(key.0, Some(key.1));
+            }
+        }
+        for key in before.pseudo.keys() {
+            if !self.pseudo.contains_key(key) {
+                f(key.0, Some(key.1));
+            }
+        }
+    }
+
     /// Ces styles, pour un document de `len` nœuds auquel on a ajouté les
     /// éléments `added` : chacun reçoit le style donné. Sert à mettre en
     /// page une copie du document où le contenu généré est matérialisé.
