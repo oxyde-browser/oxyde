@@ -101,6 +101,10 @@ of the version.
 
 ### Fixed
 
+- Windows: every tab could show "This tab crashed" on machines where the desktop is refused
+  to the sandboxed renderer process. The process now starts with a wider access, which it
+  gives up before any content. When a renderer process stops by itself, its exit code is
+  written to the error output.
 - Inline elements paint their background and borders over their whole box, padding included,
   with rounded corners and background images, line by line when they wrap: labels, badges,
   inline code and bordered links no longer show as a flat colour behind the letters only.
