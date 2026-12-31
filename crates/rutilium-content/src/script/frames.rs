@@ -699,6 +699,67 @@ fn surrounds(h: &super::DomHost, realm: usize, url: &Url) -> bool {
     false
 }
 
+/// Realm of the window that a navigation asked in the current realm moves,
+/// given the `target` of the form or link: that of the window itself, or
+/// that of its parent or of the page for `_parent` and `_top`.
+///
+/// LIMIT: another name stands for the window itself.
+pub(super) fn navigated_realm(vm: &mut Vm, target: &str) -> usize {
+    let realm = vm.realm();
+    if target.eq_ignore_ascii_case("_top") {
+        0
+    } else if target.eq_ignore_ascii_case("_parent") {
+        host(vm)
+            .and_then(|h| h.frames.values().find(|frame| frame.realm == realm))
+            .map_or(realm, |frame| frame.parent_realm)
+    } else {
+        realm
+    }
+}
+
+/// Navigates the frame whose window is that of `realm` to `url`: the frame
+/// alone changes document, the page stays.
+///
+/// LIMIT: a frame does not go to an address that the page may not hold, see
+/// [`crate::set_frame_filter`], and its history is not kept.
+pub(super) fn go(vm: &mut Vm, realm: usize, url: Url) {
+    let Some(current) = realm_url(vm, realm) else {
+        return;
+    };
+    let Some(h) = host(vm) else { return };
+    let Some((key, parent)) = h
+        .frames
+        .iter()
+        .find(|(_, frame)| frame.realm == realm)
+        .map(|(key, frame)| (*key, frame.parent_realm))
+    else {
+        return;
+    };
+    // A change of fragment alone keeps the document.
+    if url.fragment().is_some() {
+        let (mut a, mut b) = (url.clone(), current.clone());
+        a.set_fragment(None);
+        b.set_fragment(None);
+        if a == b {
+            if realm == h.realm {
+                h.url = url;
+            } else if let Some(parked) = h.parked.get_mut(&realm) {
+                parked.url = url;
+            }
+            return;
+        }
+    }
+    let page = h.parked.get(&0).map_or(&h.url, |parked| &parked.url);
+    let readable = matches!(url.scheme(), "http" | "https")
+        || (url.scheme() == "file" && page.scheme() == "file");
+    if !readable || !crate::frame_allowed(&url, page) || surrounds(h, parent, &url) {
+        return;
+    }
+    if let Some(element) = h.doc.id_from_index(key as usize) {
+        h.frame_requests.push((element, url));
+    }
+}
+
 /// Relève les `<iframe>` des documents affichés : un cadre neuf ou dont la
 /// source a changé prend son contenu — tout de suite pour `srcdoc` et pour
 /// un cadre vide, par une demande à l'embarqueur pour `src`. Renvoie `true`

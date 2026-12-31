@@ -105,6 +105,8 @@ of the version.
 
 ### Fixed
 
+- A script or a form in a frame navigates that frame instead of the whole tab, unless it
+  targets `_top` or `_parent`: a hidden sign-in frame no longer replaces the page.
 - Inline elements paint their background and borders over their whole box, padding included,
   with rounded corners and background images, line by line when they wrap: labels, badges,
   inline code and bordered links no longer show as a flat colour behind the letters only.

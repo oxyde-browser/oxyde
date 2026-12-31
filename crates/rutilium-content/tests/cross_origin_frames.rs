@@ -408,3 +408,63 @@ fn a_frame_of_another_origin_brings_no_font_to_the_page() {
         page.pending_fonts()
     );
 }
+
+const SILENT: &str = "https://login.exemple.test/silent";
+const RELAY: &str = "<body><script>parent.postMessage('there ' + location.pathname, '*');</script>";
+const LISTENS: &str = "<body><p id=journal></p><script>onmessage = (e) => {
+    document.getElementById('journal').textContent += e.data + ';'; };</script>
+    <iframe src='https://login.exemple.test/silent'></iframe>";
+
+#[test]
+fn the_scripts_of_a_frame_navigate_the_frame_and_not_the_page() {
+    for step in [
+        "location.href = '/next'",
+        "location = '/next'",
+        "location.replace('/next')",
+        "document.forms[0].submit()",
+        "history.replaceState(null, '', '/next'); location.reload()",
+    ] {
+        let frame =
+            format!("<body><form action='/next' target=_self></form><script>{step}</script>");
+        let mut page = load(
+            LISTENS,
+            &[
+                (SILENT, &frame),
+                ("https://login.exemple.test/next", RELAY),
+                ("https://login.exemple.test/next?", RELAY),
+            ],
+        );
+        assert_eq!(page.take_navigations(), Vec::new(), "{step}");
+        assert_eq!(page.url().as_str(), PAGE, "{step}");
+        assert_eq!(journal(&page), "there /next;", "{step}");
+    }
+}
+
+#[test]
+fn a_form_posted_by_a_frame_leaves_the_page_in_place() {
+    let form = |target: &str| {
+        format!(
+            "<body onload='document.forms[0].submit()'>\
+             <form action='/token' method=post target={target}><input name=a value=1></form>"
+        )
+    };
+    let mut page = load(LISTENS, &[(SILENT, &form("_self"))]);
+    assert_eq!(page.take_navigations(), Vec::new());
+    let mut page = load(LISTENS, &[(SILENT, &form("_top"))]);
+    let asked = page.take_navigations();
+    assert!(
+        matches!(&asked[..], [Navigation::Load { url, post: Some(_), .. }]
+            if url.as_str() == "https://login.exemple.test/token"),
+        "{asked:?}"
+    );
+}
+
+#[test]
+fn a_frame_does_not_leave_for_a_document_the_page_may_not_hold() {
+    for address in ["https://ailleurs.example/x", "file:///etc/passwd", PAGE] {
+        let frame = format!("<body><script>location.href = '{address}'</script>");
+        let mut page = load(LISTENS, &[(SILENT, &frame)]);
+        assert_eq!(page.take_navigations(), Vec::new());
+        assert_eq!(page.pending_frames(), Vec::new(), "{address}");
+    }
+}

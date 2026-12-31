@@ -4406,13 +4406,31 @@ fn location_href(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
     Ok(host(vm).map_or(Value::Undefined, |h| Value::string(h.url.as_str())))
 }
 
-/// `navigate(nature, valeur)` : consigne une navigation pour l'embarqueur.
-/// `pushState` et `replaceState` changent tout de suite l'adresse du
-/// document, qui doit rester dans son origine.
+/// `navigate(nature, valeur, corps, cible)` : consigne une navigation pour
+/// l'embarqueur. `pushState` et `replaceState` changent tout de suite
+/// l'adresse du document, qui doit rester dans son origine.
+///
+/// The window of a frame navigates that frame, not the page, unless
+/// `cible` (the `target` of a form) says otherwise.
+///
+/// LIMIT: a form that a frame posts to itself is not sent: the frame keeps
+/// its document. `history.back()` in a frame is that of the page.
 fn navigate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let kind = vm.to_string(&arg(args, 0))?;
     let value = arg(args, 1);
+    let name = match arg(args, 3) {
+        Value::Undefined | Value::Null => String::new(),
+        name => vm.to_string(&name)?.to_string(),
+    };
+    let target = frames::navigated_realm(vm, &name);
+    let in_frame = target != 0;
     let request = match &*kind {
+        "reload" if in_frame => {
+            if let Some(url) = host(vm).map(|h| h.url.clone()) {
+                frames::go(vm, target, url);
+            }
+            return Ok(Value::Undefined);
+        }
         "reload" => crate::Navigation::Reload,
         "traverse" => {
             let delta = vm.to_number(&value)?;
@@ -4438,11 +4456,16 @@ fn navigate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                         ));
                     }
                     h.url = url.clone();
+                    // The address of a frame is not that of the page.
+                    if in_frame {
+                        return Ok(Value::Undefined);
+                    }
                     crate::Navigation::SameDocument {
                         url,
                         replace: &*kind == "replaceState",
                     }
                 }
+                "post" if in_frame => return Ok(Value::Undefined),
                 "post" => {
                     let body = vm.to_string(&arg(args, 2))?;
                     crate::Navigation::Load {
@@ -4453,6 +4476,10 @@ fn navigate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                             body: body.as_bytes().to_vec(),
                         }),
                     }
+                }
+                _ if in_frame => {
+                    frames::go(vm, target, url);
+                    return Ok(Value::Undefined);
                 }
                 _ => crate::Navigation::Load {
                     url,
