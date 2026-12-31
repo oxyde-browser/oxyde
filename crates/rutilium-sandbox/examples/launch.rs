@@ -4,7 +4,10 @@ fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let exe = std::path::Path::new(&args[0]);
     let rest: Vec<&str> = args[1..].iter().map(String::as_str).collect();
-    for policy in [rutilium_sandbox::Policy::Locked, rutilium_sandbox::Policy::Networked] {
+    for policy in [
+        rutilium_sandbox::Policy::Locked,
+        rutilium_sandbox::Policy::Networked,
+    ] {
         match rutilium_sandbox::spawn(exe, &rest, policy) {
             Err(e) => println!("  {policy:?} spawn error {e}"),
             Ok(mut s) => {
@@ -12,7 +15,11 @@ fn main() {
                 let mut out = String::new();
                 let _ = std::io::Read::read_to_string(&mut s.stdout, &mut out);
                 s.process.wait();
-                println!("  {policy:?} exit {:x?} out {:?}", s.process.exit_code(), out.chars().take(150).collect::<String>());
+                println!(
+                    "  {policy:?} exit {:#x?} out {} bytes",
+                    s.process.exit_code(),
+                    out.len()
+                );
             }
         }
     }

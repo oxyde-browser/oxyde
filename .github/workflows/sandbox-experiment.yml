@@ -9,36 +9,12 @@ jobs:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Cache
-        uses: actions/cache/restore@v4
-        with:
-          path: |
-            ~/.cargo/registry/index
-            ~/.cargo/registry/cache
-            ~/.cargo/git/db
-            target
-          key: windows-x-${{ hashFiles('Cargo.lock') }}
-          restore-keys: windows-
-      - run: cargo test -p rutilium-sandbox
-        continue-on-error: true
-      - run: cargo build -p rutilium-sandbox --example launch; cargo build -p rutilium
-      - shell: pwsh
+      - shell: powershell
         run: |
-          $l=(Resolve-Path target\debug\examples\launch.exe).Path
-          $e=(Resolve-Path target\debug\rutilium.exe).Path
-          icacls $e
-          "== where built"; & $l $e --type=renderer
-          net localgroup CodexSandboxUsers /add
-          foreach ($case in "private","codex","users","public") {
-            $d="$env:USERPROFILE\essai-$case"; New-Item -ItemType Directory $d | Out-Null
-            icacls $d /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "${env:USERNAME}:(OI)(CI)F" | Out-Null
-            if ($case -eq "codex") { icacls $d /grant "CodexSandboxUsers:(OI)(CI)RX" | Out-Null }
-            if ($case -eq "users") { icacls $d /grant "*S-1-5-32-545:(OI)(CI)RX" | Out-Null }
-            if ($case -eq "public") { icacls $d /grant "*S-1-15-2-1:(OI)(CI)RX" | Out-Null }
-            Copy-Item $e $d; Copy-Item $l $d
-            "== $case"; icacls "$d\rutilium.exe"
-            & "$d\launch.exe" "$d\rutilium.exe" --type=renderer
-            & "$d\launch.exe" "C:\Windows\System32\whoami.exe" /groups
-          }
-          "== imports"; & (Get-ChildItem "C:\Program Files*\Microsoft Visual Studio\*\*\VC\Tools\MSVC\*\bin\Hostx64\x64\dumpbin.exe" | Select -First 1).FullName /dependents $e
-          exit 0
+          git clone -q https://github.com/rutilium/oxyde C:\essai\oxyde
+          New-Item -ItemType Directory -Force C:\essai\oxyde\target\release, C:\essai\oxyde-mesure | Out-Null
+          Copy-Item C:\Windows\System32\whoami.exe C:\essai\oxyde\target\release\rutilium.exe
+      - shell: powershell
+        run: |
+          $o="C:\essai\oxyde"; $m="C:\essai\oxyde-mesure"; $d="$m\essai-processus-2"; $w="$d\source"; New-Item -ItemType Directory -Force $d | Out-Null; git -C $o fetch origin feat/project-thread-vhatsh; if ($LASTEXITCODE -ne 0) { throw "git fetch failed" }; if (-not (Test-Path $w)) { git -C $o worktree add --detach $w FETCH_HEAD }; Push-Location $w; cargo build -p rutilium-sandbox --example launch --target-dir "$d\target"; $ok=$LASTEXITCODE; Pop-Location; if ($ok -ne 0) { throw "build failed" }; $l="$d\target\debug\examples\launch.exe"; $e="$o\target\release\rutilium.exe"; $u="C:\Users\Public\rutilium-essai"; New-Item -ItemType Directory -Force $u | Out-Null; Copy-Item $e "$u\rutilium.exe" -Force; $r=@("version $([Environment]::OSVersion.Version) admin $(([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator))"); foreach ($x in @($e,"$u\rutilium.exe","C:\Windows\System32\whoami.exe","C:\Windows\System32\cmd.exe",$l)) { $r+="== $x"; $r+=& $l $x --type=renderer 2>&1 | ForEach-Object { "$_" } }; foreach ($n in "--no-sandbox","--multi-process") { $p="$d\essai$n.png"; Remove-Item $p -ErrorAction SilentlyContinue; $a=@("--no-profile","--multi-process"); if ($n -eq "--no-sandbox") { $a+=$n }; $a+=@("--screenshot",$p,"--page-only","https://example.com/"); $q=Start-Process -FilePath $e -PassThru -NoNewWindow -RedirectStandardError "$d\essai$n.log" -ArgumentList $a; if (-not $q.WaitForExit(60000)) { & taskkill.exe /PID $q.Id /T /F 2>&1 | Out-Null }; $r+="capture $n : image $(Test-Path $p)" }; foreach ($f in "C:\Windows\System32","C:\Windows\System32\ntdll.dll","C:\Windows\System32\kernel32.dll","C:\Windows\System32\uiautomationcore.dll","C:\Windows\System32\vcruntime140.dll","C:\Windows\System32\dwrite.dll","C:\","C:\Users","$o\target\release") { $r+=& icacls.exe $f }; $r+=Get-ChildItem "$o\target\release\*.dll" | ForEach-Object { $_.Name }; $r | Set-Content "$d\resultat.txt" -Encoding UTF8; $r | Select-Object -First 24; Write-Host "Fini : $d\resultat.txt"
+          Get-Content "$d\resultat.txt"
