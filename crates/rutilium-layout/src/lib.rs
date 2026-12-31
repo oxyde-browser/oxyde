@@ -2830,6 +2830,44 @@ mod tests {
     }
 
     #[test]
+    fn an_image_sized_by_its_container_does_not_widen_a_flex_item() {
+        // A card holding a picture larger than the card: the automatic
+        // minimum size of the item leaves the picture out.
+        for (css, wide) in [
+            ("display:block; width:100%", 300.0),
+            ("width:100%", 300.0),
+            ("max-width:100%", 300.0),
+            ("width:600px; max-width:100%", 300.0),
+            ("width:calc(100% - 20px)", 280.0),
+            ("width:600px", 600.0),
+        ] {
+            let doc = rutilium_html::parse_document(&format!(
+                "<style>body{{margin:0}} #row{{display:flex; flex-direction:row-reverse;\
+                 width:500px}} #side{{flex:0 0 200px}}\
+                 #card{{flex:0 0 300px}} img{{{css}}}</style>\
+                 <div id=row><div id=side>x</div><div id=card><p>some text</p>\
+                 <a><img id=pic></a></div></div>"
+            ));
+            let viewport = Viewport {
+                width: 500.0,
+                height: 600.0,
+            };
+            let sheets = brookite::collect_style_elements(&doc);
+            let styles = brookite::compute_styles(&doc, &sheets, viewport);
+            let picture = |node: NodeId| {
+                doc.element(node)
+                    .is_some_and(|e| e.name == "img")
+                    .then_some((1400.0, 800.0))
+            };
+            let tree = layout_document(&doc, &styles, &mut TextContext::new(), viewport, &picture);
+            assert_eq!(rect(&doc, &tree, "pic").w, wide, "{css}");
+            let card = rect(&doc, &tree, "card");
+            let expected = if wide > 300.0 { 600.0 } else { 300.0 };
+            assert_eq!((card.x, card.w), (300.0 - expected, expected), "{css}");
+        }
+    }
+
+    #[test]
     fn a_percentage_wide_icon_follows_its_aspect_ratio_box() {
         // The icon of a button: an `<svg>` without `viewBox`, as wide as a
         // box whose width comes from its height. The flex item is 20 px

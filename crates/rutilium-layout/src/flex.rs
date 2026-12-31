@@ -773,14 +773,74 @@ impl Engine<'_> {
             .max(min.map_or(0.0, outer))
     }
 
+    /// Width that a replaced element or a form control asks for at least when
+    /// its width or its maximum width depends on its container: it shrinks
+    /// with it, so percentages count against zero (CSS Sizing 3 §5.2.2).
+    /// `None` for any other box.
+    fn compressed_width(&self, b: &BoxFragment) -> Option<f32> {
+        let relative = |size: Size| !matches!(size, Size::Auto | Size::Px(_));
+        if !relative(b.style.width) && !relative(b.style.max_width)
+            || b.node
+                .is_none_or(|n| self.intrinsic_size(n, &b.style).is_none())
+        {
+            return None;
+        }
+        let at_zero = |size: Size| size.resolve(0.0).map(|w| w.max(0.0));
+        let pad = edges_px(b.style.padding, 0.0);
+        let bw = b.style.border_widths();
+        let extras = pad.left + pad.right + bw.left + bw.right;
+        let content = |outer: f32| {
+            if b.style.border_box {
+                (outer - extras).max(0.0)
+            } else {
+                outer
+            }
+        };
+        let laid_out = (b.border_box.w - extras).max(0.0);
+        let mut inner = at_zero(b.style.width)
+            .filter(|_| relative(b.style.width))
+            .map_or(laid_out, content);
+        if relative(b.style.max_width)
+            && let Some(max) = at_zero(b.style.max_width)
+        {
+            inner = inner.min(content(max));
+        }
+        Some(crate::bounded_width(&b.style, inner, extras))
+    }
+
     /// Largeur minimale de contenu de `fragment` : celle du mot le plus long
     /// pour un texte, la plus grande de ses enfants pour une boîte.
     pub(crate) fn min_content(&self, fragment: &Fragment) -> f32 {
         match fragment {
-            Fragment::Text(t) => t.layout.calculate_content_widths().min.ceil(),
+            Fragment::Text(t) => {
+                // A compressible inline box counts for its edges only, not
+                // for the width it was laid out at.
+                let compressed: Vec<(u64, f32)> = t
+                    .boxes
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, inline)| {
+                        matches!(inline, Fragment::Box(b) if self.compressed_width(b).is_some())
+                    })
+                    .map(|(i, inline)| (i as u64, self.min_content(inline)))
+                    .collect();
+                if compressed.is_empty() {
+                    return t.layout.calculate_content_widths().min.ceil();
+                }
+                let mut layout = t.layout.clone();
+                for inline in layout.inline_boxes_mut() {
+                    if let Some((_, width)) = compressed.iter().find(|(id, _)| *id == inline.id) {
+                        inline.width = *width;
+                    }
+                }
+                layout.calculate_content_widths().min.ceil()
+            }
             Fragment::Box(b) => {
                 let margins = b.style.margin.left.resolve(0.0).unwrap_or(0.0)
                     + b.style.margin.right.resolve(0.0).unwrap_or(0.0);
+                if let Some(width) = self.compressed_width(b) {
+                    return width + margins;
+                }
                 if matches!(b.style.width, Size::Px(_))
                     || b.node
                         .is_some_and(|n| self.intrinsic_size(n, &b.style).is_some())
