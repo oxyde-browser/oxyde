@@ -771,6 +771,19 @@ impl RemotePage {
         })
     }
 
+    /// Exit code of a process whose channel has just closed. The channel
+    /// closes a little before the process ends, hence a short wait; it is
+    /// bounded, since a hostile process may close it and live on.
+    fn last_words(&mut self) -> Option<u32> {
+        for _ in 0..10 {
+            if let Some(code) = self.process.exit_code() {
+                return Some(code);
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        None
+    }
+
     /// Chargements terminés depuis le dernier appel.
     pub(crate) fn take_commits(&mut self) -> Vec<Commit> {
         std::mem::take(&mut self.commits)
@@ -878,6 +891,10 @@ impl RemotePage {
                         if !matches!(error, ChannelError::Closed) {
                             eprintln!("renderer process discarded: {error}");
                             self.process.kill();
+                        } else if let Some(code) = self.last_words() {
+                            // A process the system refuses to start says
+                            // nothing itself: its code is the only lead.
+                            eprintln!("renderer process stopped, exit code {code} ({code:#010x})");
                         }
                         self.crashed = true;
                         redraw = true;

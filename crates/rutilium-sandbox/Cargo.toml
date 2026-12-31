@@ -12,7 +12,16 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_JobObjects",
+    "Win32_System_Registry",
+    "Win32_System_SystemServices",
     "Win32_System_Threading",
+] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_Security_Authorization",
+    "Win32_System_StationsAndDesktops",
 ] }
 
 # Ce crate appelle l'API Win32 : il ne peut pas hériter de l'interdiction du
