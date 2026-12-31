@@ -105,6 +105,8 @@ of the version.
 
 ### Fixed
 
+- The `media` attribute of `<link rel=stylesheet>` and `<style>` is honoured: a sheet meant for
+  printing no longer applies on screen, where it erased the backgrounds of a page.
 - Inline elements paint their background and borders over their whole box, padding included,
   with rounded corners and background images, line by line when they wrap: labels, badges,
   inline code and bordered links no longer show as a flat colour behind the letters only.

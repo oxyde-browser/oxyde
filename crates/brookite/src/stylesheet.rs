@@ -131,6 +131,17 @@ fn parse_feature(tokens: &[Token]) -> Feature {
     Feature::Const(rest.is_empty() && matches!(name.as_str(), "color" | "hover" | "pointer"))
 }
 
+/// The `media` attribute of an element that brings a style sheet; empty, thus
+/// always matching, without the attribute.
+#[must_use]
+pub fn media_attribute(element: &rutilium_dom::ElementData) -> MediaList {
+    element
+        .attr("media")
+        .map_or_else(MediaList::default, |value| {
+            parse_media_list(&crate::syntax::tokenize(value))
+        })
+}
+
 /// Analyse le prélude d'une règle `@media` (ou un attribut `media`).
 #[must_use]
 pub fn parse_media_list(tokens: &[Token]) -> MediaList {
@@ -196,6 +207,9 @@ pub struct Stylesheet {
     /// dans cet arbre (et, par `:host` et `::slotted()`, pour son hôte et
     /// les nœuds qu'il y distribue). `None` : feuille du document.
     pub scope: Option<rutilium_dom::NodeId>,
+    /// `media` attribute of the `<style>` or `<link>` element the sheet comes
+    /// from: its rules only apply while it matches.
+    pub media: MediaList,
     /// Lower-case names of the attributes the sheet may read: every name
     /// that opens a `[…]` block or an `attr()` function, wherever it stands.
     /// An attribute absent from every sheet cannot change a style.

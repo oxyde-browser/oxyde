@@ -2364,9 +2364,14 @@ pub fn is_style_element(el: &ElementData) -> bool {
 pub fn collect_style_elements(doc: &Document) -> Vec<Stylesheet> {
     let styles_in = |root: NodeId, scope: Option<NodeId>| {
         doc.descendants(root)
-            .filter(|n| doc.element(*n).is_some_and(is_style_element))
-            .map(move |n| Stylesheet {
+            .filter_map(|n| {
+                doc.element(n)
+                    .filter(|e| is_style_element(e))
+                    .map(|e| (n, e))
+            })
+            .map(move |(n, element)| Stylesheet {
                 scope,
+                media: crate::stylesheet::media_attribute(element),
                 ..parse_stylesheet(&doc.sheet_text(n))
             })
     };
@@ -2422,6 +2427,9 @@ fn cascade(
 
     // Règles actives, avec leur rang d'origine (0 = navigateur, 1 = auteur).
     let active = |sheet: &'_ Stylesheet| -> Vec<usize> {
+        if !sheet.media.matches(viewport) {
+            return Vec::new();
+        }
         sheet
             .rules
             .iter()
@@ -2913,6 +2921,22 @@ mod tests {
         assert_eq!(style("use").color, Color::rgb(7, 7, 7));
         assert!((style("use").opacity - 0.5).abs() < 1e-6);
         assert_ne!(style("g").color, Color::rgb(7, 7, 7));
+    }
+
+    #[test]
+    fn a_sheet_applies_while_its_media_attribute_matches() {
+        let (doc, map) = styled(
+            "<style>p { color: rgb(1, 1, 1) }</style>
+             <style media=print>* { color: rgb(9, 9, 9) !important }</style>
+             <style media='(max-width: 1px)'>p { color: rgb(8, 8, 8) }</style>
+             <style media='screen and (min-width: 1px)'>h1 { color: rgb(2, 2, 2) }</style>
+             <style media=''>h2 { color: rgb(3, 3, 3) }</style>
+             <p>a</p><h1>b</h1><h2>c</h2>",
+        );
+        let color = |tag: &str| style_of(&doc, &map, tag).color;
+        assert_eq!(color("p"), Color::rgb(1, 1, 1));
+        assert_eq!(color("h1"), Color::rgb(2, 2, 2));
+        assert_eq!(color("h2"), Color::rgb(3, 3, 3));
     }
 
     #[test]

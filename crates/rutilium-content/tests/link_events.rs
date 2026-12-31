@@ -56,3 +56,26 @@ fn a_preload_link_switched_to_a_stylesheet_on_load_is_requested() {
     assert_eq!(pending.len(), 1);
     assert_eq!(pending[0].path(), "/late.css");
 }
+
+#[test]
+fn a_print_sheet_applies_once_its_media_becomes_all() {
+    // The pattern that loads a sheet without holding back the first paint,
+    // next to a sheet that is really meant for printing.
+    let mut p = page(
+        "<title>start</title><style>p { height: 10px; margin: 0 }</style>
+         <link rel=stylesheet media=print href=/paper.css>
+         <link rel=stylesheet media=print href=/late.css
+               onload=\"note(); this.media = 'all'; note()\">
+         <p id=p>x</p>
+         <script>
+           function note() { document.title += ' ' + document.getElementById('p').offsetHeight; }
+         </script>",
+    );
+    let pending = p.pending_stylesheets();
+    assert_eq!(pending.len(), 2, "a print sheet is fetched too");
+    assert!(p.set_stylesheet(&pending[0], "p { height: 99px !important }"));
+    assert!(p.set_stylesheet(&pending[1], "p { height: 30px }"));
+    p.run_scripts();
+    settle(&mut p);
+    assert_eq!(p.title(), "start 10 30");
+}
