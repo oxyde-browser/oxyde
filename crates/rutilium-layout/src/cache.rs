@@ -1,0 +1,453 @@
+//! Boxes kept from one layout of a document to the next.
+//!
+//! A page that reads its geometry between two changes has its document laid
+//! out again each time, though most of it is the same. What a box becomes
+//! depends on its subtree (nodes, styles, sizes of its images) and on the
+//! space it is given: when neither has changed, the fragment of the last
+//! layout is taken as it is, with everything inside.
+//!
+//! [`LayoutCache::prepare`] compares the document with what it was, and
+//! forgets the boxes that hold something that changed: the box of the
+//! element and those of all its ancestors in the flat tree. The others stay,
+//! under the exact space they were laid out in, position included: a box
+//! that moves is laid out again, so that a kept fragment is the very one a
+//! full layout gives, down to the rounding.
+//!
+//! The same memory serves within one layout, where flex, grid and
+//! shrink-to-fit containers lay their content out several times.
+
+use std::collections::HashMap;
+use std::sync::Arc;
+
+use brookite::{ComputedStyle, Display, PseudoElement, StyleMap, Viewport};
+use rutilium_dom::{Change, Document, NodeId};
+use rutilium_text::TextContext;
+
+use crate::{
+    BoxFragment, Engine, GridTracks, IntrinsicSize, MAX_DEPTH, MAX_SHRINK_DEPTH, OutOfFlow, Space,
+    Width,
+};
+
+/// Most fragments kept for one node, unless the current layout made them.
+const KEPT_PER_NODE: usize = 6;
+
+/// Most fragments kept for one node in any case.
+const MAX_PER_NODE: usize = 64;
+
+/// Depth left below a box for a fragment made at another depth to be used:
+/// far from [`MAX_DEPTH`], the depth has no effect.
+const DEPTH_MARGIN: usize = 128;
+
+/// The space a box was laid out in, to the bit.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SpaceKey {
+    cb_w: u32,
+    x: u32,
+    y: u32,
+    mode: (u8, u32),
+    cb_h: Option<u32>,
+    fixed_h: Option<u32>,
+    /// Whether the box has a block formatting context of its own, which
+    /// its parent also decides.
+    bfc: bool,
+}
+
+/// A box laid out, with what its layout left in the engine.
+struct Kept {
+    space: SpaceKey,
+    style: Arc<ComputedStyle>,
+    depth: usize,
+    /// Depth of shrink-to-fit passes it was laid out at, and how much
+    /// deeper it went.
+    shrink: usize,
+    reach: usize,
+    /// How much deeper the boxes inside are.
+    below: usize,
+    fragment: BoxFragment,
+    out_of_flow: Vec<OutOfFlow>,
+    grids: Vec<(NodeId, GridTracks)>,
+    tables: Vec<(NodeId, (f32, f32))>,
+    inline_origin: (f32, f32),
+    /// Layout that made or used it last.
+    pass: u64,
+}
+
+/// What a document was when the boxes were kept.
+struct Known {
+    document: u64,
+    version: u64,
+    viewport: (u32, u32),
+    fonts: u64,
+    styles: StyleMap,
+    /// Sizes of the images and other replaced elements.
+    sizes: HashMap<NodeId, (f32, f32)>,
+}
+
+/// Boxes of the last layouts of a document. Each cache goes with one
+/// [`TextContext`].
+#[derive(Default)]
+pub struct LayoutCache {
+    known: Option<Known>,
+    boxes: Vec<Vec<Kept>>,
+    pass: u64,
+    /// Nodes that stand for the generated content (`::before`, `::after`)
+    /// in the copy of the document that is laid out: each one keeps its
+    /// index, from `generated_base` on, from one copy to the next.
+    generated: HashMap<(NodeId, PseudoElement), usize>,
+    generated_base: usize,
+}
+
+impl std::fmt::Debug for LayoutCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LayoutCache")
+            .field("boxes", &self.boxes.iter().map(Vec::len).sum::<usize>())
+            .finish_non_exhaustive()
+    }
+}
+
+impl LayoutCache {
+    /// Forgets every box.
+    pub fn clear(&mut self) {
+        self.known = None;
+        self.boxes.clear();
+        self.generated.clear();
+        self.generated_base = 0;
+    }
+
+    /// Index of the first node of generated content in the copy of a
+    /// document of `len` nodes. It leaves room for the document to grow.
+    pub fn generated_base(&mut self, len: usize) -> usize {
+        if len > self.generated_base || self.generated_base == 0 {
+            self.clear();
+            self.generated_base = len + len / 8 + 64;
+        }
+        self.generated_base
+    }
+
+    /// Rank of the content that `which` generates for `host`.
+    pub fn generated_rank(&mut self, host: NodeId, which: PseudoElement) -> usize {
+        let next = self.generated.len();
+        *self.generated.entry((host, which)).or_insert(next)
+    }
+
+    /// Number of generated contents that have a rank.
+    #[must_use]
+    pub fn generated_count(&self) -> usize {
+        self.generated.len()
+    }
+
+    fn forget(&mut self, index: usize) {
+        if let Some(kept) = self.boxes.get_mut(index) {
+            kept.clear();
+        }
+    }
+
+    /// Forgets the box of the content that `which` generates for `host`.
+    fn forget_generated(&mut self, host: NodeId, which: PseudoElement) {
+        if let Some(rank) = self.generated.get(&(host, which)) {
+            self.forget(self.generated_base + 2 * rank);
+        }
+    }
+
+    /// Forgets the boxes that are not what `doc`, with these styles and
+    /// sizes, gives any more. To call before each layout; `doc` is the
+    /// document itself, without its generated content.
+    pub fn prepare(
+        &mut self,
+        doc: &Document,
+        styles: &StyleMap,
+        text: &TextContext,
+        viewport: Viewport,
+        intrinsic: IntrinsicSize<'_>,
+    ) {
+        // Only what has a style is shown: a document may hold many more
+        // nodes than its tree.
+        let sizes: HashMap<NodeId, (f32, f32)> = (0..doc.len())
+            .filter_map(|i| doc.id_from_index(i))
+            .filter(|node| styles.get(*node).is_some())
+            .filter_map(|node| Some((node, intrinsic(node)?)))
+            .collect();
+        let window = (viewport.width.to_bits(), viewport.height.to_bits());
+        let fonts = text.fonts_version();
+        let known = self.known.take().filter(|known| {
+            known.document == doc.identity() && known.viewport == window && known.fonts == fonts
+        });
+        let kept =
+            known.is_some_and(|known| self.forget_changes(doc, styles, &sizes, &known).is_some());
+        if !kept {
+            self.boxes.clear();
+        }
+        self.known = Some(Known {
+            document: doc.identity(),
+            version: doc.version(),
+            viewport: window,
+            fonts,
+            styles: styles.clone(),
+            sizes,
+        });
+    }
+
+    /// `None`: what changed is not known, or touches too much.
+    fn forget_changes(
+        &mut self,
+        doc: &Document,
+        styles: &StyleMap,
+        sizes: &HashMap<NodeId, (f32, f32)>,
+        known: &Known,
+    ) -> Option<()> {
+        let flat = doc.has_shadow_roots();
+        let mut marked = Marks {
+            seen: vec![false; doc.len()],
+        };
+        let mut slots = false;
+        for change in doc.changes_since(known.version)? {
+            match change {
+                Change::Attribute { node, name, .. } => {
+                    let generates = [PseudoElement::Before, PseudoElement::After]
+                        .into_iter()
+                        .filter(|which| styles.pseudo(*node, *which).is_some());
+                    let mut plain = true;
+                    for which in generates {
+                        // `content: attr(…)`.
+                        self.forget_generated(*node, which);
+                        plain = false;
+                    }
+                    // Those two only act through the styles, compared below.
+                    if !(plain && matches!(name.as_str(), "class" | "style")) {
+                        marked.mark(self, doc, *node);
+                    }
+                    slots |= matches!(name.as_str(), "slot" | "name");
+                }
+                Change::Text(node) => marked.mark(self, doc, *node),
+                Change::Children { parent, .. } => {
+                    marked.mark(self, doc, *parent);
+                    slots = true;
+                    // The number of a list item counts those before it.
+                    for child in doc.children(*parent) {
+                        if styles
+                            .get(child)
+                            .is_some_and(|style| style.display == Display::ListItem)
+                        {
+                            self.forget(child.index());
+                        }
+                    }
+                }
+                // Focus, state of a control, new shadow tree.
+                Change::State => return None,
+            }
+        }
+        styles.each_difference(&known.styles, |node, which| {
+            let Some(node) = doc.id_from_index(node) else {
+                return;
+            };
+            if let Some(which) = which {
+                self.forget_generated(node, which);
+            }
+            marked.mark(self, doc, node);
+            // The texts of a host are shown elsewhere, with its style.
+            if doc.shadow_root(node).is_some() {
+                for child in doc.children(node) {
+                    marked.mark(self, doc, child);
+                }
+            }
+        });
+        for node in sizes.keys().chain(known.sizes.keys()) {
+            if sizes.get(node) != known.sizes.get(node) {
+                marked.mark(self, doc, *node);
+            }
+        }
+        // What a slot shows depends on the children of the host and on the
+        // other slots.
+        if flat && slots {
+            for index in 0..doc.len() {
+                if let Some(node) = doc.id_from_index(index)
+                    && doc.element(node).is_some_and(|e| e.is_html("slot"))
+                {
+                    marked.mark(self, doc, node);
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// Starts a layout of a document of `len` nodes.
+    pub(crate) fn begin(&mut self, len: usize) {
+        self.pass += 1;
+        self.boxes.resize_with(len, Vec::new);
+    }
+
+    fn keep(&mut self, node: NodeId, kept: Kept) {
+        let pass = self.pass;
+        let Some(list) = self.boxes.get_mut(node.index()) else {
+            return;
+        };
+        if list.len() >= KEPT_PER_NODE {
+            // The one that has not served for the longest time.
+            let oldest = list.iter().enumerate().min_by_key(|(_, k)| k.pass);
+            if let Some((index, old)) = oldest
+                && (old.pass != pass || list.len() >= MAX_PER_NODE)
+            {
+                list.swap_remove(index);
+            }
+        }
+        list.push(kept);
+    }
+}
+
+/// Elements whose boxes are already forgotten, with those around them.
+struct Marks {
+    seen: Vec<bool>,
+}
+
+impl Marks {
+    fn mark(&mut self, cache: &mut LayoutCache, doc: &Document, node: NodeId) {
+        let flat = doc.has_shadow_roots();
+        let mut next = Some(node);
+        while let Some(node) = next {
+            match self.seen.get_mut(node.index()) {
+                Some(seen) if !*seen => *seen = true,
+                _ => return,
+            }
+            cache.forget(node.index());
+            next = if flat {
+                // The children of a shadow root are shown by its host.
+                doc.shadow_host(node).or_else(|| doc.flat_parent(node))
+            } else {
+                doc.node(node).parent
+            };
+        }
+    }
+}
+
+impl Engine<'_> {
+    /// Lays out a box in the space `space`, or takes the fragment that the
+    /// same layout gave before.
+    pub(crate) fn layout_box(
+        &mut self,
+        node: NodeId,
+        style: &Arc<ComputedStyle>,
+        space: Space,
+        depth: usize,
+    ) -> BoxFragment {
+        self.depth_peak = self.depth_peak.max(depth);
+        let bfc = self.establishes_bfc(node, style, space.mode);
+        // Floats around the box shape what is inside, unless it has a
+        // context of its own.
+        if !bfc && !self.floats.is_empty() {
+            return self.layout_box_anew(node, style, space, depth);
+        }
+        let key = SpaceKey {
+            cb_w: space.cb_w.to_bits(),
+            x: space.cb_x.to_bits(),
+            y: space.y.to_bits(),
+            mode: match space.mode {
+                Width::Stretch => (0, 0),
+                Width::ShrinkToFit => (1, 0),
+                Width::Fixed(w) => (2, w.to_bits()),
+            },
+            cb_h: space.cb_h.map(f32::to_bits),
+            fixed_h: space.fixed_h.map(f32::to_bits),
+            bfc,
+        };
+        if let Some(fragment) = self.kept_box(node, style, key, depth) {
+            return fragment;
+        }
+        let shrink = self.shrink_depth;
+        let waiting = self.out_of_flow.len();
+        let (grids, tables) = (self.grid_log.len(), self.table_log.len());
+        let overlays = self.overlays.len();
+        let outer_shrink = std::mem::replace(&mut self.shrink_peak, shrink);
+        let outer_depth = std::mem::replace(&mut self.depth_peak, depth);
+
+        let fragment = self.layout_box_anew(node, style, space, depth);
+
+        let reach = self.shrink_peak - shrink;
+        self.shrink_peak = self.shrink_peak.max(outer_shrink);
+        let below = self.depth_peak - depth;
+        self.depth_peak = self.depth_peak.max(outer_depth);
+        let grids = own_log(&mut self.grid_log, grids);
+        let tables = own_log(&mut self.table_log, tables);
+        // Floats that leave the box, or a list drawn over the page: not
+        // held by the fragment.
+        if (!bfc && !self.floats.is_empty()) || self.overlays.len() != overlays {
+            return fragment;
+        }
+        let kept = Kept {
+            space: key,
+            style: Arc::clone(style),
+            depth,
+            shrink,
+            reach,
+            below,
+            fragment: fragment.clone(),
+            out_of_flow: self.out_of_flow.get(waiting..).unwrap_or_default().to_vec(),
+            grids: grids
+                .into_iter()
+                .filter_map(|grid| Some((grid, self.grids.get(&grid)?.clone())))
+                .collect(),
+            tables: tables
+                .into_iter()
+                .filter_map(|table| Some((table, *self.table_sizes.get(&table)?)))
+                .collect(),
+            inline_origin: self.inline_origin,
+            pass: self.cache.pass,
+        };
+        self.cache.keep(node, kept);
+        fragment
+    }
+
+    fn kept_box(
+        &mut self,
+        node: NodeId,
+        style: &Arc<ComputedStyle>,
+        key: SpaceKey,
+        depth: usize,
+    ) -> Option<BoxFragment> {
+        let shrink = self.shrink_depth;
+        let pass = self.cache.pass;
+        let kept = self
+            .cache
+            .boxes
+            .get_mut(node.index())?
+            .iter_mut()
+            .find(|kept| {
+                kept.space == key
+                // The depth of shrink-to-fit passes only matters through its
+                // limit: nested boxes of this kind lay their content out
+                // twice, one pass deeper the second time.
+                && (kept.shrink == shrink
+                    || kept.shrink.max(shrink) + kept.reach < MAX_SHRINK_DEPTH)
+                && (kept.depth == depth
+                    || kept.depth.max(depth) + kept.below + DEPTH_MARGIN < MAX_DEPTH)
+                && (Arc::ptr_eq(&kept.style, style) || kept.style == *style)
+            })?;
+        kept.pass = pass;
+        self.shrink_peak = self.shrink_peak.max(shrink + kept.reach);
+        self.depth_peak = self.depth_peak.max(depth + kept.below);
+        self.inline_origin = kept.inline_origin;
+        self.out_of_flow
+            .extend(kept.out_of_flow.iter().map(|item| OutOfFlow {
+                depth: (item.depth + depth).saturating_sub(kept.depth),
+                ..item.clone()
+            }));
+        for (grid, tracks) in &kept.grids {
+            self.grids.insert(*grid, tracks.clone());
+            self.grid_log.push(*grid);
+        }
+        for (table, sizes) in &kept.tables {
+            self.table_sizes.insert(*table, *sizes);
+            self.table_log.push(*table);
+        }
+        Some(kept.fragment.clone())
+    }
+}
+
+/// The nodes logged from `start` on, each once: a kept box puts its own back
+/// in the log, which would otherwise count them at each level.
+fn own_log(log: &mut Vec<NodeId>, start: usize) -> Vec<NodeId> {
+    let mut own = log.split_off(start.min(log.len()));
+    own.sort_unstable();
+    own.dedup();
+    log.extend(own.iter().copied());
+    own
+}

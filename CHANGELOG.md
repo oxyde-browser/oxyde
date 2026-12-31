@@ -105,6 +105,8 @@ of the version.
 
 ### Fixed
 
+- A script or a form in a frame navigates that frame instead of the whole tab, unless it
+  targets `_top` or `_parent`: a hidden sign-in frame no longer replaces the page.
 - Windows: every tab could show "This tab crashed" on machines where the desktop is refused
   to the sandboxed renderer process. The process now starts with a wider access, which it
   gives up before any content. When a renderer process stops by itself, its exit code is
@@ -138,6 +140,9 @@ of the version.
 - After a change to the page, only the elements that the change can reach have their style
   computed again, instead of the whole document; the others keep the style they had. A page
   that writes and reads its geometry in turn (GitHub, YouTube) appears much sooner.
+- Only the boxes that hold something that changed are laid out again; the others are taken
+  from the last layout. On a page of 31,000 nodes that reads its geometry between two
+  changes, each layout takes about 7 ms instead of 290 ms.
 - A style sheet linked twice keeps its place in the order of the sheets each time the styles
   are computed.
 - Styles are computed faster on pages with large style sheets: a rule whose selector ends

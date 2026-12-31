@@ -1169,7 +1169,7 @@ impl Engine<'_> {
             cb_h: height,
             fixed_h: None,
         };
-        let fragment = self.layout_item(node, &style, space, depth);
+        let fragment = self.layout_box(node, &style, space, depth);
         self.out_of_flow.truncate(waiting);
         let max = fragment.border_box.w;
         // Une largeur en pourcentage ne se résout qu'une fois la piste connue.
@@ -1224,7 +1224,7 @@ impl Engine<'_> {
                     w: area_w,
                     h,
                 },
-                children: vec![Fragment::Text(Box::new(layout))],
+                children: Arc::new(vec![Fragment::Text(Box::new(layout))]),
             });
             return;
         };
@@ -1294,7 +1294,7 @@ impl Engine<'_> {
             cb_h: area_h,
             fixed_h,
         };
-        let fragment = self.layout_item(node, &style, space, depth);
+        let fragment = self.layout_box(node, &style, space, depth);
         item.out_of_flow = self.out_of_flow.split_off(waiting);
         item.fragment = Some(fragment);
     }

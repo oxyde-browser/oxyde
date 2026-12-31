@@ -57,6 +57,7 @@ pub struct TextContext {
     web_fonts: std::collections::HashSet<(String, String)>,
     /// Shaped paragraphs kept from one layout of the document to the next.
     pub shaped: ShapedCache,
+    fonts_version: u64,
 }
 
 /// Shaped paragraphs of the current and of the previous layout pass.
@@ -79,8 +80,14 @@ pub struct ShapedCache {
 impl ShapedCache {
     /// Starts a layout pass: what the last pass used stays available,
     /// what it did not use is dropped.
+    ///
+    /// A pass that shaped little, because whole boxes were taken from the
+    /// layout before, says nothing of the other paragraphs: they stay until
+    /// about as many were used.
     pub fn next_pass(&mut self) {
-        self.previous = std::mem::take(&mut self.current);
+        if self.current.len() * 2 >= self.previous.len() {
+            self.previous = std::mem::take(&mut self.current);
+        }
     }
 
     /// The paragraph shaped under `key`, before line breaking.
@@ -125,6 +132,13 @@ impl Default for TextContext {
 }
 
 impl TextContext {
+    /// A number that changes when a font is added: what was laid out before
+    /// may not look the same.
+    #[must_use]
+    pub fn fonts_version(&self) -> u64 {
+        self.fonts_version
+    }
+
     /// Crée les contextes, charge l'index des polices du système et
     /// enregistre les polices embarquées (Inter, Space Grotesk, JetBrains Mono).
     ///
@@ -139,6 +153,7 @@ impl TextContext {
             layouts: LayoutContext::new(),
             web_fonts: std::collections::HashSet::new(),
             shaped: ShapedCache::default(),
+            fonts_version: 0,
         }
     }
 
@@ -196,6 +211,7 @@ impl TextContext {
         self.web_fonts.insert(entry);
         // A new font can change which face any text is shaped with.
         self.shaped.clear();
+        self.fonts_version += 1;
         true
     }
 }

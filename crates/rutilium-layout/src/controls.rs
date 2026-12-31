@@ -199,7 +199,7 @@ impl Engine<'_> {
                 node: Some(option),
                 style: Arc::new(backdrop),
                 border_box: rect,
-                children: vec![Self::control_text(layout, rect.x + 4.0, rect)],
+                children: Arc::new(vec![Self::control_text(layout, rect.x + 4.0, rect)]),
             }));
             top += row;
         }
@@ -212,7 +212,7 @@ impl Engine<'_> {
             node: Some(node),
             style: Arc::new(border),
             border_box: frame,
-            children: rows,
+            children: Arc::new(rows),
         })
     }
 
@@ -338,7 +338,7 @@ impl Engine<'_> {
         Fragment::Text(Box::new(TextFragment {
             x,
             y,
-            layout,
+            layout: Arc::new(layout),
             // Le texte d'un contrôle n'appartient pas au texte de la page.
             text: String::new(),
             preserves_space: false,
@@ -356,7 +356,7 @@ impl Engine<'_> {
             node: None,
             style: Arc::new(style),
             border_box: rect,
-            children: Vec::new(),
+            children: Arc::default(),
         })
     }
 
