@@ -363,6 +363,7 @@ enum SheetSlot {
 #[derive(Clone, Debug)]
 pub(crate) struct LayoutEnv {
     sheets: Vec<SheetSlot>,
+    inline_sheets: std::sync::Arc<InlineSheets>,
     base: Url,
     sizes: HashMap<NodeId, (f32, f32)>,
     /// Tailles des images déjà reçues, par adresse : un `<img>` qu'un
@@ -390,6 +391,54 @@ struct SnapshotSheets {
     sheets: std::sync::Arc<Vec<Stylesheet>>,
     /// The attributes those sheets, or the browser's own, may read.
     attributes: std::sync::Arc<HashSet<String>>,
+}
+
+/// The sheets of the `<style>` elements, parsed, by their text. The page
+/// and its script engine each read them again after every change of the
+/// document: the same text gives the same sheet, whose rules are shared,
+/// and the styles computed from it still hold.
+#[derive(Debug, Default)]
+struct InlineSheets(std::sync::Mutex<KeptSheets>);
+
+#[derive(Debug, Default)]
+struct KeptSheets {
+    /// By text: the sheet, and the last reading of a document that used it.
+    sheets: HashMap<String, (Stylesheet, u64)>,
+    /// Number of readings so far.
+    readings: u64,
+}
+
+/// Readings after which a sheet that none of them used is forgotten: a
+/// script that changes a sheet again and again leaves its former texts
+/// behind. The page, its script engine and its frames read in turn.
+const KEPT_READINGS: u64 = 32;
+
+impl InlineSheets {
+    fn lock(&self) -> std::sync::MutexGuard<'_, KeptSheets> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Starts a reading of the sheets of a document.
+    fn start_reading(&self) {
+        let mut kept = self.lock();
+        kept.readings += 1;
+        let oldest = kept.readings.saturating_sub(KEPT_READINGS);
+        kept.sheets.retain(|_, (_, used)| *used >= oldest);
+    }
+
+    fn parse(&self, text: String) -> Stylesheet {
+        let mut kept = self.lock();
+        let now = kept.readings;
+        if let Some((sheet, used)) = kept.sheets.get_mut(&text) {
+            *used = now;
+            return sheet.clone();
+        }
+        let sheet = parse_stylesheet(&text);
+        kept.sheets.insert(text, (sheet.clone(), now));
+        sheet
+    }
 }
 
 /// Fingerprint of where the style sheets of `doc` come from: each `<style>`
@@ -451,7 +500,7 @@ fn snapshot_sheets(
         );
     }
     // Les `<style>` sont relus dans le document, qui a pu changer.
-    let slots = collect_sheets(doc, &env.base, env.sheets.clone());
+    let slots = collect_sheets(doc, &env.base, &env.inline_sheets, env.sheets.clone());
     let sheets = usable_sheets(&slots);
     let attributes: HashSet<String> = sheets
         .iter()
@@ -508,6 +557,8 @@ pub(crate) struct Animations {
 #[derive(Debug)]
 struct AnimationClock {
     animator: brookite::Animator,
+    /// Styles of the last computation, whoever asked for it.
+    cache: brookite::StyleCache,
     /// Instant le plus avancé communiqué à la page, en millisecondes depuis
     /// l'origine : un lanceur de tests fait avancer le temps plus vite que
     /// l'horloge réelle.
@@ -523,6 +574,7 @@ impl Animations {
             epoch: Instant::now(),
             state: std::sync::Mutex::new(AnimationClock {
                 animator: brookite::Animator::new(),
+                cache: brookite::StyleCache::default(),
                 latest: 0.0,
                 frozen: None,
             }),
@@ -573,10 +625,23 @@ impl Animations {
     ) -> (StyleMap, Option<f64>) {
         let now = self.now();
         let mut state = self.lock();
+        let state = &mut *state;
         state.animator.advance_script_animations(now);
-        let styles = brookite::compute_styles_at(doc, sheets, viewport, &mut state.animator, now);
+        let styles = brookite::compute_styles_cached(
+            doc,
+            sheets,
+            viewport,
+            Some((&mut state.animator, now)),
+            &mut state.cache,
+        );
         let time = state.animator.is_effective().then_some(now);
         (styles, time)
+    }
+
+    /// Styles of `doc` without any animation, whose state does not move.
+    fn still_styles(&self, doc: &Document, sheets: &[Stylesheet], viewport: Viewport) -> StyleMap {
+        let mut state = self.lock();
+        brookite::compute_styles_cached(doc, sheets, viewport, None, &mut state.cache)
     }
 
     /// Donne à `f` l'animateur et l'instant courant : le moteur de script
@@ -1274,6 +1339,7 @@ pub struct Page {
     base: Url,
     doc: Document,
     sheets: Vec<SheetSlot>,
+    inline_sheets: std::sync::Arc<InlineSheets>,
     /// Polices déclarées par les feuilles de style.
     fonts: Vec<FontSlot>,
     images: HashMap<NodeId, ImageSlot>,
@@ -1670,7 +1736,13 @@ fn collect_images(
 
 /// Feuilles de style du document, dans l'ordre du source. Les feuilles
 /// externes déjà chargées dans `previous` sont conservées.
-fn collect_sheets(doc: &Document, base: &Url, previous: Vec<SheetSlot>) -> Vec<SheetSlot> {
+fn collect_sheets(
+    doc: &Document,
+    base: &Url,
+    inline: &InlineSheets,
+    previous: Vec<SheetSlot>,
+) -> Vec<SheetSlot> {
+    inline.start_reading();
     let mut loaded: Vec<(Url, Option<Stylesheet>)> = previous
         .into_iter()
         .filter_map(|slot| match slot {
@@ -1701,7 +1773,7 @@ fn collect_sheets(doc: &Document, base: &Url, previous: Vec<SheetSlot>) -> Vec<S
         if brookite::is_style_element(el) {
             sheets.push(SheetSlot::Inline(Stylesheet {
                 scope,
-                ..parse_stylesheet(&doc.sheet_text(node))
+                ..inline.parse(doc.sheet_text(node))
             }));
         } else if scope.is_none()
             && el.is_html("link")
@@ -1716,7 +1788,8 @@ fn collect_sheets(doc: &Document, base: &Url, previous: Vec<SheetSlot>) -> Vec<S
             let sheet = loaded
                 .iter()
                 .position(|(u, _)| *u == target)
-                .and_then(|i| loaded.swap_remove(i).1);
+                // The order is kept: a sheet linked twice stays in its place.
+                .and_then(|i| loaded.remove(i).1);
             sheets.push(SheetSlot::External { url: target, sheet });
         }
     }
@@ -1746,7 +1819,8 @@ impl Page {
             .find_html_element(doc.root(), "base")
             .and_then(|n| doc.element(n)?.attr("href").and_then(|h| url.join(h).ok()))
             .unwrap_or_else(|| url.clone());
-        let sheets = collect_sheets(&doc, &base, Vec::new());
+        let inline_sheets = std::sync::Arc::<InlineSheets>::default();
+        let sheets = collect_sheets(&doc, &base, &inline_sheets, Vec::new());
         let images = collect_images(
             &doc,
             &base,
@@ -1847,6 +1921,7 @@ impl Page {
             doc,
             fonts,
             sheets,
+            inline_sheets,
             images,
             scripts,
             script_nodes,
@@ -2080,7 +2155,9 @@ impl Page {
         // calculés ; avant la première peinture, ils le sont ici.
         if !self.styled {
             let sheets = usable_sheets(&self.sheets);
-            let styles = brookite::compute_styles(&self.doc, &sheets, self.viewport);
+            let styles = self
+                .animations
+                .still_styles(&self.doc, &sheets, self.viewport);
             self.backgrounds.discover(&self.doc, &styles, &self.base);
         }
         self.discover_frame_resources();
@@ -2654,7 +2731,7 @@ impl Page {
     /// en ligne sont relues et la mise en page invalidée.
     fn dom_changed(&mut self) {
         let previous = std::mem::take(&mut self.sheets);
-        self.sheets = collect_sheets(&self.doc, &self.base, previous);
+        self.sheets = collect_sheets(&self.doc, &self.base, &self.inline_sheets, previous);
         // Les images qu'un script a ajoutées, ou dont il a changé l'adresse.
         let previous = std::mem::take(&mut self.images);
         self.images = collect_images(&self.doc, &self.base, self.viewport, previous);
@@ -2739,6 +2816,7 @@ impl Page {
             .collect();
         LayoutEnv {
             sheets: self.sheets.clone(),
+            inline_sheets: std::sync::Arc::clone(&self.inline_sheets),
             base: self.base.clone(),
             sizes,
             known_sizes,
@@ -4034,8 +4112,10 @@ impl Page {
         for (element, document) in documents {
             let (copy, base) = self.frame_copy(element, document);
             let previous = self.frame_sheets.remove(&element).unwrap_or_default();
-            self.frame_sheets
-                .insert(element, collect_sheets(&copy, &base, previous));
+            self.frame_sheets.insert(
+                element,
+                collect_sheets(&copy, &base, &self.inline_sheets, previous),
+            );
             for url in frame_image_targets(&copy, &base, self.viewport) {
                 if self.frame_images.len() >= MAX_IMAGES {
                     break;
@@ -4172,7 +4252,12 @@ impl Page {
         let (copy, base) = self.frame_copy(element, document);
         let sheets = match self.frame_sheets.get(&element) {
             Some(slots) => usable_sheets(slots),
-            None => usable_sheets(&collect_sheets(&copy, &base, Vec::new())),
+            None => usable_sheets(&collect_sheets(
+                &copy,
+                &base,
+                &self.inline_sheets,
+                Vec::new(),
+            )),
         };
         let viewport = Viewport {
             width: rect.w,
@@ -4739,6 +4824,19 @@ mod tests {
 
     /// An off-screen capture advances the page's clock faster than real
     /// time: `Date` follows it, like `performance.now()` and the timers.
+    #[test]
+    fn former_texts_of_a_sheet_are_forgotten() {
+        let kept = InlineSheets::default();
+        for i in 0..100 {
+            kept.start_reading();
+            let _ = kept.parse("p { color: red }".to_owned());
+            let _ = kept.parse(format!("p {{ width: {i}px }}"));
+        }
+        let sheets = &kept.lock().sheets;
+        assert!(sheets.contains_key("p { color: red }"));
+        assert!(sheets.len() <= 40, "{} sheets", sheets.len());
+    }
+
     #[test]
     fn date_follows_the_page_clock() {
         let mut p = page(

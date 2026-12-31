@@ -258,6 +258,37 @@ impl Selector {
         }
     }
 
+    /// Calls `f` with what the subject can be: the element answers one of
+    /// these keys at least. One key ([`Selector::subject_key`]), or, when it
+    /// says nothing and the subject has an `:is()` or a `:where()`, those of
+    /// its arguments: a nested rule (`&:hover`) is written that way.
+    pub fn each_subject_key<'a>(&'a self, f: &mut dyn FnMut(SubjectKey<'a>)) {
+        let key = self.subject_key();
+        let list = self.subject.pseudos.iter().find_map(|p| match p {
+            Pseudo::Is(list) | Pseudo::Where(list) => Some(list),
+            _ => None,
+        });
+        match list {
+            Some(list) if key == SubjectKey::Any => {
+                for selector in list {
+                    selector.each_subject_key(f);
+                }
+            }
+            _ => f(key),
+        }
+    }
+
+    /// The rightmost compound: what the selected element must be.
+    pub(crate) fn subject(&self) -> &Compound {
+        &self.subject
+    }
+
+    /// The compounds to the left of the subject, from right to left, each
+    /// with the combinator that ties it to the one on its right.
+    pub(crate) fn ancestors(&self) -> &[(Combinator, Compound)] {
+        &self.ancestors
+    }
+
     /// Pseudo-élément que le sélecteur désigne, s'il en désigne un.
     #[must_use]
     pub fn pseudo_element(&self) -> Option<PseudoElement> {

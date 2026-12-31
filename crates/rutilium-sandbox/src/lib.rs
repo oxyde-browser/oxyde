@@ -5,8 +5,8 @@
 //! gagne. Sous Windows, [`spawn`] lance le processus avec :
 //!
 //! - un **jeton restreint** : privilèges retirés, accès limité aux objets
-//!   ouverts à tous, aux utilisateurs ou à la session — ni les fichiers du
-//!   profil de l'utilisateur, ni son registre ;
+//!   ouverts à tous, aux utilisateurs ou à la session, donc pas les
+//!   fichiers du profil de l'utilisateur ;
 //! - un **niveau d'intégrité bas** : aucune écriture vers ce que
 //!   l'utilisateur peut modifier ;
 //! - un **objet de travail** : il meurt avec le navigateur, ne lance aucun
@@ -14,12 +14,16 @@
 //! - seulement les **poignées** qu'on lui destine (ses tubes).
 //!
 //! Le processus appelle ensuite [`harden`] sur lui-même, avant tout contenu.
+//! Until then, the main thread of a [`Policy::Locked`] process can read what
+//! the user can: the system libraries would not all initialize otherwise.
+//!
 //! Un processus qui doit parler au réseau reçoit un bac à sable moins
 //! serré : voir [`Policy`].
 //!
 //! LIMITES CONNUES : ce n'est pas un `AppContainer` — le processus peut
 //! encore lire ce qui est lisible par tous (fichiers du système, dossiers
-//! partagés) et ouvrir des connexions réseau ; le verrouillage de `win32k`
+//! partagés) et ouvrir des connexions réseau ; it can also read the registry
+//! of the user, except the keys that Windows closes to restricted tokens ; le verrouillage de `win32k`
 //! n'est pas appliqué. Hors de Windows, le processus est lancé sans bac à
 //! sable, et [`Process::is_sandboxed`] le dit.
 
@@ -77,6 +81,20 @@ impl Process {
             }
             #[cfg(windows)]
             Inner::Restricted(child) => child.kill(),
+        }
+    }
+
+    /// Exit code of the process, `None` while it runs or when the system
+    /// gives none. Under Windows, a code in `0xC…` is the reason the system
+    /// had to stop the process, or to refuse to start it.
+    pub fn exit_code(&mut self) -> Option<u32> {
+        match &mut self.inner {
+            Inner::Plain(child) => {
+                let status = child.try_wait().ok().flatten()?;
+                status.code().map(i32::cast_unsigned)
+            }
+            #[cfg(windows)]
+            Inner::Restricted(child) => child.exit_code(),
         }
     }
 
@@ -183,9 +201,9 @@ mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    // Le binaire de test sert lui-même d'enfant : relancé sur l'un des tests
-    // « sonde » ci-dessous (ignorés en temps normal), il rapporte sur sa
-    // sortie ce que le bac à sable lui laisse faire.
+    // The test binary is its own child: started with `--sonde`, it runs one
+    // of the probes before `main` (see `windows::tests`) and reports on its
+    // output what the sandbox lets it do.
 
     fn secret() -> PathBuf {
         std::env::temp_dir().join("rutilium-bac-a-sable-secret.txt")
@@ -196,45 +214,30 @@ mod tests {
     }
 
     /// Sonde : tente ce qu'un processus de rendu pris voudrait faire.
-    #[test]
-    #[ignore = "sonde lancée par `sandboxed_child_is_confined`"]
     #[expect(clippy::print_stdout, reason = "la sonde rapporte sur sa sortie")]
-    fn probe() {
+    pub(crate) fn probe() {
+        let reads = || std::fs::read_to_string(secret()).is_ok_and(|text| text == "confidentiel");
+        let registry = windows::tests::private_key_opens;
         println!("SONDE vivante");
-        let read = std::fs::read_to_string(secret()).is_ok_and(|text| text == "confidentiel");
-        println!("SONDE lecture {read}");
+        println!("SONDE lecture-avant {}", reads());
+        println!("SONDE registre-avant {}", registry());
+        // What the starting token allows ends here, as for a renderer.
+        println!("SONDE durcissement {:?}", harden());
+        println!("SONDE lecture {}", reads());
+        println!("SONDE registre {}", registry());
         let written = std::fs::write(intruder(), "intrus").is_ok();
         println!("SONDE ecriture {written}");
         let launched = std::env::current_exe()
             .and_then(|exe| Command::new(exe).arg("--list").output())
             .is_ok();
         println!("SONDE lancement {launched}");
-        println!("SONDE durcissement {:?}", harden());
-    }
-
-    /// Sonde : attend la fin de son entrée standard.
-    #[test]
-    #[ignore = "sonde lancée par `killing_a_sandboxed_child_closes_its_pipes`"]
-    fn wait_for_input() {
-        let mut sink = Vec::new();
-        let _ = io::stdin().read_to_end(&mut sink);
-    }
-
-    fn probe_arguments(name: &str) -> Vec<String> {
-        vec![
-            "--ignored".to_owned(),
-            "--exact".to_owned(),
-            format!("tests::{name}"),
-            "--nocapture".to_owned(),
-        ]
     }
 
     /// Lance la sonde `probe` et rend ses constats : (nom, valeur).
     fn run_probe(policy: Option<Policy>) -> Vec<(String, String)> {
         let sandboxed = policy.is_some();
         let exe = std::env::current_exe().expect("binaire de test");
-        let arguments = probe_arguments("probe");
-        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let arguments = ["--sonde", "confinement"];
         let mut spawned = match policy {
             Some(policy) => spawn(&exe, &arguments, policy),
             None => spawn_unsandboxed(&exe, &arguments),
@@ -267,8 +270,10 @@ mod tests {
     fn sandboxed_child_is_confined() {
         std::fs::write(secret(), "confidentiel").expect("fichier témoin");
         let _ = std::fs::remove_file(intruder());
+        windows::tests::create_private_key();
 
         let inside = run_probe(Some(Policy::Locked));
+        windows::tests::remove_private_key();
         let wrote = intruder().exists();
         let _ = std::fs::remove_file(intruder());
         // La sonde a bien tourné, par ses tubes, dans le bac à sable.
@@ -277,6 +282,15 @@ mod tests {
                 .iter()
                 .any(|(name, _)| name == "vivante" || name == "lecture"),
             "la sonde n'a rien rapporté : {inside:?}"
+        );
+        // Control: the main thread did start with the access of the user,
+        // which `harden` then took away.
+        assert_eq!(finding(&inside, "lecture-avant"), "true");
+        assert_eq!(finding(&inside, "registre-avant"), "true");
+        assert_eq!(
+            finding(&inside, "registre"),
+            "false",
+            "registry of the user read"
         );
         assert_eq!(
             finding(&inside, "lecture"),
@@ -318,8 +332,7 @@ mod tests {
     #[test]
     fn killing_a_sandboxed_child_closes_its_pipes() {
         let exe = std::env::current_exe().expect("binaire de test");
-        let arguments = probe_arguments("wait_for_input");
-        let arguments: Vec<&str> = arguments.iter().map(String::as_str).collect();
+        let arguments = ["--sonde", "attente"];
         let mut spawned = spawn(&exe, &arguments, Policy::Locked).expect("lancement");
         // L'entrée reste ouverte : la sonde attend. On la tue.
         spawned.process.kill();

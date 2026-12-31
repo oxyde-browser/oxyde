@@ -287,9 +287,12 @@ Done:
   tab" closes the tab.
 - **Windows sandbox** (`rutilium-sandbox`): the renderer process is started with a restricted
   token (privileges removed; access limited to what is open to everyone, to users or to the
-  session, so neither the profile files nor the user's registry), a low integrity level (no
+  session, so not the profile files, nor the registry keys that Windows closes to
+  restricted tokens; it opens the others to them, for reading), a low integrity level (no
   writes), a job object (it dies with the browser, starts no process, has neither clipboard
-  nor system settings) and only the handles of its pipes. It then hardens itself: no code
+  nor system settings) and only the handles of its pipes. Its main thread starts with a wider
+  token, as the window libraries of the system may not initialize otherwise, and gives it up
+  before any content; no other renderer process can take that token. It then hardens itself: no code
   generated at run time, no extension points, no remote library. A test starts a probe in
   the sandbox and observes these refusals, with a control outside the sandbox to back it up.
   `--no-sandbox` gives it up, for diagnosis. It is the only crate of the project that
