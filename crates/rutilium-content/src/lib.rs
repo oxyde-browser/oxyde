@@ -29,7 +29,7 @@ pub use brookite::Viewport;
 use brookite::{Color, StyleMap, Stylesheet, parse_stylesheet};
 use rutilium_dom::{Document, NodeId};
 pub use rutilium_html::encoding;
-use rutilium_layout::{Fragment, LayoutTree};
+use rutilium_layout::LayoutTree;
 use rutilium_paint::DisplayList;
 pub use rutilium_paint::Image;
 use rutilium_text::TextContext;
@@ -3801,10 +3801,9 @@ impl Page {
             }
             tree.offset(scroll_id(element))
         };
-        let root = view.tree.root.as_ref()?;
         let inner = rutilium_layout::hit_test_scrolled(
             &view.copy,
-            root,
+            &view.tree,
             left + own.0,
             top + own.1,
             &|_| (0.0, 0.0),
@@ -4770,10 +4769,6 @@ impl Page {
             .map_or(Color::WHITE, rutilium_paint::canvas_color)
     }
 
-    fn root_fragment(&self) -> Option<&Fragment> {
-        self.tree.as_ref()?.root.as_ref()
-    }
-
     /// Nœud situé au point (`x`, `y`) de la page.
     #[must_use]
     pub fn node_at(&self, x: f32, y: f32) -> Option<NodeId> {
@@ -4781,7 +4776,7 @@ impl Page {
         let offset = |node: Option<NodeId>| {
             tree.offset(node.map_or(rutilium_compositor::ROOT_SCROLLER, scroll_id))
         };
-        rutilium_layout::hit_test_scrolled(&self.doc, self.root_fragment()?, x, y, &offset)
+        rutilium_layout::hit_test_scrolled(&self.doc, self.tree.as_ref()?, x, y, &offset)
     }
 
     /// Cible du lien qui contient `node`, s'il y en a un.
@@ -4948,6 +4943,42 @@ mod tests {
         assert!(!p.set_stylesheet(&pending[0], ""), "déjà fournie");
         assert!(p.update(&mut text, VIEWPORT));
         assert_eq!(p.content_height(), 50.0);
+    }
+
+    #[test]
+    fn a_generated_box_stacks_at_its_place_in_the_document() {
+        // The backdrop of a section, drawn by `::before`, has the same
+        // `z-index` as the content that follows it: the content is above,
+        // for the eye and for the pointer. `::after` comes last.
+        let mut p = page(
+            "<style>body{margin:0} #s{position:relative; height:100px}
+               #s::before{content:''; position:absolute; inset:0; z-index:1; background:#f00}
+               #s::after{content:''; position:absolute; inset:0 0 50px; z-index:1; background:#00f}
+               a{display:block; position:relative; z-index:1; height:100px; background:#0f0}
+             </style><div id=s><a href=/in>x</a></div>",
+        );
+        let mut text = TextContext::new();
+        assert!(p.update(&mut text, VIEWPORT));
+        let colors: Vec<Color> = p
+            .display_list()
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Rect { color, .. } if color.a > 0 => Some(*color),
+                _ => None,
+            })
+            .collect();
+        let (red, green, blue) = (
+            Color::rgb(255, 0, 0),
+            Color::rgb(0, 255, 0),
+            Color::rgb(0, 0, 255),
+        );
+        let painted: Vec<Color> = colors
+            .into_iter()
+            .filter(|c| [red, green, blue].contains(c))
+            .collect();
+        assert_eq!(painted, [red, green, blue]);
+        assert!(p.link_at(200.0, 80.0).is_some());
     }
 
     #[test]

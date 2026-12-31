@@ -94,6 +94,22 @@ pub struct BoxFragment {
     /// Fragments enfants, dans l'ordre de peinture. Shared: a fragment kept
     /// from one layout to the next is not copied.
     pub children: Arc<Vec<Fragment>>,
+    /// Node of a box of generated content, which the document does not know:
+    /// `node` is `None`, see [`LayoutTree::forget_nodes_from`]. It only tells
+    /// the place of the box in [`LayoutTree::order`].
+    pub forgotten: Option<NodeId>,
+}
+
+impl BoxFragment {
+    /// Rank of the box in the document, from [`LayoutTree::order`]; the
+    /// highest one for a box that stands for no node.
+    #[must_use]
+    pub fn rank(&self, order: &[u32]) -> u32 {
+        self.node
+            .or(self.forgotten)
+            .and_then(|node| order.get(node.index()).copied())
+            .unwrap_or(u32::MAX)
+    }
 }
 
 /// Fragment de texte : un contexte de mise en forme en ligne complet.
@@ -219,7 +235,6 @@ impl LayoutTree {
             *root = new;
         }
         self.grids.retain(|node, _| node.index() < len);
-        self.order.truncate(len);
     }
 }
 
@@ -247,6 +262,7 @@ fn without_nodes(fragment: &Fragment, len: usize) -> Option<Fragment> {
                 return None;
             }
             Some(Fragment::Box(BoxFragment {
+                forgotten: b.forgotten.or(b.node.filter(|_| foreign(b))),
                 node: b.node.filter(|_| !foreign(b)),
                 style: Arc::clone(&b.style),
                 border_box: b.border_box,
@@ -416,7 +432,8 @@ fn document_order(doc: &Document, styles: &StyleMap) -> Vec<u32> {
 /// Enfants d'une boîte dans l'ordre où ils se peignent (CSS 2, annexe E,
 /// en version simplifiée) : les boîtes positionnées d'indice `z-index`
 /// négatif, puis le contenu ordinaire, puis les boîtes positionnées d'indice
-/// nul ou positif ; à indice égal, l'ordre du document.
+/// nul ou positif ; à indice égal, l'ordre du document, donné par `order`
+/// ([`LayoutTree::order`]).
 ///
 /// LIMITE : l'ordre est établi entre les enfants directs d'une boîte, pas à
 /// l'échelle de tout un contexte d'empilement. La peinture, elle, ordonne
@@ -424,25 +441,24 @@ fn document_order(doc: &Document, styles: &StyleMap) -> Vec<u32> {
 /// chercher la boîte sous un point, qui peut donc différer de la boîte
 /// peinte au-dessus quand des boîtes positionnées se recouvrent.
 #[must_use]
-pub fn paint_order(children: &[Fragment]) -> Vec<&Fragment> {
+pub fn paint_order<'a>(children: &'a [Fragment], order: &[u32]) -> Vec<&'a Fragment> {
     // Une boîte transformée s'empile comme une boîte positionnée.
     let layer = |fragment: &Fragment| match fragment {
         Fragment::Box(b) if b.style.is_positioned() || b.style.is_transformed() => {
-            Some(b.style.z_index.unwrap_or(0))
+            Some((b.style.z_index.unwrap_or(0), b.rank(order)))
         }
         _ => None,
     };
-    let mut below: Vec<(i32, &Fragment)> = Vec::new();
-    let mut above: Vec<(i32, &Fragment)> = Vec::new();
+    let mut below: Vec<((i32, u32), &Fragment)> = Vec::new();
+    let mut above: Vec<((i32, u32), &Fragment)> = Vec::new();
     let mut ordered: Vec<&Fragment> = Vec::with_capacity(children.len());
     for child in children {
         match layer(child) {
-            Some(z) if z < 0 => below.push((z, child)),
+            Some(z) if z.0 < 0 => below.push((z, child)),
             Some(z) => above.push((z, child)),
             None => ordered.push(child),
         }
     }
-    // Tris stables : l'ordre du document départage les indices égaux.
     below.sort_by_key(|(z, _)| *z);
     above.sort_by_key(|(z, _)| *z);
     let mut out: Vec<&Fragment> = below.into_iter().map(|(_, f)| f).collect();
@@ -528,8 +544,22 @@ pub fn scrollable_extent(b: &BoxFragment) -> (f32, f32) {
 
 /// Nœud du document situé au point (`x`, `y`) de la page, le plus profond.
 #[must_use]
-pub fn hit_test(doc: &Document, fragment: &Fragment, x: f32, y: f32) -> Option<NodeId> {
-    hit_test_scrolled(doc, fragment, x, y, &|_| (0.0, 0.0))
+pub fn hit_test(doc: &Document, tree: &LayoutTree, x: f32, y: f32) -> Option<NodeId> {
+    hit_test_scrolled(doc, tree, x, y, &|_| (0.0, 0.0))
+}
+
+/// Comme [`hit_test`], le contenu des boîtes défilantes étant décalé de
+/// `scroll` ; (`x`, `y`) est un point de la page, défilement de la fenêtre
+/// compris.
+#[must_use]
+pub fn hit_test_scrolled(
+    doc: &Document,
+    tree: &LayoutTree,
+    x: f32,
+    y: f32,
+    scroll: ScrollOffsets<'_>,
+) -> Option<NodeId> {
+    hit_fragment(doc, &tree.order, tree.root.as_ref()?, x, y, scroll)
 }
 
 /// Nœud atteint au point (`x`, `y`) dans les boîtes fixes de `fragment` et de
@@ -539,6 +569,7 @@ pub fn hit_test(doc: &Document, fragment: &Fragment, x: f32, y: f32) -> Option<N
 /// LIMITE : un ancêtre transformé, qui devrait les contenir, est ignoré.
 fn hit_fixed(
     doc: &Document,
+    order: &[u32],
     fragment: &Fragment,
     x: f32,
     y: f32,
@@ -546,26 +577,25 @@ fn hit_fixed(
 ) -> Option<NodeId> {
     match fragment {
         Fragment::Box(b) if b.style.position == Position::Fixed => {
-            hit_test_scrolled(doc, fragment, x, y, scroll)
+            hit_fragment(doc, order, fragment, x, y, scroll)
         }
-        Fragment::Box(b) => paint_order(&b.children)
+        Fragment::Box(b) => paint_order(&b.children, order)
             .into_iter()
             .rev()
-            .find_map(|c| hit_fixed(doc, c, x, y, scroll)),
+            .find_map(|c| hit_fixed(doc, order, c, x, y, scroll)),
         Fragment::Text(t) => t
             .boxes
             .iter()
             .rev()
-            .find_map(|c| hit_fixed(doc, c, x, y, scroll)),
+            .find_map(|c| hit_fixed(doc, order, c, x, y, scroll)),
     }
 }
 
-/// Comme [`hit_test`], le contenu des boîtes défilantes étant décalé de
-/// `scroll` ; (`x`, `y`) est un point de la page, défilement de la fenêtre
-/// compris.
-#[must_use]
-pub fn hit_test_scrolled(
+/// Node reached at the point (`x`, `y`) in `fragment`, `order` being that of
+/// the tree.
+fn hit_fragment(
     doc: &Document,
+    order: &[u32],
     fragment: &Fragment,
     x: f32,
     y: f32,
@@ -592,10 +622,10 @@ pub fn hit_test_scrolled(
                 if !padding_box(b).contains(x, y) {
                     // Hors de la boîte, seules ses descendantes fixes restent
                     // atteignables : c'est la fenêtre qui les contient.
-                    return paint_order(&b.children)
+                    return paint_order(&b.children, order)
                         .into_iter()
                         .rev()
-                        .find_map(|c| hit_fixed(doc, c, x, y, scroll))
+                        .find_map(|c| hit_fixed(doc, order, c, x, y, scroll))
                         .or_else(own);
                 }
                 let (sx, sy) = b.node.map_or((0.0, 0.0), |node| scroll(Some(node)));
@@ -604,10 +634,10 @@ pub fn hit_test_scrolled(
                 // Les enfants peuvent déborder de leur parent : on les teste toujours.
                 (x, y)
             };
-            paint_order(&b.children)
+            paint_order(&b.children, order)
                 .into_iter()
                 .rev()
-                .find_map(|c| hit_test_scrolled(doc, c, cx, cy, scroll))
+                .find_map(|c| hit_fragment(doc, order, c, cx, cy, scroll))
                 .or_else(own)
         }
         Fragment::Text(t) => {
@@ -615,7 +645,7 @@ pub fn hit_test_scrolled(
                 .boxes
                 .iter()
                 .rev()
-                .find_map(|c| hit_test_scrolled(doc, c, x, y, scroll))
+                .find_map(|c| hit_fragment(doc, order, c, x, y, scroll))
             {
                 return Some(hit);
             }
@@ -949,6 +979,7 @@ fn decoration_boxes(
             let bottom = (y + piece.baseline + descent + padding.bottom + bw.bottom).round();
             let (left, right) = ((x + left).round(), (x + right).round());
             Some(BoxFragment {
+                forgotten: None,
                 node: Some(element.node),
                 style,
                 border_box: Rect {
@@ -1522,6 +1553,7 @@ impl Engine<'_> {
         }
 
         BoxFragment {
+            forgotten: None,
             node: Some(node),
             style: Arc::clone(style),
             border_box,
@@ -3140,9 +3172,8 @@ mod tests {
              <div id=o style='overflow:hidden;height:10px'></div>",
             200.0,
         );
-        let root = tree.root.as_ref().expect("racine");
         // La première ligne commence à droite du flottant.
-        let hit = hit_test(&doc, root, 105.0, 10.0).expect("texte à côté du flottant");
+        let hit = hit_test(&doc, &tree, 105.0, 10.0).expect("texte à côté du flottant");
         let in_paragraph = doc
             .ancestors(hit)
             .chain([hit])
@@ -3391,7 +3422,7 @@ mod tests {
         assert_eq!(rect(&doc, &tree, "b").y, 50.0);
         let root = tree.root.as_ref().expect("racine");
         let id_at = |x: f32, y: f32| {
-            hit_test(&doc, root, x, y)
+            hit_test(&doc, &tree, x, y)
                 .and_then(|n| doc.element(n))
                 .and_then(|e| e.id().map(str::to_owned))
         };
@@ -3525,7 +3556,7 @@ mod tests {
         assert_eq!(padding_box(scroller).h, 50.0);
         let id_at = |x: f32, y: f32, top: f32| {
             let node = scroller.node;
-            hit_test_scrolled(&doc, root, x, y, &|n| {
+            hit_test_scrolled(&doc, &tree, x, y, &|n| {
                 if n.is_some() && n == node {
                     (0.0, top)
                 } else {
@@ -3552,14 +3583,13 @@ mod tests {
              <p><a id=lien href=x>lien cliquable</a></p>",
             500.0,
         );
-        let root = tree.root.as_ref().expect("racine");
-        let hit = hit_test(&doc, root, 10.0, 15.0).expect("nœud touché");
+        let hit = hit_test(&doc, &tree, 10.0, 15.0).expect("nœud touché");
         let link = doc
             .ancestors(hit)
             .chain([hit])
             .find(|n| doc.element(*n).is_some_and(|e| e.id() == Some("lien")));
         assert!(link.is_some(), "le clic doit tomber dans le lien");
-        assert!(hit_test(&doc, root, 10.0, 500.0).is_none());
+        assert!(hit_test(&doc, &tree, 10.0, 500.0).is_none());
     }
 
     #[test]
@@ -3657,8 +3687,7 @@ mod tests {
              <div id=voile><div id=dedans style='height: 2000px'></div></div>",
             500.0,
         );
-        let root = tree.root.as_ref().expect("racine");
-        let hit = hit_test(&doc, root, 250.0, 300.0).expect("boîte fixe touchée");
+        let hit = hit_test(&doc, &tree, 250.0, 300.0).expect("boîte fixe touchée");
         assert_eq!(
             doc.element(hit).and_then(|e| e.id()),
             Some("dedans"),

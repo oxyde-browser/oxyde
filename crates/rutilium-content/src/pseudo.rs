@@ -207,14 +207,18 @@ mod tests {
 
     /// All there is in a layout, one line per fragment.
     fn describe(tree: &LayoutTree) -> Vec<String> {
-        fn walk(fragment: &Fragment, out: &mut Vec<String>) {
+        fn walk(fragment: &Fragment, order: &[u32], out: &mut Vec<String>) {
             match fragment {
                 Fragment::Box(b) => {
                     out.push(format!(
-                        "{:?} {:?} {:?} {:?}",
-                        b.node, b.border_box, b.style.display, b.style.color
+                        "{:?} {:?} {:?} {:?} {}",
+                        b.node,
+                        b.border_box,
+                        b.style.display,
+                        b.style.color,
+                        b.rank(order)
                     ));
-                    b.children.iter().for_each(|c| walk(c, out));
+                    b.children.iter().for_each(|c| walk(c, order, out));
                 }
                 Fragment::Text(t) => {
                     out.push(format!(
@@ -228,13 +232,15 @@ mod tests {
                     for d in &t.decorations {
                         out.push(format!("around {:?} {:?}", d.node, d.border_box));
                     }
-                    t.boxes.iter().for_each(|c| walk(c, out));
+                    t.boxes.iter().for_each(|c| walk(c, order, out));
                 }
             }
             out.push("end".to_owned());
         }
         let mut out = vec![format!("{} {}", tree.width, tree.height)];
-        tree.root.iter().for_each(|root| walk(root, &mut out));
+        tree.root
+            .iter()
+            .for_each(|root| walk(root, &tree.order, &mut out));
         let mut grids: Vec<_> = tree.grids.iter().map(|g| format!("{g:?}")).collect();
         grids.sort_unstable();
         out.extend(grids);

@@ -696,6 +696,7 @@ impl Engine<'_> {
             };
             let h = fixed_h.unwrap_or_else(|| layout.layout.height());
             item.fragment = Some(BoxFragment {
+                forgotten: None,
                 node: None,
                 style,
                 border_box: Rect {

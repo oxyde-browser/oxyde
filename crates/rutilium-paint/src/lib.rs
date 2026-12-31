@@ -1394,13 +1394,7 @@ fn paint_box(
         );
         // À indice égal, l'ordre du document : la mise en page range une
         // boîte hors flux sous son bloc conteneur, pas à sa place.
-        let rank = |h: &Hoisted<'_>| {
-            h.fragment
-                .node
-                .and_then(|node| list.order.get(node.index()).copied())
-                .unwrap_or(u32::MAX)
-        };
-        hoisted.sort_by_key(|h| (h.z, rank(h)));
+        hoisted.sort_by_key(|h| (h.z, h.fragment.rank(&list.order)));
     }
     for below in hoisted.iter().filter(|h| h.z < 0) {
         paint_hoisted(list, below, images, frames);

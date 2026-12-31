@@ -1136,6 +1136,7 @@ impl Engine<'_> {
                     Some(style) => {
                         let (top, bottom) = row_border[r];
                         children.push(Fragment::Box(BoxFragment {
+                            forgotten: None,
                             node: rows[r].node,
                             style: Arc::clone(style),
                             border_box: Rect {
@@ -1156,6 +1157,7 @@ impl Engine<'_> {
                     let top = row_y[first] - row_border[first].0;
                     let bottom = row_y[last] + row_h[last] + row_border[last].1;
                     fragments.push(Fragment::Box(BoxFragment {
+                        forgotten: None,
                         node: group.node,
                         style: without_borders(style, [true; 4]),
                         border_box: Rect {

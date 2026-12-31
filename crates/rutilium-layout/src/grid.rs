@@ -1216,6 +1216,7 @@ impl Engine<'_> {
             item.out_of_flow = self.out_of_flow.split_off(waiting);
             let h = area_h.unwrap_or_else(|| layout.layout.height());
             item.fragment = Some(BoxFragment {
+                forgotten: None,
                 node: None,
                 style,
                 border_box: Rect {

@@ -196,6 +196,7 @@ impl Engine<'_> {
             let mut backdrop = ComputedStyle::initial();
             backdrop.background_color = shown.background_color;
             rows.push(Fragment::Box(BoxFragment {
+                forgotten: None,
                 node: Some(option),
                 style: Arc::new(backdrop),
                 border_box: rect,
@@ -209,6 +210,7 @@ impl Engine<'_> {
         border.position = brookite::Position::Relative;
         border.z_index = Some(i32::MAX);
         Fragment::Box(BoxFragment {
+            forgotten: None,
             node: Some(node),
             style: Arc::new(border),
             border_box: frame,
@@ -353,6 +355,7 @@ impl Engine<'_> {
         style.background_color = color;
         style.border_radius = radius;
         Fragment::Box(BoxFragment {
+            forgotten: None,
             node: None,
             style: Arc::new(style),
             border_box: rect,
