@@ -16,7 +16,7 @@ fn main() {
                 let _ = std::io::Read::read_to_string(&mut s.stdout, &mut out);
                 s.process.wait();
                 println!(
-                    "  {policy:?} exit {:#x?} out {} bytes",
+                    "  {policy:?} exit {:08x?} out {} bytes",
                     s.process.exit_code(),
                     out.len()
                 );
