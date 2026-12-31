@@ -374,10 +374,7 @@ impl RemoteFrame {
 fn launch() -> std::io::Result<rutilium_sandbox::Spawned> {
     let executable = std::env::current_exe()?;
     let language = crate::lang::argument();
-    let mut arguments = vec!["--type=renderer", language.as_str()];
-    if super::cross_site_frames() {
-        arguments.push("--cross-site-frames");
-    }
+    let arguments = ["--type=renderer", language.as_str()];
     if SANDBOX.load(Ordering::Relaxed) {
         match rutilium_sandbox::spawn(&executable, &arguments, rutilium_sandbox::Policy::Locked) {
             Ok(spawned) => return Ok(spawned),
@@ -1676,9 +1673,7 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
             };
             {
                 let lock = locked(lock);
-                // With `--cross-site-frames`, the process also holds frames
-                // of other sites, which ask for their own resources.
-                if !lock.allows(&initiator) && !super::cross_site_frames() {
+                if !lock.allows(&initiator) {
                     return refused(
                         &target,
                         "the resource was requested on behalf of another site.",
@@ -1711,7 +1706,7 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
             commit(&target, loader::post_http(&target, &form))
         }
         NetworkRequest::Script(request) => {
-            if !locked(lock).allows(&request.initiator) && !super::cross_site_frames() {
+            if !locked(lock).allows(&request.initiator) {
                 return NetworkReply::Script(Err(
                     "the request was sent on behalf of another site".to_owned()
                 ));

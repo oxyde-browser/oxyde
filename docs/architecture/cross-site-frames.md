@@ -22,8 +22,7 @@ the page's process does not weaken that rule; loading a frame of another site do
 | --- | --- | --- |
 | Same origin | Page's process, ordinary window | Nothing: they may script each other |
 | Same site, other origin | Page's process | The script engine: opaque windows, messages as text |
-| Other site | Not loaded (target: a process of its own) | The operating system and the browser's site lock |
-| Other site, with `--cross-site-frames` | Page's process | The script engine only; for measurements |
+| Other site | A process of its own (not loaded with `--single-process`) | The operating system and the browser's site lock |
 
 ## The boundary between origins in one process
 
@@ -72,7 +71,7 @@ that kept the window of a frame from before its load keeps the old, empty one.
 | Step | Content | Size | State |
 | --- | --- | --- | --- |
 | 1 | Boundary between origins in scripts | medium | done |
-| 2 | Frames of the page's site are loaded; `--cross-site-frames` for the others, off by default | small | done |
+| 2 | Frames of the page's site are loaded | small | done |
 | 3 | Complete the painting of frames: linked style sheets and images (done), scrolling and clicks (done), background images (done), web fonts (done for a frame of the page's origin; the page and its frames share one set of font families, so a frame of another origin brings none), nested frames (drawn, four deep; they do not scroll nor take clicks of their own), pointer moves and buttons, typing (done). Left: the caret in a text field of a frame, the scroll position seen by a frame's scripts, `:hover` | medium | done |
 | 4a | Remote windows in the engine: a frame the page may not hold, and the window that embeds a page, are opaque windows whose messages are queued for the embedder (`Page::remote_frames`, `set_embedded`, `take_remote_messages`, `deliver_remote_message`) | medium | done |
 | 4b | A process per site of frame: the page's process names its remote frames, the browser starts a process for each, locked to its site, and carries the messages between processes after checking the sender's origin and the target's site | large | done |
@@ -161,6 +160,6 @@ To try a remote frame by hand in the real window, `cargo run --release -p rutili
 two_sites` serves a page and its frame under two local names, which are two sites, and opens
 it in the browser built next to it.
 
-`--cross-site-frames` is to be removed once a remote frame takes input (step 6) and the
-measurements that use the option are done: until then it is the only way to see such a
-frame without a renderer process.
+The `--cross-site-frames` option, which loaded such frames in the page's process to measure
+real sites, is gone: with a process per frame, none of the six sites compared did worse
+without it.

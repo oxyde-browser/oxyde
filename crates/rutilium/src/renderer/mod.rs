@@ -18,9 +18,7 @@
 //! only exchange messages (`postMessage`), which the browser carries after
 //! checking that each process speaks for its own site and that the
 //! message is meant for the site of the process that receives it.
-//! `--cross-site-frames` loads those frames in the page's process
-//! instead, to measure what real sites need: the process then asks for
-//! resources on behalf of other sites, without their cookies.
+//! Without renderer processes (`--single-process`), it stays empty.
 //!
 //! The picture of such a frame is put in its page's by the browser: the
 //! page's picture only keeps the place, and the size, of the frame.
@@ -35,31 +33,14 @@
 //! même site ont chacun leur processus ; la
 //! lecture de l'arbre d'accessibilité d'une page distante n'est pas faite.
 
-use std::sync::atomic::{AtomicBool, Ordering};
-
 use url::Url;
 
 pub(crate) mod child;
 pub(crate) mod host;
 pub(crate) mod protocol;
 
-/// True once `--cross-site-frames` was given.
-static CROSS_SITE_FRAMES: AtomicBool = AtomicBool::new(false);
-
-/// Also loads the frames of another site than their page
-/// (`--cross-site-frames`), in the process of the page. Off by default:
-/// between such a frame and its page, only the script engine stands.
-pub(crate) fn allow_cross_site_frames() {
-    CROSS_SITE_FRAMES.store(true, Ordering::Relaxed);
-}
-
-/// True if frames of another site than their page are loaded.
-pub(crate) fn cross_site_frames() -> bool {
-    CROSS_SITE_FRAMES.load(Ordering::Relaxed)
-}
-
-/// Which frames of another origin a page may load: those of its site, the
-/// unit a renderer process is locked to.
+/// Which frames of another origin a page may load itself: those of its
+/// site, the unit a renderer process is locked to.
 pub(crate) fn frame_allowed(frame: &Url, page: &Url) -> bool {
-    sagenite::same_site(frame, page) || cross_site_frames()
+    sagenite::same_site(frame, page)
 }
