@@ -29,7 +29,7 @@ pub use brookite::Viewport;
 use brookite::{Color, StyleMap, Stylesheet, parse_stylesheet};
 use rutilium_dom::{Document, NodeId};
 pub use rutilium_html::encoding;
-use rutilium_layout::{Fragment, LayoutTree};
+use rutilium_layout::LayoutTree;
 use rutilium_paint::DisplayList;
 pub use rutilium_paint::Image;
 use rutilium_text::TextContext;
@@ -791,6 +791,7 @@ pub(crate) fn layout_snapshot(
     env: &LayoutEnv,
     viewport: (f32, f32),
     text: &mut TextContext,
+    cache: &mut rutilium_layout::LayoutCache,
 ) -> (
     StyleMap,
     LayoutTree,
@@ -820,7 +821,7 @@ pub(crate) fn layout_snapshot(
                     .flatten()
             })
     };
-    let tree = pseudo::layout(doc, &styles, text, viewport, &intrinsic);
+    let tree = pseudo::layout(doc, &styles, text, viewport, &intrinsic, cache);
     (styles, tree, time, attributes)
 }
 
@@ -1377,6 +1378,8 @@ pub struct Page {
     styles: StyleMap,
     tree: Option<LayoutTree>,
     list: DisplayList,
+    /// Boxes kept from one layout of the page to the next.
+    layout_cache: rutilium_layout::LayoutCache,
     viewport: Viewport,
     /// Animations et transitions en cours, partagées avec le moteur de script.
     animations: std::sync::Arc<Animations>,
@@ -1945,6 +1948,7 @@ impl Page {
             styles: StyleMap::default(),
             tree: None,
             list: DisplayList::default(),
+            layout_cache: rutilium_layout::LayoutCache::default(),
             viewport: Viewport {
                 width: 0.0,
                 height: 0.0,
@@ -3797,10 +3801,9 @@ impl Page {
             }
             tree.offset(scroll_id(element))
         };
-        let root = view.tree.root.as_ref()?;
         let inner = rutilium_layout::hit_test_scrolled(
             &view.copy,
-            root,
+            &view.tree,
             left + own.0,
             top + own.1,
             &|_| (0.0, 0.0),
@@ -3958,7 +3961,14 @@ impl Page {
                 })
                 .or_else(|| svg_sizes.get(&node).copied())
         };
-        let tree = pseudo::layout(&self.doc, &self.styles, text, viewport, &intrinsic);
+        let tree = pseudo::layout(
+            &self.doc,
+            &self.styles,
+            text,
+            viewport,
+            &intrinsic,
+            &mut self.layout_cache,
+        );
         let frame_lists = self.paint_frames(&tree, text);
         self.render_svgs(&tree, &svg_roots, text);
         let images = &self.images;
@@ -4759,10 +4769,6 @@ impl Page {
             .map_or(Color::WHITE, rutilium_paint::canvas_color)
     }
 
-    fn root_fragment(&self) -> Option<&Fragment> {
-        self.tree.as_ref()?.root.as_ref()
-    }
-
     /// Nœud situé au point (`x`, `y`) de la page.
     #[must_use]
     pub fn node_at(&self, x: f32, y: f32) -> Option<NodeId> {
@@ -4770,7 +4776,7 @@ impl Page {
         let offset = |node: Option<NodeId>| {
             tree.offset(node.map_or(rutilium_compositor::ROOT_SCROLLER, scroll_id))
         };
-        rutilium_layout::hit_test_scrolled(&self.doc, self.root_fragment()?, x, y, &offset)
+        rutilium_layout::hit_test_scrolled(&self.doc, self.tree.as_ref()?, x, y, &offset)
     }
 
     /// Cible du lien qui contient `node`, s'il y en a un.

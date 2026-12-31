@@ -149,7 +149,7 @@ fn collect(
                     }
                 }
             }
-            for child in &b.children {
+            for child in b.children.iter() {
                 collect(child, inner, scroll, out);
             }
         }
@@ -257,7 +257,8 @@ fn ensure(vm: &mut Vm) -> Option<&Geometry> {
     if !fresh {
         let env = h.layout_env.as_ref()?;
         let text = h.text.get_or_insert_with(TextContext::new);
-        let (styles, tree, time, attributes) = crate::layout_snapshot(&h.doc, env, viewport, text);
+        let (styles, tree, time, attributes) =
+            crate::layout_snapshot(&h.doc, env, viewport, text, &mut h.layout_cache);
         h.geometry = Some(Geometry {
             version,
             render_version: h.doc.render_version(),

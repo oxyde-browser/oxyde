@@ -627,7 +627,7 @@ impl Engine<'_> {
         } else {
             space
         };
-        let fragment = self.layout_item(node, &style, space, depth);
+        let fragment = self.layout_box(node, &style, space, depth);
         // Mesure seulement : les boîtes hors flux seront revues à la passe finale.
         self.out_of_flow.truncate(waiting);
         if !row {
@@ -696,7 +696,7 @@ impl Engine<'_> {
             };
             let h = fixed_h.unwrap_or_else(|| layout.layout.height());
             item.fragment = Some(BoxFragment {
-                rank: u32::MAX,
+                forgotten: None,
                 node: None,
                 style,
                 border_box: Rect {
@@ -705,7 +705,7 @@ impl Engine<'_> {
                     w: used_w,
                     h,
                 },
-                children: vec![Fragment::Text(Box::new(layout))],
+                children: Arc::new(vec![Fragment::Text(Box::new(layout))]),
             });
             item.cross = if row { h } else { used_w };
             return;
@@ -725,7 +725,7 @@ impl Engine<'_> {
             cb_h: height,
             fixed_h,
         };
-        let fragment = self.layout_item(node, &style, space, depth);
+        let fragment = self.layout_box(node, &style, space, depth);
         // Les boîtes hors flux de cette passe remplacent celles de la précédente.
         item.out_of_flow = self.out_of_flow.split_off(waiting);
         item.cross = if row {

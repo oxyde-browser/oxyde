@@ -179,7 +179,7 @@ fn without_borders(style: &Arc<ComputedStyle>, drop: [bool; 4]) -> Arc<ComputedS
 fn shift(fragment: &mut BoxFragment, dx: f32, dy: f32) {
     fragment.border_box.x += dx;
     fragment.border_box.y += dy;
-    for child in &mut fragment.children {
+    for child in Arc::make_mut(&mut fragment.children) {
         child.translate(dx, dy);
     }
 }
@@ -593,6 +593,7 @@ impl Engine<'_> {
                 let columns = Self::fixed_columns(&cells, &declared, count, target, spacing.0);
                 let used = columns.iter().sum::<f32>() + gaps;
                 self.table_sizes.insert(node, (used, used));
+                self.table_log.push(node);
                 (columns, wanted.max(used).max(floor))
             }
             _ => {
@@ -600,6 +601,7 @@ impl Engine<'_> {
                 let min_total = sizes.min.iter().sum::<f32>() + gaps;
                 let max_total = sizes.max.iter().sum::<f32>() + gaps;
                 self.table_sizes.insert(node, (min_total, max_total));
+                self.table_log.push(node);
                 let width = wanted.unwrap_or_else(|| {
                     // Une colonne en pourcentage élargit le tableau jusqu'à
                     // ce que son contenu tienne dans la part demandée.
@@ -1114,7 +1116,7 @@ impl Engine<'_> {
                 _ => 0.0,
             };
             shift(&mut item.fragment, 0.0, top);
-            for child in &mut item.fragment.children {
+            for child in Arc::make_mut(&mut item.fragment.children) {
                 child.translate(0.0, offset);
             }
             item.fragment.border_box.h = total.max(item.natural);
@@ -1134,7 +1136,7 @@ impl Engine<'_> {
                     Some(style) => {
                         let (top, bottom) = row_border[r];
                         children.push(Fragment::Box(BoxFragment {
-                            rank: u32::MAX,
+                            forgotten: None,
                             node: rows[r].node,
                             style: Arc::clone(style),
                             border_box: Rect {
@@ -1143,7 +1145,7 @@ impl Engine<'_> {
                                 w: grid_w,
                                 h: row_h[r] + top + bottom,
                             },
-                            children: cells,
+                            children: Arc::new(cells),
                         }));
                     }
                     None => children.extend(cells),
@@ -1155,7 +1157,7 @@ impl Engine<'_> {
                     let top = row_y[first] - row_border[first].0;
                     let bottom = row_y[last] + row_h[last] + row_border[last].1;
                     fragments.push(Fragment::Box(BoxFragment {
-                        rank: u32::MAX,
+                        forgotten: None,
                         node: group.node,
                         style: without_borders(style, [true; 4]),
                         border_box: Rect {
@@ -1164,7 +1166,7 @@ impl Engine<'_> {
                             w: grid_w,
                             h: bottom - top,
                         },
-                        children,
+                        children: Arc::new(children),
                     }));
                 }
                 _ => fragments.extend(children),

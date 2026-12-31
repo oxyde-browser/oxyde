@@ -380,6 +380,9 @@ pub struct DisplayList {
     viewport: (f32, f32),
     /// Nombre de boîtes en cours de peinture.
     depth: usize,
+    /// Rang des nœuds dans l'ordre du document pendant la peinture (voir
+    /// `LayoutTree::order`).
+    order: Vec<u32>,
     /// Images de fond disponibles pendant la peinture.
     backgrounds: BackgroundImages,
 }
@@ -585,6 +588,7 @@ fn paint_canvas(
 ) -> DisplayList {
     let mut list = DisplayList {
         viewport: (viewport.width, viewport.height),
+        order: tree.order.clone(),
         backgrounds: backgrounds.clone(),
         ..DisplayList::default()
     };
@@ -603,6 +607,7 @@ fn paint_canvas(
     if let Some(root) = &tree.root {
         paint_fragment(&mut list, root, images, frames);
     }
+    list.order = Vec::new();
     list.backgrounds = BackgroundImages::new();
     list.extent = (tree.width, tree.height);
     list
@@ -1389,7 +1394,7 @@ fn paint_box(
         );
         // À indice égal, l'ordre du document : la mise en page range une
         // boîte hors flux sous son bloc conteneur, pas à sa place.
-        hoisted.sort_by_key(|h| (h.z, h.fragment.rank));
+        hoisted.sort_by_key(|h| (h.z, h.fragment.rank(&list.order)));
     }
     for below in hoisted.iter().filter(|h| h.z < 0) {
         paint_hoisted(list, below, images, frames);

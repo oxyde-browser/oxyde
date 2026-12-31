@@ -1545,7 +1545,9 @@
   // LIMITE : pas de fenêtre surgissante ni d'impression ; `open` rend `null`,
   // comme un navigateur qui bloque la fenêtre.
   fenetre("open", function open() { return null; });
-  for (const name of ["close", "print", "stop", "focus", "blur"]) {
+  // LIMIT: the loading of the page itself goes on.
+  fenetre("stop", function stop() { navigate("stop"); });
+  for (const name of ["close", "print", "focus", "blur"]) {
     fenetre(name, { [name]() {} }[name]);
   }
   if (!("visualViewport" in global)) {

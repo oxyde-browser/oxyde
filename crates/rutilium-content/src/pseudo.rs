@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use brookite::{ComputedStyle, ContentItem, PseudoElement, StyleMap, Viewport};
 use rutilium_dom::{Document, ElementData, Namespace, NodeId};
-use rutilium_layout::{IntrinsicSize, LayoutTree};
+use rutilium_layout::{IntrinsicSize, LayoutCache, LayoutTree};
 use rutilium_text::TextContext;
 
 /// Vrai si l'élément peut porter du contenu généré : ni élément remplacé,
@@ -61,14 +61,19 @@ fn content_text(items: &[ContentItem], el: &ElementData) -> String {
 }
 
 /// Copie de `doc` où chaque pseudo-élément qui a un contenu est un élément
-/// réel, avec les styles qui vont avec. `None` s'il n'y en a aucun.
-fn materialize(doc: &Document, styles: &StyleMap) -> Option<(Document, StyleMap)> {
+/// réel, avec les styles qui vont avec. `None` s'il n'y en a aucun. The
+/// added nodes keep the same index from one copy to the next, as long as
+/// `cache` lasts: the boxes laid out for them can be kept too.
+fn materialize(
+    doc: &Document,
+    styles: &StyleMap,
+    cache: &mut LayoutCache,
+) -> Option<(Document, StyleMap)> {
     if !styles.has_pseudo() {
         return None;
     }
-    let mut copy = doc.clone();
-    let mut added: Vec<(NodeId, Arc<ComputedStyle>)> = Vec::new();
-    // Le parcours suit le document d'origine : la copie change en chemin.
+    let mut wanted: Vec<(NodeId, PseudoElement, usize, Arc<ComputedStyle>)> = Vec::new();
+    let mut texts: Vec<String> = Vec::new();
     for host in doc.descendants(doc.root()) {
         let Some(el) = doc.element(host).filter(|el| accepts_content(el)) else {
             continue;
@@ -83,25 +88,49 @@ fn materialize(doc: &Document, styles: &StyleMap) -> Option<(Document, StyleMap)
             let Some(items) = style.content.as_deref() else {
                 continue;
             };
-            // Un nom qu'aucune règle ne désigne ; le style est fourni à part.
-            let node = copy.create_element("rutilium-contenu", Namespace::None, Vec::new());
-            let text = content_text(items, el);
-            if !text.is_empty() {
-                let leaf = copy.create_text(&text);
-                copy.append_child(node, leaf);
+            let rank = cache.generated_rank(host, which);
+            if texts.len() <= rank {
+                texts.resize(rank + 1, String::new());
             }
-            match which {
-                PseudoElement::Before => {
-                    let first = copy.children(host).next();
-                    copy.insert_before(host, node, first);
-                }
-                PseudoElement::After => copy.append_child(host, node),
+            if let Some(text) = texts.get_mut(rank) {
+                *text = content_text(items, el);
             }
-            added.push((node, Arc::clone(style)));
+            wanted.push((host, which, rank, Arc::clone(style)));
         }
     }
-    if added.is_empty() {
+    if wanted.is_empty() {
         return None;
+    }
+    let mut copy = doc.clone();
+    // Nodes outside the tree fill the room up to the first index.
+    for _ in copy.len()..cache.generated_base(doc.len()) {
+        copy.create_comment("");
+    }
+    let nodes: Vec<(NodeId, Option<NodeId>)> = texts
+        .iter()
+        .map(|text| {
+            // Un nom qu'aucune règle ne désigne ; le style est fourni à part.
+            let node = copy.create_element("rutilium-contenu", Namespace::None, Vec::new());
+            let leaf = copy.create_text(text);
+            (node, (!text.is_empty()).then_some(leaf))
+        })
+        .collect();
+    let mut added: Vec<(NodeId, Arc<ComputedStyle>)> = Vec::new();
+    for (host, which, rank, style) in wanted {
+        let Some((node, leaf)) = nodes.get(rank).copied() else {
+            continue;
+        };
+        if let Some(leaf) = leaf {
+            copy.append_child(node, leaf);
+        }
+        match which {
+            PseudoElement::Before => {
+                let first = copy.children(host).next();
+                copy.insert_before(host, node, first);
+            }
+            PseudoElement::After => copy.append_child(host, node),
+        }
+        added.push((node, style));
     }
     let extended = styles.with_nodes(copy.len(), &added);
     Some((copy, extended))
@@ -109,22 +138,245 @@ fn materialize(doc: &Document, styles: &StyleMap) -> Option<(Document, StyleMap)
 
 /// Met en page `doc`, contenu généré compris. Les boîtes des
 /// pseudo-éléments sont anonymes dans l'arbre rendu : aucun nœud de l'arbre
-/// n'est étranger à `doc`.
+/// n'est étranger à `doc`. The boxes that the changes made since the last
+/// layout cannot reach come from `cache`.
 pub(crate) fn layout(
     doc: &Document,
     styles: &StyleMap,
     text: &mut TextContext,
     viewport: Viewport,
     intrinsic: IntrinsicSize<'_>,
+    cache: &mut LayoutCache,
 ) -> LayoutTree {
-    let Some((copy, extended)) = materialize(doc, styles) else {
-        return rutilium_layout::layout_document(doc, styles, text, viewport, intrinsic);
+    if styles.has_pseudo() {
+        cache.generated_base(doc.len());
+    }
+    cache.prepare(doc, styles, text, viewport, intrinsic);
+    let Some((copy, extended)) = materialize(doc, styles, cache) else {
+        return rutilium_layout::layout_document_cached(
+            doc, styles, text, viewport, intrinsic, cache,
+        );
     };
     let known = doc.len();
     // Un nœud ajouté à la copie n'a pas de taille propre, et `intrinsic` ne
     // connaît que les nœuds de `doc`.
     let guarded = |node: NodeId| (node.index() < known).then(|| intrinsic(node)).flatten();
-    let mut tree = rutilium_layout::layout_document(&copy, &extended, text, viewport, &guarded);
+    let mut tree =
+        rutilium_layout::layout_document_cached(&copy, &extended, text, viewport, &guarded, cache);
     tree.forget_nodes_from(known);
     tree
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use brookite::{StyleCache, compute_styles_cached, parse_stylesheet};
+    use rutilium_layout::Fragment;
+
+    const VIEWPORT: Viewport = Viewport {
+        width: 500.0,
+        height: 400.0,
+    };
+
+    const SHEET: &str = "
+        body { margin: 3px } .a { display: flex; gap: 2px } .b { float: left; width: 40% }
+        .c { position: relative; padding: 1.3px } .d { position: absolute; right: 3px; bottom: 10% }
+        .e { display: grid; grid-template-columns: 1fr auto } .f { display: inline-block; border: 1px solid }
+        .g { overflow: hidden; height: 40.7px } .h { clear: both; margin: 5px auto; width: 70% }
+        .a::before { content: 'before' } .c::after { content: attr(title); display: block }
+        .e::after { content: ''; width: 9px; height: 9px; display: inline-block }
+        .g::before { content: 'x'; position: absolute; top: 0 } .h::after { content: 'g'; display: table }
+        .i { display: list-item; list-style: decimal } .j { display: contents }
+        .k { background: red; padding: 0 2px; text-transform: capitalize } .l { position: fixed; left: 5px }
+        .m { width: min-content } .n { width: fit-content; margin: auto } .o { text-indent: 9px }
+        .p { display: table } .q { display: table-cell; vertical-align: middle; height: 30px }
+        .r { flex: 1; min-width: 0 } .s { display: inline-flex; flex-direction: column }
+        .t { display: none } .u { transform: translate(3px) } .v { font-size: 1.3em }
+    ";
+
+    struct Random(u64);
+
+    impl Random {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 ^= self.0 << 13;
+            self.0 ^= self.0 >> 7;
+            self.0 ^= self.0 << 17;
+            usize::try_from(self.0 % n as u64).unwrap_or(0)
+        }
+    }
+
+    /// All there is in a layout, one line per fragment.
+    fn describe(tree: &LayoutTree) -> Vec<String> {
+        fn walk(fragment: &Fragment, order: &[u32], out: &mut Vec<String>) {
+            match fragment {
+                Fragment::Box(b) => {
+                    out.push(format!(
+                        "{:?} {:?} {:?} {:?} {}",
+                        b.node,
+                        b.border_box,
+                        b.style.display,
+                        b.style.color,
+                        b.rank(order)
+                    ));
+                    b.children.iter().for_each(|c| walk(c, order, out));
+                }
+                Fragment::Text(t) => {
+                    out.push(format!(
+                        "text {} {} {:?} {} {}",
+                        t.x,
+                        t.y,
+                        t.text,
+                        t.layout.len(),
+                        t.layout.width()
+                    ));
+                    for d in &t.decorations {
+                        out.push(format!("around {:?} {:?}", d.node, d.border_box));
+                    }
+                    t.boxes.iter().for_each(|c| walk(c, order, out));
+                }
+            }
+            out.push("end".to_owned());
+        }
+        let mut out = vec![format!("{} {}", tree.width, tree.height)];
+        tree.root
+            .iter()
+            .for_each(|root| walk(root, &tree.order, &mut out));
+        let mut grids: Vec<_> = tree.grids.iter().map(|g| format!("{g:?}")).collect();
+        grids.sort_unstable();
+        out.extend(grids);
+        out
+    }
+
+    fn mutate(doc: &mut Document, nodes: &mut Vec<NodeId>, random: &mut Random) -> String {
+        const CLASSES: &str = "abcdefghijklmnopqrstuv";
+        const TAGS: [&str; 9] = [
+            "p", "div", "span", "li", "table", "td", "img", "slot", "select",
+        ];
+        let class = |random: &mut Random| {
+            let mut one = || {
+                let at = random.below(CLASSES.len());
+                CLASSES.get(at..=at).unwrap_or_default()
+            };
+            format!("{} {}", one(), one())
+        };
+        let node = nodes[random.below(nodes.len())];
+        match random.below(12) {
+            0..=2 => {
+                let class = class(random);
+                doc.set_attr(node, "class", &class);
+                format!("class {class} on {node:?}")
+            }
+            3 => {
+                let name = ["title", "slot", "name", "colspan", "alt"][random.below(5)];
+                let value = ["", "2", "word"][random.below(3)];
+                doc.set_attr(node, name, value);
+                format!("{name}={value} on {node:?}")
+            }
+            4 => {
+                let style = [
+                    "",
+                    "width: 31.3px",
+                    "height: 50%",
+                    "margin-top: 4.1px",
+                    "transform: none",
+                    "color: green",
+                ][random.below(6)];
+                doc.set_attr(node, "style", style);
+                format!("style {style} on {node:?}")
+            }
+            5..=6 => {
+                let new = doc.create_element(TAGS[random.below(9)], Namespace::Html, Vec::new());
+                doc.set_attr(new, "class", &class(random));
+                let text = doc.create_text("some words here");
+                doc.append_child(new, text);
+                nodes.push(new);
+                let before = doc.children(node).next().filter(|_| random.below(2) == 0);
+                doc.insert_before(node, new, before);
+                format!("{new:?} into {node:?}")
+            }
+            7 => {
+                doc.detach(node);
+                format!("{node:?} out")
+            }
+            8..=9 => {
+                let target = nodes[random.below(nodes.len())];
+                if !doc.contains(node, target) {
+                    let before = doc.children(target).nth(random.below(3));
+                    doc.insert_before(target, node, before.filter(|b| *b != node));
+                }
+                format!("{node:?} moved to {target:?}")
+            }
+            10 => {
+                let text = doc.children(node).find(|c| doc.text(*c).is_some());
+                match text {
+                    Some(text) => doc.set_text(text, ["", "t", "longer text"][random.below(3)]),
+                    None => doc.insert_text(node, None, "inserted"),
+                }
+                format!("text in {node:?}")
+            }
+            _ => {
+                if random.below(4) == 0 {
+                    doc.set_focus(Some(node), 0);
+                }
+                format!("focus on {node:?}")
+            }
+        }
+    }
+
+    #[test]
+    fn a_layout_with_kept_boxes_is_the_full_one() {
+        let sheets = [parse_stylesheet(SHEET)];
+        let mut text = TextContext::new();
+        for seed in 1..=60u64 {
+            let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+            let mut doc = rutilium_html::parse_document(
+                "<!doctype html><body><div class=a><p class=c>one <b class=k>two</b> three</p>\
+                 <div class=r><p>four</p></div></div><ol><li>x<li>y</ol><div class=e><p>u</p>\
+                 <p class=f>v</p></div><table><tr><td>cell<td>other</table><div class=g>w</div>\
+                 <div class=b>float</div><p>text beside the float</p>",
+            );
+            let mut nodes: Vec<NodeId> = doc
+                .descendants(doc.root())
+                .filter(|n| {
+                    doc.element(*n)
+                        .is_some_and(|e| !e.is_html("html") && !e.is_html("body"))
+                })
+                .collect();
+            let (mut styles, mut cache) = (StyleCache::default(), LayoutCache::default());
+            for step in 0..40 {
+                let mut done = format!("seed {seed} step {step}:");
+                if step == 10 && random.below(2) == 0 {
+                    let host = nodes[random.below(nodes.len())];
+                    if let Some(root) = doc.attach_shadow(host, true) {
+                        for tag in ["slot", "p", "slot"] {
+                            let node = doc.create_element(tag, Namespace::Html, Vec::new());
+                            doc.append_child(root, node);
+                            nodes.push(node);
+                        }
+                    }
+                }
+                for _ in 0..=random.below(3) {
+                    done += " ";
+                    done += &mutate(&mut doc, &mut nodes, &mut random);
+                }
+                let map = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut styles);
+                // An image that arrives on the way.
+                let size = |node: NodeId| {
+                    doc.element(node)
+                        .filter(|e| {
+                            e.is_html("img") && (step > 20 || node.index().is_multiple_of(2))
+                        })
+                        .map(|_| (20.0, 10.0))
+                };
+                let kept = layout(&doc, &map, &mut text, VIEWPORT, &size, &mut cache);
+                let mut empty = LayoutCache::default();
+                let full = layout(&doc, &map, &mut text, VIEWPORT, &size, &mut empty);
+                let (kept, full) = (describe(&kept), describe(&full));
+                if let Some((a, b)) = kept.iter().zip(&full).find(|(a, b)| a != b) {
+                    panic!("{done}\nkept {a}\nfull {b}");
+                }
+                assert_eq!(kept.len(), full.len(), "{done}");
+            }
+        }
+    }
 }
