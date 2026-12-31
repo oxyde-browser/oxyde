@@ -859,6 +859,50 @@ const REFLECTED: &[&str] = &[
     "target",
 ];
 
+/// `setInterface(object, prototype)`: the prototype of the object's own
+/// interface, unlike `Object.setPrototypeOf`, after which what the prototype
+/// defines goes before what the host serves.
+fn set_interface(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    if let (Value::Object(object), Value::Object(prototype)) = (arg(args, 0), arg(args, 1)) {
+        vm.set_prototype(object, Some(prototype))?;
+    }
+    Ok(Value::Undefined)
+}
+
+/// True if the interface of `element` has the reflected attribute `key`. On
+/// the others the name is free: a page may keep any value under it, and a
+/// component library does (`data`, `value`, `type`…).
+///
+/// Elements outside HTML keep every name: their interfaces are not told apart
+/// here.
+fn reflects(element: &rutilium_dom::ElementData, key: &str) -> bool {
+    let tags: &[&str] = match key {
+        "value" => &[
+            "button", "data", "input", "li", "meter", "option", "output", "param", "progress",
+            "select", "textarea",
+        ],
+        "type" => &[
+            "a", "button", "embed", "fieldset", "input", "li", "link", "menu", "object", "ol",
+            "output", "param", "script", "select", "source", "style", "textarea", "ul",
+        ],
+        "name" => &[
+            "a", "button", "details", "embed", "fieldset", "form", "frame", "iframe", "img",
+            "input", "map", "meta", "object", "output", "param", "select", "slot", "textarea",
+        ],
+        "alt" => &["applet", "area", "img", "input"],
+        "placeholder" => &["input", "textarea"],
+        "rel" => &["a", "area", "form", "link"],
+        "target" => &["a", "area", "base", "form", "link"],
+        "href" => &["a", "area", "base", "link"],
+        "src" => &[
+            "audio", "embed", "frame", "iframe", "img", "input", "script", "source", "track",
+            "video",
+        ],
+        _ => return true,
+    };
+    element.ns != Namespace::Html || tags.contains(&element.name.as_str())
+}
+
 /// `nodeName` de `node` ; `html_document` : son document est un document
 /// HTML, où les noms des éléments HTML se lisent en majuscules.
 fn node_name(doc: &Document, node: NodeId, html_document: bool) -> String {
@@ -1003,7 +1047,7 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
             string(&out)
         }
         "className" => string(&attr("class")),
-        "href" | "src" if is_element(doc, node) => {
+        "href" | "src" if doc.element(node).is_some_and(|e| reflects(e, key)) => {
             let raw = attr(key);
             // Comme dans un navigateur, la propriété donne l'adresse absolue,
             // résolue contre l'adresse de base du document (`<base href>`).
@@ -1033,7 +1077,11 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
         "value" if doc.element(node).is_some_and(has_own_value) => {
             return None;
         }
-        name if REFLECTED.contains(&name) && is_element(doc, node) => string(&attr(name)),
+        name if REFLECTED.contains(&name)
+            && doc.element(node).is_some_and(|e| reflects(e, name)) =>
+        {
+            string(&attr(name))
+        }
         "childElementCount" => Ok(number(
             doc.children(node).filter(|c| is_element(doc, *c)).count(),
         )),
@@ -1337,6 +1385,17 @@ fn set_node_property(vm: &mut Vm, data: u64, key: &str, value: &Value) -> Option
             | "src"
     ) || REFLECTED.contains(&key);
     if !is_text_key && key != "hidden" {
+        return None;
+    }
+    // A name that the interface of the node does not have is free: the value
+    // stays an ordinary property, whatever it is.
+    let doc = &host(vm)?.doc;
+    let served = match (key, doc.element(node)) {
+        ("data", _) => doc.character_data(node).is_some(),
+        (_, Some(element)) => reflects(element, key),
+        _ => true,
+    };
+    if !served {
         return None;
     }
     let text = match vm.to_string(value) {
@@ -3043,6 +3102,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("hostServes", 2, attribute_served)),
         Value::Object(vm.new_function("hostGet", 2, attribute_get)),
         Value::Object(vm.new_function("hostSet", 3, attribute_set)),
+        Value::Object(vm.new_function("setInterface", 2, set_interface)),
     ];
     let accessors = vm.call(&components, &Value::Undefined, &helpers)?;
     let global = vm.global();

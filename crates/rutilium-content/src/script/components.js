@@ -14,6 +14,8 @@
 //   defineCustomElement(nom, attributs) -> enregistre la définition dans le document, qui met
 //                                  dès lors en file les réactions de ses éléments ;
 //   markCustomElement(élément)  -> l'élément est personnalisé : ses mutations réagissent ;
+//   setInterface(object, prototype) -> gives a host object the prototype of its own interface,
+//                                  which does not count as a change made by the page;
 //   setReactionHandler(fonction) -> la fonction que le moteur appelle pour chaque réaction.
 //
 // LIMITES CONNUES
@@ -48,7 +50,8 @@
 //   sans retirer ses écouteurs ni relancer `load`.
 (function (parseHtmlDocument, attachShadowRoot, shadowRootOf, shadowHostOf, assignedSlotOf,
   assignedNodesOf, deepFocused, shadowRootList, parseXmlDocument, defineCustomElement,
-  markCustomElement, setReactionHandler, setSheetText, hostServes, hostGet, hostSet) {
+  markCustomElement, setReactionHandler, setSheetText, hostServes, hostGet, hostSet,
+  setInterface) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -71,7 +74,7 @@
     const Interface = illegal(name);
     try {
       const prototype = Object.create(Object.getPrototypeOf(instance));
-      Object.setPrototypeOf(instance, prototype);
+      setInterface(instance, prototype);
       Interface.prototype = prototype;
       define(prototype, "constructor", { value: Interface, writable: true, configurable: true });
     } catch {
@@ -85,7 +88,7 @@
   if (typeof global.EventTarget?.prototype?.addEventListener === "function"
     && Object.getPrototypeOf(global) === Object.prototype) {
     try {
-      Object.setPrototypeOf(global, global.EventTarget.prototype);
+      setInterface(global, global.EventTarget.prototype);
     } catch {
       // L'objet global garde alors son prototype.
     }
@@ -599,7 +602,7 @@
     for (let i = 0; i < list.length; i += 2) {
       const root = list[i];
       if (shadowInit.has(root)) continue;
-      Object.setPrototypeOf(root, ShadowRoot.prototype);
+      setInterface(root, ShadowRoot.prototype);
       shadowInit.set(root, {
         mode: list[i + 1] ? "open" : "closed", delegatesFocus: false, slotAssignment: "named",
         clonable: false, serializable: false,
@@ -713,7 +716,7 @@
       if (root === null) {
         throw new DOMException("this element already hosts a shadow tree", "NotSupportedError");
       }
-      Object.setPrototypeOf(root, ShadowRoot.prototype);
+      setInterface(root, ShadowRoot.prototype);
       shadowInit.set(root, {
         mode,
         delegatesFocus: Boolean(init.delegatesFocus),

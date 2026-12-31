@@ -111,6 +111,14 @@ of the version.
   to the sandboxed renderer process. The process now starts with a wider access, which it
   gives up before any content. When a renderer process stops by itself, its exit code is
   written to the error output.
+- YouTube shows its header and its consent dialog instead of a grey skeleton. Three causes,
+  which reach other sites built from components:
+  - a name that the interface of an element does not have (`data`, `value`, `type`,
+    `target`… on a `<div>` or a component) is free: the page can keep any object under it;
+  - the accessors of a prototype given by a page are called whatever built that prototype, a
+    class compiled to a function included, and not only a `class`;
+  - a custom element copied by `cloneNode` or `importNode` is upgraded at once, while still
+    detached from the document.
 - Inline elements paint their background and borders over their whole box, padding included,
   with rounded corners and background images, line by line when they wrap: labels, badges,
   inline code and bordered links no longer show as a flat colour behind the letters only.

@@ -552,6 +552,7 @@ impl Document {
             }
         }
         self.mutations = journal;
+        self.reactions_after_copy(root);
         root
     }
 

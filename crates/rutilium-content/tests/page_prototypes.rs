@@ -1,0 +1,113 @@
+//! What a page puts on an element or on its prototype goes before what the
+//! engine would serve under the same name, and a copied component is alive.
+
+use rutilium_content::Page;
+use url::Url;
+
+fn run(script: &str) -> String {
+    let html = format!(
+        "<body><p id='log'></p><script>
+           const seen = [];
+           try {{ {script} }} catch (error) {{ seen.push('ERROR ' + error); }}
+           document.getElementById('log').textContent = seen.map(String).join(' ');
+         </script>"
+    );
+    let mut page = Page::from_html(Url::parse("https://example.test/").expect("url"), &html);
+    page.run_scripts();
+    let doc = page.document();
+    let node = doc
+        .descendants(doc.root())
+        .find(|n| doc.get_attribute(*n, "id") == Some("log"))
+        .expect("log");
+    doc.text_content(node)
+}
+
+#[test]
+fn a_name_the_interface_does_not_have_is_free() {
+    assert_eq!(
+        run("const div = document.createElement('div'), value = {};
+             for (const name of ['data', 'value', 'type', 'name', 'href', 'src', 'alt', 'rel']) {
+               seen.push(name in div);
+               div[name] = value;
+               seen.push(div[name] === value);
+             }
+             seen.push(div.attributes.length);"),
+        format!("{}0", "false true ".repeat(8))
+    );
+}
+
+#[test]
+fn an_interface_keeps_its_reflected_attributes() {
+    assert_eq!(
+        run("const input = document.createElement('input');
+             input.type = 'radio'; input.name = 'n'; input.value = 'v'; input.title = 't';
+             const link = document.createElement('a');
+             link.href = '/x'; link.rel = 'next'; link.target = '_top';
+             const text = document.createTextNode('a'), comment = document.createComment('b');
+             text.data = 'c'; comment.data = 'd';
+             seen.push(input.outerHTML, link.outerHTML, link.href, text.data, comment.data);"),
+        "<input type=\"radio\" name=\"n\" value=\"v\" title=\"t\"> \
+         <a href=\"/x\" rel=\"next\" target=\"_top\"></a> https://example.test/x c d"
+    );
+}
+
+#[test]
+fn accessors_of_a_component_built_from_a_function_are_called() {
+    // Classes compiled to functions, as in many component libraries.
+    assert_eq!(
+        run(
+            "function Card() { return Reflect.construct(HTMLElement, [], new.target); }
+             Card.prototype = Object.create(HTMLElement.prototype, {
+               constructor: { value: Card },
+               title: { get() { return this.kept; }, set(v) { this.kept = v; } },
+             });
+             customElements.define('x-card', Card);
+             const card = document.createElement('x-card'), value = {};
+             card.title = value;
+             card.id = 'c'; card.textContent = 'inside'; card.hidden = true;
+             seen.push(card.title === value, card.getAttribute('title'), card.outerHTML);"
+        ),
+        "true null <x-card id=\"c\" hidden=\"\">inside</x-card>"
+    );
+}
+
+#[test]
+fn accessors_of_a_replaced_prototype_are_called() {
+    // What a shadow tree polyfill does to a fragment.
+    assert_eq!(
+        run("function Root() {}
+             Root.prototype = Object.create(DocumentFragment.prototype, {
+               textContent: { get() { return 'mine'; }, set(v) { this.kept = v; } },
+             });
+             const fragment = document.createDocumentFragment();
+             fragment.__proto__ = Root.prototype;
+             fragment.textContent = 'a';
+             fragment.appendChild(document.createElement('b'));
+             seen.push(fragment.textContent, fragment.kept, fragment.childNodes.length,
+               fragment.firstChild.localName, fragment instanceof Root);"),
+        "mine a 1 b true"
+    );
+}
+
+#[test]
+fn a_copied_component_is_upgraded_while_detached() {
+    assert_eq!(
+        run("customElements.define('x-e', class extends HTMLElement {
+               constructor() { super(); this.made = true; }
+             });
+             const made = (root) => root.querySelector('x-e').made;
+             const template = document.createElement('template');
+             template.innerHTML = '<div><x-e></x-e></div>';
+             seen.push(made(document.importNode(template.content, true)));
+             // The document of a template content has no registry.
+             seen.push(made(template.content.cloneNode(true)));
+             const outer = document.createElement('div');
+             outer.appendChild(document.createElement('x-e'));
+             seen.push(made(outer.cloneNode(true)));
+             const nested = document.createElement('template');
+             nested.innerHTML = '<div><template><x-e></x-e></template></div>';
+             const copy = document.importNode(nested.content, true);
+             seen.push(made(copy.querySelector('template').content));"),
+        "true undefined true undefined"
+    );
+}

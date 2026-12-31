@@ -385,12 +385,15 @@ impl Vm {
     /// ordinaire `name` qui passe avant celle que l'hôte sert.
     ///
     /// Pour un objet hôte dont un script a changé le prototype (un élément
-    /// personnalisé), une propriété de la chaîne de prototypes compte aussi :
-    /// l'accesseur `href` d'une classe de la page l'emporte sur l'attribut
-    /// `href` que l'hôte refléterait.
+    /// personnalisé), ses propriétés propres comptent, et celles de la chaîne
+    /// de prototypes aussi : l'accesseur `href` d'une classe de la page
+    /// l'emporte sur l'attribut `href` que l'hôte refléterait.
     pub(crate) fn host_shadowed(&self, id: ObjId, class: u32, name: &str) -> bool {
         let object = self.heap.get(id);
         if object.custom_proto {
+            if object.props.contains_key(name) {
+                return true;
+            }
             let mut next = object.proto;
             // Borne : une chaîne de prototypes de page est courte ; un cycle
             // (impossible par construction) ne bouclerait pas.
@@ -1152,11 +1155,13 @@ impl Vm {
                 None => break,
             }
         }
-        let custom = self.is_class_prototype(proto);
         let object = self.heap.get_mut(id);
         object.proto = proto;
+        // A script gives this prototype, not the host (`Vm::set_prototype`):
+        // whatever built it, a class, a plain function or an object literal,
+        // what it defines goes before what the host serves.
         if matches!(object.kind, Kind::Host { .. }) {
-            object.custom_proto = custom;
+            object.custom_proto = true;
         }
         Ok(true)
     }
