@@ -1182,6 +1182,13 @@ impl Vm {
             .alloc(Object::new(Some(proto), Kind::Host { class, data }))
     }
 
+    /// Gives `id` the behaviour of `document.all` (`[[IsHTMLDDA]]`, ECMA-262
+    /// annex B.3.6): false in a condition, `"undefined"` for `typeof`, loosely
+    /// equal to `undefined` and `null`.
+    pub fn mark_undetectable(&mut self, id: ObjId) {
+        self.heap.mark_undetectable(id);
+    }
+
     /// Classe et donnée d'un objet de l'hôte.
     #[must_use]
     pub fn host_data(&self, value: &Value) -> Option<(u32, u64)> {
@@ -2631,7 +2638,7 @@ impl Vm {
                     let Some(value) = stack.get(slot(src)) else {
                         break;
                     };
-                    pc = if value.truthy() {
+                    pc = if heap.truthy(value) {
                         pc + 1
                     } else {
                         target as usize
@@ -2641,7 +2648,7 @@ impl Vm {
                     let Some(value) = stack.get(slot(src)) else {
                         break;
                     };
-                    pc = if value.truthy() {
+                    pc = if heap.truthy(value) {
                         target as usize
                     } else {
                         pc + 1
@@ -3719,12 +3726,12 @@ impl Vm {
                 }
                 Op::Jump { target } => self.jump(target),
                 Op::JumpIfFalse { src, target } => {
-                    if !self.reg(src).truthy() {
+                    if !self.heap.truthy(&self.reg(src)) {
                         self.jump(target);
                     }
                 }
                 Op::JumpIfTrue { src, target } => {
-                    if self.reg(src).truthy() {
+                    if self.heap.truthy(&self.reg(src)) {
                         self.jump(target);
                     }
                 }

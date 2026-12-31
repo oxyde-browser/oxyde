@@ -1326,7 +1326,7 @@ fn install_errors(vm: &mut Vm) {
 // ---- Boolean -------------------------------------------------------------------
 
 fn boolean_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
-    let value = Value::Bool(arg(args, 0).truthy());
+    let value = Value::Bool(vm.heap.truthy(&arg(args, 0)));
     if vm.constructing {
         vm.to_object(&value)
     } else {

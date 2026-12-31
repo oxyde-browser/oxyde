@@ -515,6 +515,12 @@ fn host_detach(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     Ok(Value::Null)
 }
 
+/// `$262.IsHTMLDDA`: a function that returns `null`, with the behaviour of
+/// `document.all`.
+fn host_is_html_dda(_vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
+    Ok(Value::Null)
+}
+
 /// `$262.evalScript(source)` : évalue `source` comme un script distinct.
 fn host_eval_script(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     match args.first() {
@@ -555,6 +561,9 @@ fn install_host(vm: &mut Vm) {
     vm.define_method(global, "setTimeout", 2, host_set_timeout);
     vm.define_method(global, "__detach", 1, host_detach);
     vm.define_method(global, "__evalScript", 1, host_eval_script);
+    let dda = vm.new_function("IsHTMLDDA", 0, host_is_html_dda);
+    vm.mark_undetectable(dda);
+    vm.define_hidden(global, "__isHTMLDDA", Value::Object(dda));
     vm.define_method(global, "__createRealm", 0, host_create_realm);
     vm.define_method(global, "__agentStart", 1, agent_start);
     vm.define_method(global, "__agentBroadcast", 2, agent_broadcast);
@@ -565,7 +574,7 @@ fn install_host(vm: &mut Vm) {
 
 /// Objet `$262` minimal exposé aux tests.
 const HOST_OBJECT: &str = "var $262 = { global: this, gc() {}, detachArrayBuffer: __detach, \
-     evalScript: __evalScript, createRealm: __createRealm, \
+     IsHTMLDDA: __isHTMLDDA, evalScript: __evalScript, createRealm: __createRealm, \
      agent: { start: __agentStart, broadcast: __agentBroadcast, getReport: __agentGetReport, \
      sleep: __agentSleep, monotonicNow: __agentNow } };";
 

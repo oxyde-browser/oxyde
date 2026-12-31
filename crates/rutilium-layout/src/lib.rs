@@ -1481,9 +1481,15 @@ impl Engine<'_> {
         // Une cellule plus haute que son contenu l'aligne verticalement.
         // Dans un tableau, c'est lui qui s'en charge : la cellule y est
         // mise en page à la hauteur de son contenu, et rien ne bouge ici.
-        if style.display == Display::TableCell {
+        // A button centres its content the same way, unless it is itself a
+        // flex or grid container.
+        let button = self.doc.element(node).is_some_and(|e| e.is_html("button"))
+            && !style.flex_container
+            && !style.grid_container;
+        if style.display == Display::TableCell || button {
             let free = (height - content_h).max(0.0);
             let offset = match style.vertical_align {
+                _ if button => free / 2.0,
                 brookite::VerticalAlign::Middle => free / 2.0,
                 brookite::VerticalAlign::Bottom => free,
                 _ => 0.0,
@@ -3482,6 +3488,33 @@ mod tests {
         assert_eq!(rect(&doc, &tree, "hors").y, 60.0);
         assert_eq!(rect(&doc, &tree, "bas").y - rect(&doc, &tree, "c2").y, 80.0);
         assert_eq!(rect(&doc, &tree, "haut").y - rect(&doc, &tree, "c3").y, 0.0);
+    }
+
+    #[test]
+    fn a_button_centers_its_content() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} button{padding:0;border:1px solid;width:64px;height:40px}\
+               i{display:block;width:20px;height:20px;} #in{margin:0 auto}</style>\
+             <button id=b><i id=in></i></button>\
+             <button id=f style='display:flex'><i id=start></i></button>\
+             <button id=t style='height:10px;vertical-align:top'><i id=tall></i></button>",
+            800.0,
+        );
+        // The width and the height given to a button hold its borders.
+        let button = rect(&doc, &tree, "b");
+        assert_eq!((button.w, button.h), (64.0, 40.0));
+        let inside = rect(&doc, &tree, "in");
+        assert_eq!(inside.x - button.x, 22.0);
+        assert!(
+            (inside.y - button.y - 10.0).abs() <= 1.0,
+            "{inside:?} in {button:?}"
+        );
+        // A flex container places its items by its own rules.
+        let (flex, start) = (rect(&doc, &tree, "f"), rect(&doc, &tree, "start"));
+        assert_eq!((start.x - flex.x, start.y - flex.y), (1.0, 1.0));
+        // Content taller than the button starts at its top.
+        let (small, tall) = (rect(&doc, &tree, "t"), rect(&doc, &tree, "tall"));
+        assert_eq!(tall.y - small.y, 1.0);
     }
 
     #[test]

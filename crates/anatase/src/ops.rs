@@ -32,6 +32,7 @@ impl Vm {
             Value::String(_) | Value::Concat(_) => "string",
             Value::Symbol(_) => "symbol",
             Value::BigInt(_) => "bigint",
+            Value::Object(_) if self.heap.is_undetectable(value) => "undefined",
             Value::Object(id) => {
                 if self.heap.get(*id).is_callable() {
                     "function"
@@ -243,8 +244,10 @@ impl Vm {
                 Value::Undefined | Value::Null | Value::Hole,
                 Value::Undefined | Value::Null | Value::Hole,
             ) => true,
-            (Value::Undefined | Value::Null | Value::Hole, _)
-            | (_, Value::Undefined | Value::Null | Value::Hole) => false,
+            (Value::Undefined | Value::Null | Value::Hole, other)
+            | (other, Value::Undefined | Value::Null | Value::Hole) => {
+                self.heap.is_undetectable(other)
+            }
             (Value::Number(_), Value::String(s)) => {
                 Self::strict_equals(a, &Value::Number(string_to_number(s)))
             }
@@ -381,7 +384,7 @@ impl Vm {
                 other => Value::Number(-self.to_number(&other)?),
             },
             UnaryKind::Plus => Value::Number(self.to_number(value)?),
-            UnaryKind::Not => Value::Bool(!value.truthy()),
+            UnaryKind::Not => Value::Bool(!self.heap.truthy(value)),
             UnaryKind::BitNot => match self.to_numeric(value)? {
                 Value::BigInt(b) => Value::BigInt(Arc::new(b.bit_not())),
                 other => Value::Number(f64::from(!to_int32(self.to_number(&other)?))),

@@ -4087,3 +4087,31 @@ fn direct_eval_inside_with_looks_in_the_object_first() {
         "1,4"
     );
 }
+
+#[test]
+fn an_undetectable_object_reads_as_undefined() {
+    let mut vm = Vm::new();
+    let object = vm.new_object();
+    vm.mark_undetectable(object);
+    let global = vm.global();
+    vm.define_hidden(global, "all", Value::Object(object));
+    let mut shown = |source: &str| match vm.eval(source) {
+        Ok(value) => vm.display(&value),
+        Err(error) => format!("ERROR {error}"),
+    };
+    assert_eq!(
+        shown(
+            "[typeof all, !all, all ? 1 : 2, all && 1, all || 3, Boolean(all)].slice(0, 3).join()"
+        ),
+        "undefined,true,2"
+    );
+    assert_eq!(shown("all || 3"), "3");
+    assert_eq!(shown("Boolean(all)"), "false");
+    assert_eq!(
+        shown("[all == null, undefined == all, all === undefined, all == 0, {} == null].join()"),
+        "true,true,false,false,false"
+    );
+    // The operators that look for a missing value do find an object.
+    assert_eq!(shown("(all ?? 3) === all"), "true");
+    assert_eq!(shown("let n = 0; while (all) n++; if (all) n = 9; n"), "0");
+}
