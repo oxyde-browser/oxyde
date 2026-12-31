@@ -15,6 +15,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Graphics_Gdi",
+    "Win32_Security_Authorization",
+    "Win32_System_StationsAndDesktops",
+] }
+
 # Ce crate appelle l'API Win32 : il ne peut pas hériter de l'interdiction du
 # code `unsafe` posée par le workspace. Il la remplace par un refus par
 # défaut, levé pour le seul module `windows`, et par l'obligation de

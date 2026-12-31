@@ -274,11 +274,7 @@ fn restricted_token(access: Access) -> io::Result<OwnedHandle> {
             Sid::well_known(WinWorldSid)?,
             Sid::well_known(WinRestrictedCodeSid)?,
         ]);
-        #[cfg(test)]
-        let session = !tests::NO_SESSION.get();
-        #[cfg(not(test))]
-        let session = true;
-        if let Some(logon) = logon_sid(&token)?.filter(|_| session) {
+        if let Some(logon) = logon_sid(&token)? {
             sids.push(logon);
         }
     }
@@ -643,6 +639,13 @@ pub(crate) fn spawn(
         .map_or(null_mut(), AsRawHandle::as_raw_handle);
     startup.lpAttributeList = attributes.as_ptr();
 
+    #[cfg(test)]
+    let mut desktop = tests::DESKTOP.take();
+    #[cfg(test)]
+    if let Some(name) = &mut desktop {
+        startup.StartupInfo.lpDesktop = name.as_mut_ptr();
+    }
+
     // SAFETY: structure de sortie faite d'entiers et de pointeurs.
     let mut information: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
     // SAFETY: `token` est un jeton primaire restreint tiré du nôtre ;
@@ -754,11 +757,16 @@ mod tests {
     use super::*;
     use std::cell::Cell;
     use std::io::Read;
+    use windows_sys::Win32::Foundation::GENERIC_ALL;
+    use windows_sys::Win32::Security::Authorization::{
+        ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
+    };
+    use windows_sys::Win32::Security::SECURITY_ATTRIBUTES;
+    use windows_sys::Win32::System::StationsAndDesktops::CreateDesktopW;
 
     thread_local! {
-        /// Leaves the session out of the locked token: the desktop is then
-        /// refused to it, as some machines do with the full token.
-        pub(super) static NO_SESSION: Cell<bool> = const { Cell::new(false) };
+        /// Name of the desktop the next process is given.
+        pub(super) static DESKTOP: Cell<Option<Vec<u16>>> = const { Cell::new(None) };
         /// Starts a locked process without its starting token.
         pub(super) static NO_STARTING_TOKEN: Cell<bool> = const { Cell::new(false) };
     }
@@ -773,16 +781,58 @@ mod tests {
         child.exit_code()
     }
 
+    /// Creates a desktop open to every full token of the machine, but to
+    /// none of the identifiers a locked token is restricted to.
+    fn closed_desktop() -> Vec<u16> {
+        let wide = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+        let name = wide(&format!("rutilium-test-{}", std::process::id()));
+        // Every access to authenticated users, at a low integrity.
+        let rules = wide("D:(A;;GA;;;AU)S:(ML;;NW;;;LW)");
+        let mut descriptor = null_mut();
+        // SAFETY: `rules` ends with a zero; `descriptor` receives a block
+        // that this test leaves to the end of its process.
+        let ok = unsafe {
+            ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                rules.as_ptr(),
+                SDDL_REVISION_1,
+                &raw mut descriptor,
+                null_mut(),
+            )
+        };
+        assert_ne!(ok, 0, "{}", last_error("security descriptor"));
+        let attributes = SECURITY_ATTRIBUTES {
+            nLength: u32::try_from(size_of::<SECURITY_ATTRIBUTES>()).expect("size"),
+            lpSecurityDescriptor: descriptor,
+            bInheritHandle: 0,
+        };
+        // SAFETY: `name` ends with a zero, `attributes` is complete. The
+        // desktop lives as long as the handle, never closed here.
+        let desktop = unsafe {
+            CreateDesktopW(
+                name.as_ptr(),
+                null(),
+                null(),
+                0,
+                GENERIC_ALL,
+                &raw const attributes,
+            )
+        };
+        assert!(!desktop.is_null(), "{}", last_error("desktop"));
+        name
+    }
+
     /// `STATUS_DLL_INIT_FAILED`.
     const LIBRARY_REFUSED: u32 = 0xC000_0142;
 
     #[test]
     fn a_locked_process_starts_where_the_desktop_is_refused() {
-        NO_SESSION.set(true);
+        let desktop = closed_desktop();
+        DESKTOP.set(Some(desktop.clone()));
         // Control: without its starting token the process does not start.
         NO_STARTING_TOKEN.set(true);
         assert_eq!(windowed_program(), Some(LIBRARY_REFUSED));
         NO_STARTING_TOKEN.set(false);
+        DESKTOP.set(Some(desktop));
         let code = windowed_program();
         assert!(
             code.is_some_and(|code| code < 0xC000_0000),
