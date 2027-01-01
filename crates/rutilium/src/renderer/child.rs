@@ -42,6 +42,29 @@ pub(crate) fn link() -> Option<&'static Link> {
     LINK.get()
 }
 
+/// Removes the changes of size from `messages`, and gives the last one. A
+/// load asked in between comes with its own size, and is left alone with
+/// what follows it.
+fn last_size(messages: &mut VecDeque<ToRenderer>) -> Option<(f32, f32)> {
+    let end = messages
+        .iter()
+        .position(|message| matches!(message, ToRenderer::Load { .. }))
+        .unwrap_or(messages.len());
+    let mut size = None;
+    let mut index = 0;
+    messages.retain(|message| {
+        index += 1;
+        match message {
+            ToRenderer::Resize { width, height } if index <= end => {
+                size = Some((*width, *height));
+                false
+            }
+            _ => true,
+        }
+    });
+    size
+}
+
 impl Link {
     fn state(&self) -> std::sync::MutexGuard<'_, LinkState> {
         // Le processus de rendu n'a qu'un fil : le verrou n'est jamais
@@ -92,6 +115,19 @@ impl Link {
             Some(timeout) => state.receiver.recv_timeout(timeout),
             None => state.receiver.recv().map(Some),
         }
+    }
+
+    /// Takes the sizes of the window received and not handled yet, and
+    /// gives the last one. A load takes seconds without handling any
+    /// message: its pictures and its scripts must not wait for its end to
+    /// know how wide the window is.
+    pub(crate) fn take_size(&self) -> Option<(f32, f32)> {
+        let mut state = self.state();
+        // A closed channel is noticed by the next message awaited.
+        while let Ok(Some(message)) = state.receiver.recv_timeout(Duration::ZERO) {
+            state.backlog.push_back(message);
+        }
+        last_size(&mut state.backlog)
     }
 
     /// Récupère une ressource par l'entremise du navigateur.
@@ -283,6 +319,13 @@ struct Renderer {
 }
 
 impl Renderer {
+    /// Learns the last size of the window, even if its message waits.
+    fn refresh_viewport(&mut self) {
+        if let Some(viewport) = loader::viewport_hint() {
+            self.viewport = viewport;
+        }
+    }
+
     fn handle(&mut self, message: ToRenderer) -> Result<(), ChannelError> {
         match message {
             ToRenderer::Load {
@@ -633,6 +676,7 @@ impl Renderer {
                 origin: message.origin,
             })?;
         }
+        self.refresh_viewport();
         let repainted = page.update(&mut self.text, self.viewport);
         // L'avancement de la recherche, quand il a changé (nouvelle
         // recherche, occurrence suivante, page remise en page).
@@ -728,6 +772,12 @@ const PICTURE_SHARE: u32 = 10;
 
 impl EarlyPictures<'_> {
     fn send(&mut self, page: &mut Page) -> Result<(), ChannelError> {
+        self.renderer.refresh_viewport();
+        // A window just opened says its size with its first frame: a page
+        // laid out without it would be a column of zero width.
+        if self.renderer.viewport.width <= 0.0 || self.renderer.viewport.height <= 0.0 {
+            return Ok(());
+        }
         page.update(&mut self.renderer.text, self.renderer.viewport);
         // The page that is left stays until this one has something to say.
         if !self.committed {
@@ -802,5 +852,41 @@ pub(crate) fn run() -> ExitCode {
             eprintln!("renderer process: {error}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn resize(width: f32) -> ToRenderer {
+        ToRenderer::Resize {
+            width,
+            height: 10.0,
+        }
+    }
+
+    #[test]
+    fn the_last_size_is_read_ahead_of_the_other_messages() {
+        let hover = || ToRenderer::Hover { x: 1.0, y: 1.0 };
+        let load = ToRenderer::Load {
+            url: String::new(),
+            post: None,
+            width: 7.0,
+            height: 7.0,
+        };
+        let mut messages = VecDeque::from([resize(1.0), hover(), resize(2.0), load, resize(3.0)]);
+        assert_eq!(last_size(&mut messages), Some((2.0, 10.0)));
+        // What follows the load is for the page it brings.
+        assert!(matches!(
+            messages.make_contiguous(),
+            [
+                ToRenderer::Hover { .. },
+                ToRenderer::Load { .. },
+                ToRenderer::Resize { .. }
+            ]
+        ));
+        assert_eq!(last_size(&mut messages), None);
+        assert_eq!(messages.len(), 3);
     }
 }
