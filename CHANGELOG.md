@@ -107,6 +107,8 @@ of the version.
 
 ### Fixed
 
+- Modules written in their address (`data:text/javascript,…`) load, and
+  `Range.createContextualFragment` exists: Reddit uses both.
 - A menu, a toolbar or a button keeps room for its content: the smallest width of a flex row
   is the sum of its items and not its widest one, that of a grid the sum of its columns, and
   a form control sized in percent shrinks with its item.
