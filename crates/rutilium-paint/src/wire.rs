@@ -174,6 +174,14 @@ enum WireItem {
         hole: [f32; 4],
         hole_radius: [[f32; 2]; 4],
     },
+    InsetShadow {
+        rect: [f32; 4],
+        radius: [[f32; 2]; 4],
+        blur: f32,
+        color: [u8; 4],
+        hole: [f32; 4],
+        hole_radius: [[f32; 2]; 4],
+    },
     Pattern {
         rect: [f32; 4],
         radius: [[f32; 2]; 4],
@@ -202,6 +210,7 @@ ipc_enum!(WireItem {
     16 => Pattern { rect, radius, image, origin, size },
     17 => PushMask { rect },
     18 => Frame { id, rect },
+    19 => InsetShadow { rect, radius, blur, color, hole, hole_radius },
 });
 
 /// Liste d'affichage sur le fil, avec les ressources que le destinataire ne
@@ -411,6 +420,21 @@ impl ResourceSender {
                     hole,
                     hole_radius,
                 } => WireItem::Shadow {
+                    rect: rect_out(*rect),
+                    radius: radius.0,
+                    blur: *blur,
+                    color: color_out(*color),
+                    hole: rect_out(*hole),
+                    hole_radius: hole_radius.0,
+                },
+                DisplayItem::InsetShadow {
+                    rect,
+                    radius,
+                    blur,
+                    color,
+                    hole,
+                    hole_radius,
+                } => WireItem::InsetShadow {
                     rect: rect_out(*rect),
                     radius: radius.0,
                     blur: *blur,
@@ -675,6 +699,21 @@ impl ResourceStore {
                     hole: rect_in(hole),
                     hole_radius: Radii(hole_radius),
                 },
+                WireItem::InsetShadow {
+                    rect,
+                    radius,
+                    blur,
+                    color,
+                    hole,
+                    hole_radius,
+                } => DisplayItem::InsetShadow {
+                    rect: rect_in(rect),
+                    radius: Radii(radius),
+                    blur,
+                    color: color_in(color),
+                    hole: rect_in(hole),
+                    hole_radius: Radii(hole_radius),
+                },
                 WireItem::PushSticky {
                     scroller,
                     rect,
@@ -775,6 +814,14 @@ mod tests {
                 h: 4.0,
             },
             image,
+        });
+        list.items.push(DisplayItem::InsetShadow {
+            rect: rect_in([1.0, 2.0, 30.0, 40.0]),
+            radius: Radii::from(5.0),
+            blur: 6.0,
+            color: Color::rgb(7, 8, 9),
+            hole: rect_in([3.0, 4.0, 26.0, 36.0]),
+            hole_radius: Radii::from(3.0),
         });
         list
     }

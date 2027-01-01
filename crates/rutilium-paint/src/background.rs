@@ -12,7 +12,8 @@ use brookite::{
 };
 use rutilium_layout::BoxFragment;
 
-use crate::{DisplayItem, DisplayList, Radii, Rect, content_rect};
+use crate::corners::inside;
+use crate::{DisplayItem, DisplayList, Radii, Rect, content_rect, outline};
 
 /// Nombre maximal de tuiles dessinées pour une couche répétée.
 const MAX_TILES: usize = 4096;
@@ -566,6 +567,62 @@ pub(crate) fn paint_background(list: &mut DisplayList, b: &BoxFragment) {
         for layer in background.layers().iter().rev() {
             paint_layer(list, b, layer);
         }
+    }
+    paint_inset_shadows(list, b);
+}
+
+/// Paints the inner shadows of `b`, over its background and under its
+/// border and its content.
+fn paint_inset_shadows(list: &mut DisplayList, b: &BoxFragment) {
+    let style = &b.style;
+    let Some(shadows) = &style.box_shadow else {
+        return;
+    };
+    let px = |length: Size| length.resolve(0.0).unwrap_or(0.0);
+    for shadow in shadows.iter().rev().filter(|shadow| shadow.inset) {
+        let color = shadow.color.unwrap_or(style.color);
+        let (rect, radius) = box_rect(b, BgBox::Padding);
+        if color.a == 0 || !(rect.w > 0.0 && rect.h > 0.0) {
+            continue;
+        }
+        let (spread, blur) = (px(shadow.spread), px(shadow.blur).max(0.0));
+        let (dx, dy) = (px(shadow.dx), px(shadow.dy));
+        let mut hole = inside(rect, [spread; 4]);
+        hole.x += dx;
+        hole.y += dy;
+        let hole_radius = if spread < 0.0 {
+            radius.outset(-spread, rect)
+        } else {
+            radius.inset([spread; 4])
+        };
+        // An outline of the box, the usual case, needs no layer.
+        let within = spread >= dx.abs() && spread >= dy.abs();
+        if blur == 0.0 && within {
+            let edges = [spread + dy, spread - dx, spread - dy, spread + dx];
+            let mut path = outline(rect, radius);
+            if edges.iter().all(|edge| *edge == 0.0) {
+                continue;
+            }
+            if hole.w > 0.0 && hole.h > 0.0 {
+                path.extend(outline(hole, hole_radius).reverse_subpaths());
+            }
+            list.items.push(DisplayItem::Path {
+                path,
+                x: 0.0,
+                y: 0.0,
+                color,
+                stroke: None,
+            });
+            continue;
+        }
+        list.items.push(DisplayItem::InsetShadow {
+            rect,
+            radius,
+            blur,
+            color,
+            hole,
+            hole_radius,
+        });
     }
 }
 

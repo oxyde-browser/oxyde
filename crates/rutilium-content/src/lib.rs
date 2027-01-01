@@ -9058,6 +9058,60 @@ mod tests {
     }
 
     #[test]
+    fn inner_shadows_paint_over_the_background_and_under_the_border() {
+        use rutilium_paint::DisplayItem;
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<body style='margin:0'><style>
+               div { width: 100px; height: 40px; background: #eee }
+               #ring { box-shadow: inset 0 0 0 1px #010203 }
+               #blurred { border: 2px solid #0a0b0c; box-shadow: inset 1px 2px 6px 3px #040506 }
+               #nothing { box-shadow: inset 0 0 0 0 red, inset 0 0 4px transparent }
+             </style><div id=ring></div><div id=blurred></div><div id=nothing></div>",
+        );
+        p.update(&mut text, VIEWPORT);
+        let items = &p.display_list().items;
+        let at = |wanted: Color| {
+            items
+                .iter()
+                .position(|item| match item {
+                    DisplayItem::Path { color, .. }
+                    | DisplayItem::InsetShadow { color, .. }
+                    | DisplayItem::StrokeRect { color, .. }
+                    | DisplayItem::Rect { color, .. } => *color == wanted,
+                    _ => false,
+                })
+                .expect("item")
+        };
+        let grey = at(Color::rgb(0xee, 0xee, 0xee));
+        // An outline without blur needs no layer.
+        let ring = at(Color::rgb(1, 2, 3));
+        assert!(grey < ring && matches!(items[ring], DisplayItem::Path { .. }));
+        // The shadow starts at the padding box, and the border covers it.
+        let blurred = at(Color::rgb(4, 5, 6));
+        let DisplayItem::InsetShadow {
+            rect, blur, hole, ..
+        } = &items[blurred]
+        else {
+            panic!("inner shadow expected: {:?}", items[blurred])
+        };
+        assert_eq!((rect.x, rect.y, rect.w, rect.h), (2.0, 42.0, 100.0, 40.0));
+        assert_eq!((hole.x, hole.y, hole.w, hole.h), (6.0, 47.0, 94.0, 34.0));
+        assert_eq!(*blur, 6.0);
+        assert!(blurred < at(Color::rgb(10, 11, 12)));
+        let shadows = items
+            .iter()
+            .filter(|item| {
+                matches!(
+                    item,
+                    DisplayItem::Path { .. } | DisplayItem::InsetShadow { .. }
+                )
+            })
+            .count();
+        assert_eq!(shadows, 2);
+    }
+
+    #[test]
     fn backgrounds_paint_gradients_shadows_and_loaded_images() {
         use rutilium_paint::DisplayItem;
         let mut text = TextContext::new();

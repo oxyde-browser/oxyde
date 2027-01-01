@@ -200,6 +200,22 @@ pub enum DisplayItem {
         /// Rayon des coins de cette boîte.
         hole_radius: Radii,
     },
+    /// Inner shadow of a box (`box-shadow: inset`): its padding box is
+    /// painted around a blurred rectangle that stays clear.
+    InsetShadow {
+        /// Padding box of the element: nothing is drawn outside it.
+        rect: Rect,
+        /// Radii of its corners.
+        radius: Radii,
+        /// Blur radius, twice the standard deviation.
+        blur: f32,
+        /// Colour.
+        color: Color,
+        /// Area left clear, before the blur.
+        hole: Rect,
+        /// Radii of its corners.
+        hole_radius: Radii,
+    },
     /// Image matricielle étirée dans `rect`.
     Image {
         /// Zone de destination.
@@ -954,8 +970,9 @@ pub fn frame_at(
                     found = None;
                 }
             }
-            // A shadow is drawn around a box, not at it.
-            DisplayItem::Shadow { .. } => {}
+            // A shadow is drawn around a box, not at it, and an inner one
+            // belongs to a box that counts by its background.
+            DisplayItem::Shadow { .. } | DisplayItem::InsetShadow { .. } => {}
             painted => {
                 if found.is_some()
                     && clips.last().copied().unwrap_or(true)
