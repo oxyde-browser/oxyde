@@ -185,10 +185,12 @@ impl Link {
 
     /// Waits for the answer to one of the `requests`, whichever comes
     /// first, and gives its number. The other messages are put aside.
+    /// `None` if none has come and `wait` is not set.
     pub(crate) fn resource_among(
         &self,
         requests: &HashMap<u64, u64>,
-    ) -> Result<(u64, crate::downloads::Fetched), ChannelError> {
+        wait: bool,
+    ) -> Result<Option<(u64, crate::downloads::Fetched)>, ChannelError> {
         let mut state = self.state();
         // It may have come while another answer was awaited.
         let early = state.backlog.iter().position(
@@ -198,11 +200,15 @@ impl Link {
         loop {
             let received = match message.take() {
                 Some(message) => message,
-                None => state.receiver.recv()?,
+                None if wait => state.receiver.recv()?,
+                None => match state.receiver.recv_timeout(Duration::ZERO)? {
+                    Some(message) => message,
+                    None => return Ok(None),
+                },
             };
             match received {
                 ToRenderer::Network { id, reply } if requests.contains_key(&id) => {
-                    return Ok((id, resource_of(Ok(reply))));
+                    return Ok(Some((id, resource_of(Ok(reply)))));
                 }
                 other => state.backlog.push_back(other),
             }

@@ -4,7 +4,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use rutilium_content::{Page, Url, decode_image};
+use rutilium_content::{Page, Progress as _, Url, decode_image};
 
 use crate::downloads::Downloads;
 use crate::lang::{Lang, tr};
@@ -1175,12 +1175,18 @@ pub(crate) fn load_showing(
         page.set_font(font_url, fetched.ok().map(|(_, bytes)| bytes));
     }
     show_if_due(&mut page, progress);
-    for (image_url, fetched) in images.iter().zip(downloads.take(&images, Resource::Image)) {
-        // Une image indisponible ou illisible laisse place à son texte alternatif.
-        let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
-        page.set_image(image_url, image);
-    }
-    for (frame_url, fetched) in frames.iter().zip(downloads.take(&frames, Resource::Frame)) {
+    // The scripts do not wait for the images, only the `load` of the window
+    // does.
+    let mut arriving = Arriving {
+        downloads,
+        images,
+        progress,
+    };
+    arriving.wait(&mut page, &frames, Resource::Frame);
+    for (frame_url, fetched) in frames
+        .iter()
+        .zip(arriving.downloads.take(&frames, Resource::Frame))
+    {
         // Un cadre indisponible reste vide. Sans encodage déclaré, un cadre
         // de même origine hérite de celui de la page.
         let parent = (frame_url.origin() == document.origin()).then_some(encoding);
@@ -1194,11 +1200,12 @@ pub(crate) fn load_showing(
         });
         page.set_frame_typed(frame_url, html.as_deref(), xml);
     }
-    show_if_due(&mut page, progress);
     let scripts = page.pending_scripts();
+    arriving.downloads.ask(&scripts, Resource::Script);
+    arriving.wait(&mut page, &scripts, Resource::Script);
     for (script_url, fetched) in scripts
         .iter()
-        .zip(downloads.take(&scripts, Resource::Script))
+        .zip(arriving.downloads.take(&scripts, Resource::Script))
     {
         // Un script indisponible est sauté ; les suivants s'exécutent quand même.
         let source = fetched.ok().map(|(_, bytes)| decode(&bytes));
@@ -1210,9 +1217,11 @@ pub(crate) fn load_showing(
         if pending.is_empty() {
             break;
         }
+        arriving.downloads.ask(&pending, Resource::Script);
+        arriving.wait(&mut page, &pending, Resource::Script);
         for (module_url, fetched) in pending
             .iter()
-            .zip(downloads.take(&pending, Resource::Script))
+            .zip(arriving.downloads.take(&pending, Resource::Script))
         {
             let source = fetched.ok().map(|(_, bytes)| decode(&bytes));
             page.set_module(module_url, source);
@@ -1222,12 +1231,74 @@ pub(crate) fn load_showing(
         page.set_viewport(viewport);
     }
     journal("document resources received", started);
-    show_if_due(&mut page, progress);
+    arriving.place(&mut page);
+    show_if_due(&mut page, arriving.progress);
     let before = Instant::now();
-    page.run_scripts_showing(progress);
+    page.run_scripts_showing(&mut arriving);
+    // A page without scripts did not ask for them.
+    arriving.bring_images(&mut page);
     journal("document scripts run", before);
     report_console(&mut page);
     Loaded { page, error: None }
+}
+
+/// Images of a page on their way while its scripts are fetched and run.
+struct Arriving<'a> {
+    downloads: Downloads,
+    /// Images asked for and not placed yet.
+    images: Vec<Url>,
+    progress: &'a mut dyn rutilium_content::Progress,
+}
+
+/// Gives `page` the image at `url`; one that cannot be had or read leaves
+/// its place to its alternative text.
+fn place_image(page: &mut Page, url: &Url, fetched: Result<(Url, Vec<u8>), LoadError>) {
+    let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
+    page.set_image(url, image);
+}
+
+impl Arriving<'_> {
+    /// Places the images that have arrived.
+    fn place(&mut self, page: &mut Page) {
+        if self.images.is_empty() {
+            return;
+        }
+        for (url, fetched) in self.downloads.arrived(&mut self.images, Resource::Image) {
+            place_image(page, &url, fetched);
+        }
+    }
+
+    /// Waits for `urls`, asked for before; meanwhile, the page shows with what it has.
+    fn wait(&mut self, page: &mut Page, urls: &[Url], kind: Resource) {
+        while self.downloads.wait(urls, kind) {
+            if self.progress.is_due() {
+                self.show(page);
+            }
+        }
+    }
+}
+
+impl rutilium_content::Progress for Arriving<'_> {
+    fn is_due(&mut self) -> bool {
+        self.progress.is_due()
+    }
+
+    fn show(&mut self, page: &mut Page) {
+        self.place(page);
+        self.progress.show(page);
+    }
+
+    fn holds_load(&self) -> bool {
+        !self.images.is_empty()
+    }
+
+    fn bring_images(&mut self, page: &mut Page) {
+        // One slow image does not hide the others.
+        let waited = self.images.clone();
+        self.wait(page, &waited, Resource::Image);
+        self.place(page);
+        self.images.clear();
+    }
 }
 
 fn show_if_due(page: &mut Page, progress: &mut dyn rutilium_content::Progress) {

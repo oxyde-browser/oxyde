@@ -98,13 +98,49 @@ impl Downloads {
                     if let Some(fetched) = self.done.remove(&number) {
                         return fetched;
                     }
-                    if let Err(detail) = self.receive() {
+                    if let Err(detail) = self.receive(true) {
                         return lost(url, &detail);
                     }
                     self.start();
                 }
             })
             .collect()
+    }
+
+    /// Takes what has arrived among `urls`, without waiting, and removes it
+    /// from `urls`.
+    pub(crate) fn arrived(&mut self, urls: &mut Vec<Url>, kind: Resource) -> Vec<(Url, Fetched)> {
+        while matches!(self.receive(false), Ok(true)) {
+            self.start();
+        }
+        let mut arrived = Vec::new();
+        urls.retain(|url| {
+            let Some(asked) = self.asked.get_mut(&(url.clone(), kind.code())) else {
+                return true;
+            };
+            let Some(fetched) = asked.front().and_then(|number| self.done.remove(number)) else {
+                return true;
+            };
+            asked.pop_front();
+            arrived.push((url.clone(), fetched));
+            false
+        });
+        arrived
+    }
+
+    /// Waits until something arrives; `false` if `urls`, asked for before,
+    /// are all there.
+    pub(crate) fn wait(&mut self, urls: &[Url], kind: Resource) -> bool {
+        let there = urls.iter().all(|url| {
+            self.asked
+                .get(&(url.clone(), kind.code()))
+                .is_none_or(|asked| asked.iter().all(|number| self.done.contains_key(number)))
+        });
+        if there || self.receive(true).is_err() {
+            return false;
+        }
+        self.start();
+        true
     }
 
     /// Starts what may be, up to [`PARALLEL`].
@@ -154,21 +190,26 @@ impl Downloads {
         }
     }
 
-    /// Waits for one of the downloads under way.
-    fn receive(&mut self) -> Result<(), String> {
+    /// Receives one of the downloads under way; `false` if none has arrived
+    /// and `wait` is not set.
+    fn receive(&mut self, wait: bool) -> Result<bool, String> {
         if self.running.is_empty() {
             return Err("the load was interrupted.".to_owned());
         }
-        let (request, fetched) = match child::link() {
+        let received = match child::link() {
             Some(link) => link
-                .resource_among(&self.running)
+                .resource_among(&self.running, wait)
                 .map_err(|error| error.to_string())?,
-            None => self.receiver.recv().map_err(|error| error.to_string())?,
+            None if wait => Some(self.receiver.recv().map_err(|error| error.to_string())?),
+            None => self.receiver.try_recv().ok(),
+        };
+        let Some((request, fetched)) = received else {
+            return Ok(false);
         };
         if let Some(number) = self.running.remove(&request) {
             self.done.insert(number, fetched);
         }
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -225,5 +266,13 @@ mod tests {
             .collect();
         assert_eq!(scripts, ["/b.js", "/a.js"]);
         assert!(downloads.running.is_empty() && downloads.waiting.is_empty());
+        // Nothing has arrived: the barrier still waits for two more.
+        let mut late = vec![url("/d.png"), url("/e.png"), url("/f.png")];
+        downloads.ask(&late[..1], Resource::Image);
+        assert!(downloads.arrived(&mut late, Resource::Image).is_empty());
+        downloads.ask(&late, Resource::Image);
+        while downloads.wait(&late, Resource::Image) {}
+        assert_eq!(downloads.arrived(&mut late, Resource::Image).len(), 3);
+        assert!(late.is_empty());
     }
 }
