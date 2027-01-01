@@ -840,11 +840,11 @@ impl Engine<'_> {
         let columns = node
             .filter(|_| style.grid_container)
             .and_then(|n| self.grids.get(&n))
-            .map_or(0.0, |tracks| tracks.min_content);
+            .and_then(|tracks| tracks.min_content);
         if single_line {
             sum
         } else {
-            widest.max(columns)
+            columns.unwrap_or(widest)
         }
     }
 

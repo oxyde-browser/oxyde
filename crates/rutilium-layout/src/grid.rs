@@ -650,9 +650,7 @@ fn size_tracks(
             // Taille non imposée : la plus grande part qu'exige une piste,
             // ou le contenu d'un élément qui couvre une piste flexible
             // (§12.7.1) : son contenu, moins ses pistes fixes, divisé par la
-            // somme de ses facteurs. Le contenu minimal est pris, la norme
-            // veut le maximal : la largeur de contenu minimale d'une grille
-            // se lit sur ce même calcul.
+            // somme de ses facteurs.
             None => {
                 let by_track = flexible
                     .iter()
@@ -684,7 +682,7 @@ fn size_tracks(
                             reason = "nombre de pistes petit devant 2^24"
                         )]
                         let inner_gaps = gap * range.len().saturating_sub(1) as f32;
-                        Some((contribution.min - fixed - inner_gaps).max(0.0) / factors.max(1.0))
+                        Some((contribution.max - fixed - inner_gaps).max(0.0) / factors.max(1.0))
                     })
                     .fold(0.0_f32, f32::max);
                 by_track.max(by_item)
@@ -917,17 +915,15 @@ impl Engine<'_> {
         // automatic repetitions as the width allows say nothing of it.
         let repeats = |entry: &TrackEntry<Size>| matches!(entry, TrackEntry::Repeat(r, _) if !matches!(r, Repeat::Count(_)));
         let min_content = if style.grid_template_columns.entries.iter().any(repeats) {
-            0.0
+            None
         } else {
             #[expect(
                 clippy::cast_precision_loss,
                 reason = "number of tracks well under 2^24"
             )]
             let gaps = column_gap * column_sizes.len().saturating_sub(1) as f32;
-            size_tracks(&column_sizes, &contributions, Some(0.0), column_gap, false)
-                .iter()
-                .sum::<f32>()
-                + gaps
+            let columns = size_tracks(&column_sizes, &contributions, Some(0.0), column_gap, false);
+            Some(columns.iter().sum::<f32>() + gaps)
         };
         let column_widths = size_tracks(
             &column_sizes,

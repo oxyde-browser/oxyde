@@ -200,8 +200,9 @@ pub struct GridTracks {
     pub rows: Vec<f32>,
     /// Largeur de contenu de la grille : ses colonnes sans contrainte.
     pub max_content: f32,
-    /// Width of the columns when nothing lets them grow past their minimum.
-    pub min_content: f32,
+    /// Width of the columns when nothing lets them grow past their minimum;
+    /// `None` when their number depends on the width.
+    pub min_content: Option<f32>,
 }
 
 /// Page mise en page.
@@ -2621,6 +2622,26 @@ mod tests {
                 h: 20.0
             }
         );
+    }
+
+    #[test]
+    fn a_flexible_grid_in_a_shrink_to_fit_box_takes_its_widest_content() {
+        // `minmax(0, 1fr)` lets the column shrink to nothing: the width that
+        // the grid asks for is its content on one line, not its longest word.
+        let (doc, tree) = layout(
+            "<body style='margin:0'><div style='float:left'>
+               <section style='display:grid;grid-template-columns:minmax(0,1fr)'>
+                 <p style='margin:0'><b style='display:inline-block;width:60px'></b><b style='display:inline-block;width:60px'></b></p>
+               </section></div>
+             <div style='float:left;width:0;clear:both'><nav style='display:inline-grid;grid-template-columns:minmax(0,1fr)'>
+                 <i style='display:block;width:60px'></i></nav></div>",
+ 800.0,
+        );
+        let wide = rect(&doc, &tree, "section").w;
+        assert!(wide >= 120.0, "{wide}");
+        // And its smallest width is that of its columns, even none.
+        let narrow = rect(&doc, &tree, "nav").w;
+        assert!(narrow.abs() < 0.1, "{narrow}");
     }
 
     #[test]
