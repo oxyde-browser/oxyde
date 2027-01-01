@@ -31,8 +31,10 @@ use crate::{
 /// Most fragments kept for one node, unless the current layout made them.
 const KEPT_PER_NODE: usize = 6;
 
-/// Most fragments kept for one node in any case.
-const MAX_PER_NODE: usize = 64;
+/// Most fragments kept for one node in any case: more than the spaces a box
+/// can get in one layout, at each depth of shrink-to-fit passes. Below that,
+/// nested flex containers take twice the time at each level.
+const MAX_PER_NODE: usize = 256;
 
 /// Depth left below a box for a fragment made at another depth to be used:
 /// far from [`MAX_DEPTH`], the depth has no effect.
@@ -47,6 +49,8 @@ struct SpaceKey {
     mode: (u8, u32),
     cb_h: Option<u32>,
     fixed_h: Option<u32>,
+    soft_h: bool,
+    through: bool,
     /// Whether the box has a block formatting context of its own, which
     /// its parent also decides.
     bfc: bool,
@@ -68,6 +72,7 @@ struct Kept {
     grids: Vec<(NodeId, GridTracks)>,
     tables: Vec<(NodeId, (f32, f32))>,
     inline_origin: (f32, f32),
+    awaits_height: bool,
     /// Layout that made or used it last.
     pass: u64,
 }
@@ -306,6 +311,12 @@ impl LayoutCache {
     }
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Boxes laid out and not taken from the cache.
+    static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// Elements whose boxes are already forgotten, with those around them.
 struct Marks {
     seen: Vec<bool>,
@@ -359,6 +370,8 @@ impl Engine<'_> {
             },
             cb_h: space.cb_h.map(f32::to_bits),
             fixed_h: space.fixed_h.map(f32::to_bits),
+            soft_h: space.soft_h,
+            through: space.through,
             bfc,
         };
         if let Some(fragment) = self.kept_box(node, style, key, depth) {
@@ -371,8 +384,14 @@ impl Engine<'_> {
         let outer_shrink = std::mem::replace(&mut self.shrink_peak, shrink);
         let outer_depth = std::mem::replace(&mut self.depth_peak, depth);
 
+        let outer_awaits = std::mem::take(&mut self.awaits_height);
+
+        #[cfg(test)]
+        LAID_OUT.with(|count| count.set(count.get() + 1));
         let fragment = self.layout_box_anew(node, style, space, depth);
 
+        let awaits_height = self.awaits_height;
+        self.awaits_height |= outer_awaits;
         let reach = self.shrink_peak - shrink;
         self.shrink_peak = self.shrink_peak.max(outer_shrink);
         let below = self.depth_peak - depth;
@@ -402,6 +421,7 @@ impl Engine<'_> {
                 .filter_map(|table| Some((table, *self.table_sizes.get(&table)?)))
                 .collect(),
             inline_origin: self.inline_origin,
+            awaits_height,
             pass: self.cache.pass,
         };
         self.cache.keep(node, kept);
@@ -437,6 +457,7 @@ impl Engine<'_> {
         self.shrink_peak = self.shrink_peak.max(shrink + kept.reach);
         self.depth_peak = self.depth_peak.max(depth + kept.below);
         self.inline_origin = kept.inline_origin;
+        self.awaits_height |= kept.awaits_height;
         self.out_of_flow
             .extend(kept.out_of_flow.iter().map(|item| OutOfFlow {
                 depth: (item.depth + depth).saturating_sub(kept.depth),
@@ -462,4 +483,54 @@ fn own_log(log: &mut Vec<NodeId>, start: usize) -> Vec<NodeId> {
     own.dedup();
     log.extend(own.iter().copied());
     own
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Boxes laid out for `depth` nested boxes of the styles `styles`, in
+    /// turn, around one whose height is a percentage.
+    fn work(styles: &[&str], depth: usize) -> usize {
+        let open: String = styles
+            .iter()
+            .cycle()
+            .take(depth)
+            .map(|style| format!("<div style='{style}'>"))
+            .collect();
+        let doc = rutilium_html::parse_document(&format!(
+            "{open}<i style='height:100%'>x</i><b>y</b>{}",
+            "</div>".repeat(depth)
+        ));
+        let viewport = Viewport {
+            width: 800.0,
+            height: 600.0,
+        };
+        let styles = brookite::compute_styles(&doc, &[], viewport);
+        let mut text = TextContext::new();
+        LAID_OUT.with(|count| count.set(0));
+        let _ = crate::layout_document(&doc, &styles, &mut text, viewport, &|_| None);
+        LAID_OUT.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn nested_containers_do_not_double_the_work_at_each_level() {
+        let column = "display:flex;flex-direction:column;min-height:40%";
+        let grown = "display:flex;flex-direction:column;flex:1;min-height:5000px";
+        let cases: [&[&str]; 6] = [
+            &["display:flex"],
+            &["display:flex;min-height:50px"],
+            &["display:flex;padding:1px", column],
+            &[grown, "display:flex;min-height:50%"],
+            &["display:flex", grown, "display:grid;min-height:30px"],
+            &[
+                "display:flex;align-items:center;max-height:90px",
+                "display:block",
+            ],
+        ];
+        for styles in cases {
+            let (some, more) = (work(styles, 30), work(styles, 60));
+            assert!(more < some * 5, "{styles:?}: {some} then {more}");
+        }
+    }
 }

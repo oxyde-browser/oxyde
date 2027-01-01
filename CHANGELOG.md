@@ -24,6 +24,12 @@ of the version.
   `max-height` and `min-height` change the width along with the height, `aspect-ratio` applies to
   `<iframe>`, `<video>` and `<canvas>`, and an image in `width: 100%` no longer makes a grid column a
   million pixels wide.
+- A flex or grid container that gets its height from `min-height` or `max-height` places its items
+  within that height: a page centred in `min-height: 100vh` is centred, and so is the text of a
+  button with a minimum height.
+- A block inside an inline box, such as a `<div>` in a `<span>` or a link: its percentage height
+  refers to the block around them, and the sizes, margins and padding of the inline box no longer
+  apply to it. The first card of the Amazon home page fills its column.
 - Cascade layers: `@layer` blocks and statements are sorted by the order in which the sheets first
   name them, whatever the specificity of their rules, and `revert-layer` goes back to the layer
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
