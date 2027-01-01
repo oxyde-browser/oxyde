@@ -12,6 +12,7 @@ of the version.
 
 ### Added
 
+- `@import` in style sheets, with its layer, its `supports()` and its media conditions.
 - Container queries: `@container` rules on the size of a container or on its custom properties
   (`style(--name: value)`), `container-type`, `container-name`, and the units `cqw`, `cqh`, `cqi`,
   `cqb`, `cqmin` and `cqmax`. The button of the sign-up form of GitHub stands beside its field.

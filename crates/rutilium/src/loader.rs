@@ -601,23 +601,38 @@ fn load_late_frames(page: &mut Page, document: &Url) -> bool {
     true
 }
 
+/// Loads the style sheets that `page` awaits, then what they import
+/// (`@import`), until nothing is awaited. Returns `true` if there were any.
+/// A sheet that cannot be had is ignored: the page shows without it.
+fn load_stylesheets(page: &mut Page, document: &Url) -> bool {
+    let mut any = false;
+    loop {
+        let sheets = page.pending_stylesheets();
+        if sheets.is_empty() {
+            return any;
+        }
+        any = true;
+        for (sheet_url, fetched) in
+            sheets
+                .iter()
+                .zip(fetch_many(&sheets, document, Resource::Style))
+        {
+            match fetched {
+                Ok((_, bytes)) => page.set_stylesheet(sheet_url, &decode(&bytes)),
+                Err(_) => page.fail_stylesheet(sheet_url),
+            };
+        }
+    }
+}
+
 /// Charge les feuilles de style, les polices et les images apparues dans `page` après
 /// son chargement (ajoutées par ses scripts). Renvoie `true` s'il y en avait.
 ///
 /// LIMITE : la page attend pendant que ses ressources arrivent.
 pub(crate) fn load_late_resources(page: &mut Page) -> bool {
     let document = page.url().clone();
-    let sheets = page.pending_stylesheets();
     let framed = load_late_frames(page, &document);
-    for (sheet_url, fetched) in sheets
-        .iter()
-        .zip(fetch_many(&sheets, &document, Resource::Style))
-    {
-        match fetched {
-            Ok((_, bytes)) => page.set_stylesheet(sheet_url, &decode(&bytes)),
-            Err(_) => page.fail_stylesheet(sheet_url),
-        };
-    }
+    let styled = load_stylesheets(page, &document);
     // Asked after the style sheets are in: a sheet that has just arrived
     // may declare fonts or name background images, and nothing else would
     // bring the page back here to ask for them.
@@ -630,7 +645,7 @@ pub(crate) fn load_late_resources(page: &mut Page) -> bool {
         page.set_font(font_url, fetched.ok().map(|(_, bytes)| bytes));
     }
     let images = page.pending_images();
-    if sheets.is_empty() && fonts.is_empty() && images.is_empty() {
+    if !styled && fonts.is_empty() && images.is_empty() {
         return framed;
     }
     for (image_url, fetched) in images
@@ -1210,17 +1225,7 @@ pub(crate) fn load_showing(
     if let Some(cookies) = read_cookies(&document) {
         page.set_cookies(&cookies);
     }
-    let sheets = page.pending_stylesheets();
-    for (sheet_url, fetched) in sheets
-        .iter()
-        .zip(fetch_many(&sheets, &document, Resource::Style))
-    {
-        // Une feuille indisponible est ignorée : la page s'affiche sans elle.
-        match fetched {
-            Ok((_, bytes)) => page.set_stylesheet(sheet_url, &decode(&bytes)),
-            Err(_) => page.fail_stylesheet(sheet_url),
-        };
-    }
+    load_stylesheets(&mut page, &document);
     show_if_due(&mut page, progress);
     let fonts = page.pending_fonts();
     for (font_url, fetched) in fonts

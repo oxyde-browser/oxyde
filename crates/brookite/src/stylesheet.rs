@@ -3,7 +3,7 @@
 //! Les règles imbriquées (CSS Nesting) sont aplaties à l'analyse : chaque
 //! règle garde un sélecteur complet, où `&` vaut `:is(sélecteur parent)`.
 //!
-//! LIMITES CONNUES : `@import` est ignoré ; une déclaration placée après une
+//! LIMITES CONNUES : une déclaration placée après une
 //! règle imbriquée est rangée avant elle ; `&` hors de toute règle ne désigne
 //! rien.
 
@@ -211,6 +211,24 @@ pub struct Layer {
     pub(crate) media: Vec<MediaList>,
 }
 
+/// An `@import` rule: the address of a sheet, and what it is under.
+///
+/// The sheet it names has to be parsed by [`parse_imported`], and stands
+/// before the one that imports it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Import {
+    /// Address, as the sheet writes it.
+    pub url: String,
+    /// `@media` conditions: those of the rule, after those of the rules that
+    /// led to the sheet it stands in.
+    media: Vec<MediaList>,
+    /// The layer the sheet goes into: a rank in `layers`.
+    layer: Option<usize>,
+    /// Layers named before the rule, of which the first `known` only.
+    layers: Arc<Vec<Layer>>,
+    known: usize,
+}
+
 /// Feuille de style analysée.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Stylesheet {
@@ -235,6 +253,8 @@ pub struct Stylesheet {
     /// that opens a `[…]` block or an `attr()` function, wherever it stands.
     /// An attribute absent from every sheet cannot change a style.
     pub attributes: Vec<String>,
+    /// What the sheet imports (`@import`), in the order of the source.
+    pub imports: Vec<Import>,
     /// The sheet may declare a container (`container-type`).
     pub has_containers: bool,
 }
@@ -427,12 +447,38 @@ const MAX_LAYER_DEPTH: usize = 64;
 /// écarté règle par règle, comme le prescrit le standard.
 #[must_use]
 pub fn parse_stylesheet(source: &str) -> Stylesheet {
+    parse_sheet(source, &Around::default(), Parsed::default())
+}
+
+/// Parses the sheet that `import` brings: all it holds is under the
+/// conditions and in the layer of the rule.
+#[must_use]
+pub fn parse_imported(source: &str, import: &Import) -> Stylesheet {
+    let mut parsed = Parsed::default();
+    for layer in import.layers.iter().take(import.known) {
+        let rank = parsed.layers.len();
+        let ranks = parsed.ranks.entry(layer.path.clone()).or_default();
+        ranks.push(rank);
+        parsed.layers.push(layer.clone());
+    }
+    let around = Around {
+        media: import.media.clone(),
+        containers: Vec::new(),
+        layer: import.layer,
+    };
+    parse_sheet(source, &around, parsed)
+}
+
+fn parse_sheet(source: &str, around: &Around, mut parsed: Parsed) -> Stylesheet {
     let tokens = tokenize(source);
     let mut sheet = Stylesheet::default();
-    let mut parsed = Parsed::default();
-    parse_rules(&tokens, &Around::default(), &mut parsed, 0);
+    parse_rules(&tokens, around, &mut parsed, 0);
     sheet.rules = Arc::new(parsed.rules);
     sheet.layers = Arc::new(parsed.layers);
+    sheet.imports = parsed.imports;
+    for import in &mut sheet.imports {
+        import.layers = Arc::clone(&sheet.layers);
+    }
     collect_font_faces(&tokens, &mut sheet.font_faces, 0);
     let mut keyframes = Vec::new();
     collect_keyframes(&tokens, &mut keyframes, 0);
@@ -556,6 +602,9 @@ struct Parsed {
     layers: Vec<Layer>,
     /// Ranks in `layers` of those with the same path.
     ranks: HashMap<Vec<Arc<str>>, Vec<usize>>,
+    imports: Vec<Import>,
+    /// Something came after which `@import` is an error.
+    started: bool,
 }
 
 /// What stands around a rule.
@@ -628,6 +677,64 @@ impl Parsed {
     }
 }
 
+/// Reads what follows `@import`; `None` if it is not valid, or under
+/// `supports()` with something the engine does not know.
+fn parse_import(prelude: &[Token], around: &Around, out: &mut Parsed) -> Option<Import> {
+    let (url, rest) = match trim(prelude) {
+        [Token::Str(url) | Token::Url(url), rest @ ..] => (url, rest),
+        [Token::Function(name), inner @ ..] if name == "url" => match trim(inner) {
+            [Token::Str(url), rest @ ..] => (url, trim(rest).strip_prefix(&[Token::CloseParen])?),
+            _ => return None,
+        },
+        _ => return None,
+    };
+    let mut rest = trim(rest);
+    let mut layer = None;
+    match rest {
+        [Token::Ident(word), after @ ..] if word.eq_ignore_ascii_case("layer") => {
+            layer = Some(&[][..]);
+            rest = trim(after);
+        }
+        [Token::Function(name), ..] if name == "layer" => {
+            let close = matching_close(rest, 0);
+            let name = rest.get(1..close).unwrap_or(&[]);
+            if trim(name).is_empty() {
+                return None;
+            }
+            layer = Some(name);
+            rest = trim(rest.get(close + 1..).unwrap_or(&[]));
+        }
+        _ => {}
+    }
+    if matches!(rest, [Token::Function(name), ..] if name == "supports") {
+        let close = matching_close(rest, 0);
+        let mut condition = vec![Token::OpenParen];
+        condition.extend_from_slice(rest.get(1..close).unwrap_or(&[]));
+        condition.push(Token::CloseParen);
+        if !supports_condition(&condition, 0) {
+            return None;
+        }
+        rest = trim(rest.get(close + 1..).unwrap_or(&[]));
+    }
+    let around = if rest.is_empty() {
+        around.clone()
+    } else {
+        around.within(rest)
+    };
+    let layer = match layer {
+        Some(name) => Some(out.layer(name, &around)?),
+        None => around.layer,
+    };
+    Some(Import {
+        url: url.clone(),
+        media: around.media,
+        layer,
+        // Shared by all the rules of the sheet once it is read.
+        layers: Arc::default(),
+        known: out.layers.len(),
+    })
+}
+
 fn parse_rules(tokens: &[Token], around: &Around, out: &mut Parsed, depth: usize) {
     let mut i = 0;
     while i < tokens.len() {
@@ -644,10 +751,16 @@ fn parse_rules(tokens: &[Token], around: &Around, out: &mut Parsed, depth: usize
                                 out.layer(layer, around);
                             }
                         }
+                    } else if depth == 0 && !out.started && name.eq_ignore_ascii_case("import") {
+                        let import = parse_import(prelude, around, out);
+                        out.imports.extend(import);
+                    } else if !name.eq_ignore_ascii_case("charset") {
+                        out.started = true;
                     }
                     i = end + 1;
                     continue;
                 }
+                out.started = true;
                 let close = matching_close(tokens, end);
                 let body = tokens.get(end + 1..close).unwrap_or(&[]);
                 if depth < MAX_NESTING {
@@ -672,6 +785,7 @@ fn parse_rules(tokens: &[Token], around: &Around, out: &mut Parsed, depth: usize
                 i = close + 1;
             }
             _ => {
+                out.started = true;
                 let end = prelude_end(tokens, i);
                 if tokens.get(end) != Some(&Token::OpenBrace) {
                     i = end + 1;

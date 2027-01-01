@@ -448,9 +448,18 @@ fn run_child(suite: &Path, rel: &str) -> ExitCode {
 /// attend. Renvoie `true` si quelque chose a été servi.
 fn serve_resources(suite: &Path, page: &mut Page) -> bool {
     let mut served = false;
-    for url in page.pending_stylesheets() {
-        let css = read_url(suite, &url).unwrap_or_default();
-        page.set_stylesheet(&url, &css);
+    loop {
+        // A sheet that arrives may import others.
+        let sheets = page.pending_stylesheets();
+        if sheets.is_empty() {
+            break;
+        }
+        for url in sheets {
+            match read_url(suite, &url) {
+                Some(css) => page.set_stylesheet(&url, &css),
+                None => page.fail_stylesheet(&url),
+            };
+        }
         served = true;
     }
     for url in page.pending_fonts() {
