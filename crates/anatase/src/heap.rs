@@ -20,6 +20,47 @@ use indexmap::IndexMap;
 /// la table hors de portée d'une attaque par collisions.
 pub(crate) type PropertyMap<K> = IndexMap<K, Property, foldhash::fast::RandomState>;
 
+/// Properties whose key is a symbol. Most objects have none: the table is
+/// created with the first one, and an object without any stays small.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SymbolMap(Option<Box<PropertyMap<Symbol>>>);
+
+impl SymbolMap {
+    pub(crate) fn get(&self, key: &Symbol) -> Option<&Property> {
+        self.0.as_ref()?.get(key)
+    }
+
+    pub(crate) fn get_mut(&mut self, key: &Symbol) -> Option<&mut Property> {
+        self.0.as_mut()?.get_mut(key)
+    }
+
+    pub(crate) fn contains_key(&self, key: &Symbol) -> bool {
+        self.get(key).is_some()
+    }
+
+    pub(crate) fn insert(&mut self, key: Symbol, property: Property) -> Option<Property> {
+        self.0.get_or_insert_default().insert(key, property)
+    }
+
+    /// Removes `key`; the others keep their order.
+    pub(crate) fn shift_remove(&mut self, key: &Symbol) -> Option<Property> {
+        self.0.as_mut()?.shift_remove(key)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |map| map.len())
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Properties in the order of their creation.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&Symbol, &Property)> {
+        self.0.iter().flat_map(|map| map.iter())
+    }
+}
+
 use crate::bytecode::{FunctionProto, Reg};
 use crate::value::{JsStr, ObjId, PropertyKey, Symbol, Value};
 use crate::vm::{NativeDataFn, NativeFn, Resume};
@@ -119,9 +160,19 @@ impl MapKey {
 #[derive(Clone, Debug)]
 pub(crate) struct Closure {
     pub(crate) proto: Arc<FunctionProto>,
-    pub(crate) upvalues: Vec<UpId>,
+    pub(crate) upvalues: Box<[UpId]>,
     /// `this` lexical d'une fonction fléchée.
     pub(crate) bound_this: Option<Value>,
+    /// Portée de premier niveau où la fonction résout ses noms libres :
+    /// celle de son module, ou `None` pour l'objet global.
+    pub(crate) scope: Option<ObjId>,
+    /// `None` for most functions: see [`Closure::links`].
+    links: Option<Box<Links>>,
+}
+
+/// What only methods, classes and the arrow functions written in them need.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Links {
     /// `new.target` lexical d'une fonction fléchée.
     pub(crate) new_target: Value,
     /// Cellule du `this` d'un constructeur de classe dérivée, partagée par
@@ -137,9 +188,46 @@ pub(crate) struct Closure {
     pub(crate) parent: Option<ObjId>,
     /// Fonction d'initialisation des champs d'instance de la classe.
     pub(crate) fields: Option<ObjId>,
-    /// Portée de premier niveau où la fonction résout ses noms libres :
-    /// celle de son module, ou `None` pour l'objet global.
-    pub(crate) scope: Option<ObjId>,
+}
+
+impl Links {
+    pub(crate) const NONE: Self = Self {
+        new_target: Value::Undefined,
+        this_cell: None,
+        ctor: None,
+        home: None,
+        parent: None,
+        fields: None,
+    };
+}
+
+/// The links of a function that has none.
+static NO_LINKS: Links = Links::NONE;
+
+impl Closure {
+    pub(crate) fn new(
+        proto: Arc<FunctionProto>,
+        upvalues: Vec<UpId>,
+        bound_this: Option<Value>,
+        scope: Option<ObjId>,
+        links: Links,
+    ) -> Self {
+        Self {
+            proto,
+            upvalues: upvalues.into_boxed_slice(),
+            bound_this,
+            scope,
+            links: (links != Links::NONE).then(|| Box::new(links)),
+        }
+    }
+
+    pub(crate) fn links(&self) -> &Links {
+        self.links.as_deref().unwrap_or(&NO_LINKS)
+    }
+
+    pub(crate) fn links_mut(&mut self) -> &mut Links {
+        self.links.get_or_insert_with(|| Box::new(Links::NONE))
+    }
 }
 
 /// État d'un itérateur interne (`for…in`, `for…of`).
@@ -778,6 +866,8 @@ pub(crate) struct TypedArrayData {
 }
 
 /// Nature d'un objet (emplacements internes).
+///
+/// Every object has room for the largest variant: the large ones are boxed.
 #[derive(Clone, Debug)]
 pub(crate) enum Kind {
     Ordinary,
@@ -823,8 +913,8 @@ pub(crate) enum Kind {
     Namespace,
     /// Objet enveloppe de `Boolean`, `Number` ou `String`.
     Primitive(Value),
-    Map(IndexMap<MapKey, (Value, Value)>),
-    Set(IndexMap<MapKey, Value>),
+    Map(Box<IndexMap<MapKey, (Value, Value)>>),
+    Set(Box<IndexMap<MapKey, Value>>),
     Iterator(IterState),
     /// Objet de l'hôte (nœud du DOM…) : classe et donnée opaques pour le moteur.
     Host {
@@ -840,8 +930,8 @@ pub(crate) enum Kind {
     /// fois le lien rompu.
     Arguments(Vec<Option<UpId>>),
     /// `WeakMap` et `WeakSet` (références fortes, voir `builtins::weak`).
-    WeakMap(IndexMap<MapKey, (Value, Value)>),
-    WeakSet(IndexMap<MapKey, Value>),
+    WeakMap(Box<IndexMap<MapKey, (Value, Value)>>),
+    WeakSet(Box<IndexMap<MapKey, Value>>),
     /// `WeakRef` : sa cible.
     WeakRef(Value),
     FinalizationRegistry(Box<Registry>),
@@ -950,7 +1040,7 @@ pub(crate) struct Object {
     pub(crate) proto: Option<ObjId>,
     pub(crate) props: PropertyMap<JsStr>,
     /// Propriétés dont la clé est un symbole (vide pour la plupart des objets).
-    pub(crate) symbols: PropertyMap<Symbol>,
+    pub(crate) symbols: SymbolMap,
     pub(crate) kind: Kind,
     pub(crate) extensible: bool,
     /// Propriétés virtuelles d'une fonction (`name`, `length`) supprimées ;
@@ -974,7 +1064,7 @@ impl Object {
         Self {
             proto,
             props: PropertyMap::default(),
-            symbols: PropertyMap::default(),
+            symbols: SymbolMap::default(),
             kind,
             extensible: true,
             deleted_virtual: 0,
@@ -1329,7 +1419,11 @@ impl Heap {
                 continue;
             };
             pending.extend(object.proto);
-            for property in object.props.values().chain(object.symbols.values()) {
+            for property in object
+                .props
+                .values()
+                .chain(object.symbols.iter().map(|(_, property)| property))
+            {
                 match &property.slot {
                     Slot::Data(value) => push(value, &mut pending),
                     Slot::Accessor { get, set } => {
@@ -1353,16 +1447,17 @@ impl Heap {
                 Kind::DataView { buffer, .. } => pending.push(*buffer),
                 Kind::Array(items) => items.iter().for_each(|v| push(v, &mut pending)),
                 Kind::Closure(closure) => {
+                    let links = closure.links();
                     pending_upvalues.extend(&closure.upvalues);
                     if let Some(this) = &closure.bound_this {
                         push(this, &mut pending);
                     }
-                    push(&closure.new_target, &mut pending);
-                    pending_upvalues.extend(closure.this_cell);
-                    pending.extend(closure.ctor);
-                    pending.extend(closure.home);
-                    pending.extend(closure.parent);
-                    pending.extend(closure.fields);
+                    push(&links.new_target, &mut pending);
+                    pending_upvalues.extend(links.this_cell);
+                    pending.extend(links.ctor);
+                    pending.extend(links.home);
+                    pending.extend(links.parent);
+                    pending.extend(links.fields);
                     pending.extend(closure.scope);
                 }
                 Kind::Bound { target, this, args } => {
@@ -1558,6 +1653,13 @@ mod tests {
         assert_eq!(heap.live_objects(), 1);
         assert!(heap.upvalue(up).is_some());
         assert!(heap.upvalue(dead_up).is_none());
+    }
+
+    /// Scripts create objects by the million: a new large variant of `Kind`
+    /// belongs in a box.
+    #[test]
+    fn objects_stay_small() {
+        assert!(size_of::<Object>() <= 152);
     }
 
     #[test]

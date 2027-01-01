@@ -104,7 +104,7 @@ fn map_group_by(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     }
     Ok(Value::Object(vm.heap.alloc(Object::new(
         Some(vm.intrinsics.map_proto),
-        Kind::Map(map),
+        Kind::Map(Box::new(map)),
     ))))
 }
 
