@@ -10,6 +10,10 @@ use crate::{DisplayItem, DisplayList};
 /// quarter of a circle, as a part of its radius.
 const KAPPA: f64 = 0.552_284_749_8;
 
+/// Longest radius kept: far more than any box needs, and far from the
+/// greatest `f32`, so that the sum of two of them stays finite.
+const LONGEST: f32 = 1.0e9;
+
 /// Horizontal and vertical radius of each corner of a rectangle, in this
 /// order: top left, top right, bottom right, bottom left.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -36,12 +40,13 @@ impl Radii {
     }
 
     /// The same radii, reduced together until neighbours do not overlap on
-    /// a side of `rect`. A value that is not a length counts as zero.
+    /// a side of `rect`. A value that is not a length counts as zero, and an
+    /// endless one (`3.4e38px`, `calc(infinity * 1px)`) as a very long one.
     #[must_use]
     pub fn fitted(self, rect: Rect) -> Self {
         let mut corners = self.0.map(|[x, y]| {
-            if x.is_finite() && y.is_finite() && x > 0.0 && y > 0.0 {
-                [x, y]
+            if x > 0.0 && y > 0.0 {
+                [x.min(LONGEST), y.min(LONGEST)]
             } else {
                 [0.0; 2]
             }
@@ -310,7 +315,14 @@ mod tests {
 
     #[test]
     fn radii_that_overlap_are_reduced_together() {
-        assert_eq!(Radii::from(999.0).fitted(BOX).0, [[20.0; 2]; 4]);
+        // `3.40282e38px` is what tools write for a pill.
+        for long in [999.0, 3.0e7, 3.402_82e38, f32::INFINITY] {
+            let radii = Radii::from(long).fitted(BOX).0;
+            assert!(
+                radii.iter().flatten().all(|r| (r - 20.0).abs() < 0.001),
+                "{radii:?}"
+            );
+        }
         let radii = Radii([[40.0; 2], [0.0; 2], [0.0; 2], [40.0; 2]]);
         assert_eq!(
             radii.fitted(BOX).0,
