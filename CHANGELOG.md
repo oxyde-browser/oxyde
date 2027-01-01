@@ -104,6 +104,8 @@ of the version.
 
 ### Fixed
 
+- Windows: a compromised renderer process can no longer read the registry of the user, nor
+  the memory of the other tabs and of the network process.
 - The icons of YouTube's side menu show. `document.all` exists, with the behaviour that the
   standard gives it: a page that compares a missing value with it no longer takes every
   missing value for a suspicious one.
