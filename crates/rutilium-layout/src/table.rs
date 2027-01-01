@@ -947,6 +947,26 @@ impl Engine<'_> {
         end
     }
 
+    /// Whether `node` is in so many tables that the percentage heights in
+    /// its cells stay without effect: each table gives one more height to
+    /// lay out all those inside at.
+    fn deep_in_tables(&self, node: NodeId) -> bool {
+        const MOST: usize = 12;
+        let mut around = std::iter::successors(Some(node), |node| {
+            let host = self.doc.shadow_host(*node);
+            host.or_else(|| self.doc.flat_parent(*node))
+        });
+        let is_table = |node: NodeId| {
+            self.style(node)
+                .is_some_and(|style| style.display == Display::Table)
+        };
+        around
+            .by_ref()
+            .filter(|node| is_table(*node))
+            .nth(MOST)
+            .is_some()
+    }
+
     /// Anonymous cell around `nodes`, in the table of `node`, at the top of
     /// its row.
     fn loose_cell(
@@ -955,12 +975,12 @@ impl Engine<'_> {
         style: &Arc<ComputedStyle>,
         nodes: Vec<NodeId>,
         x: f32,
-        width: f32,
+        (width, height): (f32, Option<f32>),
         depth: usize,
     ) -> BoxFragment {
         let outer_floats = std::mem::take(&mut self.floats);
-        let (children, height) =
-            self.layout_flow(node, style, nodes, x, 0.0, width, None, depth + 1);
+        let (children, content) =
+            self.layout_flow(node, style, nodes, x, 0.0, width, height, depth + 1);
         let floats = self.float_bottom().unwrap_or(0.0);
         self.floats = outer_floats;
         BoxFragment {
@@ -971,7 +991,7 @@ impl Engine<'_> {
                 x,
                 y: 0.0,
                 w: width,
-                h: height.max(floats),
+                h: height.unwrap_or_else(|| content.max(floats)),
             },
             children: Arc::new(children),
         }
@@ -1058,6 +1078,8 @@ impl Engine<'_> {
             natural: f32,
             /// Hauteur qu'elle demande à ses rangées.
             wanted: f32,
+            /// Its content has heights in percentages of its own.
+            awaits: bool,
             /// Pour une cellule alignée sur la ligne de base : distance de son
             /// bord haut à sa ligne de base (CSS 2 §17.5.3) — celle de sa
             /// première ligne de texte, à défaut le bas de son contenu.
@@ -1096,12 +1118,15 @@ impl Engine<'_> {
                 copy.height = Size::Auto;
                 Arc::new(copy)
             };
+            let outer_awaits = std::mem::take(&mut self.awaits_height);
             let mut fragment = match &cell.source {
                 CellSource::Cell(cell) => self.layout_box(*cell, &auto_height, space, depth),
                 CellSource::Loose(nodes) => {
-                    self.loose_cell(node, &auto_height, nodes.clone(), space.cb_x, inner, depth)
+                    let (nodes, size) = (nodes.clone(), (inner, None));
+                    self.loose_cell(node, &auto_height, nodes, space.cb_x, size, depth)
                 }
             };
+            let awaits = std::mem::replace(&mut self.awaits_height, outer_awaits);
             let mut out_of_flow = self.out_of_flow.split_off(waiting);
             // Une cellule n'a pas de marge : elle occupe toute sa case.
             let dx = column_x[cell.col] - fragment.border_box.x;
@@ -1126,6 +1151,7 @@ impl Engine<'_> {
                 out_of_flow,
                 natural,
                 wanted: natural.max(wanted_h),
+                awaits: awaits && (height.is_some() || cell.style.height != Size::Auto),
                 baseline,
             });
         }
@@ -1205,7 +1231,22 @@ impl Engine<'_> {
             let used =
                 (cursor - y) + row_h.iter().sum::<f32>() + borders + vs * float(rows.len() + 1);
             if wanted > used {
-                let weights = row_h.clone();
+                // The rows that ask for no height take it all, if there are any.
+                let mut weights = row_h.clone();
+                for cell in &cells {
+                    if cell.row_span == 1 && matches!(cell.style.height, Size::Px(_)) {
+                        weights[cell.row] = 0.0;
+                    }
+                }
+                for (weight, row) in weights.iter_mut().zip(&rows) {
+                    let style = row.style.as_ref();
+                    if style.is_some_and(|style| matches!(style.height, Size::Px(_))) {
+                        *weight = 0.0;
+                    }
+                }
+                if weights.iter().all(|weight| *weight == 0.0) {
+                    weights.clone_from(&row_h);
+                }
                 spread(&mut row_h, wanted - used, &weights);
             }
         }
@@ -1228,6 +1269,58 @@ impl Engine<'_> {
             let last = cell.row + cell.row_span - 1;
             let top = row_y[cell.row];
             let total = row_y[last] + row_h[last] - top;
+            if item.awaits && total > 0.0 && !self.deep_in_tables(node) {
+                // The percentage heights inside now refer to something.
+                let dx = item.fragment.border_box.x;
+                let outer = item.fragment.border_box.w;
+                let pad = edges_px(cell.style.padding, outer);
+                let bw = cell.style.border_widths();
+                let inner = (outer - pad.left - pad.right - bw.left - bw.right).max(0.0);
+                let inner_h = (total - pad.top - pad.bottom - bw.top - bw.bottom).max(0.0);
+                let space = Space {
+                    cb_w: outer,
+                    cb_x: dx,
+                    y: 0.0,
+                    mode: Width::Fixed(inner),
+                    cb_h: None,
+                    fixed_h: Some(inner_h),
+                    soft_h: false,
+                    through: false,
+                };
+                let waiting = self.out_of_flow.len();
+                let outer_awaits = self.awaits_height;
+                // Its content is aligned below, with the rest of its row.
+                let mut style = ComputedStyle::clone(&cell.style);
+                style.vertical_align = VerticalAlign::Top;
+                let style = Arc::new(style);
+                item.fragment = match &cell.source {
+                    CellSource::Cell(node) => self.layout_box(*node, &style, space, depth),
+                    CellSource::Loose(nodes) => {
+                        let (nodes, size) = (nodes.clone(), (inner, Some(inner_h)));
+                        self.loose_cell(node, &style, nodes, dx, size, depth)
+                    }
+                };
+                self.awaits_height = outer_awaits;
+                item.out_of_flow = self.out_of_flow.split_off(waiting);
+                let dx = dx - item.fragment.border_box.x;
+                shift(&mut item.fragment, dx, 0.0);
+                for waiting in &mut item.out_of_flow {
+                    waiting.static_x += dx;
+                }
+                let content = item
+                    .fragment
+                    .children
+                    .iter()
+                    .map(|child| match child {
+                        Fragment::Box(child) => {
+                            let margin = px(child.style.margin.bottom, inner);
+                            child.border_box.y + child.border_box.h + margin
+                        }
+                        Fragment::Text(text) => text.y + text.layout.height(),
+                    })
+                    .fold(0.0, f32::max);
+                item.natural = content + pad.bottom + bw.bottom;
+            }
             let free = (total - item.natural).max(0.0);
             let offset = match (cell.style.vertical_align, item.baseline) {
                 (VerticalAlign::Middle, _) => free / 2.0,

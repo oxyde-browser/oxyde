@@ -3744,6 +3744,42 @@ mod tests {
     }
 
     #[test]
+    fn percentage_heights_refer_to_a_cell_of_known_height() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} table{border-spacing:0} td{padding:0} i{display:block}\
+             .f{height:100%}</style>\
+             <table height=200><tr style='height:80px'><td><i id=a style='height:50%'></i>\
+             <tr><td><i id=b class=f>x</i></table>\
+             <table><tr><td style='height:60px'><i id=c class=f></i><td style='height:70px'></table>\
+             <table><tr><td><i id=d class=f></i><td style='height:70px'></table>\
+             <div style='display:table;height:90px'><i id=e class=f></i></div>",
+            800.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.y, r.h)
+        };
+        // The row without a height takes what the other leaves.
+        assert_eq!((at("a"), at("b")), ((20.0, 40.0), (80.0, 120.0)));
+        assert_eq!(at("c"), (200.0, 70.0));
+        assert_eq!(
+            at("d").1,
+            0.0,
+            "neither the cell nor the table has a height"
+        );
+        assert_eq!(at("e"), (340.0, 90.0));
+    }
+
+    #[test]
+    fn nested_cells_of_known_height_are_laid_out_few_times() {
+        let open = "<table style='height:100%'><tr><td style='height:9px'><i>a</i>".repeat(60);
+        crate::cache::LAID_OUT.with(|count| count.set(0));
+        layout(&format!("<div style='height:500px'>{open}</div>"), 800.0);
+        let count = crate::cache::LAID_OUT.with(std::cell::Cell::get);
+        assert!(count < 20_000, "{count} boxes laid out");
+    }
+
+    #[test]
     fn floats_stack_side_by_side_and_wrap() {
         let (doc, tree) = layout(
             "<style>body{margin:0} .f{float:left;width:100px;height:40px}</style>\

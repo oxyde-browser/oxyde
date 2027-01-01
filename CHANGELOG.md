@@ -45,6 +45,8 @@ of the version.
 - Text, blocks and positioned boxes placed directly in a `display: table`, a row or a row group: they
   share an anonymous cell, instead of being one column each (blocks) or missing (text and
   positioned boxes).
+- Percentage heights in the cells of a table, when the cell or the table has a height of its own.
+  What a table is higher than its rows goes to the rows that do not set a height.
 - `stop-color` and `stop-opacity` of SVG gradients follow the style sheets, `var()` and the colour
   of the gradient. The background of the GitHub home page is light instead of black.
 - Inner shadows (`box-shadow: inset …`), which many sites use to outline their buttons and fields.
