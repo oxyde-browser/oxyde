@@ -40,6 +40,9 @@ of the version.
 - Cascade layers: `@layer` blocks and statements are sorted by the order in which the sheets first
   name them, whatever the specificity of their rules, and `revert-layer` goes back to the layer
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
+- Text, blocks and positioned boxes placed directly in a `display: table`, a row or a row group: they
+  share an anonymous cell, instead of being one column each (blocks) or missing (text and
+  positioned boxes).
 - `stop-color` and `stop-opacity` of SVG gradients follow the style sheets, `var()` and the colour
   of the gradient. The background of the GitHub home page is light instead of black.
 - Inner shadows (`box-shadow: inset …`), which many sites use to outline their buttons and fields.

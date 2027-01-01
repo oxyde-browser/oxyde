@@ -7,7 +7,7 @@
 //!
 //! LIMITES CONNUES (suivies dans `conformance/`) :
 //! - pour `flex` et `grid`, voir les modules [`flex`] et [`grid`] ;
-//! - tableaux : cellules de largeur égale, pas d'algorithme de tableau automatique ;
+//! - tableaux : voir le module [`table`] ; des cellules hors de tout tableau s'empilent ;
 //! - pas de flottants (`float`) ; `position: sticky` est mis en page comme `relative` sans décalage, et retenu dans la
 //!   partie visible à la composition (`rutilium_paint::Sticky`) ;
 //! - une boîte positionnée est peinte après le contenu de son bloc conteneur,
@@ -2162,9 +2162,8 @@ impl Engine<'_> {
         height: Option<f32>,
         depth: usize,
     ) -> (Vec<Fragment>, f32) {
-        let mut fragments = Vec::new();
         if depth > MAX_DEPTH {
-            return (fragments, 0.0);
+            return (Vec::new(), 0.0);
         }
         let mut children = Vec::new();
         self.flow_children(node, &mut children, depth);
@@ -2181,7 +2180,23 @@ impl Engine<'_> {
         if style.grid_container {
             return self.layout_grid(style, node, &children, x, y, width, height, depth);
         }
+        self.layout_flow(node, style, children, x, y, width, height, depth)
+    }
 
+    /// Lays out `children`, from the element `node`, as blocks and lines.
+    #[expect(clippy::too_many_arguments, reason = "boîte de contenu explicite")]
+    fn layout_flow(
+        &mut self,
+        node: NodeId,
+        style: &Arc<ComputedStyle>,
+        children: Vec<NodeId>,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: Option<f32>,
+        depth: usize,
+    ) -> (Vec<Fragment>, f32) {
+        let mut fragments = Vec::new();
         if style.display == Display::ListItem
             && let Some(marker) = self.list_marker(node, style, x, y)
         {
@@ -3701,6 +3716,31 @@ mod tests {
         assert_eq!(b.x, a.x + a.w, "pas d'espacement en mode fusionné");
         assert_eq!(b.w, 32.0, "la bordure commune n'est comptée qu'une fois");
         assert_eq!(i.y - b.y, 2.0 + 40.0, "contenu centré verticalement");
+    }
+
+    #[test]
+    fn what_is_not_a_cell_shares_an_anonymous_one() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} .t{display:table} .c{display:table-cell;width:30px;height:20px}\
+             .b{width:50px;height:10px} .a{position:absolute;width:5px;height:5px}</style>\
+             <div class=t><div id=a1 class=b></div><div id=a2 class=b></div></div>\
+             <div class=t><div id=b1 class=b></div> <div id=b2 class=c></div>\
+             <div id=b3 class=b></div><div id=b4 class=b></div></div>\
+             <div class=t id=text>some text</div>\
+             <div class=t id=out><div id=o class=a></div> <div id=oc class=c></div></div>",
+            800.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.x, r.y)
+        };
+        assert_eq!((at("a1"), at("a2")), ((0.0, 0.0), (0.0, 10.0)), "stacked");
+        assert_eq!((at("b1").0, at("b2")), (0.0, (50.0, 20.0)));
+        assert_eq!((at("b3"), at("b4")), ((80.0, 20.0), (80.0, 30.0)));
+        let text = rect(&doc, &tree, "text");
+        assert!(text.w > 20.0 && text.h > 10.0, "text shows: {text:?}");
+        assert_eq!(at("o"), at("oc"), "a box out of flow takes no column");
+        assert_eq!(rect(&doc, &tree, "out").w, 30.0);
     }
 
     #[test]
