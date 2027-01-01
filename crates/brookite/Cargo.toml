@@ -8,6 +8,9 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+# Hash of the names of custom properties, which a design system declares and
+# reads by the thousand. Already used by anatase.
+foldhash = "0.2"
 rutilium-dom.workspace = true
 
 [dev-dependencies]
