@@ -333,6 +333,8 @@ pub fn layout_document_cached(
         out_of_flow: Vec::new(),
         overlays: Vec::new(),
         inline_origin: (0.0, 0.0),
+        room_h: None,
+        awaits_height: false,
         grids: std::collections::HashMap::new(),
         floats: Vec::new(),
         tables: std::collections::HashMap::new(),
@@ -359,6 +361,7 @@ pub fn layout_document_cached(
                 mode: Width::Stretch,
                 cb_h: Some(viewport.height),
                 fixed_h: None,
+                soft_h: false,
             };
             let mut root = engine.layout_box(node, style, space, 0);
             // Bloc conteneur initial : les boîtes fixes, et les boîtes
@@ -703,6 +706,9 @@ struct Space {
     cb_h: Option<f32>,
     /// Hauteur de contenu imposée par le parent (boîte positionnée étirée).
     fixed_h: Option<f32>,
+    /// `fixed_h` comes from the content (an item of a column without a
+    /// height): the percentages inside do not refer to it.
+    soft_h: bool,
 }
 
 /// Boîte hors flux (`position: absolute` ou `fixed`) en attente de son bloc
@@ -1026,6 +1032,11 @@ struct Engine<'a> {
     /// Origine du contexte en ligne en cours : position statique des boîtes
     /// hors flux qu'il contient.
     inline_origin: (f32, f32),
+    /// Height that the limits of a flex or grid container set, for the layout
+    /// of its items that comes next.
+    room_h: Option<f32>,
+    /// Set when the percentage height of a box has nothing to refer to.
+    awaits_height: bool,
     /// Pistes des conteneurs en grille déjà mis en page.
     grids: std::collections::HashMap<NodeId, GridTracks>,
     /// Flottants du contexte de formatage de blocs en cours.
@@ -1320,6 +1331,7 @@ impl Engine<'_> {
             mode,
             cb_h,
             fixed_h,
+            soft_h,
         } = space;
         self.shrink_peak = self.shrink_peak.max(self.shrink_depth);
         let pad = edges_px(style.padding, cb_w);
@@ -1465,9 +1477,28 @@ impl Engine<'_> {
             }
         };
         // Hauteur imposée : elle sert de base aux pourcentages des enfants.
-        let own_h = fixed_h.or_else(|| resolve_height(style.height, cb_h).map(to_content_h));
+        // The limits of the height hold that of the content too.
+        let most = resolve_height(style.max_height, cb_h).map_or(f32::INFINITY, to_content_h);
+        let least = resolve_height(style.min_height, cb_h).map_or(0.0, to_content_h);
+        let aligns_children = style.flex_container || style.grid_container;
+        let own_h = fixed_h.or_else(|| {
+            let h = resolve_height(style.height, cb_h).map(to_content_h)?;
+            Some(if aligns_children {
+                h.min(most).max(least)
+            } else {
+                h
+            })
+        });
         // `aspect-ratio` : la hauteur découle de la largeur, si elle est déjà connue.
         let definite_h = own_h.or_else(|| if shrink { None } else { ratio_h(content_w) });
+        self.awaits_height |= cb_h.is_none()
+            && [style.height, style.min_height, style.max_height]
+                .iter()
+                .any(|h| !matches!(h, Size::Auto | Size::Px(_)));
+        // What the percentages inside refer to.
+        let soft_h = soft_h && style.display != Display::Table;
+        let basis_h = definite_h.filter(|_| !soft_h);
+        let room_h = definite_h.filter(|_| soft_h && aligns_children);
         // Les boîtes hors flux rencontrées plus bas attendent ce bloc conteneur.
         let out_of_flow_start = self.out_of_flow.len();
         // Contexte de formatage de blocs : ses flottants lui sont propres.
@@ -1475,13 +1506,14 @@ impl Engine<'_> {
             .establishes_bfc(node, style, mode)
             .then(|| std::mem::take(&mut self.floats));
         let floats_start = self.floats.len();
+        self.room_h = room_h;
         let (mut children, mut content_h) = self.layout_children(
             node,
             style,
             content_x,
             content_y,
             content_w,
-            definite_h,
+            basis_h,
             depth + 1,
         );
 
@@ -1520,17 +1552,39 @@ impl Engine<'_> {
                 // et replace les mêmes flottants.
                 self.out_of_flow.truncate(out_of_flow_start);
                 self.floats.truncate(floats_start);
+                self.room_h = room_h;
                 (children, content_h) = self.layout_children(
                     node,
                     style,
                     content_x,
                     content_y,
                     content_w,
-                    definite_h,
+                    basis_h,
                     depth + 1,
                 );
                 self.shrink_depth -= 1;
             }
+        }
+
+        // A flex or grid container whose content does not give its height (it
+        // has a `min-height`, say) places what it holds within the height it
+        // ends up with.
+        self.room_h = None;
+        let limited = content_h.min(most).max(least);
+        if aligns_children && definite_h.is_none() && (limited - content_h).abs() > 0.01 {
+            self.out_of_flow.truncate(out_of_flow_start);
+            self.floats.truncate(floats_start);
+            self.room_h = Some(limited);
+            (children, content_h) = self.layout_children(
+                node,
+                style,
+                content_x,
+                content_y,
+                content_w,
+                None,
+                depth + 1,
+            );
+            self.room_h = None;
         }
 
         if let Some(outer) = outer_floats {
@@ -1565,12 +1619,7 @@ impl Engine<'_> {
             _ => {}
         }
         if fixed_h.is_none() {
-            if let Some(max) = resolve_height(style.max_height, cb_h) {
-                height = height.min(to_content_h(max));
-            }
-            if let Some(min) = resolve_height(style.min_height, cb_h) {
-                height = height.max(to_content_h(min));
-            }
+            height = height.min(most).max(least);
         }
         // Une cellule plus haute que son contenu l'aligne verticalement.
         // Dans un tableau, c'est lui qui s'en charge : la cellule y est
@@ -1748,6 +1797,7 @@ impl Engine<'_> {
             mode,
             cb_h: Some(cb.h),
             fixed_h,
+            soft_h: false,
         };
         let fragment = self.layout_box(item.node, style, space, item.depth);
         let (w, h) = (fragment.border_box.w, fragment.border_box.h);
@@ -2169,6 +2219,7 @@ impl Engine<'_> {
                 mode: Width::Stretch,
                 cb_h: height,
                 fixed_h: None,
+                soft_h: false,
             };
             let waiting = self.out_of_flow.len();
             let fragment = self.layout_box(child, &child_style, space, depth);
@@ -2418,6 +2469,7 @@ impl Engine<'_> {
                 mode: Width::ShrinkToFit,
                 cb_h: height,
                 fixed_h: None,
+                soft_h: false,
             };
             let fragment = self.layout_box(node, &style, space, depth);
             // La boîte en ligne réservée inclut les marges. `layout_box` a déjà
@@ -3296,6 +3348,56 @@ mod tests {
         // A column stretches it, without changing what it asks for.
         assert_eq!(size("column"), (200.0, 100.0));
         assert_eq!(size("nested"), (80.0, 40.0));
+    }
+
+    #[test]
+    fn a_minimum_height_gives_flex_and_grid_items_their_place() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} i{width:10px;height:10px} .c{min-height:50px;width:100px}
+               .f{display:flex} .g{display:grid}</style>
+             <div class='c f' id=row style='align-items:center'><i id=a></i></div>
+             <div class='c f' style='flex-direction:column;justify-content:flex-end'><i id=b></i></div>
+             <div class='c f'><i id=c style='height:auto'></i></div>
+             <div class='c g' style='align-content:center'><i id=d></i></div>
+             <div class='c f' style='flex-direction:column'><i id=e style='flex:1'></i>
+               <i id=f style='height:100%'></i></div>
+             <div class=f><div class=f style='flex-direction:column'>
+               <div style='min-height:50px'><i id=g style='display:block;height:100%'></i></div></div></div>
+             <div class=g style='max-height:5px'><i id=h style='height:auto;line-height:20px'>x</i></div>",
+            800.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.y, r.h)
+        };
+        assert_eq!(rect(&doc, &tree, "row").h, 50.0);
+        assert_eq!(at("a"), (20.0, 10.0));
+        assert_eq!(at("b"), (90.0, 10.0));
+        assert_eq!(at("c"), (100.0, 50.0));
+        assert_eq!(at("d"), (170.0, 10.0));
+        // The item grows, but the height stays unknown to percentages.
+        assert_eq!(at("e"), (200.0, 50.0));
+        assert_eq!(at("f"), (250.0, 0.0));
+        // Stretched by a row, the column has a height, and so do its items.
+        assert_eq!(at("g"), (250.0, 50.0));
+        // A maximum does not make a row lower than its content.
+        assert_eq!(at("h"), (300.0, 20.0));
+    }
+
+    #[test]
+    fn percentage_rows_refer_to_the_height_they_give_the_grid() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} i{height:20px}</style>
+             <div id=grid style='display:grid;grid-template-rows:50% auto'>
+               <i style='height:40px'></i><i id=second></i></div>
+             <div style='display:flex;flex-direction:column;max-height:10px;justify-content:space-around'>
+               <i id=first style='flex:none'></i></div>",
+            800.0,
+        );
+        assert_eq!(rect(&doc, &tree, "grid").h, 60.0);
+        assert_eq!(rect(&doc, &tree, "second").y, 30.0);
+        // Too high to be spread, the item starts where the container does.
+        assert_eq!(rect(&doc, &tree, "first").y, 60.0);
     }
 
     #[test]
