@@ -21,6 +21,7 @@
 pub mod animation;
 pub mod background;
 mod color;
+mod container;
 pub mod custom;
 pub mod grid;
 mod invalidation;
@@ -43,6 +44,7 @@ pub use background::{
     BackgroundStyle, BgBox, BgImage, BgLayer, BgPosition, BgRepeat, BgSize, BoxShadow, ColorStop,
     Gradient, GradientShape, LineDirection, RadialExtent,
 };
+pub use container::{ContainerSizes, ContainerType};
 pub use custom::CustomProperties;
 pub use grid::{Breadth, GridAreas, GridLine, Repeat, TrackEntry, TrackList, TrackSize};
 pub use properties::{ContentItem, Corner, Side};

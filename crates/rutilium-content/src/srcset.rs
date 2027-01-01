@@ -11,7 +11,7 @@
 use brookite::Viewport;
 use brookite::stylesheet::parse_media_list;
 use brookite::syntax::{Token, matching_close, split_top_level, tokenize, trim};
-use brookite::values::{Length, fold_calc, parse_length};
+use brookite::values::{fold_calc, parse_length};
 use rutilium_dom::{Document, ElementData, NodeId};
 
 /// Densité de l'écran supposée, en pixels d'image par pixel CSS.
@@ -314,23 +314,8 @@ fn size_length(tokens: &[Token], viewport: Viewport) -> Option<f32> {
     let [token] = folded.as_slice() else {
         return None;
     };
-    let px = match parse_length(token)? {
-        Length::Px(v) => v,
-        Length::Em(v) | Length::Rem(v) => v * EM,
-        Length::Vw(v) => v * viewport.width / 100.0,
-        Length::Vh(v) => v * viewport.height / 100.0,
-        Length::Percent(_) => return None,
-        Length::Math(id) => id.evaluate(EM, EM, (viewport.width, viewport.height))?,
-        Length::Calc(linear) => {
-            if linear.has_percent {
-                return None;
-            }
-            linear.px
-                + (linear.em + linear.rem) * EM
-                + linear.vw * viewport.width / 100.0
-                + linear.vh * viewport.height / 100.0
-        }
-    };
+    let window = (viewport.width, viewport.height);
+    let px = parse_length(token)?.absolute(EM, EM, window, &|| window)?;
     Some(px.max(0.0))
 }
 

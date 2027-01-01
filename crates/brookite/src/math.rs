@@ -38,7 +38,9 @@ fn sole_unit(linear: &Linear) -> Option<(Option<usize>, f32)> {
     if linear.has_percent {
         return None;
     }
-    let parts = [linear.px, linear.em, linear.rem, linear.vw, linear.vh];
+    let parts = [
+        linear.px, linear.em, linear.rem, linear.vw, linear.vh, linear.cqw, linear.cqh,
+    ];
     let mut found = None;
     for (unit, value) in parts.into_iter().enumerate() {
         if value != 0.0 {
@@ -58,7 +60,9 @@ fn with_unit(unit: usize, value: f32) -> Linear {
         1 => linear.em = value,
         2 => linear.rem = value,
         3 => linear.vw = value,
-        _ => linear.vh = value,
+        4 => linear.vh = value,
+        5 => linear.cqw = value,
+        _ => linear.cqh = value,
     }
     linear
 }
@@ -189,7 +193,9 @@ impl Expr {
         match self {
             Self::Leaf(l) => {
                 out.push(0);
-                out.extend([l.px, l.em, l.rem, l.percent, l.vw, l.vh].map(f32::to_bits));
+                out.extend(
+                    [l.px, l.em, l.rem, l.percent, l.vw, l.vh, l.cqw, l.cqh].map(f32::to_bits),
+                );
                 out.push(u32::from(l.has_percent));
             }
             Self::Sum(terms) => {
@@ -261,16 +267,29 @@ impl MathId {
     /// de `rem` pixels et une fenêtre de `viewport` pixels ; `None` si
     /// l'expression dépend d'un pourcentage.
     #[must_use]
-    pub fn evaluate(self, em: f32, rem: f32, viewport: (f32, f32)) -> Option<f32> {
+    pub fn evaluate(
+        self,
+        em: f32,
+        rem: f32,
+        viewport: (f32, f32),
+        container: &dyn Fn() -> (f32, f32),
+    ) -> Option<f32> {
         let expr = self.expr();
-        (!expr.has_percent()).then(|| expr.eval(&|linear| absolute(linear, em, rem, viewport)))
+        (!expr.has_percent())
+            .then(|| expr.eval(&|linear| linear.absolute(em, rem, viewport, container)))
     }
 
     /// Valeur calculée : les unités relatives à la police et à la fenêtre
     /// sont résolues, il ne reste que des pixels et des pourcentages.
-    pub(crate) fn compute(self, em: f32, rem: f32, viewport: (f32, f32)) -> Size {
+    pub(crate) fn compute(
+        self,
+        em: f32,
+        rem: f32,
+        viewport: (f32, f32),
+        container: &dyn Fn() -> (f32, f32),
+    ) -> Size {
         let computed = self.expr().map(&|linear| Linear {
-            px: absolute(linear, em, rem, viewport),
+            px: linear.absolute(em, rem, viewport, container),
             percent: linear.percent,
             has_percent: linear.has_percent,
             ..Linear::default()
@@ -284,13 +303,4 @@ impl MathId {
             other => Size::Math(Self::intern(other)),
         }
     }
-}
-
-/// Part d'une somme qui ne dépend pas du bloc conteneur, en pixels.
-fn absolute(linear: &Linear, em: f32, rem: f32, viewport: (f32, f32)) -> f32 {
-    linear.px
-        + linear.em * em
-        + linear.rem * rem
-        + linear.vw * viewport.0 / 100.0
-        + linear.vh * viewport.1 / 100.0
 }

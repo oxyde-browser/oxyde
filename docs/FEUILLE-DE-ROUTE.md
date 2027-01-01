@@ -1116,7 +1116,7 @@ published in [conformance/wpt-reference.md](../conformance/wpt-reference.md).
       custom property accepts an empty value. `testharness.js` WPT of `css/` (folders of the
       report, plus `css-nesting`, `css-conditional`, `css-values`, `css-color`,
       `css-cascade`, `selectors`): 24,368 → 24,413 subtests, on Linux.
-      Limitations: `@container` ignored; `&` outside any rule designates nothing; CSSOM of
+      Limitations: `&` outside any rule designates nothing; CSSOM of
       nested rules (`cssRules`) missing.
 - [x] Comparison functions `min()`, `max()` and `clamp()`, alone or inside a `calc()`, for
       lengths and numbers. Between different units (`min(100%, 600px)`,
