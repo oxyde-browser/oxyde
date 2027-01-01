@@ -1489,6 +1489,7 @@ impl Engine<'_> {
         if shrink && self.shrink_depth < MAX_SHRINK_DEPTH {
             // Grille : la somme de ses colonnes sans contrainte.
             let wanted = match self.grids.get(&node).filter(|_| style.grid_container) {
+                _ if style.contains_width() => 0.0,
                 Some(tracks) if keyword == SizeKeyword::MinContent => {
                     tracks.min_content.unwrap_or(tracks.max_content)
                 }
@@ -1539,6 +1540,9 @@ impl Engine<'_> {
                 content_h = content_h.max(bottom - content_y);
             }
             self.floats = outer;
+        }
+        if style.contains_height() {
+            content_h = 0.0;
         }
         let specified_h = definite_h.or_else(|| ratio_h(content_w)).or_else(|| {
             intrinsic.map(|(iw, ih)| {
@@ -1792,6 +1796,9 @@ impl Engine<'_> {
     /// les enfants sont `children` : la plus large des boîtes empilées, ou
     /// la somme des éléments d'une rangée flexible.
     fn max_content_of(&self, style: &ComputedStyle, children: &[Fragment], available: f32) -> f32 {
+        if style.contains_width() {
+            return 0.0;
+        }
         if style.flex_container && style.flex_direction.is_row() {
             let in_flow = children
                 .iter()
@@ -2027,6 +2034,7 @@ impl Engine<'_> {
                     .filter(|_| b.style.display == Display::Table)
                     .and_then(|n| self.table_sizes.get(&n));
                 let inner = match (grid, table) {
+                    _ if b.style.contains_width() => 0.0,
                     (Some(tracks), _) => tracks.max_content,
                     (None, Some((_, max))) => *max,
                     (None, None) => self.max_content_of(&b.style, &b.children, available),

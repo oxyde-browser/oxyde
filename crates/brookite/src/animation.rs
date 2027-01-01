@@ -317,6 +317,7 @@ enum Phase {
     After,
 }
 
+#[derive(Clone)]
 struct Running {
     name: String,
     /// Instant de départ (début du délai), en millisecondes.
@@ -327,6 +328,7 @@ struct Running {
     iteration: u32,
 }
 
+#[derive(Clone)]
 struct Transition {
     property: Longhand,
     name: String,
@@ -361,6 +363,7 @@ pub struct ScriptAnimation {
 }
 
 /// Animation de script en cours.
+#[derive(Clone)]
 struct Scripted {
     id: u64,
     keyframes: Keyframes,
@@ -405,7 +408,7 @@ impl Scripted {
 /// Nombre maximal d'animations de script suivies à la fois.
 const MAX_SCRIPT_ANIMATIONS: usize = 4096;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ElementState {
     animations: Vec<Running>,
     transitions: Vec<Transition>,
@@ -414,7 +417,7 @@ struct ElementState {
 }
 
 /// État des animations et transitions d'un document.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Animator {
     /// Style de base de chaque élément au calcul précédent, par index de nœud.
     previous: Vec<Option<Arc<ComputedStyle>>>,
