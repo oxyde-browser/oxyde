@@ -421,8 +421,9 @@ pub(crate) enum ToRenderer {
         scroll: bool,
     },
     /// The documents this process loads from now on are those of a frame
-    /// that a page of another process embeds.
-    Embed,
+    /// that a page of another process embeds, under the restrictions of its
+    /// `sandbox` attribute ([`rutilium_content::Sandbox::bits`]).
+    Embed { sandbox: u8 },
     /// A message (`postMessage`) for the page, sent by a window of another
     /// process: `window` is 0 for the window that embeds the page, else the
     /// number of one of its remote frames. The browser has checked `origin`
@@ -452,7 +453,7 @@ ipc_enum!(ToRenderer {
     14 => Mouse { kind, x, y, button, detail, modifiers },
     15 => Wheel { x, y, dx, dy, modifiers, scroll },
     16 => Socket { id, news },
-    17 => Embed,
+    17 => Embed { sandbox },
     18 => Message { window, text, target_origin, origin },
     19 => FindHold { hold },
 });
@@ -518,9 +519,10 @@ pub(crate) enum FromRenderer {
         prevented: bool,
     },
     /// The frames of the page whose document belongs to another process:
-    /// the number that names each one and the address it asks for. Sent
+    /// the number that names each one, the address it asks for and the
+    /// restrictions it is under ([`rutilium_content::Sandbox::bits`]). Sent
     /// whenever the list changes.
-    RemoteFrames { frames: Vec<(u32, String)> },
+    RemoteFrames { frames: Vec<(u32, String, u8)> },
     /// A message (`postMessage`) of the page for a window of another
     /// process: `window` is 0 for the window that embeds the page, else the
     /// number of one of its remote frames. `origin` is what the page says

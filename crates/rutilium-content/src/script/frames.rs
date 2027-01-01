@@ -15,10 +15,17 @@
 //! of the page's own origin, and the browser adds those of its site, which
 //! the renderer process is locked to anyway.
 //!
+//! A frame with a `sandbox` attribute has its restrictions
+//! ([`crate::Sandbox`]) kept with its realm, from the moment its document
+//! is loaded to the end: what the page then does to the attribute counts
+//! for the next document, and code that outlives the frame stays bound.
+//! Without `allow-same-origin` its origin is opaque, equal to no other:
+//! every question about origins goes through [`origin_of`].
+//!
 //! LIMITES CONNUES : la protection entre origines d'un même processus
 //! repose sur ce module et sur le moteur ; un script qui a gardé la fenêtre
 //! d'un cadre avant qu'il ne charge un document d'une autre origine garde
-//! l'ancienne fenêtre, vide ; `sandbox` ne donne pas d'origine opaque ; un
+//! l'ancienne fenêtre, vide ; un
 //! objet transférable (port, tampon) ne passe pas entre origines ; un document XML est analysé comme
 //! du HTML ; un cadre retiré du
 //! document garde son royaume en mémoire jusqu'à la fin de la page.
@@ -27,7 +34,7 @@ use anatase::{JsResult, Value, Vm};
 use rutilium_dom::{Document, Namespace, NodeId};
 
 use super::{events, host, install, report, wrap};
-use crate::Url;
+use crate::{Sandbox, Url};
 
 /// Nombre maximal de cadres par page.
 const MAX_FRAMES: usize = 200;
@@ -108,19 +115,21 @@ pub(super) fn ensure(vm: &mut Vm, element: NodeId) -> Option<FrameContext> {
         .values()
         .filter(|frame| frame.parent_realm == parent_realm)
         .count();
-    let context = create(vm, element, parent_realm, position)?;
+    let sandbox = sandbox_for(vm, element, parent_realm);
+    let context = create(vm, element, parent_realm, position, sandbox)?;
     link(vm, element, context);
     Some(context)
 }
 
 /// Creates the browsing context of the frame `element`: a new realm and an
-/// empty document. The windows are not linked to each other yet, see
-/// [`link`].
+/// empty document, under the restrictions `sandbox`. The windows are not
+/// linked to each other yet, see [`link`].
 fn create(
     vm: &mut Vm,
     element: NodeId,
     parent_realm: usize,
     position: usize,
+    sandbox: Sandbox,
 ) -> Option<FrameContext> {
     let key = index(element);
     let realm = vm.create_realm()?;
@@ -138,6 +147,7 @@ fn create(
         install(vm, &url)?;
         if let Some(h) = host(vm) {
             h.document = document;
+            h.sandbox = sandbox;
         }
         let global = vm.global();
         let wrapper = wrap(vm, document);
@@ -205,9 +215,87 @@ fn realm_url(vm: &mut Vm, realm: usize) -> Option<Url> {
     }
 }
 
+/// Restrictions that the document of the realm `realm` is under.
+pub(super) fn sandbox_of(vm: &mut Vm, realm: usize) -> Sandbox {
+    host(vm).map_or(Sandbox::default(), |h| {
+        if realm == h.realm {
+            h.sandbox
+        } else {
+            h.parked
+                .get(&realm)
+                .map_or(Sandbox::default(), |parked| parked.sandbox)
+        }
+    })
+}
+
+/// Restrictions that a document loaded now in the frame `element` would be
+/// under: those of its `sandbox` attribute, and those of the document that
+/// holds it, of the realm `parent_realm`.
+fn sandbox_for(vm: &mut Vm, element: NodeId, parent_realm: usize) -> Sandbox {
+    let inherited = sandbox_of(vm, parent_realm);
+    host(vm).map_or(inherited, |h| {
+        Sandbox::of_attribute(h.doc.get_attribute(element, "sandbox")).and(inherited)
+    })
+}
+
+/// [`sandbox_for`] the frame `element`, wherever it is.
+pub(super) fn sandbox_for_element(vm: &mut Vm, element: NodeId) -> Sandbox {
+    let document = host(vm).map_or(element, |h| {
+        h.doc.ancestors(element).last().unwrap_or(element)
+    });
+    let parent_realm = realm_of_document(vm, document);
+    sandbox_for(vm, element, parent_realm)
+}
+
+/// Document that the embedder is asked for.
+pub(crate) struct FrameRequest {
+    /// The frame that will show it.
+    pub(crate) element: NodeId,
+    /// Its address.
+    pub(crate) url: Url,
+    /// Restrictions in force when it is asked for, which it will be under
+    /// whatever the page takes off the attribute until it arrives.
+    ///
+    /// LIMIT: a frame that a script inserts is asked for when the task
+    /// ends, not at the insertion.
+    pub(crate) sandbox: Sandbox,
+}
+
+/// Document received for a frame.
+pub(crate) struct FrameDocument<'a> {
+    /// Its address.
+    pub(crate) url: &'a Url,
+    /// Its tree.
+    pub(crate) source: &'a Document,
+    /// Its classic scripts.
+    pub(crate) scripts: &'a [String],
+    /// Its MIME type if it is XML.
+    pub(crate) xml: Option<&'static str>,
+    /// Restrictions in force when it was asked for.
+    pub(crate) sandbox: Sandbox,
+}
+
+/// Origin of a document.
+enum Origin {
+    /// That of this address.
+    Address(Url),
+    /// That of a sandboxed document, which only the realm of this number
+    /// has.
+    Opaque(usize),
+}
+
+/// Origin of the document of the realm `realm`.
+fn origin_of(vm: &mut Vm, realm: usize) -> Option<Origin> {
+    if sandbox_of(vm, realm).is_opaque() {
+        return Some(Origin::Opaque(realm));
+    }
+    origin_url(vm, realm).map(Origin::Address)
+}
+
 /// Address that gives the realm `realm` its origin: its own, or that of the
 /// nearest ancestor with a real address for `about:blank` and `about:srcdoc`
-/// documents, which inherit the origin of their creator.
+/// documents, which inherit the origin of their creator. For a document
+/// that is not sandboxed: ask [`origin_of`].
 fn origin_url(vm: &mut Vm, realm: usize) -> Option<Url> {
     let mut current = realm;
     for _ in 0..=MAX_FRAMES {
@@ -238,8 +326,9 @@ pub(super) fn same_origin_realms(vm: &mut Vm, a: usize, b: usize) -> bool {
     if remote_realm(vm, a) || remote_realm(vm, b) {
         return false;
     }
-    match (origin_url(vm, a), origin_url(vm, b)) {
-        (Some(a), Some(b)) => crate::same_origin(&a, &b),
+    match (origin_of(vm, a), origin_of(vm, b)) {
+        (Some(Origin::Address(a)), Some(Origin::Address(b))) => crate::same_origin(&a, &b),
+        (Some(Origin::Opaque(a)), Some(Origin::Opaque(b))) => a == b,
         _ => false,
     }
 }
@@ -247,10 +336,10 @@ pub(super) fn same_origin_realms(vm: &mut Vm, a: usize, b: usize) -> bool {
 /// Serialized origin of the realm `realm`, as `location.origin` and
 /// `MessageEvent.origin` give it.
 pub(super) fn origin_text(vm: &mut Vm, realm: usize) -> String {
-    origin_url(vm, realm).map_or_else(
-        || "null".to_owned(),
-        |url| url.origin().ascii_serialization(),
-    )
+    match origin_of(vm, realm) {
+        Some(Origin::Address(url)) => url.origin().ascii_serialization(),
+        Some(Origin::Opaque(_)) | None => "null".to_owned(),
+    }
 }
 
 /// Number that names, in an embedded page, the window that embeds it:
@@ -409,7 +498,9 @@ pub(super) fn deliver_remote(
 /// embedder keeps for the page alone (its cookies) is then its own too.
 pub(super) fn shares_page_origin(vm: &mut Vm, document: NodeId) -> bool {
     let realm = realm_of_document(vm, document);
-    same_origin_realms(vm, realm, 0)
+    // A page that is itself a sandboxed frame of another process has an
+    // origin of its own: what the embedder keeps is not for it.
+    !sandbox_of(vm, 0).is_opaque() && same_origin_realms(vm, realm, 0)
 }
 
 /// True if the window of the realm `realm` is `ancestor` or one of its
@@ -620,6 +711,9 @@ pub(super) fn foreign(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
             if context != 0 && !descends_from(vm, target, viewer) {
                 return Ok(Value::Undefined);
             }
+            if context == 0 && sandbox_of(vm, viewer).blocks_top_navigation(false) {
+                return Ok(Value::Undefined);
+            }
             let Some(h) = host(vm) else {
                 return Ok(Value::Undefined);
             };
@@ -632,7 +726,7 @@ pub(super) fn foreign(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
             } else if let Some(element) = h.doc.id_from_index((context - 1) as usize) {
                 let page = h.parked.get(&0).map_or(&h.url, |parked| &parked.url);
                 if crate::frame_allowed(&url, page) {
-                    h.frame_requests.push((element, url));
+                    request(vm, element, url);
                 }
             }
             Ok(Value::Undefined)
@@ -701,12 +795,14 @@ fn surrounds(h: &super::DomHost, realm: usize, url: &Url) -> bool {
 
 /// Realm of the window that a navigation asked in the current realm moves,
 /// given the `target` of the form or link: that of the window itself, or
-/// that of its parent or of the page for `_parent` and `_top`.
+/// that of its parent or of the page for `_parent` and `_top`. `None` if
+/// the window is sandboxed and may not navigate that one: a frame around
+/// it never, the page only with `allow-top-navigation`.
 ///
 /// LIMIT: another name stands for the window itself.
-pub(super) fn navigated_realm(vm: &mut Vm, target: &str) -> usize {
+pub(super) fn navigated_realm(vm: &mut Vm, target: &str) -> Option<usize> {
     let realm = vm.realm();
-    if target.eq_ignore_ascii_case("_top") {
+    let target = if target.eq_ignore_ascii_case("_top") {
         0
     } else if target.eq_ignore_ascii_case("_parent") {
         host(vm)
@@ -714,7 +810,12 @@ pub(super) fn navigated_realm(vm: &mut Vm, target: &str) -> usize {
             .map_or(realm, |frame| frame.parent_realm)
     } else {
         realm
-    }
+    };
+    let sandbox = sandbox_of(vm, realm);
+    let allowed = target == realm
+        || !sandbox.restricts()
+        || (target == 0 && !sandbox.blocks_top_navigation(false));
+    allowed.then_some(target)
 }
 
 /// Navigates the frame whose window is that of `realm` to `url`: the frame
@@ -727,7 +828,8 @@ pub(super) fn go(vm: &mut Vm, realm: usize, url: Url) {
         return;
     };
     // Only a local document may ask for another one, whatever page holds it.
-    let local = origin_url(vm, realm).is_some_and(|origin| origin.scheme() == "file");
+    let local =
+        matches!(origin_of(vm, realm), Some(Origin::Address(url)) if url.scheme() == "file");
     let Some(h) = host(vm) else { return };
     let Some((key, parent)) = h
         .frames
@@ -757,7 +859,19 @@ pub(super) fn go(vm: &mut Vm, realm: usize, url: Url) {
         return;
     }
     if let Some(element) = h.doc.id_from_index(key as usize) {
-        h.frame_requests.push((element, url));
+        request(vm, element, url);
+    }
+}
+
+/// Asks the embedder for the document at `url`, for the frame `element`.
+fn request(vm: &mut Vm, element: NodeId, url: Url) {
+    let sandbox = sandbox_for_element(vm, element);
+    if let Some(h) = host(vm) {
+        h.frame_requests.push(FrameRequest {
+            element,
+            url,
+            sandbox,
+        });
     }
 }
 
@@ -774,7 +888,7 @@ pub(super) fn stop(vm: &mut Vm, realm: usize) {
         .map(|(key, _)| *key);
     if let Some(key) = key {
         h.frame_requests
-            .retain(|(element, _)| index(*element) != key);
+            .retain(|request| index(request.element) != key);
     }
 }
 
@@ -818,7 +932,15 @@ pub(super) fn scan(vm: &mut Vm) -> bool {
             let parsed = rutilium_html::parse_document(srcdoc);
             let scripts = inline_scripts(&parsed);
             if let Ok(url) = Url::parse("about:srcdoc") {
-                load(vm, element, &url, &parsed, &scripts, None);
+                let sandbox = sandbox_for_element(vm, element);
+                let received = FrameDocument {
+                    url: &url,
+                    source: &parsed,
+                    scripts: &scripts,
+                    xml: None,
+                    sandbox,
+                };
+                load(vm, element, &received);
                 ran = true;
             }
             continue;
@@ -853,16 +975,15 @@ pub(super) fn scan(vm: &mut Vm) -> bool {
                 if let Some(h) = host(vm) {
                     h.frames.remove(&key);
                 }
-                if let Some(fresh) = create(vm, element, old.parent_realm, old.position) {
+                let sandbox = sandbox_for(vm, element, old.parent_realm);
+                if let Some(fresh) = create(vm, element, old.parent_realm, old.position, sandbox) {
                     link(vm, element, fresh);
                 }
             }
         }
         match target {
             Some(url) => {
-                if let Some(h) = host(vm) {
-                    h.frame_requests.push((element, url));
-                }
+                request(vm, element, url);
             }
             // Cadre vide : son document `about:blank` est prêt aussitôt.
             None if first && ensure(vm, element).is_some() => {
@@ -893,17 +1014,17 @@ pub(super) fn property(vm: &mut Vm, element: NodeId, key: &str) -> JsResult {
     })
 }
 
-/// Charge dans le cadre `element` le document `source`, d'adresse `url` :
+/// Charge dans le cadre `element` le document `received` :
 /// son arbre remplace le document vide, ses scripts s'exécutent dans le
 /// royaume du cadre, puis `load` est distribué à sa fenêtre et à l'élément.
-pub(super) fn load(
-    vm: &mut Vm,
-    element: NodeId,
-    url: &Url,
-    source: &Document,
-    scripts: &[String],
-    xml: Option<&'static str>,
-) {
+pub(super) fn load(vm: &mut Vm, element: NodeId, received: &FrameDocument) {
+    let FrameDocument {
+        url,
+        source,
+        scripts,
+        xml,
+        sandbox,
+    } = *received;
     let Some(mut context) = ensure(vm, element) else {
         return;
     };
@@ -911,16 +1032,30 @@ pub(super) fn load(
     // window and a new document: what scripts kept of the old ones must not
     // reach it.
     let inherits = url.scheme() == "about";
-    let crosses = match (origin_url(vm, context.realm), inherits) {
-        (_, true) => !same_origin_realms(vm, context.realm, context.parent_realm),
-        (Some(current), false) => !crate::same_origin(&current, url),
-        (None, false) => true,
+    // The restrictions in force when the document was asked for hold
+    // whatever the page took off since. Those it added hold too, more than
+    // the standard asks: an address set again with its own value does not
+    // make a new request here, which would be under them.
+    let sandbox = sandbox.and(sandbox_for(vm, element, context.parent_realm));
+    let crosses = if sandbox != sandbox_of(vm, context.realm) {
+        true
+    } else if sandbox.is_opaque() {
+        // Every document has an opaque origin of its own. The empty one a
+        // frame starts with has run nothing, and nobody reached it.
+        realm_url(vm, context.realm).is_none_or(|current| current.as_str() != "about:blank")
+    } else {
+        match (origin_url(vm, context.realm), inherits) {
+            (_, true) => !same_origin_realms(vm, context.realm, context.parent_realm),
+            (Some(current), false) => !crate::same_origin(&current, url),
+            (None, false) => true,
+        }
     };
     if crosses {
         if let Some(h) = host(vm) {
             h.frames.remove(&index(element));
         }
-        let Some(fresh) = create(vm, element, context.parent_realm, context.position) else {
+        let Some(fresh) = create(vm, element, context.parent_realm, context.position, sandbox)
+        else {
             return;
         };
         context = fresh;
@@ -945,6 +1080,11 @@ pub(super) fn load(
     // other.
     link(vm, element, context);
     vm.set_realm(context.realm);
+    let scripts = if sandbox.blocks_scripts() {
+        &[]
+    } else {
+        scripts
+    };
     for script in scripts {
         if let Err(thrown) = vm.eval_script(script) {
             report(vm, &thrown);

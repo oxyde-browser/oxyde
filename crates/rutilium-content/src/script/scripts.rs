@@ -12,8 +12,7 @@
 //! inséré avec `src` est importé, voir `modules`) ;
 //! les scripts externes s'exécutent dans l'ordre d'arrivée (`async`), même
 //! avec `async = false` ; l'adresse se résout par rapport à celle de la page,
-//! sans tenir compte de `<base>` ; un script inséré dans un cadre n'est pas
-//! exécuté ; le texte est lu en UTF-8.
+//! sans tenir compte de `<base>` ; le texte est lu en UTF-8.
 
 use std::collections::HashSet;
 
@@ -61,7 +60,13 @@ pub(super) fn note_existing(vm: &mut Vm) {
 
 /// Exécute le script classique `source` ; `element` est son élément
 /// (`document.currentScript`). Une exception est signalée dans la console.
+///
+/// Nothing runs if the document of the current realm is sandboxed without
+/// `allow-scripts`.
 pub(super) fn run_classic(vm: &mut Vm, element: Option<NodeId>, source: &str) {
+    if host(vm).is_none_or(|h| h.sandbox.blocks_scripts()) {
+        return;
+    }
     let previous = host(vm).and_then(|h| std::mem::replace(&mut h.current_script, element));
     if let Err(error) = vm.eval(source) {
         let mut text = format!("Uncaught exception: {error}");
@@ -194,6 +199,9 @@ fn start(vm: &mut Vm, node: NodeId, checkpoint: bool) {
     let Some(h) = host(vm) else {
         return;
     };
+    if h.sandbox.blocks_scripts() {
+        return;
+    }
     let Some(element) = h.doc.element(node) else {
         return;
     };
@@ -254,7 +262,7 @@ fn start(vm: &mut Vm, node: NodeId, checkpoint: bool) {
             let id = NEXT_FETCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             h.fetch_queue.push(crate::FetchRequest {
                 id,
-                initiator: h.url.clone(),
+                initiator: h.initiator(),
                 url: url.clone(),
                 method: "GET".to_owned(),
                 headers: Vec::new(),

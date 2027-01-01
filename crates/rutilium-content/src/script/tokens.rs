@@ -58,6 +58,7 @@ const LISTS: [List; 3] = [
             "allow-same-origin",
             "allow-scripts",
             "allow-top-navigation",
+            "allow-top-navigation-by-user-activation",
         ]),
     },
 ];

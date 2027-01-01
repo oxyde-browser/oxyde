@@ -1097,7 +1097,7 @@
       navigate("post", parts[HREF], urlEncoded(list), window);
     } else {
       const target = changeUrl(parts[HREF], SEARCH, urlEncoded(list));
-      navigate("assign", target === null ? parts[HREF] : target[HREF], undefined, window);
+      navigate("submit", target === null ? parts[HREF] : target[HREF], undefined, window);
     }
   }
 

@@ -237,7 +237,8 @@ Remaining:
   size of the frame, and sends it the clicks, the wheel and the keyboard (not yet text
   selection, the context menu or find in page); it stays empty
   without a renderer process; a frame of another origin has its own storage areas but no cookies yet;
-  `sandbox` gives no opaque origin; transferable objects do not cross
+  the `sandbox` attribute is enforced (scripts, origin, forms, navigation of the page), not
+  the `sandbox` directive of a content security policy; transferable objects do not cross
   origins; `X-Frame-Options` and `frame-ancestors` are not enforced.
 - **Tied to layout (milestone 6)**: painting of and typing into form controls and focus
   (done, step H), `getComputedStyle`, dimensions (`clientWidth`, `scrollTop`…),

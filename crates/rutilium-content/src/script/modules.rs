@@ -55,7 +55,7 @@ fn request(vm: &mut Vm, load: usize, url: Url) {
     let id = NEXT_FETCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     h.fetch_queue.push(crate::FetchRequest {
         id,
-        initiator: h.url.clone(),
+        initiator: h.initiator(),
         url: url.clone(),
         method: "GET".to_owned(),
         headers: Vec::new(),

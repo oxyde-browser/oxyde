@@ -1536,7 +1536,9 @@
   for (const name of ["locationbar", "menubar", "personalbar", "scrollbars", "statusbar", "toolbar"]) {
     fenetre(name, { visible: true });
   }
-  if (!("origin" in global)) lazy(global, "origin", () => global.location.origin);
+  // The origin of the document, which its address does not always say: a
+  // sandboxed document has an opaque one ("null").
+  if (!("origin" in global)) lazy(global, "origin", () => foreign("origin"));
   if (!("isSecureContext" in global)) {
     lazy(global, "isSecureContext", () => global.location.protocol === "https:");
   }
@@ -1584,8 +1586,8 @@
     const list = options ? target.transfer : transfer;
     const moved = list === undefined || list === null ? [] : Array.from(list);
     const source = callerWindow();
-    const origin = source.location.origin;
-    const here = global.location.origin;
+    // Only a window of this very origin holds this function.
+    const origin = foreign("origin");
     if (wanted !== "*" && wanted !== "/") {
       let aimed;
       try {
@@ -1593,9 +1595,7 @@
       } catch {
         throw new DOMException("postMessage: invalid target origin", "SyntaxError");
       }
-      if (aimed !== here) return;
-    } else if (wanted === "/" && origin !== here) {
-      return;
+      if (aimed !== origin) return;
     }
     const data = global.structuredClone(message, { transfer: moved });
     const ports = moved.filter((item) => Object.prototype.toString.call(item) === "[object MessagePort]");
@@ -1773,16 +1773,17 @@
           throw new DOMException("an object cannot be transferred to a window of another origin yet",
             "DataCloneError");
         }
-        if (wanted === "/") {
-          wanted = foreign("origin");
-        } else if (wanted !== "*") {
+        const packed = packMessage(message);
+        // This window is of another origin, by definition.
+        if (wanted === "/") return;
+        if (wanted !== "*") {
           try {
             wanted = new global.URL(wanted).origin;
           } catch {
             throw new DOMException("postMessage: invalid target origin", "SyntaxError");
           }
         }
-        const failure = foreign("post", context, packMessage(message), wanted);
+        const failure = foreign("post", context, packed, wanted);
         if (typeof failure === "string") {
           const cut = failure.indexOf("\n");
           throw new DOMException(failure.slice(cut + 1), failure.slice(0, cut));
@@ -1844,7 +1845,8 @@
   // names its browsing context and `origin` is its own, as the engine knows
   // it. Returns the failure to report to the sender, as "Name\nmessage".
   function receiveText(text, wanted, context, origin) {
-    if (wanted !== "*" && wanted !== foreign("origin")) return undefined;
+    // No origin is named "null": two opaque origins only look alike.
+    if (wanted !== "*" && (wanted === "null" || wanted !== foreign("origin"))) return undefined;
     let data;
     try {
       data = unpackMessage(text);
@@ -1932,7 +1934,7 @@
         if (other === this) continue;
         later(() => {
           if (!other.#closed) {
-            other.dispatchEvent(new global.MessageEvent("message", { data, origin: global.location.origin }));
+            other.dispatchEvent(new global.MessageEvent("message", { data, origin: global.origin }));
           }
         });
       }

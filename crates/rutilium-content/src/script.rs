@@ -168,6 +168,9 @@ struct DomHost {
     tag_protos: HashMap<String, ObjId>,
     /// Document de la fenêtre du royaume courant (`window.document`).
     document: NodeId,
+    /// Restrictions of the document of the current realm, if it is that
+    /// of a sandboxed frame.
+    sandbox: crate::Sandbox,
     /// Royaume dont l'état occupe les champs propres à un royaume (`url`,
     /// `document`, prototypes, fonctions du prélude).
     realm: usize,
@@ -181,7 +184,7 @@ struct DomHost {
     /// [`frames::fingerprint`]) : un changement relance un chargement.
     frame_sources: HashMap<u32, String>,
     /// Documents de cadres à charger par l'embarqueur : élément et adresse.
-    frame_requests: Vec<(NodeId, Url)>,
+    frame_requests: Vec<frames::FrameRequest>,
     /// True if this page is the document of a frame of another process.
     embedded: bool,
     /// Messages for windows of other processes, to be carried by the
@@ -246,6 +249,7 @@ struct DomHost {
 struct RealmHost {
     url: Url,
     document: NodeId,
+    sandbox: crate::Sandbox,
     node_proto: ObjId,
     style_proto: ObjId,
     class_list_proto: ObjId,
@@ -278,6 +282,7 @@ impl DomHost {
     fn swap_realm(&mut self, other: &mut RealmHost) {
         std::mem::swap(&mut self.url, &mut other.url);
         std::mem::swap(&mut self.document, &mut other.document);
+        std::mem::swap(&mut self.sandbox, &mut other.sandbox);
         std::mem::swap(&mut self.node_proto, &mut other.node_proto);
         std::mem::swap(&mut self.style_proto, &mut other.style_proto);
         std::mem::swap(&mut self.class_list_proto, &mut other.class_list_proto);
@@ -287,6 +292,19 @@ impl DomHost {
         std::mem::swap(&mut self.reaction_handler, &mut other.reaction_handler);
         std::mem::swap(&mut self.activation, &mut other.activation);
         std::mem::swap(&mut self.tag_protos, &mut other.tag_protos);
+    }
+
+    /// Address in the name of which the current window makes a request:
+    /// that of its document, or `about:blank` for a sandboxed document of
+    /// opaque origin, which is at home nowhere: every server is then
+    /// another site, and no response is its own.
+    fn initiator(&self) -> Url {
+        if self.sandbox.is_opaque()
+            && let Ok(nowhere) = Url::parse("about:blank")
+        {
+            return nowhere;
+        }
+        self.url.clone()
     }
 
     /// Passe dans le royaume `realm`, s'il est connu.
@@ -1374,6 +1392,18 @@ fn set_node_property(vm: &mut Vm, data: u64, key: &str, value: &Value) -> Option
         if h.cookie_writes.len() < MAX_COOKIE_WRITES {
             h.cookie_writes.push(text);
         }
+        return Some(Ok(()));
+    }
+    // `frame.sandbox = "…"` writes the attribute (PutForwards=value).
+    let is_frame = |e: &rutilium_dom::ElementData| e.is_html("iframe");
+    if key == "sandbox" && host(vm)?.doc.element(node).is_some_and(is_frame) {
+        let tokens = match vm.to_string(value) {
+            Ok(tokens) => tokens,
+            Err(thrown) => return Some(Err(thrown)),
+        };
+        let h = host(vm)?;
+        h.doc.set_attr(node, "sandbox", &tokens);
+        h.dirty = true;
         return Some(Ok(()));
     }
     let is_text_key = matches!(
@@ -2837,6 +2867,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     let fresh = RealmHost {
         url: url.clone(),
         document: blank.root(),
+        sandbox: crate::Sandbox::default(),
         node_proto,
         style_proto,
         class_list_proto,
@@ -2883,6 +2914,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             activation: None,
             tag_protos: HashMap::new(),
             document: fresh.document,
+            sandbox: fresh.sandbox,
             realm,
             parked: HashMap::new(),
             doc_realms: HashMap::new(),
@@ -3196,6 +3228,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     Ok(())
 }
 
+pub(crate) use frames::FrameDocument;
 pub(crate) use frames::fingerprint as frame_fingerprint;
 pub(crate) use frames::remote_address as remote_frame_address;
 
@@ -3233,20 +3266,14 @@ impl ScriptEngine {
 
     /// Exécute `task` avec le document `doc` prêté à la machine, sur un fil à
     /// grande pile et avec un budget d'instructions.
-    /// Charge dans le cadre `element` le document `source`, d'adresse
-    /// `url`, et exécute ses scripts classiques dans le royaume du cadre.
+    /// Charge dans le cadre `element` le document `received`, et exécute ses scripts classiques dans le royaume du cadre.
     pub(crate) fn load_frame(
         &mut self,
         doc: &mut Document,
         element: NodeId,
-        url: &Url,
-        source: &Document,
-        scripts: &[String],
-        xml: Option<&'static str>,
+        received: &FrameDocument,
     ) {
-        self.run(doc, |vm| {
-            frames::load(vm, element, url, source, scripts, xml)
-        });
+        self.run(doc, |vm| frames::load(vm, element, received));
     }
 
     /// Note que le document de la page est un document XML de type MIME
@@ -3265,6 +3292,53 @@ impl ScriptEngine {
                 h.frame_sources.insert(key, print.clone());
             }
         }
+    }
+
+    /// Puts the document of the page under the restrictions `sandbox`.
+    pub(crate) fn set_sandbox(&mut self, sandbox: crate::Sandbox) {
+        self.vm.set_realm(0);
+        if let Some(h) = host(&mut self.vm) {
+            h.sandbox = sandbox;
+        }
+    }
+
+    /// Restrictions of a document loaded now in the frame `element`.
+    pub(crate) fn sandbox_for(&mut self, doc: &mut Document, element: NodeId) -> crate::Sandbox {
+        self.with_document(doc, |vm| frames::sandbox_for_element(vm, element))
+    }
+
+    /// The frames whose current document has an opaque origin.
+    pub(crate) fn opaque_frames(&mut self) -> std::collections::HashSet<u32> {
+        let frames: Vec<(u32, usize)> = host(&mut self.vm)
+            .map(|h| h.frames.iter().map(|(key, f)| (*key, f.realm)).collect())
+            .unwrap_or_default();
+        frames
+            .into_iter()
+            .filter(|(_, realm)| frames::sandbox_of(&mut self.vm, *realm).is_opaque())
+            .map(|(key, _)| key)
+            .collect()
+    }
+
+    /// Restrictions of the document that holds `node`.
+    pub(crate) fn sandbox_around(&mut self, doc: &mut Document, node: NodeId) -> crate::Sandbox {
+        self.with_document(doc, |vm| {
+            let document = host(vm).map_or(node, |h| h.doc.owner(node));
+            let realm = frames::realm_of_document(vm, document);
+            frames::sandbox_of(vm, realm)
+        })
+    }
+
+    /// Lends `doc` to the engine for a question that runs no script.
+    fn with_document<T>(&mut self, doc: &mut Document, ask: impl FnOnce(&mut Vm) -> T) -> T {
+        let vm = &mut self.vm;
+        if let Some(h) = host(vm) {
+            std::mem::swap(&mut h.doc, doc);
+        }
+        let answer = ask(vm);
+        if let Some(h) = host(vm) {
+            std::mem::swap(&mut h.doc, doc);
+        }
+        answer
     }
 
     /// Makes the page the document of a frame of another process.
@@ -3296,7 +3370,7 @@ impl ScriptEngine {
     }
 
     /// Documents de cadres demandés par les scripts depuis le dernier appel.
-    pub(crate) fn take_frame_requests(&mut self) -> Vec<(NodeId, Url)> {
+    pub(crate) fn take_frame_requests(&mut self) -> Vec<frames::FrameRequest> {
         host(&mut self.vm)
             .map(|h| std::mem::take(&mut h.frame_requests))
             .unwrap_or_default()
@@ -3454,7 +3528,7 @@ impl ScriptEngine {
         indexes.extend(tables.map(u64::from));
         let mut held: std::collections::HashSet<NodeId> = extra.iter().copied().collect();
         held.extend(h.current_script);
-        held.extend(h.frame_requests.iter().map(|(node, _)| *node));
+        held.extend(h.frame_requests.iter().map(|request| request.element));
         held.extend(h.frames.values().map(|frame| frame.document));
         held.extend(
             indexes
@@ -3522,6 +3596,9 @@ impl ScriptEngine {
     /// erreur est signalée dans la console.
     pub(crate) fn eval_module(&mut self, doc: &mut Document, source: &str, id: &str) {
         self.run(doc, |vm| {
+            if host(vm).is_none_or(|h| h.sandbox.blocks_scripts()) {
+                return;
+            }
             if let Err(error) = vm.eval_module(source, id) {
                 let message = Value::string(&format!("Uncaught exception: {error}"));
                 let global = Value::Object(vm.global());
@@ -4231,7 +4308,8 @@ fn fetch(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         }
         Ok(url) => {
             let id = NEXT_FETCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let document = h.url.origin();
+            let initiator = h.initiator();
+            let document = initiator.origin();
             let cross_origin = !document.is_tuple() || document != url.origin();
             // `Origin` accompagne toute requête vers une autre origine, et
             // toute requête qui n'est ni `GET` ni `HEAD`.
@@ -4241,7 +4319,7 @@ fn fetch(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                 cross_origin && crate::cors::needs_preflight(&request.method, &request.headers);
             h.fetch_queue.push(crate::FetchRequest {
                 id,
-                initiator: h.url.clone(),
+                initiator,
                 url: url.clone(),
                 method: request.method,
                 headers: request.headers,
@@ -4290,7 +4368,7 @@ fn check_same_origin(document: &Url, response: &crate::FetchResponse) -> Result<
         .filter(|(name, _)| name.eq_ignore_ascii_case("access-control-allow-origin"))
         .any(|(_, value)| {
             let value = value.trim();
-            value == "*" || (origin.is_tuple() && value == origin.ascii_serialization())
+            value == "*" || value == origin.ascii_serialization()
         });
     if allowed {
         Ok(())
@@ -4308,20 +4386,34 @@ fn settle_fetch(vm: &mut Vm, id: u64, result: Result<crate::FetchResponse, Strin
         // Requête inconnue : réponse destinée à une page déjà remplacée.
         return;
     };
+    // What was asked for belongs to the window that asked: a script runs
+    // there, the same-origin policy is its own, and the response is built
+    // there. In a page with frames of several origins, the current window
+    // may be another one.
+    let previous = vm.realm();
+    vm.set_realm(pending.realm);
     if let Some(script) = pending.script {
         scripts::loaded(vm, script, result);
+        vm.set_realm(previous);
         return;
     }
     if let Some(load) = pending.module {
-        modules::loaded(vm, load, &pending.url, result);
+        // LIMIT: only an opaque origin needs the server's permission, see
+        // the header of `modules`.
+        let opaque = host(vm)
+            .filter(|h| h.sandbox.is_opaque())
+            .map(|h| h.initiator());
+        let checked = result.and_then(|response| {
+            if let Some(nowhere) = &opaque {
+                check_same_origin(nowhere, &response)?;
+            }
+            Ok(response)
+        });
+        modules::loaded(vm, load, &pending.url, checked);
+        vm.set_realm(previous);
         return;
     }
-    // The same-origin policy is that of the window that asked, and the
-    // response is built there: in a page with frames of several origins,
-    // the current window may be another one.
-    let previous = vm.realm();
-    vm.set_realm(pending.realm);
-    let Some(document) = host(vm).map(|h| h.url.clone()) else {
+    let Some(document) = host(vm).map(|h| h.initiator()) else {
         vm.set_realm(previous);
         return;
     };
@@ -4487,6 +4579,9 @@ fn location_href(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
 /// The window of a frame navigates that frame, not the page, unless
 /// `cible` (the `target` of a form) says otherwise.
 ///
+/// A sandboxed document does not navigate what is around it, nor sends
+/// its forms (`submit`, `post`), unless its `sandbox` attribute allows it.
+///
 /// LIMIT: a form that a frame posts to itself is not sent: the frame keeps
 /// its document. `history.back()` in a frame is that of the page.
 fn navigate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
@@ -4496,7 +4591,13 @@ fn navigate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         Value::Undefined | Value::Null => String::new(),
         name => vm.to_string(&name)?.to_string(),
     };
-    let target = frames::navigated_realm(vm, &name);
+    let sandbox = host(vm).map_or_else(Default::default, |h| h.sandbox);
+    if matches!(&*kind, "submit" | "post") && sandbox.blocks_forms() {
+        return Ok(Value::Undefined);
+    }
+    let Some(target) = frames::navigated_realm(vm, &name) else {
+        return Ok(Value::Undefined);
+    };
     let in_frame = target != 0;
     let request = match &*kind {
         "stop" => {
@@ -4510,6 +4611,10 @@ fn navigate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
             return Ok(Value::Undefined);
         }
         "reload" => crate::Navigation::Reload,
+        // The history is that of the page.
+        "traverse" if in_frame && sandbox.blocks_top_navigation(false) => {
+            return Ok(Value::Undefined);
+        }
         "traverse" => {
             let delta = vm.to_number(&value)?;
             #[expect(clippy::cast_possible_truncation, reason = "nombre de pages, borné")]

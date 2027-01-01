@@ -68,7 +68,7 @@ pub(super) fn socket_open(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResul
     h.socket_commands.push(crate::SocketCommand::Open {
         id,
         url,
-        document: h.url.clone(),
+        document: h.initiator(),
         // Pour un flux d'événements (adresse `http(s)`), le texte est le
         // dernier identifiant d'événement reçu, pris tel quel.
         protocols: if stream {

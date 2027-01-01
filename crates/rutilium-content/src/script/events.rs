@@ -689,6 +689,10 @@ fn attribute_handler(vm: &mut Vm, item: Target, kind: &str) -> Option<Value> {
             .unwrap_or(0);
         (source, realm)
     };
+    // A sandboxed document without `allow-scripts` has no such handler.
+    if super::frames::sandbox_of(vm, realm).blocks_scripts() {
+        return None;
+    }
     let global = Value::Object(vm.realm_global(realm)?);
     let function = vm.get(&global, "Function").ok()?;
     match vm.construct(

@@ -13,6 +13,7 @@ mod cors;
 #[path = "generated/dom.rs"]
 mod dom_idl;
 mod pseudo;
+mod sandbox;
 mod script;
 mod srcset;
 mod svg;
@@ -33,6 +34,7 @@ use rutilium_layout::LayoutTree;
 use rutilium_paint::DisplayList;
 pub use rutilium_paint::Image;
 use rutilium_text::TextContext;
+pub use sandbox::Sandbox;
 pub use script::{EventReply, HostEvent};
 pub use url::Url;
 
@@ -1029,6 +1031,8 @@ struct FrameSlot {
     loaded: bool,
     /// Type MIME du document s'il est en XML.
     xml: Option<&'static str>,
+    /// Restrictions of the document, those in force when it was asked for.
+    sandbox: Sandbox,
 }
 
 impl FrameSlot {
@@ -1037,7 +1041,12 @@ impl FrameSlot {
     fn fill(&mut self, source: &str, content_type: Option<&str>) {
         let (document, xml) = parse_typed(source, content_type);
         self.xml = xml;
-        self.scripts = frame_scripts(&document, &self.url);
+        // The scripts that will not run are not asked for.
+        self.scripts = if self.sandbox.blocks_scripts() {
+            Vec::new()
+        } else {
+            frame_scripts(&document, &self.url)
+        };
         self.document = Some(document);
         self.resolved = true;
     }
@@ -1380,6 +1389,9 @@ pub struct Page {
     frame_views: HashMap<NodeId, FrameView>,
     /// True if this page is the document of a frame of another process.
     embedded: bool,
+    /// Restrictions of the document of the page, when it is that of a
+    /// sandboxed frame.
+    sandbox: Sandbox,
     engine: Option<Box<ScriptEngine>>,
     /// Instructions accordées à chaque tâche de script ; `None` : la valeur
     /// par défaut du moteur.
@@ -1896,6 +1908,7 @@ impl Page {
                     scripts: Vec::new(),
                     loaded: false,
                     xml: None,
+                    sandbox: Sandbox::of_attribute(el.attr("sandbox")),
                 };
                 if let Some(srcdoc) = el.attr("srcdoc") {
                     slot.fill(srcdoc, None);
@@ -1977,6 +1990,7 @@ impl Page {
             frame_backgrounds_at: HashMap::new(),
             frame_views: HashMap::new(),
             embedded: false,
+            sandbox: Sandbox::default(),
             backgrounds: Backgrounds::default(),
             styled: false,
             import_map: std::sync::Arc::new(import_map),
@@ -2378,16 +2392,17 @@ impl Page {
             .as_mut()
             .map(|engine| engine.take_frame_requests())
             .unwrap_or_default();
-        for (element, url) in requests {
+        for request in requests {
             if self.frames.len() < MAX_FRAMES * 4 {
                 self.frames.push(FrameSlot {
-                    element,
-                    url,
+                    element: request.element,
+                    url: request.url,
                     resolved: false,
                     document: None,
                     scripts: Vec::new(),
                     loaded: false,
                     xml: None,
+                    sandbox: request.sandbox,
                 });
             }
         }
@@ -2446,9 +2461,42 @@ impl Page {
         }
     }
 
+    /// Tells the page that it is the document of a sandboxed frame, under
+    /// the restrictions `sandbox`. To be called as soon as the page is
+    /// made: scripts that may not run are not asked for.
+    pub fn set_sandbox(&mut self, sandbox: Sandbox) {
+        self.sandbox = sandbox;
+        if sandbox.blocks_scripts() {
+            self.scripts.clear();
+            self.script_nodes.clear();
+        }
+        for frame in &mut self.frames {
+            frame.sandbox = frame.sandbox.and(sandbox);
+            if frame.sandbox.blocks_scripts() {
+                frame.scripts.clear();
+            }
+        }
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_sandbox(sandbox);
+        }
+    }
+
+    /// Restrictions that the document loaded now in the frame `element`
+    /// would be under.
+    fn sandbox_of_frame(&mut self, element: NodeId) -> Sandbox {
+        match self.engine.as_mut() {
+            Some(engine) => engine.sandbox_for(&mut self.doc, element),
+            // No frame is loaded yet: the element is in the page itself.
+            None => {
+                Sandbox::of_attribute(self.doc.get_attribute(element, "sandbox")).and(self.sandbox)
+            }
+        }
+    }
+
     /// The frames of this page whose document the embedder did not let it
-    /// hold ([`set_frame_filter`]): the number that names each one, and
-    /// the address it asks for. Such a frame stays empty here; if the
+    /// hold ([`set_frame_filter`]): the number that names each one, the
+    /// address it asks for, and the restrictions its document must be
+    /// under ([`Page::set_sandbox`]). Such a frame stays empty here; if the
     /// embedder shows its document in another process, the two talk
     /// through [`Page::take_remote_messages`] and
     /// [`Page::deliver_remote_message`].
@@ -2456,12 +2504,18 @@ impl Page {
     /// LIMIT: only the frames of the page's own document are listed, not
     /// those of the documents of its frames.
     #[must_use]
-    pub fn remote_frames(&self) -> Vec<(u32, Url)> {
+    pub fn remote_frames(&self) -> Vec<(u32, Url, Sandbox)> {
         self.doc
             .descendants(self.doc.root())
             .filter_map(|node| {
                 let url = script::remote_frame_address(&self.doc, node, &self.base, &self.url)?;
-                Some((u32::try_from(node.index()).ok()?.checked_add(1)?, url))
+                let sandbox = Sandbox::of_attribute(self.doc.get_attribute(node, "sandbox"))
+                    .and(self.sandbox);
+                Some((
+                    u32::try_from(node.index()).ok()?.checked_add(1)?,
+                    url,
+                    sandbox,
+                ))
             })
             .take(MAX_FRAMES)
             .collect()
@@ -2527,10 +2581,13 @@ impl Page {
             engine.load_frame(
                 &mut self.doc,
                 frame.element,
-                &frame.url,
-                document,
-                &sources,
-                frame.xml,
+                &script::FrameDocument {
+                    url: &frame.url,
+                    source: document,
+                    scripts: &sources,
+                    xml: frame.xml,
+                    sandbox: frame.sandbox,
+                },
             );
             frame.loaded = true;
             any = true;
@@ -2728,10 +2785,13 @@ impl Page {
             engine.load_frame(
                 &mut self.doc,
                 frame.element,
-                &frame.url,
-                document,
-                &sources,
-                frame.xml,
+                &script::FrameDocument {
+                    url: &frame.url,
+                    source: document,
+                    scripts: &sources,
+                    xml: frame.xml,
+                    sandbox: frame.sandbox,
+                },
             );
         }
         // Images already received tell their element before the window
@@ -2798,6 +2858,7 @@ impl Page {
         if self.embedded {
             engine.embed();
         }
+        engine.set_sandbox(self.sandbox);
         engine
     }
 
@@ -3885,7 +3946,8 @@ impl Page {
     /// A click on `node`, of the document of the frame `element`, at the
     /// point `local` of the frame's viewport. A link followed there
     /// navigates the frame; one that targets `_top` or `_parent`
-    /// navigates the page, and its address is returned.
+    /// navigates the page, and its address is returned, unless the
+    /// document is sandboxed and may not do so.
     ///
     /// LIMIT: the caret is not placed in a text field of a frame.
     fn click_in_frame(&mut self, element: NodeId, node: NodeId, local: (f32, f32)) -> Option<Url> {
@@ -3911,20 +3973,23 @@ impl Page {
             });
         self.ensure_engine();
         let engine = self.engine.as_mut()?;
+        let sandbox = engine.sandbox_around(&mut self.doc, node);
         let prevented = engine.click(&mut self.doc, node, Some(&pointer));
         if engine.take_dirty() {
             self.dom_changed();
         }
         let (url, top) = link.filter(|_| !prevented)?;
         if top {
-            return Some(url);
+            return (!sandbox.blocks_top_navigation(true)).then_some(url);
         }
         // The frame itself goes there, if the page may hold that document.
         if matches!(url.scheme(), "http" | "https")
             && frame_allowed(&url, &self.url)
             && self.frames.len() < MAX_FRAMES * 4
         {
+            let sandbox = self.sandbox_of_frame(element);
             self.frames.push(FrameSlot {
+                sandbox,
                 element,
                 url,
                 resolved: false,
@@ -4149,6 +4214,11 @@ impl Page {
     /// a frame of another origin is drawn with the fonts of the page and
     /// of the system.
     fn collect_all_fonts(&mut self) -> bool {
+        let opaque = self
+            .engine
+            .as_mut()
+            .map(|engine| engine.opaque_frames())
+            .unwrap_or_default();
         let before = self.fonts.len();
         let previous = std::mem::take(&mut self.fonts);
         let mut fonts = collect_fonts(&self.sheets, &self.base, previous);
@@ -4159,14 +4229,8 @@ impl Page {
         for element in frames {
             let base = self.frame_base(element);
             // A sandboxed frame is of another origin, whatever its address.
-            let sandboxed = self
-                .doc
-                .get_attribute(element, "sandbox")
-                .is_some_and(|tokens| {
-                    !tokens
-                        .split_ascii_whitespace()
-                        .any(|token| token.eq_ignore_ascii_case("allow-same-origin"))
-                });
+            let sandboxed = self.sandbox.is_opaque()
+                || u32::try_from(element.index()).is_ok_and(|key| opaque.contains(&key));
             if sandboxed || base.origin() != self.url.origin() || !base.origin().is_tuple() {
                 continue;
             }
@@ -9829,6 +9893,30 @@ mod tests {
             p.click(40.0, 80.0),
             Some(Url::parse("https://exemple.test/dossier/out.html").expect("url"))
         );
+    }
+
+    #[test]
+    fn a_link_of_a_sandboxed_frame_leaves_the_page_in_place() {
+        let click = |tokens: &str| {
+            let mut text = TextContext::new();
+            let mut p = page(&format!(
+                "<body style='margin:0'><iframe sandbox='{tokens}' src='inner.html'
+                   style='border:0;width:200px;height:100px;display:block'></iframe>"
+            ));
+            let frame = Url::parse("https://exemple.test/dossier/inner.html").expect("url");
+            let inner = "<body style='margin:0'><a target=_top href='out.html' \
+                         style='display:block;height:50px'>out</a>";
+            assert!(p.set_frame(&frame, Some(inner)));
+            p.run_scripts();
+            p.load_ready_frames();
+            p.update(&mut text, VIEWPORT);
+            p.click(40.0, 20.0).map(|url| url.path().to_owned())
+        };
+        let out = Some("/dossier/out.html".to_owned());
+        assert_eq!(click(""), None);
+        assert_eq!(click("allow-scripts allow-same-origin"), None);
+        assert_eq!(click("allow-top-navigation"), out);
+        assert_eq!(click("allow-top-navigation-by-user-activation"), out);
     }
 
     #[test]

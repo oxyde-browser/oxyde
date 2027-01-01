@@ -278,7 +278,7 @@ struct Renderer {
     sent_wheel: u8,
     /// Remote frames of the page as last told to the browser, and the
     /// version of the document they were read from.
-    sent_frames: Vec<(u32, String)>,
+    sent_frames: Vec<(u32, String, u8)>,
     frames_version: Option<u64>,
 }
 
@@ -320,7 +320,9 @@ impl Renderer {
                         .send(&FromRenderer::RemoteFrames { frames: Vec::new() })?;
                 }
             }
-            ToRenderer::Embed => loader::set_embedded(),
+            ToRenderer::Embed { sandbox } => {
+                loader::set_embedded(rutilium_content::Sandbox::from_bits(sandbox));
+            }
             ToRenderer::Message {
                 window,
                 text,
@@ -556,10 +558,10 @@ impl Renderer {
         let version = page.document().version();
         if self.frames_version != Some(version) {
             self.frames_version = Some(version);
-            let frames: Vec<(u32, String)> = page
+            let frames: Vec<(u32, String, u8)> = page
                 .remote_frames()
                 .into_iter()
-                .map(|(frame, url)| (frame, url.to_string()))
+                .map(|(frame, url, sandbox)| (frame, url.to_string(), sandbox.bits()))
                 .collect();
             if frames != self.sent_frames {
                 self.sent_frames.clone_from(&frames);
