@@ -20,6 +20,7 @@ of the version.
 - `border-radius` for each corner: one to four values, percentages (`50%` makes a disc), elliptical
   corners after a slash, the four `border-*-radius` properties and their logical names. Borders
   whose sides differ follow round corners, and share them by colour.
+- Inner shadows (`box-shadow: inset …`), which many sites use to outline their buttons and fields.
 - `text-indent`: indent of the first line of a block, as a length or a percentage, with
   `each-line`.
 - Rutilium logo: icon of the executable and of the window on Windows, symbol in the title bar

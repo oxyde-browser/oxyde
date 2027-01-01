@@ -5,7 +5,7 @@
 //! Windows, wgpu s'appuie sur Direct3D 12.
 
 use brookite::Color;
-use rutilium_paint::{DisplayItem, DisplayList, outline};
+use rutilium_paint::{DisplayItem, DisplayList, Radii, outline};
 use vello::kurbo::{Affine, Cap, Join, Rect, Stroke};
 use vello::peniko::{self, Fill};
 use vello::util::{RenderContext, RenderSurface};
@@ -632,47 +632,54 @@ pub fn append_scrolled(
                 let mut visible = outer.to_path(0.1);
                 visible.extend(outline(*hole, *hole_radius).reverse_subpaths());
                 if *blur > 0.0 {
-                    // The blur knows one circular radius: where corners
-                    // differ, each quarter is drawn with that of its corner.
-                    let corners = radius
-                        .fitted(*rect)
-                        .0
-                        .map(|[x, y]| f64::from((x + y) / 2.0));
-                    let area = plain(*rect);
-                    let draw = |scene: &mut Scene, corner: f64| {
-                        scene.draw_blurred_rounded_rect_in(
-                            &visible,
-                            transform,
-                            area,
-                            to_peniko(*color),
-                            corner.min(area.width().min(area.height()) / 2.0),
-                            f64::from(*blur) / 2.0,
-                        );
-                    };
-                    if corners.iter().all(|corner| *corner == corners[0]) {
-                        draw(scene, corners[0]);
-                    } else {
-                        // On whole pixels, so that no seam shows.
-                        let middle = area.center().round();
-                        let ends = [
-                            (outer.x0, outer.y0),
-                            (outer.x1, outer.y0),
-                            (outer.x1, outer.y1),
-                            (outer.x0, outer.y1),
-                        ];
-                        for (corner, end) in corners.into_iter().zip(ends) {
-                            let quarter = Rect::from_points(middle, end);
-                            scene.push_clip_layer(Fill::NonZero, transform, &quarter);
-                            draw(scene, corner);
-                            scene.pop_layer();
-                        }
-                    }
+                    draw_blurred(scene, transform, &visible, *rect, *radius, *blur, *color);
                 } else {
                     // Sans flou : le rectangle de l'ombre, moins la boîte.
                     let mut ring = outline(*rect, *radius);
                     ring.extend(outline(*hole, *hole_radius));
                     scene.fill(Fill::EvenOdd, transform, to_peniko(*color), None, &ring);
                 }
+            }
+            DisplayItem::InsetShadow {
+                rect,
+                radius,
+                blur,
+                color,
+                hole,
+                hole_radius,
+            } => {
+                use vello::peniko::{BlendMode, Compose, Mix};
+                let area = outline(*rect, *radius);
+                // The colour of the shadow over the whole box, from which
+                // the blurred hole is taken away.
+                scene.push_clip_layer(Fill::NonZero, transform, &area);
+                scene.push_layer(
+                    Fill::NonZero,
+                    BlendMode::new(Mix::Normal, Compose::SrcOver),
+                    1.0,
+                    transform,
+                    &area,
+                );
+                scene.fill(Fill::NonZero, transform, to_peniko(*color), None, &area);
+                if hole.w > 0.0 && hole.h > 0.0 {
+                    scene.push_layer(
+                        Fill::NonZero,
+                        BlendMode::new(Mix::Normal, Compose::DestOut),
+                        1.0,
+                        transform,
+                        &area,
+                    );
+                    let black = Color::rgb(0, 0, 0);
+                    if *blur > 0.0 {
+                        draw_blurred(scene, transform, &area, *hole, *hole_radius, *blur, black);
+                    } else {
+                        let shape = outline(*hole, *hole_radius);
+                        scene.fill(Fill::NonZero, transform, to_peniko(black), None, &shape);
+                    }
+                    scene.pop_layer();
+                }
+                scene.pop_layer();
+                scene.pop_layer();
             }
             DisplayItem::Image { rect, image } => {
                 let (w, h) = (f64::from(image.width()), f64::from(image.height()));
@@ -693,6 +700,52 @@ pub fn append_scrolled(
         }
     }
     for _ in 0..clip_depth {
+        scene.pop_layer();
+    }
+}
+
+/// Draws the rectangle `rect` blurred, inside `visible` only.
+fn draw_blurred(
+    scene: &mut Scene,
+    transform: Affine,
+    visible: &vello::kurbo::BezPath,
+    rect: rutilium_paint::Rect,
+    radius: Radii,
+    blur: f32,
+    color: Color,
+) {
+    // The blur knows one circular radius: where corners differ, each
+    // quarter is drawn with that of its corner.
+    let corners = radius.fitted(rect).0.map(|[x, y]| f64::from((x + y) / 2.0));
+    let area = plain(rect);
+    let draw = |scene: &mut Scene, corner: f64| {
+        scene.draw_blurred_rounded_rect_in(
+            visible,
+            transform,
+            area,
+            to_peniko(color),
+            corner.min(area.width().min(area.height()) / 2.0),
+            f64::from(blur) / 2.0,
+        );
+    };
+    if corners.iter().all(|corner| *corner == corners[0]) {
+        draw(scene, corners[0]);
+        return;
+    }
+    // Whole pixels, so that no seam shows.
+    let reach = f64::from(blur) * 1.5 + 1.0;
+    let outer = area.inflate(reach, reach);
+    let middle = area.center().round();
+    let ends = [
+        (outer.x0, outer.y0),
+        (outer.x1, outer.y0),
+        (outer.x1, outer.y1),
+        (outer.x0, outer.y1),
+    ];
+    for (corner, end) in corners.into_iter().zip(ends) {
+        let quarter = Rect::from_points(middle, end);
+        scene.push_clip_layer(Fill::NonZero, transform, &quarter);
+        draw(scene, corner);
         scene.pop_layer();
     }
 }

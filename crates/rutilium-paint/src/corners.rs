@@ -190,7 +190,7 @@ pub fn ring(rect: Rect, radii: Radii, widths: [f32; 4]) -> BezPath {
     path
 }
 
-fn inside(rect: Rect, [top, right, bottom, left]: [f32; 4]) -> Rect {
+pub(crate) fn inside(rect: Rect, [top, right, bottom, left]: [f32; 4]) -> Rect {
     Rect {
         x: rect.x + left,
         y: rect.y + top,
