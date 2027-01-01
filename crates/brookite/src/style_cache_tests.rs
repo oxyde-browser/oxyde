@@ -5,6 +5,7 @@ use std::sync::Arc;
 use rutilium_dom::{Document, Namespace, NodeId};
 
 use crate::animation::Animator;
+use crate::container::ContainerSizes;
 use crate::selector::PseudoElement;
 use crate::style::{StyleCache, StyleMap, compute_styles, compute_styles_cached};
 use crate::stylesheet::{Stylesheet, Viewport, parse_stylesheet};
@@ -389,6 +390,85 @@ fn a_copy_of_the_document_does_not_reuse_its_styles() {
         map.get(p).expect("in the test page").color,
         crate::Color::rgb(0, 0, 255)
     );
+}
+
+/// Containers, and rules that ask about them.
+const CONTAINERS: &str = "
+    .a { container: one / inline-size } .b { container-type: size } .c { container-name: two one }
+    #x { container: two / size } [title] { --k: yes } .b { --k: no } .c .a { --k: var(--w) }
+    @container (width > 100px) { p { width: 1px } .c { container-type: size } }
+    @container one (width < 200px) { .c { width: 2px } } @container two (height >= 5em) { * { width: 3px } }
+    @container not (min-width: 150px) { .b { font-size: 30px } } @container two { span { height: 1px } }
+    @container (100px <= width <= 200px) or (orientation: portrait) { .a { height: 2px } }
+    @container (width > 50px) { @container two (height < 100px) { .b { height: 3px } } }
+    @container style(--k: yes) { .c { top: 1px } } @container style(--k) { p { top: 2px; --w: yes } }
+    @container (width > 5rem) and style(not (--k: no)) { .a { top: 3px } }
+    @container (width > 100px) { .a::before { content: 'a'; width: 10cqw } }
+    @container style(--k: yes) { .b::after { content: 'b' } } .c::after { content: 'c'; height: 5cqmin }
+    .b > * { left: 10cqw } .c * { right: calc(1cqh + 1px) } #y { left: max(1cqi, 50px) } .a { font-size: 10cqw }
+";
+
+/// The cached styles are those of a first computation with the same sizes,
+/// and the cache knows whether new sizes change them.
+#[test]
+fn cached_styles_follow_the_containers() {
+    for seed in 1..=200u64 {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut doc = rutilium_html::parse_document(
+            "<!doctype html><body><div class=a><p class=b><span class=c>t</span></p><p>u</p></div>\
+             <form><input required><fieldset><legend><input></legend></fieldset></form>\
+             <div id=x><p><span>v</span></p></div>",
+        );
+        let sheets = [some_rules(SHEET, &mut random), parse_stylesheet(CONTAINERS)];
+        let mut nodes: Vec<NodeId> = doc
+            .descendants(doc.root())
+            .filter(|n| doc.element(*n).is_some_and(|e| !e.is_html("html")))
+            .collect();
+        let mut cache = StyleCache::default();
+        let mut sizes = ContainerSizes::new();
+        for step in 0..40 {
+            let mut done = format!("seed {seed} step {step}:");
+            if step == 10 {
+                let host = nodes[random.below(nodes.len())];
+                if let Some(root) = doc.attach_shadow(host, true) {
+                    let slot = doc.create_element("slot", Namespace::Html, Vec::new());
+                    doc.append_child(root, slot);
+                    nodes.push(slot);
+                    done += &format!(" new shadow tree on {host:?}");
+                }
+            }
+            for _ in 0..random.below(3) {
+                done += " ";
+                done += &mutate(&mut doc, &mut nodes, &mut random);
+            }
+            let fresh = |sizes: &ContainerSizes| {
+                let mut cache = StyleCache::default();
+                let none = StyleMap::default();
+                assert!(!cache.containers_changed(&doc, &none, sizes.clone(), None));
+                compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache)
+            };
+            let map = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache);
+            assert_same(&doc, &map, &fresh(&sizes), &done);
+            // The layout finds other sizes.
+            for _ in 0..random.below(4) {
+                let node = nodes[random.below(nodes.len())];
+                done += &format!(" size of {node:?}");
+                if random.below(4) == 0 {
+                    sizes.remove(&node);
+                } else {
+                    let side = |random: &mut Random| [40.0, 120.0, 180.0, 300.0][random.below(4)];
+                    sizes.insert(node, (side(&mut random), side(&mut random)));
+                }
+            }
+            let changed = cache.containers_changed(&doc, &map, sizes.clone(), None);
+            let map = if changed {
+                compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache)
+            } else {
+                map
+            };
+            assert_same(&doc, &map, &fresh(&sizes), &done);
+        }
+    }
 }
 
 #[test]

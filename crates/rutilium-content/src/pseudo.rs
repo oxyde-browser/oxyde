@@ -192,6 +192,9 @@ mod tests {
         .p { display: table } .q { display: table-cell; vertical-align: middle; height: 30px }
         .r { flex: 1; min-width: 0 } .s { display: inline-flex; flex-direction: column }
         .t { display: none } .u { transform: translate(3px) } .v { font-size: 1.3em }
+        .w { container-type: inline-size } .x { container-type: size; height: 50px }
+        @container (width < 200px) { .a { display: block } .c { width: 50cqw } .e::before { content: 'e' } }
+        @container (height < 90px) { .b { height: 10cqh; float: none } }
     ";
 
     struct Random(u64);
@@ -248,7 +251,7 @@ mod tests {
     }
 
     fn mutate(doc: &mut Document, nodes: &mut Vec<NodeId>, random: &mut Random) -> String {
-        const CLASSES: &str = "abcdefghijklmnopqrstuv";
+        const CLASSES: &str = "abcdefghijklmnopqrstuvwx";
         const TAGS: [&str; 10] = [
             "p", "div", "span", "li", "table", "td", "img", "slot", "select", "input",
         ];
@@ -364,7 +367,6 @@ mod tests {
                     done += " ";
                     done += &mutate(&mut doc, &mut nodes, &mut random);
                 }
-                let map = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut styles);
                 // An image that arrives on the way.
                 let size = |node: NodeId| {
                     doc.element(node)
@@ -373,9 +375,16 @@ mod tests {
                         })
                         .map(|_| (20.0, 10.0))
                 };
-                let kept = layout(&doc, &map, &mut text, VIEWPORT, &size, &mut cache);
-                let mut empty = LayoutCache::default();
-                let full = layout(&doc, &map, &mut text, VIEWPORT, &size, &mut empty);
+                let mut settle = |styles: &mut StyleCache, cache: &mut LayoutCache| loop {
+                    let map = compute_styles_cached(&doc, &sheets, VIEWPORT, None, styles);
+                    let tree = layout(&doc, &map, &mut text, VIEWPORT, &size, cache);
+                    let sizes = crate::container_sizes(&map, &tree);
+                    if !styles.containers_changed(&doc, &map, sizes, None) {
+                        break tree;
+                    }
+                };
+                let kept = settle(&mut styles, &mut cache);
+                let full = settle(&mut StyleCache::default(), &mut LayoutCache::default());
                 let (kept, full) = (describe(&kept), describe(&full));
                 if let Some((a, b)) = kept.iter().zip(&full).find(|(a, b)| a != b) {
                     panic!("{done}\nkept {a}\nfull {b}");
