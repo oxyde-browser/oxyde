@@ -12,6 +12,9 @@ of the version.
 
 ### Added
 
+- Container queries: `@container` rules on the size of a container or on its custom properties
+  (`style(--name: value)`), `container-type`, `container-name`, and the units `cqw`, `cqh`, `cqi`,
+  `cqb`, `cqmin` and `cqmax`. The button of the sign-up form of GitHub stands beside its field.
 - Logical shorthands and sizes: `margin-inline`, `margin-block`, `padding-inline`,
   `padding-block`, `inset-inline`, `inset-block` and their `inset-*-start`/`-end` longhands,
   `border-inline`, `border-block` with their `-width`, `-style` and `-color` forms, and
