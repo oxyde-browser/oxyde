@@ -196,6 +196,13 @@ impl Engine<'_> {
         self.flow_children(node, &mut children, depth);
         let mut floating = false;
         for child in children {
+            if let Some(float) = self.style(child).filter(|s| s.float != Float::None)
+                && !float.is_out_of_flow()
+            {
+                floating = true;
+                above.floats += float.width.resolve(inner).unwrap_or(0.0);
+                continue;
+            }
             if self.makes_no_line(child, style.white_space, &mut Vec::new(), depth) {
                 continue;
             }
@@ -203,11 +210,6 @@ impl Engine<'_> {
                 above.through = false;
                 return;
             };
-            if child_style.float != Float::None {
-                floating = true;
-                above.floats += child_style.width.resolve(inner).unwrap_or(0.0);
-                continue;
-            }
             if !self.is_block_level(child, depth) || floating && child_style.clear != Clear::None {
                 above.through = false;
                 return;

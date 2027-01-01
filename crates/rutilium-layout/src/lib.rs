@@ -771,8 +771,9 @@ const LINE_MAKERS: [&str; 13] = [
 ];
 
 /// Removes from `items` the line break that ends the text, if one does: it
-/// ends the last line and does not open another.
-fn drop_last_break(items: &mut [InlineItem], outer: WhiteSpace) {
+/// ends the last line and does not open another. Takes away, and returns, the
+/// anchors that come after it: they are on the line below.
+fn drop_last_break(items: &mut Vec<InlineItem>, outer: WhiteSpace) -> Vec<usize> {
     let mut spaces = vec![outer];
     let mut last = None;
     for (index, item) in items.iter().enumerate() {
@@ -806,7 +807,21 @@ fn drop_last_break(items: &mut [InlineItem], outer: WhiteSpace) {
     {
         text.truncate(end);
         text.pop();
+        let mut below = Vec::new();
+        let mut at = 0;
+        items.retain(|item| {
+            at += 1;
+            match item {
+                InlineItem::Anchor(anchor) if at > index => {
+                    below.push(*anchor);
+                    false
+                }
+                _ => true,
+            }
+        });
+        return below;
     }
+    Vec::new()
 }
 
 /// Identifiant Parley du premier emplacement de boîte hors flux ; en dessous,
@@ -2587,6 +2602,7 @@ impl Engine<'_> {
             return true;
         }
         if style.display != Display::Inline
+            || style.float != brookite::Float::None
             || inline_edges(style, 0.0) != (0.0, 0.0)
             || depth > MAX_DEPTH
             || self.doc.element(node).is_some_and(|e| {
@@ -2779,12 +2795,13 @@ impl Engine<'_> {
         }
 
         // The caret of a text field goes on the line after the last break.
+        let mut below = Vec::new();
         if !self
             .doc
             .element(parent)
             .is_some_and(|e| e.is_html("textarea"))
         {
-            drop_last_break(&mut items, style.white_space);
+            below = drop_last_break(&mut items, style.white_space);
         }
 
         // Les chaînes de familles doivent survivre au constructeur Parley.
@@ -3007,6 +3024,12 @@ impl Engine<'_> {
         };
         layout.align(alignment, AlignmentOptions::default());
 
+        for index in below {
+            if let Some(waiting) = self.out_of_flow.get_mut(index) {
+                waiting.static_x = x;
+                waiting.static_y = y + layout.height();
+            }
+        }
         for line in layout.lines() {
             let line_top = line.metrics().block_min_coord;
             for item in line.items() {
@@ -3499,6 +3522,30 @@ mod tests {
         assert_eq!((h("two"), h("next")), (2.0 * line, 2.0 * line));
         assert!(h("pre") < 1.5 * line);
         assert_eq!(h("empty"), 0.0);
+    }
+
+    #[test]
+    fn an_absolute_box_after_the_last_break_is_on_the_line_below() {
+        let (doc, tree) = layout(
+            "<style>a{position:absolute}</style>\
+             <div id=one>a</div><div>a<br><a id=x>x</a></div><div id=same>a<a id=y>y</a></div>",
+            400.0,
+        );
+        let y = |id: &str| rect(&doc, &tree, id).y;
+        let line = rect(&doc, &tree, "one").h;
+        assert!((y("x") - y("one") - 2.0 * line).abs() < 0.5);
+        assert!((y("y") - y("same")).abs() < 0.5);
+    }
+
+    #[test]
+    fn the_clearance_of_an_empty_box_covers_its_margin_before_a_line() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0}</style><div id=a><span style='float:left;height:100px'></span>\
+                 <div style='clear:both;margin-top:50px'></div>x</div><div id=b></div>",
+            400.0,
+        );
+        let end = rect(&doc, &tree, "b").y;
+        assert!((100.0..150.0).contains(&end), "{end}");
     }
 
     #[test]
