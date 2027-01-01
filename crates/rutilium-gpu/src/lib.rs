@@ -5,8 +5,8 @@
 //! Windows, wgpu s'appuie sur Direct3D 12.
 
 use brookite::Color;
-use rutilium_paint::{DisplayItem, DisplayList};
-use vello::kurbo::{Affine, Cap, Join, Rect, RoundedRect, Stroke};
+use rutilium_paint::{DisplayItem, DisplayList, outline};
+use vello::kurbo::{Affine, Cap, Join, Rect, Stroke};
 use vello::peniko::{self, Fill};
 use vello::util::{RenderContext, RenderSurface};
 use vello::wgpu::{self, CurrentSurfaceTexture, SurfaceTarget};
@@ -347,23 +347,15 @@ fn to_peniko(c: Color) -> peniko::Color {
     peniko::Color::from_rgba8(c.r, c.g, c.b, c.a)
 }
 
-fn shape_of(rect: rutilium_paint::Rect, radius: f32) -> RoundedRect {
-    let (x, y, w, h) = (
-        f64::from(rect.x),
-        f64::from(rect.y),
-        f64::from(rect.w),
-        f64::from(rect.h),
-    );
-    let max_radius = (w.min(h) / 2.0).max(0.0);
-    RoundedRect::from_rect(
-        Rect::new(x, y, x + w, y + h),
-        f64::from(radius).clamp(0.0, max_radius),
-    )
+fn plain(rect: rutilium_paint::Rect) -> Rect {
+    let (x, y) = (f64::from(rect.x), f64::from(rect.y));
+    Rect::new(x, y, x + f64::from(rect.w), y + f64::from(rect.h))
 }
 
 /// Ouvre une zone de découpe dans `scene` ; à refermer par [`pop_clip`].
 pub fn push_clip(scene: &mut Scene, rect: rutilium_paint::Rect, radius: f32, transform: Affine) {
-    scene.push_clip_layer(Fill::NonZero, transform, &shape_of(rect, radius));
+    let shape = outline(rect, radius.into());
+    scene.push_clip_layer(Fill::NonZero, transform, &shape);
 }
 
 /// Referme la zone de découpe ouverte par le dernier [`push_clip`].
@@ -463,7 +455,7 @@ pub fn append_scrolled(
                         transform,
                         to_peniko(color),
                         None,
-                        &shape_of(rect, rect.w.min(rect.h) / 2.0),
+                        &outline(rect, (rect.w.min(rect.h) / 2.0).into()),
                     );
                 }
             }
@@ -477,7 +469,7 @@ pub fn append_scrolled(
                     transform,
                     to_peniko(*color),
                     None,
-                    &shape_of(*rect, *radius),
+                    &outline(*rect, *radius),
                 );
             }
             DisplayItem::StrokeRect {
@@ -489,17 +481,7 @@ pub fn append_scrolled(
                 // A ring filled between the outer edge and the inner edge:
                 // a centred stroke would round the outer corners of a
                 // border that has no radius.
-                use vello::kurbo::Shape as _;
-                let inner = rutilium_paint::Rect {
-                    x: rect.x + width,
-                    y: rect.y + width,
-                    w: rect.w - 2.0 * width,
-                    h: rect.h - 2.0 * width,
-                };
-                let mut ring = shape_of(*rect, *radius).to_path(0.1);
-                if inner.w > 0.0 && inner.h > 0.0 {
-                    ring.extend(shape_of(inner, (radius - width).max(0.0)).path_elements(0.1));
-                }
+                let ring = rutilium_paint::ring(*rect, *radius, [*width; 4]);
                 scene.fill(Fill::EvenOdd, transform, to_peniko(*color), None, &ring);
             }
             DisplayItem::Glyphs(run) => {
@@ -545,7 +527,7 @@ pub fn append_scrolled(
                 }
             }
             DisplayItem::PushClip { rect, radius } => {
-                scene.push_clip_layer(Fill::NonZero, transform, &shape_of(*rect, *radius));
+                scene.push_clip_layer(Fill::NonZero, transform, &outline(*rect, *radius));
                 clip_depth += 1;
             }
             DisplayItem::PushOpacity { rect, alpha } => {
@@ -554,7 +536,7 @@ pub fn append_scrolled(
                     vello::peniko::Mix::Normal,
                     *alpha,
                     transform,
-                    &shape_of(*rect, 0.0),
+                    &plain(*rect),
                 );
                 clip_depth += 1;
             }
@@ -569,7 +551,7 @@ pub fn append_scrolled(
                     ),
                     1.0,
                     transform,
-                    &shape_of(*rect, 0.0),
+                    &plain(*rect),
                 );
                 clip_depth += 1;
             }
@@ -608,7 +590,7 @@ pub fn append_scrolled(
                     transform,
                     &gradient,
                     squash,
-                    &shape_of(*rect, *radius),
+                    &outline(*rect, *radius),
                 );
             }
             DisplayItem::Pattern {
@@ -630,7 +612,7 @@ pub fn append_scrolled(
                         transform,
                         &brush,
                         Some(tile),
-                        &shape_of(*rect, *radius),
+                        &outline(*rect, *radius),
                     );
                 }
             }
@@ -646,26 +628,49 @@ pub fn append_scrolled(
                 // Zone où l'ombre peut se voir : son rectangle élargi du flou,
                 // la boîte de l'élément retranchée (un trou, de sens inverse).
                 let reach = f64::from(*blur) * 1.5 + 1.0;
-                let outer = shape_of(*rect, 0.0).rect().inflate(reach, reach);
+                let outer = plain(*rect).inflate(reach, reach);
                 let mut visible = outer.to_path(0.1);
-                visible.extend(
-                    shape_of(*hole, *hole_radius)
-                        .to_path(0.1)
-                        .reverse_subpaths(),
-                );
+                visible.extend(outline(*hole, *hole_radius).reverse_subpaths());
                 if *blur > 0.0 {
-                    scene.draw_blurred_rounded_rect_in(
-                        &visible,
-                        transform,
-                        shape_of(*rect, 0.0).rect(),
-                        to_peniko(*color),
-                        f64::from(*radius),
-                        f64::from(*blur) / 2.0,
-                    );
+                    // The blur knows one circular radius: where corners
+                    // differ, each quarter is drawn with that of its corner.
+                    let corners = radius
+                        .fitted(*rect)
+                        .0
+                        .map(|[x, y]| f64::from((x + y) / 2.0));
+                    let area = plain(*rect);
+                    let draw = |scene: &mut Scene, corner: f64| {
+                        scene.draw_blurred_rounded_rect_in(
+                            &visible,
+                            transform,
+                            area,
+                            to_peniko(*color),
+                            corner.min(area.width().min(area.height()) / 2.0),
+                            f64::from(*blur) / 2.0,
+                        );
+                    };
+                    if corners.iter().all(|corner| *corner == corners[0]) {
+                        draw(scene, corners[0]);
+                    } else {
+                        // On whole pixels, so that no seam shows.
+                        let middle = area.center().round();
+                        let ends = [
+                            (outer.x0, outer.y0),
+                            (outer.x1, outer.y0),
+                            (outer.x1, outer.y1),
+                            (outer.x0, outer.y1),
+                        ];
+                        for (corner, end) in corners.into_iter().zip(ends) {
+                            let quarter = Rect::from_points(middle, end);
+                            scene.push_clip_layer(Fill::NonZero, transform, &quarter);
+                            draw(scene, corner);
+                            scene.pop_layer();
+                        }
+                    }
                 } else {
                     // Sans flou : le rectangle de l'ombre, moins la boîte.
-                    let mut ring = shape_of(*rect, *radius).to_path(0.1);
-                    ring.extend(shape_of(*hole, *hole_radius).to_path(0.1));
+                    let mut ring = outline(*rect, *radius);
+                    ring.extend(outline(*hole, *hole_radius));
                     scene.fill(Fill::EvenOdd, transform, to_peniko(*color), None, &ring);
                 }
             }

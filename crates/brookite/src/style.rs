@@ -37,6 +37,10 @@ pub struct Edges<T> {
     pub left: T,
 }
 
+/// Horizontal and vertical radius of each corner, in the order of
+/// [`Corner`](crate::properties::Corner).
+pub type Corners = [(Size, Size); 4];
+
 impl<T: Copy> Edges<T> {
     /// Même valeur sur les quatre côtés.
     pub const fn all(v: T) -> Self {
@@ -500,8 +504,8 @@ pub struct ComputedStyle {
     pub border_style: Edges<BorderStyle>,
     /// `border-*-color` ; `None` signifie `currentcolor`.
     pub border_color: Edges<Option<Color>>,
-    /// `border-radius` (uniforme), en pixels.
-    pub border_radius: f32,
+    /// `border-*-radius`: horizontal and vertical radius of each corner.
+    pub border_radius: Corners,
     /// `width`
     pub width: Size,
     /// `height`
@@ -694,7 +698,7 @@ impl ComputedStyle {
             border_width: Edges::all(3.0),
             border_style: Edges::all(BorderStyle::None),
             border_color: Edges::all(None),
-            border_radius: 0.0,
+            border_radius: [(Size::Px(0.0), Size::Px(0.0)); 4],
             width: Size::Auto,
             height: Size::Auto,
             min_width: Size::Auto,
@@ -1088,7 +1092,9 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         Longhand::BorderWidth(s) => style.border_width.set(s, from.border_width.get(s)),
         Longhand::BorderColor(s) => style.border_color.set(s, from.border_color.get(s)),
         Longhand::BorderStyle(s) => style.border_style.set(s, from.border_style.get(s)),
-        Longhand::BorderRadius => style.border_radius = from.border_radius,
+        Longhand::BorderRadius(corner) => {
+            style.border_radius[corner as usize] = from.border_radius[corner as usize];
+        }
         Longhand::Width => {
             style.width = from.width;
             style.width_keyword = from.width_keyword;
@@ -1452,11 +1458,10 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             Value::CurrentColor => style.border_color.set(side, None),
             _ => {}
         },
-        Longhand::BorderRadius => {
-            if let Value::Length(l) = &decl.value
-                && let Size::Px(v) = length_px(*l, fs, cx)
-            {
-                style.border_radius = v;
+        Longhand::BorderRadius(corner) => {
+            if let Value::LengthPair(x, y) = &decl.value {
+                style.border_radius[corner as usize] =
+                    (length_px(*x, fs, cx), length_px(*y, fs, cx));
             }
         }
         Longhand::Width => {

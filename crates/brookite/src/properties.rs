@@ -20,6 +20,26 @@ pub enum Side {
     Left,
 }
 
+/// Corner of a box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Corner {
+    /// Top left.
+    TopLeft,
+    /// Top right.
+    TopRight,
+    /// Bottom right.
+    BottomRight,
+    /// Bottom left.
+    BottomLeft,
+}
+
+pub(crate) const CORNERS: [Corner; 4] = [
+    Corner::TopLeft,
+    Corner::TopRight,
+    Corner::BottomRight,
+    Corner::BottomLeft,
+];
+
 const SIDES: [Side; 4] = [Side::Top, Side::Right, Side::Bottom, Side::Left];
 
 /// Propriété longue.
@@ -45,7 +65,7 @@ pub enum Longhand {
     BorderWidth(Side),
     BorderColor(Side),
     BorderStyle(Side),
-    BorderRadius,
+    BorderRadius(Corner),
     Width,
     Height,
     MinWidth,
@@ -168,6 +188,8 @@ pub enum Value {
     Ident(String),
     /// Longueur ou pourcentage.
     Length(Length),
+    /// Horizontal and vertical radius of a corner.
+    LengthPair(Length, Length),
     /// Nombre sans unité.
     Number(f32),
     /// Couleur absolue.
@@ -1242,9 +1264,68 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
             None => Some(border_pairs(&SIDES, border_shorthand(tokens)?)),
         },
         "border-radius" => {
-            // Rayon uniforme : la première valeur fait foi.
-            let first = components(tokens).into_iter().next()?;
-            single(Longhand::BorderRadius, length_value(first, false))
+            if let Some(w) = wide {
+                return Some(
+                    CORNERS
+                        .iter()
+                        .map(|corner| (Longhand::BorderRadius(*corner), w.clone()))
+                        .collect(),
+                );
+            }
+            // One to four values, in the order of the corners, for the
+            // horizontal radii, then for the vertical ones after a slash.
+            let mut parts = tokens.split(|t| *t == Token::Delim('/'));
+            let radii = |part: &[Token]| -> Option<[Value; 4]> {
+                let values: Option<Vec<Value>> = components(part)
+                    .into_iter()
+                    .map(|t| length_value(t, false))
+                    .collect();
+                four_sides(&values?)
+            };
+            let horizontal = radii(parts.next()?)?;
+            let vertical = match parts.next() {
+                Some(part) => radii(part)?,
+                None => horizontal.clone(),
+            };
+            if parts.next().is_some() {
+                return None;
+            }
+            CORNERS
+                .iter()
+                .zip(horizontal.into_iter().zip(vertical))
+                .map(|(corner, pair)| match pair {
+                    (Value::Length(x), Value::Length(y)) => {
+                        Some((Longhand::BorderRadius(*corner), Value::LengthPair(x, y)))
+                    }
+                    _ => None,
+                })
+                .collect()
+        }
+        // The logical corners are those of horizontal, left-to-right text.
+        "border-top-left-radius"
+        | "border-top-right-radius"
+        | "border-bottom-right-radius"
+        | "border-bottom-left-radius"
+        | "border-start-start-radius"
+        | "border-start-end-radius"
+        | "border-end-end-radius"
+        | "border-end-start-radius" => {
+            let corner = match name {
+                "border-top-left-radius" | "border-start-start-radius" => Corner::TopLeft,
+                "border-top-right-radius" | "border-start-end-radius" => Corner::TopRight,
+                "border-bottom-right-radius" | "border-end-end-radius" => Corner::BottomRight,
+                _ => Corner::BottomLeft,
+            };
+            let length = |t: &Token| parse_length(t).and_then(non_negative);
+            let pair = match components(tokens)[..] {
+                [both] => length(both).map(|l| (l, l)),
+                [x, y] => length(x).zip(length(y)),
+                _ => None,
+            };
+            single(
+                Longhand::BorderRadius(corner),
+                pair.map(|(x, y)| Value::LengthPair(x, y)),
+            )
         }
         // Logical names map to the physical ones of horizontal, left-to-right
         // text, the only writing mode laid out.

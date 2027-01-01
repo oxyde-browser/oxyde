@@ -12,9 +12,11 @@
 //! pas dans la liste, il est appliqué à la composition.
 
 mod background;
+mod corners;
 pub mod wire;
 
 pub use background::GradientFill;
+pub use corners::{Radii, outline, ring};
 
 pub use kurbo::BezPath;
 pub use rutilium_layout::Rect;
@@ -63,7 +65,7 @@ pub enum DisplayItem {
         /// Couleur de remplissage.
         color: Color,
         /// Rayon des coins.
-        radius: f32,
+        radius: Radii,
     },
     /// Contour de rectangle, tracé à l'intérieur de `rect`.
     StrokeRect {
@@ -74,7 +76,7 @@ pub enum DisplayItem {
         /// Épaisseur du trait.
         width: f32,
         /// Rayon des coins extérieurs.
-        radius: f32,
+        radius: Radii,
     },
     /// Texte.
     Glyphs(GlyphRun),
@@ -96,7 +98,7 @@ pub enum DisplayItem {
         /// Zone.
         rect: Rect,
         /// Rayon des coins.
-        radius: f32,
+        radius: Radii,
     },
     /// Début d'un calque translucide : tout ce qui suit, jusqu'au
     /// [`DisplayItem::PopClip`] correspondant, est composé avec `alpha`.
@@ -165,7 +167,7 @@ pub enum DisplayItem {
         /// Zone.
         rect: Rect,
         /// Rayon des coins.
-        radius: f32,
+        radius: Radii,
         /// Dégradé, en coordonnées de page.
         fill: GradientFill,
     },
@@ -174,7 +176,7 @@ pub enum DisplayItem {
         /// Zone remplie.
         rect: Rect,
         /// Rayon des coins.
-        radius: f32,
+        radius: Radii,
         /// Image.
         image: Image,
         /// Coin supérieur gauche d'une tuile.
@@ -188,7 +190,7 @@ pub enum DisplayItem {
         /// Rectangle de l'ombre avant le flou (décalé et étalé).
         rect: Rect,
         /// Rayon de ses coins.
-        radius: f32,
+        radius: Radii,
         /// Rayon de flou (`box-shadow`), le double de l'écart type.
         blur: f32,
         /// Couleur.
@@ -196,7 +198,7 @@ pub enum DisplayItem {
         /// Boîte de bordure de l'élément : l'ombre n'y est pas dessinée.
         hole: Rect,
         /// Rayon des coins de cette boîte.
-        hole_radius: f32,
+        hole_radius: Radii,
     },
     /// Image matricielle étirée dans `rect`.
     Image {
@@ -389,12 +391,12 @@ pub struct DisplayList {
 
 impl DisplayList {
     /// Ajoute un rectangle plein (ignoré s'il est transparent ou vide).
-    pub fn rect(&mut self, rect: Rect, color: Color, radius: f32) {
+    pub fn rect(&mut self, rect: Rect, color: Color, radius: impl Into<Radii>) {
         if color.a > 0 && rect.w > 0.0 && rect.h > 0.0 {
             self.items.push(DisplayItem::Rect {
                 rect,
                 color,
-                radius,
+                radius: radius.into(),
             });
         }
     }
@@ -669,7 +671,10 @@ fn embed_frame(list: &mut DisplayList, frame: &DisplayList, rect: Rect, id: u32)
     let content = (frame.extent.0.max(rect.w), frame.extent.1.max(rect.h));
     let wheel = (content.0 > rect.w + 0.5, content.1 > rect.h + 0.5);
     let scrolls = wheel.0 || wheel.1;
-    list.items.push(DisplayItem::PushClip { rect, radius: 0.0 });
+    list.items.push(DisplayItem::PushClip {
+        rect,
+        radius: Radii::default(),
+    });
     if scrolls {
         list.scrollers.push(Scroller {
             id,
@@ -1073,13 +1078,13 @@ pub fn fill_frames<'a>(
         let window = scroll(ROOT_SCROLLER);
         filled.items.push(DisplayItem::PushClip {
             rect: *rect,
-            radius: 0.0,
+            radius: Radii::default(),
         });
         if background.a > 0 {
             filled.items.push(DisplayItem::Rect {
                 rect: *rect,
                 color: background,
-                radius: 0.0,
+                radius: Radii::default(),
             });
         }
         filled
@@ -1192,10 +1197,9 @@ fn content_wrappers(b: &BoxFragment) -> (Option<DisplayItem>, Option<u32>) {
     if !clips {
         return (None, None);
     }
-    let bw = style.border_widths();
     let clip = DisplayItem::PushClip {
         rect: rutilium_layout::padding_box(b),
-        radius: (style.border_radius - bw.top).max(0.0),
+        radius: clip_radius(b),
     };
     // Zone défilante : `overflow: clip` découpe sans défiler.
     let scrollable = |overflow: Overflow| !matches!(overflow, Overflow::Visible | Overflow::Clip);
@@ -1348,10 +1352,9 @@ fn paint_box(
     let content = rutilium_layout::scrollable_extent(b);
     if clips {
         // Découpe à la boîte de marge intérieure.
-        let bw = style.border_widths();
         list.items.push(DisplayItem::PushClip {
             rect: port,
-            radius: (style.border_radius - bw.top).max(0.0),
+            radius: clip_radius(b),
         });
     }
     if let Some(id) = scroller {
@@ -1505,6 +1508,15 @@ fn sticky_of(list: &DisplayList, b: &BoxFragment) -> Option<Sticky> {
         .then_some(sticky)
 }
 
+/// Radii that `overflow` clips the content of `b` with: none where it clips
+/// in one direction only.
+fn clip_radius(b: &BoxFragment) -> Radii {
+    if b.style.overflow_x == Overflow::Visible || b.style.overflow_y == Overflow::Visible {
+        return Radii::default();
+    }
+    background::box_rect(b, brookite::BgBox::Padding).1
+}
+
 /// Fond, bordures et image d'une boîte.
 fn paint_decorations(
     list: &mut DisplayList,
@@ -1517,6 +1529,7 @@ fn paint_decorations(
     background::paint_background(list, b);
 
     let bw = style.border_widths();
+    let radius = Radii::of(&style.border_radius, r);
     let colors =
         [Side::Top, Side::Right, Side::Bottom, Side::Left].map(|s| style.border_color_of(s));
     let uniform = bw.top == bw.right
@@ -1529,9 +1542,12 @@ fn paint_decorations(
                 rect: r,
                 color: colors[0],
                 width: bw.top,
-                radius: style.border_radius,
+                radius,
             });
         }
+    } else if radius.is_round() {
+        let widths = [bw.top, bw.right, bw.bottom, bw.left];
+        corners::paint_uneven_borders(list, r, radius, widths, colors);
     } else {
         list.rect(
             Rect {
@@ -1582,12 +1598,11 @@ fn paint_decorations(
         let rect = content_rect(b);
         if rect.w > 0.0 && rect.h > 0.0 {
             // `border-radius` découpe aussi le contenu d'un élément remplacé.
-            let rounded = style.border_radius > 0.0;
+            let rounded = radius.is_round();
             if rounded {
-                list.items.push(DisplayItem::PushClip {
-                    rect: r,
-                    radius: style.border_radius,
-                });
+                // At the edge of the content, inside the border.
+                let (rect, radius) = background::box_rect(b, brookite::BgBox::Content);
+                list.items.push(DisplayItem::PushClip { rect, radius });
             }
             list.items.push(DisplayItem::Image { rect, image });
             if rounded {
@@ -1640,6 +1655,69 @@ mod tests {
             depths.push(open.len());
         }
         open.is_empty().then_some(depths)
+    }
+
+    #[test]
+    fn a_box_cut_between_two_lines_is_square_where_it_is_cut() {
+        let list = paint_html(
+            "<style>body{margin:0;font:20px/40px sans-serif}</style>\
+             <span style='background:#010203;border-radius:8px'>xxxx<br>xxxx</span>",
+        );
+        let radii: Vec<_> = list
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Rect { color, radius, .. } if color.b == 3 => Some(radius.0),
+                _ => None,
+            })
+            .collect();
+        let (round, square) = ([8.0; 2], [0.0; 2]);
+        assert_eq!(
+            radii,
+            [
+                [round, square, square, round],
+                [square, round, round, square]
+            ]
+        );
+    }
+
+    #[test]
+    fn round_corners_clip_content_only_when_both_directions_do() {
+        for (overflow, round) in [("overflow:hidden", true), ("overflow-x:clip", false)] {
+            let list = paint_html(&format!(
+                "<div style='width:50px;height:50px;border-radius:50%;{overflow}'>a</div>"
+            ));
+            let clip = list.items.iter().find_map(|item| match item {
+                DisplayItem::PushClip { rect, radius } if rect.w == 50.0 => Some(radius.is_round()),
+                _ => None,
+            });
+            assert_eq!(clip, Some(round), "{overflow}");
+        }
+    }
+
+    #[test]
+    fn the_corners_of_an_image_are_cut_inside_its_border() {
+        let doc = rutilium_html::parse_document(
+            "<style>body{margin:0} img{width:60px;height:60px;border:20px solid red;\
+             border-radius:50%}</style><img src=a.png>",
+        );
+        let viewport = Viewport {
+            width: 400.0,
+            height: 300.0,
+        };
+        let sheets = brookite::collect_style_elements(&doc);
+        let styles = brookite::compute_styles(&doc, &sheets, viewport);
+        let mut text = rutilium_text::TextContext::new();
+        let tree = rutilium_layout::layout_document(&doc, &styles, &mut text, viewport, &|_| {
+            Some((60.0, 60.0))
+        });
+        let image = Image::from_rgba(1, 1, vec![0; 4]).expect("one pixel");
+        let list = paint(&tree, viewport, &|_| Some(image.clone()), &|_| None);
+        let clip = list.items.iter().find_map(|item| match item {
+            DisplayItem::PushClip { rect, radius } if radius.is_round() => Some((rect.w, radius.0)),
+            _ => None,
+        });
+        assert_eq!(clip, Some((60.0, [[30.0; 2]; 4])));
     }
 
     #[test]
@@ -1712,7 +1790,7 @@ mod tests {
                 // A frame in a scroll zone clipped to 100 by 100 at (50, 50).
                 DisplayItem::PushClip {
                     rect: rect(50.0, 50.0, 100.0, 100.0),
-                    radius: 0.0,
+                    radius: Radii::default(),
                 },
                 DisplayItem::PushScroll { id: 4 },
                 DisplayItem::Frame {
@@ -1798,7 +1876,7 @@ mod tests {
                 a: alpha,
                 ..Color::rgb(40, 40, 40)
             },
-            radius: 0.0,
+            radius: Radii::default(),
         };
         let list = DisplayList {
             items: vec![
@@ -1819,12 +1897,12 @@ mod tests {
                     rect: rect(200.0, 100.0, 80.0, 20.0),
                     color: Color::rgb(0, 0, 0),
                     width: 1.0,
-                    radius: 0.0,
+                    radius: Radii::default(),
                 },
                 // Something clipped away from the point.
                 DisplayItem::PushClip {
                     rect: rect(0.0, 0.0, 10.0, 10.0),
-                    radius: 0.0,
+                    radius: Radii::default(),
                 },
                 fill(20.0, 180.0, 300.0, 50.0, 255),
                 DisplayItem::PopClip,
@@ -1832,11 +1910,11 @@ mod tests {
                 fill(20.0, 140.0, 300.0, 20.0, 0),
                 DisplayItem::Shadow {
                     rect: rect(20.0, 140.0, 300.0, 20.0),
-                    radius: 0.0,
+                    radius: Radii::default(),
                     blur: 4.0,
                     color: Color::rgb(0, 0, 0),
                     hole: rect(0.0, 0.0, 0.0, 0.0),
-                    hole_radius: 0.0,
+                    hole_radius: Radii::default(),
                 },
                 // A second frame over the first.
                 DisplayItem::Frame {
@@ -1885,7 +1963,7 @@ mod tests {
         let paint = DisplayItem::Rect {
             rect: huge,
             color: red,
-            radius: 0.0,
+            radius: Radii::default(),
         };
         // The page: a scroll zone, the frame, then something of its own.
         let page = DisplayList {
@@ -1916,7 +1994,7 @@ mod tests {
             vec![
                 DisplayItem::PushClip {
                     rect: huge,
-                    radius: 0.0,
+                    radius: Radii::default(),
                 },
                 DisplayItem::PushOpacity {
                     rect: huge,
@@ -2006,7 +2084,7 @@ mod tests {
         let colour = |r, g, b| Color { r, g, b, a: 255 };
         let background = list.items.iter().position(|item| {
             matches!(item, DisplayItem::Rect { color, radius, .. }
-                if *color == colour(1, 2, 3) && *radius > 0.0)
+                if *color == colour(1, 2, 3) && radius.is_round())
         });
         let border = list.items.iter().position(|item| {
             matches!(item, DisplayItem::StrokeRect { color, width, .. }

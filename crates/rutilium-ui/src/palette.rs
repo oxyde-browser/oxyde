@@ -68,7 +68,7 @@ pub(crate) fn build(p: &mut Painter<'_>, state: &ChromeState<'_>, view: &Palette
     p.outline(dialog, theme::BORDER, 16.0, 1.0);
     p.list.items.push(DisplayItem::PushClip {
         rect: dialog,
-        radius: 16.0,
+        radius: 16.0.into(),
     });
 
     // ---- Saisie ----

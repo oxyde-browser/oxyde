@@ -965,11 +965,16 @@ fn decoration_boxes(
                 Arc::clone(style)
             } else {
                 let mut sliced = ComputedStyle::clone(style);
+                // The box is cut there: no border, and square corners.
+                let square = (brookite::Size::Px(0.0), brookite::Size::Px(0.0));
+                let [top_left, top_right, bottom_right, bottom_left] = &mut sliced.border_radius;
                 if !first {
                     sliced.border_width.left = 0.0;
+                    (*top_left, *bottom_left) = (square, square);
                 }
                 if !last {
                     sliced.border_width.right = 0.0;
+                    (*top_right, *bottom_right) = (square, square);
                 }
                 Arc::new(sliced)
             };

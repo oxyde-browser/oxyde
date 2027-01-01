@@ -4,8 +4,7 @@
 //! LIMITES CONNUES : une image de fond se dessine à un pixel d'image par
 //! pixel CSS, quelle que soit sa densité ; les ombres `inset` ne sont pas
 //! dessinées ; un dégradé dont des arrêts sortent de sa droite est
-//! approché ; le rayon des coins d'une boîte de marge intérieure ou de
-//! contenu est celui de la bordure, réduit de l'épaisseur du haut.
+//! approché.
 
 use brookite::{
     BgBox, BgImage, BgLayer, BgPosition, BgRepeat, BgSize, Color, ColorStop, Gradient,
@@ -13,7 +12,7 @@ use brookite::{
 };
 use rutilium_layout::BoxFragment;
 
-use crate::{DisplayItem, DisplayList, Rect, content_rect};
+use crate::{DisplayItem, DisplayList, Radii, Rect, content_rect};
 
 /// Nombre maximal de tuiles dessinées pour une couche répétée.
 const MAX_TILES: usize = 4096;
@@ -54,11 +53,12 @@ enum Resolved {
 }
 
 /// Boîte de référence `which` de `b`, et le rayon de ses coins.
-fn box_rect(b: &BoxFragment, which: BgBox) -> (Rect, f32) {
+pub(crate) fn box_rect(b: &BoxFragment, which: BgBox) -> (Rect, Radii) {
     let (r, style) = (b.border_box, &b.style);
     let bw = style.border_widths();
+    let radii = Radii::of(&style.border_radius, r);
     match which {
-        BgBox::Border => (r, style.border_radius),
+        BgBox::Border => (r, radii),
         BgBox::Padding => (
             Rect {
                 x: r.x + bw.left,
@@ -66,11 +66,13 @@ fn box_rect(b: &BoxFragment, which: BgBox) -> (Rect, f32) {
                 w: (r.w - bw.left - bw.right).max(0.0),
                 h: (r.h - bw.top - bw.bottom).max(0.0),
             },
-            (style.border_radius - bw.top).max(0.0),
+            radii.inset([bw.top, bw.right, bw.bottom, bw.left]),
         ),
         BgBox::Content => {
             let content = content_rect(b);
-            (content, (style.border_radius - (content.y - r.y)).max(0.0))
+            let (dx, dy) = (content.x - r.x, content.y - r.y);
+            let edges = [dy, r.w - content.w - dx, r.h - content.h - dy, dx];
+            (content, radii.inset(edges))
         }
     }
 }
@@ -405,15 +407,19 @@ fn paint_layer(list: &mut DisplayList, b: &BoxFragment, layer: &BgLayer<'_>) {
             w: right - left,
             h: bottom - top,
         };
-        let pattern = |rect: Rect, radius: f32| DisplayItem::Pattern {
+        let pattern = |rect: Rect, radius: Radii| DisplayItem::Pattern {
             rect,
             radius,
             image: image.clone(),
             origin: (x, y),
             size: (w, h),
         };
-        if rect == clip || clip_radius <= 0.0 {
-            let radius = if rect == clip { clip_radius } else { 0.0 };
+        if rect == clip || !clip_radius.is_round() {
+            let radius = if rect == clip {
+                clip_radius
+            } else {
+                Radii::default()
+            };
             list.items.push(pattern(rect, radius));
         } else {
             // Les coins arrondis de la boîte découpent l'image.
@@ -421,7 +427,7 @@ fn paint_layer(list: &mut DisplayList, b: &BoxFragment, layer: &BgLayer<'_>) {
                 rect: clip,
                 radius: clip_radius,
             });
-            list.items.push(pattern(rect, 0.0));
+            list.items.push(pattern(rect, Radii::default()));
             list.items.push(DisplayItem::PopClip);
         }
         return;
@@ -437,7 +443,7 @@ fn paint_layer(list: &mut DisplayList, b: &BoxFragment, layer: &BgLayer<'_>) {
     let Some(resolved) = resolve(gradient, w, h, b.style.color) else {
         return;
     };
-    let item = |rect: Rect, radius: f32, tile_x: f32, tile_y: f32| match &resolved {
+    let item = |rect: Rect, radius: Radii, tile_x: f32, tile_y: f32| match &resolved {
         Resolved::Solid(color) => DisplayItem::Rect {
             rect,
             color: *color,
@@ -472,7 +478,8 @@ fn paint_layer(list: &mut DisplayList, b: &BoxFragment, layer: &BgLayer<'_>) {
                 w,
                 h,
             };
-            list.items.push(item(rect, 0.0, tile_x, tile_y));
+            list.items
+                .push(item(rect, Radii::default(), tile_x, tile_y));
         }
     }
     list.items.push(DisplayItem::PopClip);
@@ -512,7 +519,7 @@ pub(crate) fn paint_mask(list: &mut DisplayList, b: &BoxFragment) {
     // `mask-clip: border-box`: nothing of the box shows outside its border.
     list.items.push(DisplayItem::PushClip {
         rect: b.border_box,
-        radius: b.style.border_radius,
+        radius: Radii::of(&b.style.border_radius, b.border_box),
     });
     for layer in mask.layers().iter().rev() {
         paint_layer(list, b, layer);
@@ -538,18 +545,14 @@ pub(crate) fn paint_background(list: &mut DisplayList, b: &BoxFragment) {
                 continue;
             }
             // Des coins droits le restent ; des coins ronds suivent l'étalement.
-            let radius = if style.border_radius > 0.0 {
-                (style.border_radius + spread).max(0.0)
-            } else {
-                0.0
-            };
+            let hole_radius = Radii::of(&style.border_radius, r);
             list.items.push(DisplayItem::Shadow {
                 rect,
-                radius,
+                radius: hole_radius.outset(spread, r),
                 blur: px(shadow.blur).max(0.0),
                 color,
                 hole: r,
-                hole_radius: style.border_radius,
+                hole_radius,
             });
         }
     }

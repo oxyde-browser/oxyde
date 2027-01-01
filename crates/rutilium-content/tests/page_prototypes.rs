@@ -152,3 +152,26 @@ fn the_computed_size_is_that_of_the_box_that_box_sizing_names() {
         "100px 50px 100 100px 50px 112"
     );
 }
+
+#[test]
+fn each_corner_of_a_box_has_its_computed_radius() {
+    assert_eq!(
+        run("const box = document.createElement('div');
+             document.body.appendChild(box);
+             const style = getComputedStyle(box);
+             for (const css of [
+                 'border-radius: 1px 2px 3px',
+                 'border-radius: 50% / 10px',
+                 'border-radius: 8px; border-top-right-radius: 0; border-end-start-radius: 4px 5px',
+                 'border-radius: 8px; border-radius: 1px 2px 3px 4px 5px; border-top-left-radius: -1px',
+             ]) {
+               box.style.cssText = css;
+               seen.push(style.borderRadius, '|', style.borderTopLeftRadius, style.borderTopRightRadius,
+                 style.borderBottomRightRadius, style.borderBottomLeftRadius, ';');
+             }"),
+        "1px 2px 3px | 1px 2px 3px 2px ; \
+         50% / 10px | 50% 10px 50% 10px 50% 10px 50% 10px ; \
+         8px 0px 8px 4px / 8px 0px 8px 5px | 8px 0px 8px 4px 5px ; \
+         8px | 8px 8px 8px 8px ;"
+    );
+}

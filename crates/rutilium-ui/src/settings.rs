@@ -280,7 +280,7 @@ pub(crate) fn build(
     p.outline(panel, theme::PANEL_BORDER, 12.0, 1.0);
     p.list.items.push(DisplayItem::PushClip {
         rect: panel,
-        radius: 12.0,
+        radius: 12.0.into(),
     });
     let inner_w = (panel.w - 48.0).clamp(0.0, 720.0);
     let x = panel.x + (panel.w - inner_w) / 2.0;
