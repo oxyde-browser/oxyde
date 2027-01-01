@@ -469,10 +469,24 @@ fn transform_origin(tokens: &[Token]) -> Option<(Length, Length)> {
 }
 
 /// Mots-clés de `width`, `height`, `min-width` et `min-height`.
-const AUTO_SIZES: &[&str] = &["auto", "min-content", "max-content", "fit-content"];
+const AUTO_SIZES: &[&str] = &[
+    "auto",
+    "min-content",
+    "max-content",
+    "fit-content",
+    "stretch",
+    "-webkit-fill-available",
+];
 
 /// Mots-clés de `max-width` et `max-height`.
-const NONE_SIZES: &[&str] = &["none", "min-content", "max-content", "fit-content"];
+const NONE_SIZES: &[&str] = &[
+    "none",
+    "min-content",
+    "max-content",
+    "fit-content",
+    "stretch",
+    "-webkit-fill-available",
+];
 
 /// `aspect-ratio` : `auto`, un rapport `<largeur> / <hauteur>`, ou les deux.
 /// Le rapport est rendu sous forme d'un nombre ; un rapport dégénéré vaut

@@ -1554,6 +1554,7 @@ impl Animator {
                 for declaration in &frame.declarations {
                     apply(&mut style, declaration, cx);
                 }
+                style.resolve_stretch();
                 style
             })
             .collect();

@@ -24,6 +24,8 @@ of the version.
   `each-line`.
 - Rutilium logo: icon of the executable and of the window on Windows, symbol in the title bar
   and on the welcome screen, replacing the temporary symbol.
+- `stretch` and `-webkit-fill-available` as widths and heights, with their `min-` and `max-`
+  forms: the box fills the room that its container leaves.
 - Images and scripts: an `<img>` element receives `load` or `error`, `naturalWidth`,
   `naturalHeight` and `complete` report the real state of the image, and an image created
   with `new Image()` is loaded. A script that waits for these events to show an image gets
