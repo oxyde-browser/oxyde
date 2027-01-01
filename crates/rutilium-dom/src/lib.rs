@@ -1092,6 +1092,47 @@ impl Document {
         root
     }
 
+    /// Copy of the tree of `root`, a document node of this arena, as a
+    /// document of its own, with what its rendering depends on besides the
+    /// nodes: the sheets that scripts changed through the CSSOM and the
+    /// shadow trees. Comes with the node each node of the copy was made from,
+    /// by index in the copy.
+    #[must_use]
+    pub fn copy_of_document(&self, root: NodeId) -> (Self, Vec<Option<NodeId>>) {
+        let mut copy = Self::new();
+        let mut origins = vec![(copy.root(), root)];
+        let mut pending: Vec<(NodeId, NodeId)> = Vec::new();
+        let open = |parent: NodeId, into: NodeId, pending: &mut Vec<(NodeId, NodeId)>| {
+            let before = pending.len();
+            pending.extend(self.children(parent).map(|child| (child, into)));
+            pending[before..].reverse();
+        };
+        open(root, copy.root(), &mut pending);
+        while let Some((source, parent)) = pending.pop() {
+            let data = copy.imported_data(self, source);
+            let node = copy.push(data);
+            copy.append_child(parent, node);
+            origins.push((node, source));
+            if let Some((text, css)) = self.sheet_texts.get(&source) {
+                copy.sheet_texts.insert(node, (text.clone(), css.clone()));
+            }
+            if let Some(shadow) = self.shadow_root(source)
+                && let Some(into) = copy.attach_shadow(node, self.shadow_is_open(shadow))
+            {
+                origins.push((into, shadow));
+                open(shadow, into, &mut pending);
+            }
+            open(source, node, &mut pending);
+        }
+        let mut origin = vec![None; copy.len()];
+        for (node, source) in origins {
+            if let Some(slot) = origin.get_mut(node.index()) {
+                *slot = Some(source);
+            }
+        }
+        (copy, origin)
+    }
+
     /// Contenu du nœud `node` de `source`, prêt à entrer dans ce document :
     /// les espaces de noms propres à `source` sont traduits dans la table
     /// de ce document, et les nœuds `Attr` de `source` oubliés.
@@ -1482,6 +1523,30 @@ mod tests {
         let names: Vec<_> = doc.quiet_attributes_since(recent).expect("known").collect();
         assert_eq!(names, ["data-a"]);
         assert!(doc.quiet_attributes_since(later).is_none());
+    }
+
+    #[test]
+    fn a_document_copy_keeps_script_sheets_and_shadow_trees() {
+        let mut doc = Document::new();
+        let root = doc.root();
+        let style = doc.create_element("style", Namespace::Html, Vec::new());
+        let host = doc.create_element("div", Namespace::Html, Vec::new());
+        doc.append_child(root, style);
+        doc.append_child(root, host);
+        doc.set_sheet_text(style, Some("a { top: 0 }"));
+        let shadow = doc.attach_shadow(host, true).expect("shadow root");
+        let inside = doc.create_text("inside");
+        doc.append_child(shadow, inside);
+
+        let (copy, origin) = doc.copy_of_document(root);
+        let nodes: Vec<NodeId> = copy.children(copy.root()).collect();
+        assert_eq!(copy.sheet_text(nodes[0]), "a { top: 0 }");
+        let shadow_copy = copy.shadow_root(nodes[1]).expect("shadow copied");
+        assert!(copy.shadow_is_open(shadow_copy));
+        assert_eq!(copy.text_content(shadow_copy), "inside");
+        let text = copy.children(shadow_copy).next().expect("text");
+        assert_eq!(origin[nodes[1].index()], Some(host));
+        assert_eq!(origin[text.index()], Some(inside));
     }
 
     #[test]
