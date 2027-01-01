@@ -11,6 +11,7 @@
 //! document reste valide pendant toute la vie de celui-ci.
 
 use std::fmt;
+use std::sync::Arc;
 
 /// Identifiant d'un nœud dans l'arène de son [`Document`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -190,8 +191,9 @@ pub enum NodeData {
         /// Identifiant système.
         system_id: String,
     },
-    /// Élément.
-    Element(ElementData),
+    /// Element. Shared by the copies of the document: one is made for each
+    /// layout that has generated content.
+    Element(Arc<ElementData>),
     /// Fragment de document : conteneur détaché dont les enfants prennent la
     /// place quand on l'insère dans un autre nœud.
     Fragment,
@@ -458,7 +460,7 @@ impl Document {
     /// Données d'élément modifiables.
     pub fn element_mut(&mut self, id: NodeId) -> Option<&mut ElementData> {
         match &mut self.node_mut(id).data {
-            NodeData::Element(e) => Some(e),
+            NodeData::Element(e) => Some(Arc::make_mut(e)),
             _ => None,
         }
     }
@@ -562,7 +564,7 @@ impl Document {
         let mut data = self.node(id).data.clone();
         match &mut data {
             NodeData::Element(element) => {
-                for attribute in &mut element.attrs {
+                for attribute in &mut Arc::make_mut(element).attrs {
                     attribute.node = None;
                 }
             }
@@ -1198,6 +1200,7 @@ impl Document {
     fn imported_data(&mut self, source: &Document, node: NodeId) -> NodeData {
         let mut data = source.node(node).data.clone();
         if let NodeData::Element(element) = &mut data {
+            let element = Arc::make_mut(element);
             element.ns = self.imported_namespace(source, element.ns);
             for attr in &mut element.attrs {
                 attr.ns = self.imported_namespace(source, attr.ns);
@@ -1220,12 +1223,12 @@ impl Document {
 
     /// Crée un élément détaché.
     pub fn create_element(&mut self, name: &str, ns: Namespace, attrs: Vec<Attribute>) -> NodeId {
-        self.push(NodeData::Element(ElementData {
+        self.push(NodeData::Element(Arc::new(ElementData {
             name: name.to_owned(),
             ns,
             prefix: None,
             attrs,
-        }))
+        })))
     }
 
     /// Crée un nœud texte détaché.

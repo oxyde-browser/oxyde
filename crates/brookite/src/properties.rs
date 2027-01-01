@@ -83,6 +83,8 @@ pub enum Longhand {
     OverflowY,
     OverscrollX,
     OverscrollY,
+    ObjectFit,
+    ObjectPosition,
     ContainerType,
     ContainerName,
     Visibility,
@@ -1790,6 +1792,15 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                 _ => None,
             }
         }
+        "object-fit" => single(
+            Longhand::ObjectFit,
+            keyword(tokens, &["fill", "contain", "cover", "none", "scale-down"]),
+        ),
+        "object-position" => single(
+            Longhand::ObjectPosition,
+            crate::background::parse_position(&components(tokens))
+                .map(|position| Value::Positions(vec![position])),
+        ),
         "container-type" => single(Longhand::ContainerType, container_type(tokens)),
         "container-name" => single(Longhand::ContainerName, container_names(tokens)),
         "container" => {

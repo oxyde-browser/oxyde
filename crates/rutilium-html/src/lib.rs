@@ -20,5 +20,5 @@ pub mod tokenizer;
 mod tree_builder;
 mod xml;
 
-pub use tree_builder::parse_document;
+pub use tree_builder::{parse_document, parse_fragment};
 pub use xml::{XmlError, parse_xml};
