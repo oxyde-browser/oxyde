@@ -592,6 +592,8 @@ pub struct ComputedStyle {
     pub flex_container: bool,
     /// Vrai si `display` vaut `grid` ou `inline-grid`.
     pub grid_container: bool,
+    /// `display: flow-root`: floats and margins stay inside the box.
+    pub flow_root: bool,
     /// `grid-template-columns`
     pub grid_template_columns: Arc<TrackList<Size>>,
     /// `grid-template-rows`
@@ -761,6 +763,7 @@ impl ComputedStyle {
             column_gap: Size::Auto,
             flex_container: false,
             grid_container: false,
+            flow_root: false,
             grid_template_columns: Arc::clone(&NO_TRACKS),
             grid_template_rows: Arc::clone(&NO_TRACKS),
             grid_auto_columns: Arc::clone(&NO_SIZES),
@@ -1218,6 +1221,7 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
             style.display = from.display;
             style.flex_container = from.flex_container;
             style.grid_container = from.grid_container;
+            style.flow_root = from.flow_root;
         }
         Longhand::Color => style.color = from.color,
         Longhand::BackgroundColor => style.background_color = from.background_color,
@@ -1479,6 +1483,7 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
         Longhand::Display => {
             style.flex_container = matches!(ident, "flex" | "inline-flex");
             style.grid_container = matches!(ident, "grid" | "inline-grid");
+            style.flow_root = ident == "flow-root";
             style.display = match ident {
                 "none" => Display::None,
                 "block" | "flow-root" => Display::Block,

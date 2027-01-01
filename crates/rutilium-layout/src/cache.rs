@@ -23,6 +23,7 @@ use brookite::{ComputedStyle, Display, PseudoElement, StyleMap, Viewport};
 use rutilium_dom::{Change, Document, NodeId};
 use rutilium_text::TextContext;
 
+use crate::margins::Margins;
 use crate::{
     BoxFragment, Engine, GridTracks, IntrinsicSize, MAX_DEPTH, MAX_SHRINK_DEPTH, OutOfFlow, Space,
     Width,
@@ -73,6 +74,7 @@ struct Kept {
     tables: Vec<(NodeId, (f32, f32))>,
     inline_origin: (f32, f32),
     awaits_height: bool,
+    escaping: Margins,
     /// Layout that made or used it last.
     pass: u64,
 }
@@ -422,6 +424,7 @@ impl Engine<'_> {
                 .collect(),
             inline_origin: self.inline_origin,
             awaits_height,
+            escaping: self.escaping,
             pass: self.cache.pass,
         };
         self.cache.keep(node, kept);
@@ -458,6 +461,7 @@ impl Engine<'_> {
         self.depth_peak = self.depth_peak.max(depth + kept.below);
         self.inline_origin = kept.inline_origin;
         self.awaits_height |= kept.awaits_height;
+        self.escaping = kept.escaping;
         self.out_of_flow
             .extend(kept.out_of_flow.iter().map(|item| OutOfFlow {
                 depth: (item.depth + depth).saturating_sub(kept.depth),

@@ -40,6 +40,9 @@ of the version.
 - Cascade layers: `@layer` blocks and statements are sorted by the order in which the sheets first
   name them, whatever the specificity of their rules, and `revert-layer` goes back to the layer
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
+- Vertical space: the margins of a box and of its first and last children are one when no border,
+  padding or line separates them, instead of adding up; a `<br>` at the end of a block no longer
+  adds an empty line, nor does an inline element without content.
 - `stop-color` and `stop-opacity` of SVG gradients follow the style sheets, `var()` and the colour
   of the gradient. The background of the GitHub home page is light instead of black.
 - Inner shadows (`box-shadow: inset …`), which many sites use to outline their buttons and fields.
