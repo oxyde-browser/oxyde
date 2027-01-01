@@ -13,17 +13,10 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use indexmap::IndexMap;
 
-/// Table des propriétés d'un objet, dans l'ordre de leur création.
-///
-/// Le hachage est celui de `foldhash` : bien plus rapide que SipHash sur les
-/// noms courts, et graine tirée au hasard à chaque exécution, ce qui garde
-/// la table hors de portée d'une attaque par collisions.
-pub(crate) type PropertyMap<K> = IndexMap<K, Property, foldhash::fast::RandomState>;
-
 /// Properties whose key is a symbol. Most objects have none: the table is
 /// created with the first one, and an object without any stays small.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct SymbolMap(Option<Box<PropertyMap<Symbol>>>);
+pub(crate) struct SymbolMap(Option<Box<IndexMap<Symbol, Property, foldhash::fast::RandomState>>>);
 
 impl SymbolMap {
     pub(crate) fn get(&self, key: &Symbol) -> Option<&Property> {
@@ -62,6 +55,7 @@ impl SymbolMap {
 }
 
 use crate::bytecode::{FunctionProto, Reg};
+use crate::names::NameMap;
 use crate::value::{JsStr, ObjId, PropertyKey, Symbol, Value};
 use crate::vm::{NativeDataFn, NativeFn, Resume};
 
@@ -1038,7 +1032,7 @@ pub(crate) struct ProxyData {
 #[derive(Clone, Debug)]
 pub(crate) struct Object {
     pub(crate) proto: Option<ObjId>,
-    pub(crate) props: PropertyMap<JsStr>,
+    pub(crate) props: NameMap,
     /// Propriétés dont la clé est un symbole (vide pour la plupart des objets).
     pub(crate) symbols: SymbolMap,
     pub(crate) kind: Kind,
@@ -1063,7 +1057,7 @@ impl Object {
     pub(crate) fn new(proto: Option<ObjId>, kind: Kind) -> Self {
         Self {
             proto,
-            props: PropertyMap::default(),
+            props: NameMap::default(),
             symbols: SymbolMap::default(),
             kind,
             extensible: true,
@@ -1659,7 +1653,7 @@ mod tests {
     /// belongs in a box.
     #[test]
     fn objects_stay_small() {
-        assert!(size_of::<Object>() <= 152);
+        assert!(size_of::<Object>() <= 120);
     }
 
     #[test]

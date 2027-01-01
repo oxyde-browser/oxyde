@@ -7,7 +7,7 @@
 //!
 //! LIMITES CONNUES (suivies dans `conformance/`) :
 //! - pour `flex` et `grid`, voir les modules [`flex`] et [`grid`] ;
-//! - tableaux : cellules de largeur égale, pas d'algorithme de tableau automatique ;
+//! - tableaux : voir le module [`table`] ; des cellules hors de tout tableau s'empilent ;
 //! - pas de flottants (`float`) ; `position: sticky` est mis en page comme `relative` sans décalage, et retenu dans la
 //!   partie visible à la composition (`rutilium_paint::Sticky`) ;
 //! - une boîte positionnée est peinte après le contenu de son bloc conteneur,
@@ -19,6 +19,7 @@
 
 mod cache;
 mod controls;
+mod ellipsis;
 mod find;
 mod flex;
 mod floats;
@@ -29,6 +30,7 @@ mod table;
 
 pub use cache::LayoutCache;
 pub use controls::{PASSWORD_MASK, area_caret_at, field_caret_at};
+pub use ellipsis::{Cuts, LineCut};
 pub use find::{MAX_MATCHES, TextMatch, clip_around, find_matches, find_text};
 pub use selection::{TextSelection, select_all, select_between, select_word};
 
@@ -139,6 +141,8 @@ pub struct TextFragment {
     /// document order (an element before those it contains). They carry no
     /// children; they are painted under the text.
     pub decorations: Vec<BoxFragment>,
+    /// Lines cut short, if any.
+    pub cuts: Cuts,
     /// The hint of an empty field: it does not move the baseline.
     pub hint: bool,
 }
@@ -343,6 +347,7 @@ pub fn layout_document_cached(
         strut: margins::Strut::default(),
         escaping: margins::Margins::default(),
         tops: std::collections::HashMap::new(),
+        clamp: None,
         grids: std::collections::HashMap::new(),
         floats: Vec::new(),
         tables: std::collections::HashMap::new(),
@@ -1103,6 +1108,8 @@ struct Engine<'a> {
     escaping: margins::Margins,
     /// Margins above the boxes already looked at.
     tops: std::collections::HashMap<NodeId, margins::Known>,
+    /// Clamp on the lines of the block formatting context laid out.
+    clamp: Option<ellipsis::Clamp>,
     /// Pistes des conteneurs en grille déjà mis en page.
     grids: std::collections::HashMap<NodeId, GridTracks>,
     /// Flottants du contexte de formatage de blocs en cours.
@@ -1151,7 +1158,13 @@ fn is_block_display(display: Display) -> bool {
 fn last_baseline(fragments: &[Fragment]) -> Option<f32> {
     fragments.iter().rev().find_map(|f| match f {
         Fragment::Text(t) if t.hint => None,
-        Fragment::Text(t) => t.layout.last_baseline().map(|b| t.y + b),
+        Fragment::Text(t) => match t.cuts.shown {
+            Some(shown) => {
+                let line = t.layout.get(shown.checked_sub(1)?)?;
+                Some(t.y + line.metrics().baseline)
+            }
+            None => t.layout.last_baseline().map(|b| t.y + b),
+        },
         Fragment::Box(b) => last_baseline(&b.children),
     })
 }
@@ -2222,11 +2235,10 @@ impl Engine<'_> {
         height: Option<f32>,
         depth: usize,
     ) -> (Vec<Fragment>, f32) {
-        let mut fragments = Vec::new();
         let open = std::mem::take(&mut self.open);
         let entering = self.strut;
         if depth > MAX_DEPTH {
-            return (fragments, 0.0);
+            return (Vec::new(), 0.0);
         }
         let mut children = Vec::new();
         self.flow_children(node, &mut children, depth);
@@ -2235,7 +2247,7 @@ impl Engine<'_> {
             return self.layout_table(node, x, y, width, height, depth);
         }
         if style.display == Display::TableRow {
-            return self.layout_stray_row(node, style, x, y, width, depth);
+            return self.layout_stray_row(node, style, x, y, width, height, depth);
         }
         if style.flex_container {
             return self.layout_flex(style, node, &children, x, y, width, height, depth);
@@ -2243,13 +2255,39 @@ impl Engine<'_> {
         if style.grid_container {
             return self.layout_grid(style, node, &children, x, y, width, height, depth);
         }
+        self.open = open;
+        self.strut = entering;
+        self.layout_flow(node, style, children, x, y, width, height, depth)
+    }
 
+    /// Lays out `children`, from the element `node`, as blocks and lines.
+    #[expect(clippy::too_many_arguments, reason = "boîte de contenu explicite")]
+    fn layout_flow(
+        &mut self,
+        node: NodeId,
+        style: &Arc<ComputedStyle>,
+        children: Vec<NodeId>,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: Option<f32>,
+        depth: usize,
+    ) -> (Vec<Fragment>, f32) {
+        let open = std::mem::take(&mut self.open);
+        let entering = self.strut;
+        let mut fragments = Vec::new();
         if style.display == Display::ListItem
             && let Some(marker) = self.list_marker(node, style, x, y)
         {
             fragments.push(marker);
         }
 
+        let clamps = style.clamped_lines();
+        if let Some(lines) = clamps {
+            let goes_on = self.clamp.as_ref().is_some_and(|clamp| clamp.goes_on);
+            self.clamp = Some(ellipsis::Clamp::new(lines, goes_on));
+        }
+        let (waiting, floats) = (self.out_of_flow.len(), self.floats.len());
         let mut cursor = y;
         let mut pending_margin = Margins::default();
         // True until something in flow separates the margins of the children
@@ -2434,6 +2472,23 @@ impl Engine<'_> {
         } else {
             cursor += pending_margin.sum();
         }
+        if clamps.is_some()
+            && let Some(clamp) = self.clamp.take()
+            && let Some(bottom) = clamp.bottom
+        {
+            // What comes after the last line shown takes no room.
+            cursor = cursor.min(bottom);
+            if clamp.ends_whole && clamp.left_out && !clamp.goes_on {
+                // The last line shown was whole, and other lines follow: it
+                // is laid out again with an ellipsis.
+                self.out_of_flow.truncate(waiting);
+                self.floats.truncate(floats);
+                self.clamp = Some(ellipsis::Clamp::new(0, true));
+                self.open = open;
+                self.strut = entering;
+                return self.layout_children(node, style, x, y, width, height, depth);
+            }
+        }
         (fragments, (cursor - y).max(0.0))
     }
 
@@ -2491,7 +2546,7 @@ impl Engine<'_> {
         } else {
             0.0
         };
-        let fragment = self.layout_inline(
+        let mut fragment = self.layout_inline(
             &nodes,
             style,
             parent,
@@ -2501,7 +2556,12 @@ impl Engine<'_> {
             indent,
             depth,
         );
-        *cursor += fragment.layout.height();
+        *cursor += self.cut_lines(&mut fragment, style, parent, width);
+        if let Some(clamp) = &mut self.clamp
+            && clamp.left == 0
+        {
+            clamp.bottom.get_or_insert(*cursor);
+        }
         fragments.push(Fragment::Text(Box::new(fragment)));
         true
     }
@@ -2587,6 +2647,7 @@ impl Engine<'_> {
             preserves_space: false,
             boxes: Vec::new(),
             decorations: Vec::new(),
+            cuts: Cuts::default(),
             hint: false,
         })))
     }
@@ -2764,6 +2825,16 @@ impl Engine<'_> {
         // next one: only then does the collapsing need this help, and the
         // text is otherwise left whole, with its wrap opportunities.
         let mut hidden = true;
+        // Whether the text library would end a line beside a box here. It goes
+        // by the last text, of which there is none at the start: a spacer
+        // without width tells it that `white-space` has changed.
+        let mut breaks = true;
+        // Out-of-flow elements alone make no line: nothing is put beside them.
+        let has_line = items.iter().any(|item| match item {
+            InlineItem::Box(_) => true,
+            InlineItem::Text(text) => !text.trim_start_matches(COLLAPSIBLE).is_empty(),
+            _ => false,
+        });
         let spacer_style = |width: f32, wraps: bool, brush: Option<TextBrush>| TextStyle {
             font_size: 0.0,
             line_height: ParleyLineHeight::Absolute(0.0),
@@ -2784,13 +2855,15 @@ impl Engine<'_> {
                 spacer!($width, $wraps, SPACER)
             };
             ($width:expr, $wraps:expr, $mark:expr) => {{
-                let spacer = spacer_style($width, $wraps, brushes.last().copied());
+                // One without width is no part of the element.
+                let brush = brushes.last().copied().filter(|_| $width > 0.0);
+                let spacer = spacer_style($width, $wraps, brush);
                 let _ = write!(key, "\u{1}{spacer:?}\u{2}1:{}\u{3}", $mark);
                 builder.push_style_span(spacer);
                 builder.push_text($mark.encode_utf8(&mut [0; 4]));
                 builder.pop_style_span();
                 source.push($mark);
-                hidden = true;
+                breaks = $wraps;
             }};
         }
         let root_wraps = style.white_space.wraps();
@@ -2814,6 +2887,7 @@ impl Engine<'_> {
                     }
                     if before > 0.0 {
                         spacer!(before, wraps, SPACER_START);
+                        hidden = true;
                     }
                     closing.push((after, style.white_space.collapses(), wraps));
                 }
@@ -2822,16 +2896,17 @@ impl Engine<'_> {
                         && after > 0.0
                     {
                         spacer!(after, wraps);
+                        hidden = true;
                     }
                     brushes.pop();
                     key.push('\u{3}');
                     builder.pop_style_span();
                 }
                 InlineItem::Text(text) => {
-                    let collapses = closing
+                    let (collapses, wraps) = closing
                         .last()
-                        .map_or(style.white_space.collapses(), |(_, collapses, _)| {
-                            *collapses
+                        .map_or((style.white_space.collapses(), root_wraps), |span| {
+                            (span.1, span.2)
                         });
                     // A spacer hides the neighbouring text from the white
                     // space collapsing: a space that follows another space,
@@ -2843,6 +2918,7 @@ impl Engine<'_> {
                     };
                     if !text.is_empty() {
                         hidden = false;
+                        breaks = wraps;
                         after_space = text.ends_with('\u{2028}')
                             || (collapses && text.ends_with(COLLAPSIBLE));
                     }
@@ -2851,9 +2927,15 @@ impl Engine<'_> {
                     builder.push_text(text);
                     if indent > 0.0 && style.text_indent_each_line && text == "\u{2028}" {
                         spacer!(indent, root_wraps);
+                        hidden = true;
                     }
                 }
                 InlineItem::Anchor(index) => {
+                    let wraps = closing.last().map_or(root_wraps, |(_, _, wraps)| *wraps);
+                    if breaks != wraps && has_line {
+                        spacer!(0.0, wraps, SPACER_START);
+                        hidden = true;
+                    }
                     let _ = write!(key, "\u{4}{index}");
                     builder.push_inline_box(InlineBox {
                         id: ANCHOR_BASE + *index as u64,
@@ -2869,6 +2951,10 @@ impl Engine<'_> {
                     let Some(Fragment::Box(b)) = boxes.get(*index) else {
                         continue;
                     };
+                    let wraps = closing.last().map_or(root_wraps, |(_, _, wraps)| *wraps);
+                    if breaks != wraps {
+                        spacer!(0.0, wraps, SPACER_START);
+                    }
                     after_space = false;
                     hidden = false;
                     let margin = edges_px(b.style.margin, width);
@@ -2887,6 +2973,11 @@ impl Engine<'_> {
                     };
                     let _ = write!(key, "\u{5}{placed:?}");
                     builder.push_inline_box(placed);
+                    if !wraps {
+                        // A box that goes past the end does not send the line
+                        // back to where it can break: the text after it does.
+                        spacer!(0.0, false);
+                    }
                 }
             }
         }
@@ -2968,6 +3059,7 @@ impl Engine<'_> {
             preserves_space: !style.white_space.collapses(),
             boxes,
             decorations,
+            cuts: Cuts::default(),
             hint: false,
         }
     }
@@ -3643,6 +3735,119 @@ mod tests {
     }
 
     #[test]
+    fn an_out_of_flow_element_alone_makes_no_line_under_nowrap() {
+        for content in [
+            "<a>x</a>",
+            " <a>x</a> ",
+            "<span><a>x</a></span>",
+            "<a>x</a><a>y</a>",
+        ] {
+            for mode in ["normal", "nowrap", "pre"] {
+                if mode == "pre" && content.starts_with(' ') {
+                    continue;
+                }
+                let (doc, tree) = layout(
+                    &format!(
+                        "<style>a{{position:absolute}}</style>\
+                         <div id=d style='white-space:{mode}'>{content}</div>"
+                    ),
+                    300.0,
+                );
+                assert_eq!(rect(&doc, &tree, "d").h, 0.0, "{mode}: {content}");
+            }
+        }
+    }
+
+    #[test]
+    fn boxes_stay_on_the_line_under_nowrap() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;width:40px;font-size:10px} i{display:inline-block;width:14px;height:8px}\
+             .n,nobr{white-space:nowrap}</style>\
+             <div class=n><i id=a></i><i></i><i></i><i id=b></i></div>\
+             <div class=n><b><i id=c></i></b> <b><i></i></b> <b><i></i></b><b><i id=d></i></b></div>\
+             <div><i></i> <nobr><i id=e></i><i id=f></i></nobr></div>",
+            800.0,
+        );
+        let y = |id: &str| rect(&doc, &tree, id).y;
+        assert_eq!(y("a"), y("b"));
+        assert_eq!(rect(&doc, &tree, "b").x, 42.0);
+        assert_eq!(y("c"), y("d"));
+        assert_eq!(
+            (rect(&doc, &tree, "e").x, y("e")),
+            (0.0, y("f")),
+            "goes down whole"
+        );
+    }
+
+    #[test]
+    fn an_old_flex_box_holds_its_text_and_inline_elements_together() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} div{display:-webkit-box;width:600px} i{display:inline-block}\
+             p{margin:0}</style>\
+             <div id=a style='-webkit-box-orient:vertical'>some <b>bold</b> text <i id=i>x</i>\
+             <p id=p>block</p></div><div id=b>some <b>bold</b> text</div><p id=one>x</p>",
+            800.0,
+        );
+        let r = |id: &str| rect(&doc, &tree, id);
+        let line = r("one").h;
+        assert!(r("i").x > 30.0);
+        assert_eq!((r("p").y, r("a").h), (line, 2.0 * line));
+        assert_eq!(r("b").h, line);
+    }
+
+    #[test]
+    fn clamped_and_overflowing_lines_end_with_an_ellipsis() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;font:10px/20px sans-serif} p{margin:0} b{display:inline-block;width:40px;height:10px}
+               .e{width:100px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+               .c{width:100px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}</style>
+             <div id=fits class=e><b></b></div><div id=long class=e><b></b> <b></b> <b></b></div>
+             <div id=seen class=e style='overflow:visible'><b></b> <b></b> <b></b></div>
+             <div id=two class=c><b></b><b></b><b></b><b></b></div>
+             <div id=four class=c><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div>
+             <div id=parts class=c><p>x</p><p>y</p><p>z</p></div>
+             <div id=off class=c style='display:block'>x<br>y<br>z</div>
+             <div id=flex class=c style='-webkit-line-clamp:none'><p>x</p><p>y</p><p>z</p></div>",
+            800.0,
+        );
+        fn texts<'a>(b: &'a BoxFragment, out: &mut Vec<&'a TextFragment>) {
+            for child in b.children.iter() {
+                match child {
+                    Fragment::Box(b) => texts(b, out),
+                    Fragment::Text(t) => out.push(t),
+                }
+            }
+        }
+        // Height of the box, lines with an ellipsis, and boxes left out, for
+        // each text it holds.
+        let of = |id: &str| {
+            let b = find(&doc, tree.root.as_ref().expect("root"), id).expect("box");
+            let mut all = Vec::new();
+            texts(b, &mut all);
+            let cuts: Vec<_> = all
+                .iter()
+                .map(|t| {
+                    let lines: Vec<usize> = t.cuts.lines.iter().map(|cut| cut.line).collect();
+                    (lines, t.cuts.boxes.clone())
+                })
+                .collect();
+            (b.border_box.h, cuts)
+        };
+        let whole = || (vec![], vec![]);
+        assert_eq!(of("fits"), (20.0, vec![whole()]));
+        assert_eq!(of("long"), (20.0, vec![(vec![0], vec![2])]));
+        assert_eq!(of("seen"), (20.0, vec![whole()]));
+        assert_eq!(of("two"), (40.0, vec![whole()]));
+        assert_eq!(of("four"), (40.0, vec![(vec![1], vec![4, 5, 6])]));
+        assert_eq!(
+            of("parts"),
+            (40.0, vec![whole(), (vec![0], vec![]), whole()])
+        );
+        assert_eq!(of("off").0, 60.0);
+        assert_eq!(of("flex").0, 60.0);
+    }
+
+    #[test]
     fn a_container_has_no_size_from_its_content() {
         let (doc, tree) = layout(
             "<style>body{margin:0} i{display:block;width:10px;height:30px}
@@ -3926,6 +4131,67 @@ mod tests {
         assert_eq!(b.x, a.x + a.w, "pas d'espacement en mode fusionné");
         assert_eq!(b.w, 32.0, "la bordure commune n'est comptée qu'une fois");
         assert_eq!(i.y - b.y, 2.0 + 40.0, "contenu centré verticalement");
+    }
+
+    #[test]
+    fn what_is_not_a_cell_shares_an_anonymous_one() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} .t{display:table} .c{display:table-cell;width:30px;height:20px}\
+             .b{width:50px;height:10px} .a{position:absolute;width:5px;height:5px}</style>\
+             <div class=t><div id=a1 class=b></div><div id=a2 class=b></div></div>\
+             <div class=t><div id=b1 class=b></div> <div id=b2 class=c></div>\
+             <div id=b3 class=b></div><div id=b4 class=b></div></div>\
+             <div class=t id=text>some text</div>\
+             <div class=t id=out><div id=o class=a></div> <div id=oc class=c></div></div>",
+            800.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.x, r.y)
+        };
+        assert_eq!((at("a1"), at("a2")), ((0.0, 0.0), (0.0, 10.0)), "stacked");
+        assert_eq!((at("b1").0, at("b2")), (0.0, (50.0, 20.0)));
+        assert_eq!((at("b3"), at("b4")), ((80.0, 20.0), (80.0, 30.0)));
+        let text = rect(&doc, &tree, "text");
+        assert!(text.w > 20.0 && text.h > 10.0, "text shows: {text:?}");
+        assert_eq!(at("o"), at("oc"), "a box out of flow takes no column");
+        assert_eq!(rect(&doc, &tree, "out").w, 30.0);
+    }
+
+    #[test]
+    fn percentage_heights_refer_to_a_cell_of_known_height() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} table{border-spacing:0} td{padding:0} i{display:block}\
+             .f{height:100%}</style>\
+             <table height=200><tr style='height:80px'><td><i id=a style='height:50%'></i>\
+             <tr><td><i id=b class=f>x</i></table>\
+             <table><tr><td style='height:60px'><i id=c class=f></i><td style='height:70px'></table>\
+             <table><tr><td><i id=d class=f></i><td style='height:70px'></table>\
+             <div style='display:table;height:90px'><i id=e class=f></i></div>",
+            800.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.y, r.h)
+        };
+        // The row without a height takes what the other leaves.
+        assert_eq!((at("a"), at("b")), ((20.0, 40.0), (80.0, 120.0)));
+        assert_eq!(at("c"), (200.0, 70.0));
+        assert_eq!(
+            at("d").1,
+            0.0,
+            "neither the cell nor the table has a height"
+        );
+        assert_eq!(at("e"), (340.0, 90.0));
+    }
+
+    #[test]
+    fn nested_cells_of_known_height_are_laid_out_few_times() {
+        let open = "<table style='height:100%'><tr><td style='height:9px'><i>a</i>".repeat(60);
+        crate::cache::LAID_OUT.with(|count| count.set(0));
+        layout(&format!("<div style='height:500px'>{open}</div>"), 800.0);
+        let count = crate::cache::LAID_OUT.with(std::cell::Cell::get);
+        assert!(count < 20_000, "{count} boxes laid out");
     }
 
     #[test]

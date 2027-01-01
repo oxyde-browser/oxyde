@@ -59,6 +59,7 @@ impl Engine<'_> {
             || style.flow_root
             || style.align_content != brookite::Alignment::Normal
             || self.hides_overflow(node, style)
+            || style.clamped_lines().is_some()
             || style.contains_width()
             || matches!(
                 style.display,

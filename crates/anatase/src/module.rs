@@ -362,7 +362,7 @@ fn import_getter(vm: &mut Vm, data: &[Value], _this: &Value, _args: &[Value]) ->
         return Ok(Value::Undefined);
     };
     let dead = matches!(
-        vm.heap.get(scope).props.get(&**name).map(|p| &p.slot),
+        vm.heap.get(scope).props.get(name).map(|p| &p.slot),
         None | Some(Slot::Data(Value::Hole))
     );
     if dead {
@@ -995,7 +995,7 @@ impl Vm {
             return Ok(Resolved::Missing);
         };
         let key: JsStr = Arc::from("*ns*");
-        if !self.heap.get(scope).props.contains_key(&*key) {
+        if !self.heap.get(scope).props.contains_key(&key) {
             self.define_hidden(scope, &key, Value::Object(namespace));
         }
         Ok(Resolved::Binding(scope, key))
