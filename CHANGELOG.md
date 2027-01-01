@@ -107,6 +107,9 @@ of the version.
 
 ### Fixed
 
+- A box with an endless corner radius (`3.4e38px`, `calc(infinity * 1px)`) is a pill again
+  and not a square: the buttons of Proton. `vmin`, `vmax` and their variants are understood,
+  and so are `infinity`, `pi`, `e` and `nan` in `calc()`.
 - Security: the `sandbox` attribute of an `<iframe>` is enforced. Without `allow-scripts` no
   script nor `on…` attribute of the frame runs; without `allow-same-origin` the frame has an
   origin of its own and reaches neither its page, its cookies nor its storage; without

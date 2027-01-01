@@ -305,11 +305,30 @@ fn calc_comparison(name: &str, tokens: &[Token], depth: usize) -> Option<Operand
     }
 }
 
+/// Value of `infinity` in a `calc()`: the longest length that other engines
+/// keep. A true infinity would turn the sums that hold it into non-numbers.
+const ENDLESS: f32 = 33_554_400.0;
+
+/// Value of a constant of `calc()` (CSS Values 4, 10.7.1).
+fn calc_constant(name: &str) -> Option<f32> {
+    [
+        ("e", std::f32::consts::E),
+        ("pi", std::f32::consts::PI),
+        ("infinity", ENDLESS),
+        ("-infinity", -ENDLESS),
+        ("nan", 0.0),
+    ]
+    .iter()
+    .find(|(known, _)| name.eq_ignore_ascii_case(known))
+    .map(|(_, value)| *value)
+}
+
 /// Évalue un opérande : nombre, longueur, parenthèse ou fonction imbriquée.
 fn calc_unit(tokens: &[Token], depth: usize) -> Option<Operand> {
     let tokens = crate::syntax::trim(tokens);
     match tokens {
         [Token::Number(n)] => Some(Operand::Number(*n)),
+        [Token::Ident(name)] => calc_constant(name).map(Operand::Number),
         [Token::Calc(linear)] => Some(Operand::Length(Expr::Leaf(*linear))),
         [single] => parse_length(single).map(|l| Operand::Length(Linear::of(l))),
         [Token::OpenParen, inner @ .., Token::CloseParen] => calc_sum(inner, depth + 1),
@@ -362,6 +381,13 @@ pub fn fold_calc(tokens: &[Token]) -> Option<Vec<Token>> {
     Some(out)
 }
 
+/// `v` hundredths of the smaller side of the window, or of the larger one.
+fn window_side(v: f32, smaller: bool) -> Length {
+    let sides = [Length::Vw(v), Length::Vh(v)].map(Linear::of).to_vec();
+    // A negative value turns the comparison around.
+    Length::Math(MathId::intern(Expr::extreme(sides, smaller != (v < 0.0))))
+}
+
 /// Analyse un jeton en longueur. `allow_unitless_zero` : `0` vaut `0px`.
 #[must_use]
 pub fn parse_length(token: &Token) -> Option<Length> {
@@ -376,6 +402,8 @@ pub fn parse_length(token: &Token) -> Option<Length> {
             "rem" => Length::Rem(*v),
             "vw" | "vi" | "svw" | "lvw" | "dvw" => Length::Vw(*v),
             "vh" | "vb" | "svh" | "lvh" | "dvh" => Length::Vh(*v),
+            "vmin" | "svmin" | "lvmin" | "dvmin" => window_side(*v, true),
+            "vmax" | "svmax" | "lvmax" | "dvmax" => window_side(*v, false),
             "pt" => Length::Px(*v * 96.0 / 72.0),
             "pc" => Length::Px(*v * 16.0),
             "in" => Length::Px(*v * 96.0),
@@ -715,6 +743,30 @@ mod tests {
             (ParsedColor::Color(c), _) => Some(c),
             (ParsedColor::CurrentColor, _) => None,
         }
+    }
+
+    #[test]
+    fn constants_and_window_sides() {
+        let length = |text: &str| {
+            let tokens = fold_calc(&tokenize(text))?;
+            parse_length(tokens.first()?)
+        };
+        for text in [
+            "calc(infinity * 1px)",
+            "calc(1px*INFINITY)",
+            "max(3px, 1px * infinity)",
+        ] {
+            assert_eq!(length(text), Some(Length::Px(ENDLESS)), "{text}");
+        }
+        assert_eq!(length("calc(-infinity * 1px)"), Some(Length::Px(-ENDLESS)));
+        assert_eq!(
+            length("calc(1px * pi)"),
+            Some(Length::Px(std::f32::consts::PI))
+        );
+        assert_eq!(length("calc(1px * auto)"), None);
+        assert_eq!(length("10vmin"), length("min(10vw, 10vh)"));
+        assert_eq!(length("10vmax"), length("max(10vw, 10vh)"));
+        assert_eq!(length("-10vmin"), length("max(-10vw, -10vh)"));
     }
 
     #[test]
