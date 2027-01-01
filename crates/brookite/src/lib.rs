@@ -57,7 +57,8 @@ pub use style::{
     compute_styles_cached, is_style_element, ua_attributes,
 };
 pub use stylesheet::{
-    FontFace, Layer, MediaList, Stylesheet, Viewport, media_attribute, parse_stylesheet,
+    FontFace, Import, Layer, MediaList, Stylesheet, Viewport, media_attribute, parse_imported,
+    parse_stylesheet,
 };
 pub use svg::{SvgLineCap, SvgLineJoin, SvgPaint, SvgStyle, TransformBox};
 pub use transform::{Affine, TransformFunction};

@@ -32,33 +32,187 @@ const MAX_DEPTH: usize = 32;
 /// références en cascade peuvent la faire grossir sans fin.
 const MAX_TOKENS: usize = 65_536;
 
-type Table = Arc<HashMap<Arc<str>, Tokens>>;
+/// Hashing of the names: fast on short texts, with a seed drawn at random at
+/// each run, out of the reach of an attack by collisions.
+type Table<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
+
+/// Custom properties that an element has and passes on.
+///
+/// A design system declares them by the thousand on the root, then a few on
+/// many elements. An element therefore only keeps what it changes, above the
+/// properties of its parent, which it shares.
+#[derive(Clone, Default)]
+struct Layers(Option<Arc<Layer>>);
+
+struct Layer {
+    /// Properties set here; `None`: not defined from here on, whatever the
+    /// layers below say.
+    own: Table<Arc<str>, Option<Tokens>>,
+    below: Layers,
+    /// Number of properties defined, those of the layers below included.
+    defined: usize,
+}
+
+impl std::fmt::Debug for Layers {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let names = self.layers().flat_map(|layer| layer.own.keys());
+        let defined: std::collections::BTreeMap<&str, &Tokens> = names
+            .filter_map(|name| Some((&**name, self.get(name)?)))
+            .collect();
+        f.debug_map().entries(defined).finish()
+    }
+}
+
+/// True if both values have the same tokens.
+fn same_value(a: Option<&Tokens>, b: Option<&Tokens>) -> bool {
+    match (a, b) {
+        // Most often the value of the same declaration.
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+impl PartialEq for Layers {
+    fn eq(&self, other: &Self) -> bool {
+        // Variables added to the root tell its old style from the new one,
+        // and the question comes back for each element that inherits them.
+        if self.len() != other.len() {
+            return false;
+        }
+        // A style computed again most often has the very same layers, one by
+        // one: a single look at each name then tells.
+        let (mut a, mut b) = (self, other);
+        loop {
+            if a.is(b) {
+                return true;
+            }
+            let (Some(one), Some(two)) = (a.0.as_deref(), b.0.as_deref()) else {
+                break;
+            };
+            let same = one.own.len() == two.own.len()
+                && one.own.iter().all(|(name, value)| {
+                    two.own
+                        .get(name)
+                        .is_some_and(|known| same_value(value.as_ref(), known.as_ref()))
+                });
+            if !same {
+                break;
+            }
+            (a, b) = (&one.below, &two.below);
+        }
+        // Otherwise, only the layers that the two do not share can make a
+        // difference.
+        let apart = |from: &Self, to: &Self| {
+            from.layers()
+                .take_while(|layer| !to.layers().any(|known| std::ptr::eq(known, *layer)))
+                .flat_map(|layer| layer.own.keys())
+                .all(|name| same_value(from.get(name), to.get(name)))
+        };
+        apart(self, other) && apart(other, self)
+    }
+}
+
+impl Layers {
+    /// Value of the property `name` (with its two dashes).
+    fn get(&self, name: &str) -> Option<&Tokens> {
+        self.layers()
+            .find_map(|layer| layer.own.get(name))?
+            .as_ref()
+    }
+
+    /// True if no property is defined.
+    fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Number of properties defined.
+    fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |layer| layer.defined)
+    }
+
+    /// True if both are the same shared table.
+    fn is(&self, other: &Self) -> bool {
+        match (&self.0, &other.0) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        }
+    }
+
+    /// From what the element declares down to what the root does.
+    fn layers(&self) -> impl Iterator<Item = &Layer> {
+        std::iter::successors(self.0.as_deref(), |layer| layer.below.0.as_deref())
+    }
+
+    /// These properties with the `changes` of an element above them.
+    ///
+    /// Each layer is kept more than twice as large as the one above it, by
+    /// merging them when needed: a lookup goes through few layers however
+    /// deep the element is.
+    fn with(&self, mut changes: Table<Arc<str>, Option<Tokens>>) -> Self {
+        let mut below = self;
+        while let Some(layer) = below.0.as_deref() {
+            if changes.is_empty() || layer.own.len() > 2 * changes.len() {
+                break;
+            }
+            for (name, value) in &layer.own {
+                changes
+                    .entry(Arc::clone(name))
+                    .or_insert_with(|| value.clone());
+            }
+            below = &layer.below;
+        }
+        if below.0.is_none() {
+            changes.retain(|_, value| value.is_some());
+        }
+        if changes.is_empty() {
+            return below.clone();
+        }
+        let mut defined = below.len();
+        for (name, value) in &changes {
+            match (below.get(name), value) {
+                (None, Some(_)) => defined += 1,
+                (Some(_), None) => defined -= 1,
+                _ => {}
+            }
+        }
+        Self(Some(Arc::new(Layer {
+            own: changes,
+            defined,
+            below: below.clone(),
+        })))
+    }
+}
+
+type Own = Arc<Table<Arc<str>, Tokens>>;
 
 /// Propriétés personnalisées d'un élément, héritage compris. Partagé entre
 /// un élément et ses descendants tant qu'aucun n'en déclare.
 #[derive(Clone, Debug, Default)]
 pub struct CustomProperties {
-    inherited: Table,
+    inherited: Layers,
     /// Values of the element itself for the properties that are not
     /// inherited.
-    own: Option<Table>,
+    own: Option<Own>,
     /// The `@property` rules of the document.
     registry: Option<Arc<Registry>>,
 }
 
+/// True if both are the same, which shared pointers tell at once.
+fn same_shared<T: PartialEq>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 impl PartialEq for CustomProperties {
     fn eq(&self, other: &Self) -> bool {
-        // Le plus souvent, la même table partagée : pas besoin de la lire.
-        let same = |a: &Table, b: &Table| Arc::ptr_eq(a, b) || a == b;
-        same(&self.inherited, &other.inherited)
-            && match (&self.own, &other.own) {
-                (Some(a), Some(b)) => same(a, b),
-                (a, b) => a.is_none() && b.is_none(),
-            }
-            && match (&self.registry, &other.registry) {
-                (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
-                (a, b) => a.is_none() && b.is_none(),
-            }
+        same_shared(self.own.as_ref(), other.own.as_ref())
+            && same_shared(self.registry.as_ref(), other.registry.as_ref())
+            && self.inherited == other.inherited
     }
 }
 
@@ -98,14 +252,6 @@ impl CustomProperties {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.inherited.is_empty() && self.own.is_none()
-    }
-
-    /// Noms des propriétés définies, sans ordre.
-    pub fn names(&self) -> impl Iterator<Item = &str> {
-        self.own
-            .iter()
-            .chain([&self.inherited])
-            .flat_map(|table| table.keys().map(|name| &**name))
     }
 }
 
@@ -243,17 +389,21 @@ fn wide_keyword(tokens: &[Token]) -> Option<Wide> {
 
 /// Résout les propriétés personnalisées qu'un élément déclare.
 struct Resolver<'a> {
-    /// Déclarations de l'élément par nom, dans l'ordre de la cascade : la
-    /// dernière l'emporte, les précédentes servent à `revert-layer`.
-    /// Each with its place in the cascade.
-    own: HashMap<&'a str, Vec<(&'a Tokens, Rung)>>,
+    /// Declarations of the element in the order of the cascade, each with
+    /// its place in it: the last of a name wins, those before it serve
+    /// `revert-layer`.
+    own: &'a [(&'a Arc<str>, &'a Tokens, Rung)],
+    /// Rank in `own` of the last declaration of each name.
+    last: Table<&'a str, usize>,
+    /// For each declaration of `own`, the one of the same name before it.
+    before: Vec<Option<usize>>,
     inherited: &'a CustomProperties,
     /// Valeurs déjà résolues ; `None` : invalide (cycle, référence vide).
-    done: HashMap<Arc<str>, Option<Tokens>>,
+    done: Table<&'a str, Option<Tokens>>,
     /// Noms en cours de résolution, pour reconnaître un cycle.
-    stack: Vec<Arc<str>>,
+    stack: Vec<&'a str>,
     /// Noms pris dans un cycle : invalides, même avec un repli.
-    cyclic: std::collections::HashSet<Arc<str>>,
+    cyclic: std::collections::HashSet<&'a str>,
 }
 
 impl Resolver<'_> {
@@ -261,38 +411,39 @@ impl Resolver<'_> {
         if let Some(done) = self.done.get(name) {
             return done.clone();
         }
-        let Some(count) = self.own.get(name).map(Vec::len) else {
+        let Some((&name, &last)) = self.last.get_key_value(name) else {
             return self.inherited.passed_on(name).cloned();
         };
-        if let Some(start) = self.stack.iter().position(|open| &**open == name) {
+        if let Some(start) = self.stack.iter().position(|open| *open == name) {
             // Tout ce qui est ouvert depuis ce nom fait partie du cycle.
-            self.cyclic.extend(self.stack[start..].iter().cloned());
+            self.cyclic.extend(&self.stack[start..]);
             return None;
         }
         if self.stack.len() > MAX_DEPTH {
             return None;
         }
-        self.stack.push(Arc::from(name));
+        self.stack.push(name);
         let rule = self.inherited.rule(name);
         let unset = self.inherited.passed_on(name).cloned();
         let mut result = unset.clone();
         // De la dernière déclaration vers la première, tant que
         // `revert-layer` renvoie à la précédente.
         let mut left: Option<Rung> = None;
-        for index in (0..count).rev() {
-            let Some((raw, place)) = self.own.get(name).and_then(|list| list.get(index)) else {
+        let mut next = Some(last);
+        while let Some(index) = next {
+            let Some(&(_, raw, place)) = self.own.get(index) else {
                 break;
             };
-            let (raw, place) = (Arc::clone(raw), *place);
+            next = self.before.get(index).copied().flatten();
             if left.is_some_and(|from| discards(from, place)) {
                 continue;
             }
-            let substituted = if has_var(&raw) {
+            let substituted = if has_var(raw) {
                 let mut out = Vec::new();
-                substitute(&raw, &mut |other| self.value(other), 0, &mut out)
+                substitute(raw, &mut |other| self.value(other), 0, &mut out)
                     .then(|| Tokens::from(out))
             } else {
-                Some(raw)
+                Some(Arc::clone(raw))
             };
             match substituted.as_deref().map(wide_keyword) {
                 Some(Some(Wide::RevertLayer)) => left = Some(place),
@@ -323,7 +474,7 @@ impl Resolver<'_> {
         if self.cyclic.contains(name) {
             result = unset.filter(|_| rule.is_some());
         }
-        self.done.insert(Arc::from(name), result.clone());
+        self.done.insert(name, result.clone());
         result
     }
 }
@@ -344,33 +495,37 @@ pub(crate) fn resolve(
     if own.is_empty() {
         return resolved;
     }
-    let mut by_name: HashMap<&str, Vec<(&Tokens, Rung)>> = HashMap::new();
-    for (name, tokens, place) in own {
-        by_name.entry(&***name).or_default().push((*tokens, *place));
-    }
+    let mut last: Table<&str, usize> = Table::default();
+    let before = own
+        .iter()
+        .enumerate()
+        .map(|(at, (name, ..))| last.insert(&***name, at))
+        .collect();
     let mut resolver = Resolver {
-        own: by_name,
+        own,
+        last,
+        before,
         inherited,
-        done: HashMap::new(),
+        done: Table::default(),
         stack: Vec::new(),
         cyclic: std::collections::HashSet::new(),
     };
+    let mut changes: Table<Arc<str>, Option<Tokens>> = Table::default();
     for (name, ..) in own {
-        let stays = inherited.rule(name).is_some_and(|rule| !rule.inherits);
-        match resolver.value(name) {
-            Some(value) => {
-                let table = if stays {
-                    resolved.own.get_or_insert_default()
-                } else {
-                    &mut resolved.inherited
-                };
-                Arc::make_mut(table).insert(Arc::clone(name), value);
+        let value = resolver.value(name);
+        if inherited.rule(name).is_some_and(|rule| !rule.inherits) {
+            if let Some(value) = value {
+                Arc::make_mut(resolved.own.get_or_insert_default()).insert(Arc::clone(name), value);
             }
-            None if !stays && resolved.inherited.contains_key(&***name) => {
-                Arc::make_mut(&mut resolved.inherited).remove(&***name);
-            }
-            None => {}
+            continue;
         }
+        // A theme often declares again what the element inherits.
+        if !same_value(value.as_ref(), inherited.inherited.get(name)) {
+            changes.insert(Arc::clone(name), value);
+        }
+    }
+    if !changes.is_empty() {
+        resolved.inherited = inherited.inherited.with(changes);
     }
     resolved
 }
@@ -822,6 +977,107 @@ mod tests {
         let map = resolved(&declarations, &CustomProperties::default());
         assert!(map.get("--n23").is_none());
         assert!(map.get("--n3").is_some());
+    }
+
+    /// Layers give what one table would, whatever is declared, declared
+    /// again or removed along a branch of the tree, and compare alike.
+    #[test]
+    fn layers_hold_what_a_single_table_would() {
+        let mut state = 11usize;
+        let mut draw = |bound: usize| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
+            (state >> 8) % bound
+        };
+        // In the second half, `--n0` to `--n4` are registered and not
+        // inherited, `--n5` to `--n9` registered and inherited.
+        let rules: Vec<Registration> = (0..10)
+            .filter_map(|n| {
+                let (inherits, initial) = if n < 5 { (false, "i") } else { (true, "j") };
+                parse_registration(
+                    &tokens(&format!("--n{n}")),
+                    &tokens(&format!(
+                        "syntax: '*'; inherits: {inherits}; initial-value: {initial}"
+                    )),
+                    Vec::new(),
+                )
+            })
+            .collect();
+        let window = Viewport {
+            width: 800.0,
+            height: 600.0,
+        };
+        for round in 0..120 {
+            let registered = round >= 60;
+            let registry = Registry::new(rules.iter().filter(|_| registered), window);
+            let root = CustomProperties::registered(registry);
+            let initial = |n: usize| match n {
+                0..5 if registered => Some("i".to_owned()),
+                5..10 if registered => Some("j".to_owned()),
+                _ => None,
+            };
+            let mut branch = vec![(root, HashMap::new())];
+            for _ in 0..25 {
+                let (parent, model) = branch[draw(branch.len())].clone();
+                let mut model: HashMap<String, String> = model;
+                let count = [1, 2, 3, 12][draw(4)];
+                let declared: Vec<(String, String)> = (0..count)
+                    .map(|_| {
+                        let value = match draw(5) {
+                            0 => "initial".to_owned(),
+                            1 => "inherit".to_owned(),
+                            n => format!("{n}px"),
+                        };
+                        (format!("--n{}", draw(20)), value)
+                    })
+                    .collect();
+                let list: Vec<(&str, &str)> = declared
+                    .iter()
+                    .map(|(name, value)| (name.as_str(), value.as_str()))
+                    .collect();
+                let before = model.clone();
+                if registered {
+                    model.retain(|name, _| !(0..5).any(|n| *name == format!("--n{n}")));
+                }
+                for (name, value) in &declared {
+                    match value.as_str() {
+                        "initial" => {
+                            model.remove(name);
+                        }
+                        "inherit" => {
+                            match before.get(name) {
+                                Some(value) => model.insert(name.clone(), value.clone()),
+                                None => model.remove(name),
+                            };
+                        }
+                        _ => {
+                            model.insert(name.clone(), value.clone());
+                        }
+                    }
+                }
+                let child = resolved(&list, &parent);
+                assert!(child.inherited.layers().count() <= 6);
+                for n in 0..20 {
+                    let name = format!("--n{n}");
+                    assert_eq!(
+                        text(&child, &name),
+                        model.get(&name).cloned().or(initial(n))
+                    );
+                }
+                if !registered {
+                    assert_eq!(child.inherited.len(), model.len());
+                }
+                for (other, held) in &branch {
+                    if registered {
+                        // A value set to the initial one differs from none.
+                        assert!(child != *other || model == *held);
+                        continue;
+                    }
+                    assert_eq!(child == *other, model == *held);
+                    assert_eq!(*other == child, model == *held);
+                }
+                branch.push((child, model));
+            }
+        }
     }
 
     #[test]

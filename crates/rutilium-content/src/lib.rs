@@ -361,8 +361,136 @@ enum SheetSlot {
         /// `media` attribute of the element, as it stands now: a page may
         /// change it once the sheet is there (`onload="this.media='all'"`).
         media: brookite::MediaList,
+        /// Shadow root of the element, if it is in one.
+        scope: Option<NodeId>,
+        /// The `@import` rule that asks for it, if that is not a `<link>`.
+        import: Option<std::sync::Arc<Importer>>,
         sheet: Option<Stylesheet>,
     },
+}
+
+/// What asks for an imported sheet.
+#[derive(Debug, PartialEq)]
+struct Importer {
+    rule: brookite::Import,
+    /// Addresses of the sheets that led to it, from that of the `<link>`.
+    chain: Vec<Url>,
+}
+
+/// Most sheets that the `@import` rules of a document bring.
+const MAX_IMPORTS: usize = 256;
+
+/// Adds to `slots` the sheets that `sheet` imports, and those that these
+/// import. `loaded` holds those already received.
+fn add_imports(
+    slots: &mut Vec<SheetSlot>,
+    sheet: &Stylesheet,
+    base: &Url,
+    chain: &[Url],
+    (scope, media): (Option<NodeId>, &brookite::MediaList),
+    loaded: &mut Vec<LoadedSheet>,
+    left: &mut usize,
+) {
+    for rule in &sheet.imports {
+        let Ok(url) = base.join(&rule.url) else {
+            continue;
+        };
+        if *left == 0 || *base == url || chain.contains(&url) {
+            continue;
+        }
+        *left -= 1;
+        let import = std::sync::Arc::new(Importer {
+            rule: rule.clone(),
+            chain: chain.to_vec(),
+        });
+        let sheet = take_loaded(loaded, &url, Some(&import));
+        if let Some(sheet) = &sheet {
+            let mut chain = chain.to_vec();
+            chain.push(url.clone());
+            add_imports(slots, sheet, &url, &chain, (scope, media), loaded, left);
+        }
+        slots.push(SheetSlot::External {
+            url,
+            media: media.clone(),
+            scope,
+            import: Some(import),
+            sheet,
+        });
+    }
+}
+
+/// A linked or imported sheet: what asks for it, and the sheet once received.
+type LoadedSheet = (Url, Option<std::sync::Arc<Importer>>, Option<Stylesheet>);
+
+/// Takes from `loaded` the sheet at `url` that `import` asked for.
+fn take_loaded(
+    loaded: &mut Vec<LoadedSheet>,
+    url: &Url,
+    import: Option<&std::sync::Arc<Importer>>,
+) -> Option<Stylesheet> {
+    let at = loaded
+        .iter()
+        .position(|(u, by, _)| u == url && by.as_ref() == import)?;
+    // The order is kept: a sheet linked twice stays in its place.
+    loaded.remove(at).2
+}
+
+/// Gives the sheet `css` to those of `slots` that wait for `url`, and adds
+/// what it imports. Returns whether one waited, and whether a `<link>` did.
+fn fill_slots(slots: &mut Vec<SheetSlot>, url: &Url, css: &str) -> (bool, bool) {
+    let waits = |slot: &SheetSlot| matches!(slot, SheetSlot::External { url: u, sheet: None, .. } if u == url);
+    if !slots.iter().any(waits) {
+        return (false, false);
+    }
+    let imported = |slot: &&SheetSlot| {
+        matches!(
+            slot,
+            SheetSlot::External {
+                import: Some(_),
+                ..
+            }
+        )
+    };
+    let mut left = MAX_IMPORTS.saturating_sub(slots.iter().filter(imported).count());
+    let mut linked = false;
+    for mut slot in std::mem::take(slots) {
+        if let SheetSlot::External {
+            url: u,
+            media,
+            scope,
+            import,
+            sheet,
+        } = &mut slot
+            && u == url
+            && sheet.is_none()
+        {
+            let mut parsed = match import {
+                Some(import) => brookite::parse_imported(css, &import.rule),
+                None => parse_stylesheet(css),
+            };
+            // Les adresses d'une feuille sont relatives à la feuille.
+            parsed.rewrite_image_urls(|raw| u.join(raw).ok().map(String::from));
+            let mut chain = import
+                .as_ref()
+                .map_or_else(Vec::new, |import| import.chain.clone());
+            chain.push(u.clone());
+            let owner = (*scope, &*media);
+            add_imports(slots, &parsed, u, &chain, owner, &mut Vec::new(), &mut left);
+            linked |= import.is_none();
+            *sheet = Some(parsed);
+        }
+        slots.push(slot);
+    }
+    (true, linked)
+}
+
+/// Whether `slots` await a sheet that the one of the `<link>` to `url`
+/// imports.
+fn awaits_imports_of(slots: &[SheetSlot], url: &Url) -> bool {
+    slots.iter().any(|slot| {
+        matches!(slot, SheetSlot::External { import: Some(import), sheet: None, .. }
+            if import.chain.first() == Some(url))
+    })
 }
 
 /// Ce qu'il faut, outre le document, pour le mettre en page : ses feuilles
@@ -815,8 +943,10 @@ fn usable_sheets(slots: &[SheetSlot]) -> Vec<Stylesheet> {
             SheetSlot::External {
                 sheet: Some(sheet),
                 media,
+                scope,
                 ..
             } => Some(Stylesheet {
+                scope: *scope,
                 media: media.clone(),
                 ..sheet.clone()
             }),
@@ -1486,6 +1616,9 @@ pub struct Page {
     frames: Vec<FrameSlot>,
     /// Style sheets of the document of each frame, by `<iframe>` element.
     frame_sheets: HashMap<NodeId, Vec<SheetSlot>>,
+    /// Linked sheets received, of which something imported is awaited: the
+    /// event to fire then, and the `<iframe>` whose document has the link.
+    sheet_events: Vec<(Url, &'static str, Option<NodeId>)>,
     /// Images shown by the documents of the frames, by address.
     frame_images: HashMap<Url, FrameImage>,
     /// What the background images of each frame were last looked up for,
@@ -1904,14 +2037,17 @@ fn collect_sheets(
     previous: Vec<SheetSlot>,
 ) -> Vec<SheetSlot> {
     inline.start_reading();
-    let mut loaded: Vec<(Url, Option<Stylesheet>)> = previous
+    let mut loaded: Vec<LoadedSheet> = previous
         .into_iter()
         .filter_map(|slot| match slot {
-            SheetSlot::External { url, sheet, .. } => Some((url, sheet)),
+            SheetSlot::External {
+                url, import, sheet, ..
+            } => Some((url, import, sheet)),
             SheetSlot::Inline(_) => None,
         })
         .collect();
     let mut sheets = Vec::new();
+    let mut left = MAX_IMPORTS;
     // Le document, puis chaque arbre fantôme : ses feuilles ne valent que
     // pour lui.
     //
@@ -1933,11 +2069,22 @@ fn collect_sheets(
             continue;
         }
         if brookite::is_style_element(el) {
-            sheets.push(SheetSlot::Inline(Stylesheet {
+            let sheet = Stylesheet {
                 scope,
                 media: brookite::media_attribute(el),
                 ..inline.parse(doc.sheet_text(node))
-            }));
+            };
+            let owner = (scope, &sheet.media);
+            add_imports(
+                &mut sheets,
+                &sheet,
+                base,
+                &[],
+                owner,
+                &mut loaded,
+                &mut left,
+            );
+            sheets.push(SheetSlot::Inline(sheet));
         } else if scope.is_none()
             && el.is_html("link")
             && el
@@ -1948,14 +2095,26 @@ fn collect_sheets(
                 .is_some_and(|r| attr_has_token(r, "alternate"))
             && let Some(target) = el.attr("href").and_then(|h| base.join(h).ok())
         {
-            let sheet = loaded
-                .iter()
-                .position(|(u, _)| *u == target)
-                // The order is kept: a sheet linked twice stays in its place.
-                .and_then(|i| loaded.remove(i).1);
+            let sheet = take_loaded(&mut loaded, &target, None);
+            let media = brookite::media_attribute(el);
+            if let Some(sheet) = &sheet {
+                let chain = std::slice::from_ref(&target);
+                let owner = (scope, &media);
+                add_imports(
+                    &mut sheets,
+                    sheet,
+                    &target,
+                    chain,
+                    owner,
+                    &mut loaded,
+                    &mut left,
+                );
+            }
             sheets.push(SheetSlot::External {
                 url: target,
-                media: brookite::media_attribute(el),
+                media,
+                scope,
+                import: None,
                 sheet,
             });
         }
@@ -2096,6 +2255,7 @@ impl Page {
             xml,
             canvas_images: HashMap::new(),
             svg_images: HashMap::new(),
+            sheet_events: Vec::new(),
             frame_sheets: HashMap::new(),
             frame_images: HashMap::new(),
             frame_backgrounds_at: HashMap::new(),
@@ -2189,44 +2349,39 @@ impl Page {
     }
 
     fn resolve_stylesheet(&mut self, url: &Url, css: &str, event: &'static str) -> bool {
-        let mut found = false;
-        for slot in &mut self.sheets {
-            if let SheetSlot::External { url: u, sheet, .. } = slot
-                && u == url
-                && sheet.is_none()
-            {
-                let mut parsed = parse_stylesheet(css);
-                // Les adresses d'une feuille sont relatives à la feuille.
-                parsed.rewrite_image_urls(|raw| u.join(raw).ok().map(String::from));
-                *sheet = Some(parsed);
-                found = true;
-            }
-        }
+        let (found, linked) = fill_slots(&mut self.sheets, url, css);
+        let mut received = found;
         // The same sheet may be awaited by the document of a frame.
-        let mut awaited_by: Vec<Option<NodeId>> = found.then_some(None).into_iter().collect();
+        let mut awaited_by: Vec<Option<NodeId>> = linked.then_some(None).into_iter().collect();
         for (element, slots) in &mut self.frame_sheets {
-            for slot in slots {
-                if let SheetSlot::External { url: u, sheet, .. } = slot
-                    && u == url
-                    && sheet.is_none()
-                {
-                    let mut parsed = parse_stylesheet(css);
-                    parsed.rewrite_image_urls(|raw| u.join(raw).ok().map(String::from));
-                    *sheet = Some(parsed);
-                    if !awaited_by.contains(&Some(*element)) {
-                        awaited_by.push(Some(*element));
-                    }
-                }
+            let (found, linked) = fill_slots(slots, url, css);
+            received |= found;
+            if linked {
+                awaited_by.push(Some(*element));
             }
         }
-        if awaited_by.is_empty() {
+        if !received {
             return false;
         }
         self.dirty = true;
         if self.collect_all_fonts() || found {
             self.sync_layout_env();
         }
-        self.dispatch_sheet_event(url, event, &awaited_by);
+        // A `<link>` hears of its sheet once all that it imports is there.
+        for owner in awaited_by {
+            self.sheet_events.push((url.clone(), event, owner));
+        }
+        for (url, event, owner) in std::mem::take(&mut self.sheet_events) {
+            let slots = match owner {
+                None => Some(&self.sheets),
+                Some(element) => self.frame_sheets.get(&element),
+            };
+            if slots.is_some_and(|slots| awaits_imports_of(slots, &url)) {
+                self.sheet_events.push((url, event, owner));
+            } else {
+                self.dispatch_sheet_event(&url, event, &[owner]);
+            }
+        }
         true
     }
 
