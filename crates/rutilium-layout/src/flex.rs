@@ -634,16 +634,19 @@ impl Engine<'_> {
             let h = fragment.border_box.h;
             return (h, h);
         }
-        let inner_min = fragment
-            .children
-            .iter()
-            .map(|c| self.min_content(c))
-            .fold(0.0_f32, f32::max);
+        let inner_min = self.min_content_of(Some(node), &style, &fragment.children);
         // Le contenu le plus étroit ne dépend pas de la largeur demandée :
         // c'est lui qui borne le rétrécissement.
         let min = if self.intrinsic_size(node, &style).is_some() {
             // Élément remplacé ou champ de formulaire : sa taille par défaut.
-            fragment.border_box.w
+            // A control sized by its container shrinks with it; an image keeps
+            // its natural width as its content size.
+            let keeps_ratio = self
+                .intrinsic_dimensions(node, &style)
+                .is_some_and(|(_, _, ratio)| ratio);
+            self.compressed_width(&fragment)
+                .filter(|_| !keeps_ratio)
+                .unwrap_or(fragment.border_box.w)
         } else {
             inner_min + item.main_extras
         };
@@ -809,21 +812,62 @@ impl Engine<'_> {
         Some(crate::bounded_width(&b.style, inner, extras))
     }
 
+    /// Min-content width of the box of `node`, of style `style`, holding
+    /// `children`: that of its widest child or, for a flex row that cannot
+    /// wrap, the sum of its items and gaps (Flexbox §9.9.1). A grid asks for
+    /// its columns.
+    pub(crate) fn min_content_of(
+        &self,
+        node: Option<NodeId>,
+        style: &ComputedStyle,
+        children: &[Fragment],
+    ) -> f32 {
+        let single_line = style.flex_container
+            && style.flex_direction.is_row()
+            && style.flex_wrap == FlexWrap::NoWrap;
+        let mut widest = 0.0_f32;
+        let mut sum = 0.0_f32;
+        let mut gap = 0.0_f32;
+        for child in children {
+            if matches!(child, Fragment::Box(b) if b.style.is_out_of_flow()) {
+                continue;
+            }
+            let width = item_contribution(style, child, self.min_content(child));
+            widest = widest.max(width);
+            sum += gap + width;
+            gap = style.column_gap.resolve(0.0).unwrap_or(0.0);
+        }
+        let columns = node
+            .filter(|_| style.grid_container)
+            .and_then(|n| self.grids.get(&n))
+            .map_or(0.0, |tracks| tracks.min_content);
+        if single_line {
+            sum
+        } else {
+            widest.max(columns)
+        }
+    }
+
     /// Largeur minimale de contenu de `fragment` : celle du mot le plus long
     /// pour un texte, la plus grande de ses enfants pour une boîte.
     pub(crate) fn min_content(&self, fragment: &Fragment) -> f32 {
         match fragment {
             Fragment::Text(t) => {
-                // A compressible inline box counts for its edges only, not
-                // for the width it was laid out at.
+                // An inline-level box counts for its own minimum, not for the
+                // width it was laid out at.
                 let compressed: Vec<(u64, f32)> = t
                     .boxes
                     .iter()
                     .enumerate()
-                    .filter(|(_, inline)| {
-                        matches!(inline, Fragment::Box(b) if self.compressed_width(b).is_some())
+                    .filter_map(|(i, inline)| {
+                        let Fragment::Box(b) = inline else {
+                            return None;
+                        };
+                        let margins = b.style.margin.left.resolve(0.0).unwrap_or(0.0)
+                            + b.style.margin.right.resolve(0.0).unwrap_or(0.0);
+                        let min = self.min_content(inline);
+                        (min < b.border_box.w + margins).then_some((i as u64, min))
                     })
-                    .map(|(i, inline)| (i as u64, self.min_content(inline)))
                     .collect();
                 if compressed.is_empty() {
                     return t.layout.calculate_content_widths().min.ceil();
@@ -859,11 +903,7 @@ impl Engine<'_> {
                     .and_then(|n| self.table_sizes.get(&n));
                 let inner = match table {
                     Some((min, _)) => *min,
-                    None => b
-                        .children
-                        .iter()
-                        .map(|c| item_contribution(&b.style, c, self.min_content(c)))
-                        .fold(0.0_f32, f32::max),
+                    None => self.min_content_of(b.node, &b.style, &b.children),
                 };
                 let extras = pad.left + pad.right + bw.left + bw.right;
                 crate::bounded_width(&b.style, inner, extras) + margins

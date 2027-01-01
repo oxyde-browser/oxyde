@@ -913,6 +913,22 @@ impl Engine<'_> {
             .iter()
             .sum::<f32>()
             + column_gap * column_sizes.len().saturating_sub(1) as f32;
+        // Its narrowest width: the same columns with no room to grow. As many
+        // automatic repetitions as the width allows say nothing of it.
+        let repeats = |entry: &TrackEntry<Size>| matches!(entry, TrackEntry::Repeat(r, _) if !matches!(r, Repeat::Count(_)));
+        let min_content = if style.grid_template_columns.entries.iter().any(repeats) {
+            0.0
+        } else {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "number of tracks well under 2^24"
+            )]
+            let gaps = column_gap * column_sizes.len().saturating_sub(1) as f32;
+            size_tracks(&column_sizes, &contributions, Some(0.0), column_gap, false)
+                .iter()
+                .sum::<f32>()
+                + gaps
+        };
         let column_widths = size_tracks(
             &column_sizes,
             &contributions,
@@ -1057,6 +1073,7 @@ impl Engine<'_> {
                 columns: column_widths,
                 rows: row_heights.clone(),
                 max_content,
+                min_content,
             },
         );
         #[expect(
@@ -1179,11 +1196,7 @@ impl Engine<'_> {
         let pad = edges_px(style.padding, width);
         let bw = style.border_widths();
         let extras = pad.left + pad.right + bw.left + bw.right;
-        let inner = fragment
-            .children
-            .iter()
-            .map(|c| self.min_content(c))
-            .fold(0.0_f32, f32::max);
+        let inner = self.min_content_of(Some(node), &style, &fragment.children);
         let min = crate::bounded_width(&style, inner, extras);
         (min.min(max), max)
     }

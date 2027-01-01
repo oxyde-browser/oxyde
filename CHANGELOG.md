@@ -107,6 +107,9 @@ of the version.
 
 ### Fixed
 
+- A menu, a toolbar or a button keeps room for its content: the smallest width of a flex row
+  is the sum of its items and not its widest one, that of a grid the sum of its columns, and
+  a form control sized in percent shrinks with its item.
 - Frames: the document of an `<iframe>` is drawn with the rules its scripts add through the
   CSSOM (`insertRule`, as CSS-in-JS libraries do) and with its shadow trees, and a `<link>`
   of its receives `load` or `error`, so that a sheet put on once loaded applies.

@@ -200,6 +200,8 @@ pub struct GridTracks {
     pub rows: Vec<f32>,
     /// Largeur de contenu de la grille : ses colonnes sans contrainte.
     pub max_content: f32,
+    /// Width of the columns when nothing lets them grow past their minimum.
+    pub min_content: f32,
 }
 
 /// Page mise en page.
@@ -1407,14 +1409,20 @@ impl Engine<'_> {
             // Grille : la somme de ses colonnes sans contrainte.
             let wanted = match self.grids.get(&node).filter(|_| style.grid_container) {
                 Some(tracks) => tracks.max_content,
-                None if keyword == SizeKeyword::MinContent => children
-                    .iter()
-                    .map(|c| self.min_content(c))
-                    .fold(0.0_f32, f32::max),
+                None if keyword == SizeKeyword::MinContent => {
+                    self.min_content_of(Some(node), style, &children)
+                }
                 None => self.max_content_of(style, &children, content_w),
             };
-            let fitted = clamp_w(wanted.ceil().min(content_w));
-            if fitted < content_w - 0.5 {
+            let mut fitted = wanted.ceil().min(content_w);
+            // Content that cannot get narrower overflows the room available
+            // along with its box (CSS 2 §10.3.5: the preferred minimum width).
+            if wanted > content_w {
+                let narrowest = self.min_content_of(Some(node), style, &children);
+                fitted = fitted.max(narrowest.min(wanted).ceil());
+            }
+            let fitted = clamp_w(fitted);
+            if (fitted - content_w).abs() > 0.5 {
                 self.shrink_depth += 1;
                 content_w = fitted;
                 if mode == Width::Stretch {
@@ -2613,6 +2621,52 @@ mod tests {
                 h: 20.0
             }
         );
+    }
+
+    #[test]
+    fn flex_rows_and_grids_keep_room_for_all_their_items() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} i{display:block; height:10px}
+               .outer{display:flex; width:100px} .wide{flex:none; width:90px; height:10px}
+               .row{display:flex; gap:5px} .box{display:inline-block; padding:0 3px}
+             </style>
+             <div class=outer><div id=row><div class=row>\
+               <p><i style='width:30px'></i></p><p><i style='width:40px'></i></p></div></div>\
+               <div class=wide></div></div>
+             <div class=outer><div id=wrap><div class=row style='flex-wrap:wrap'>\
+               <p><i style='width:30px'></i></p><p><i style='width:40px'></i></p></div></div>\
+               <div class=wide></div></div>
+             <div class=outer><div id=grid>\
+               <div style='display:grid; grid-template-columns:auto auto'>\
+               <p><i style='width:30px'></i></p><p><i style='width:40px'></i></p></div></div>\
+               <div class=wide></div></div>
+             <div style='width:20px'><a class=box id=narrow><i style='width:50px'></i></a></div>",
+            400.0,
+        );
+        let width = |id: &str| rect(&doc, &tree, id).w;
+        // A single line holds both items and the gap.
+        assert_eq!(width("row"), 75.0);
+        // One that wraps can put each item on its own line.
+        assert_eq!(width("wrap"), 40.0);
+        assert_eq!(width("grid"), 70.0);
+        // A box sized by its content never gets narrower than it.
+        assert_eq!(width("narrow"), 56.0);
+    }
+
+    #[test]
+    fn a_menu_button_shrinks_to_its_longest_word() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0}</style>
+             <div style='display:flex; width:200px'>\
+               <div id=item><a id=button style='display:inline-flex; padding:0 5px'>\
+               <span>mm mm mm mm mm mm mm mm mm mm mm mm</span></a></div>\
+               <div style='flex:none; width:190px'></div></div>
+             <span id=word style='display:inline-block'>mm</span>",
+            400.0,
+        );
+        let width = |id: &str| rect(&doc, &tree, id).w;
+        assert_eq!(width("button"), width("item"));
+        assert!((width("item") - width("word") - 10.0).abs() <= 1.0);
     }
 
     #[test]
