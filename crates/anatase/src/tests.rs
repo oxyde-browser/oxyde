@@ -2490,6 +2490,89 @@ fn garbage_collection_reclaims_memory() {
     assert_eq!(value, Value::Number(2.0));
 }
 
+/// The fast loop answers what the general one would: each of these cases is
+/// one that it must leave to it, or one that a shortcut could get wrong.
+#[test]
+fn fast_reads_and_calls_keep_the_rules_of_the_language() {
+    let cases = [
+        // Getters: receiver, inheritance, primitives, exceptions, depth.
+        (
+            "class A { get me() { return this.n; } } class B extends A { n = 7 } new B().me",
+            "7",
+        ),
+        (
+            "const o = { get x() { throw 5; } }; let r; try { o.x; } catch (e) { r = e; } r",
+            "5",
+        ),
+        (
+            "const o = { get x() { return this.x; } }; let r; \
+             try { o.x; } catch (e) { r = e instanceof RangeError; } r",
+            "true",
+        ),
+        (
+            "function f() { let s = 0; for (let i = 0; i < 3; i++) s += this.v; return s; } \
+             f.call({ k: 2, get v() { return this.k; } })",
+            "6",
+        ),
+        (
+            "Object.defineProperty(String.prototype, 'me', \
+               { get() { 'use strict'; return typeof this; } }); 'a'.me",
+            "string",
+        ),
+        ("const o = { set x(v) {} }; String(o.x)", "undefined"),
+        // Names that an exotic object computes.
+        ("[1, 2, 3].length + 'abc'.length + Math.max.length", "8"),
+        ("function f(a, b) {} delete f.length; f.length", "0"),
+        ("'ab'[1] + String('ab'['7']) + 'ab'.at(-1)", "bundefinedb"),
+        ("Array.prototype[1] = 'p'; const a = [0]; a['1']", "p"),
+        // Global variables.
+        (
+            "let r; try { later; } catch (e) { r = e.name; } let later = 1; r",
+            "ReferenceError",
+        ),
+        (
+            "Object.defineProperty(globalThis, 'g', { get() { return 9; }, configurable: true }); g",
+            "9",
+        ),
+        ("globalThis.h = 1; let h = 2; h + globalThis.h", "3"),
+        // `push`: what can refuse or see the new elements.
+        (
+            "let r; try { Object.freeze([1]).push(2); } catch (e) { r = e.name; } r",
+            "TypeError",
+        ),
+        (
+            "let seen; Object.defineProperty(Array.prototype, '1', \
+               { set(v) { seen = v; }, configurable: true }); const a = [0]; a.push('x'); \
+             seen + a.length",
+            "x2",
+        ),
+        ("const a = []; a.push(1, 2, 3); a.push(); a.length", "3"),
+        // `apply`: the elements, not the iterator of the array.
+        (
+            "const a = [1, 2]; a[Symbol.iterator] = () => { throw 1; }; Math.max.apply(null, a)",
+            "2",
+        ),
+        (
+            "(function () { return arguments.length; }).apply(null, [1, , 3])",
+            "3",
+        ),
+        // Handlers of a `try` left by a jump or by `return`.
+        (
+            "let n = 0; for (const i of [1, 2, 3]) { try { if (i < 3) continue; throw i; } \
+             catch (e) { n += e; } } n",
+            "3",
+        ),
+        (
+            "function f() { try { return 1; } finally { n++; } } var n = 0; f(); \
+             let r; try { throw 4; } catch (e) { r = e + n; } r",
+            "5",
+        ),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(eval(source), expected, "{source}");
+    }
+}
+
 /// A script called by a native function frees what it made, and nothing that
 /// the functions waiting for it still hold.
 #[test]
