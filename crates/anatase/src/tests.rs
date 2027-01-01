@@ -2493,6 +2493,81 @@ fn garbage_collection_reclaims_memory() {
 /// The fast loop answers what the general one would: each of these cases is
 /// one that it must leave to it, or one that a shortcut could get wrong.
 #[test]
+fn literals_and_descriptors_keep_the_rules_of_the_language() {
+    let cases = [
+        // Properties keep their order past the change from a list to a table.
+        (
+            "const o = {}; for (let i = 0; i < 12; i++) o['k' + i] = i; delete o.k3; o.k3 = 'z'; \
+             o.k0 = 'a'; Object.keys(o).join() + Object.values(o).join('')",
+            "k0,k1,k2,k4,k5,k6,k7,k8,k9,k10,k11,k3a124567891011z",
+        ),
+        (
+            "const o = { b: 1, a: 2, 2: 3, 1: 4, b: 5 }; JSON.stringify(o)",
+            r#"{"1":4,"2":3,"b":5,"a":2}"#,
+        ),
+        (
+            "const p = { x: 1 }; const o = { __proto__: p, get y() { return 2; } }; \
+             [o.x, o.y, Object.keys(o)].join()",
+            "1,2,y",
+        ),
+        // Text built by pieces is stored whole.
+        (
+            "let t = ''; for (const c of 'abc') t += c; const o = { t, l: [t, t + 'd'] }; t += 'e'; \
+             JSON.stringify(o)",
+            r#"{"t":"abc","l":["abc","abcd"]}"#,
+        ),
+        // Objects made without leaving the fast loop are collected, and those
+        // in use are not.
+        (
+            "let kept = []; for (let i = 0; i < 200000; i++) { const o = { i, l: [i] }; \
+             if (i % 50000 === 0) kept.push(o); } kept.map(o => o.i + o.l[0]).join()",
+            "0,100000,200000,300000",
+        ),
+        // Descriptors: inherited fields, getters, explicit `undefined`.
+        (
+            "const d = Object.create({ value: 4, enumerable: 1 }); \
+             JSON.stringify(Object.getOwnPropertyDescriptor(Object.defineProperty({}, 'x', d), 'x'))",
+            r#"{"value":4,"writable":false,"enumerable":true,"configurable":false}"#,
+        ),
+        (
+            "const seen = []; const d = {}; for (const k of ['set', 'get', 'configurable', 'enumerable']) \
+             Object.defineProperty(d, k, { get() { seen.push(k); } }); \
+             Object.defineProperty({}, 'x', d); seen.join()",
+            "enumerable,configurable,get,set",
+        ),
+        (
+            "const o = Object.defineProperty({}, 'x', { value: undefined }); \
+             String('x' in o) + Object.getOwnPropertyDescriptor(o, 'x').writable",
+            "truefalse",
+        ),
+        (
+            "let r; try { Object.defineProperty({}, 'x', { get: undefined, value: 1 }); } \
+             catch (e) { r = e instanceof TypeError; } r",
+            "true",
+        ),
+        (
+            "const seen = []; const d = new Proxy({ value: 1 }, { has(t, k) { seen.push(k); return k in t; } }); \
+             Object.defineProperty({}, 'x', d); seen.length",
+            "6",
+        ),
+        (
+            "Object.prototype.writable = true; const o = Object.defineProperty({}, 'x', { value: 1 }); \
+             delete Object.prototype.writable; o.x = 2; o.x",
+            "2",
+        ),
+        // More collections in use at once than the first bound of their logs.
+        (
+            "const all = []; for (let i = 0; i < 3000; i++) all.push(new Set([i])); let s = 0; \
+             for (let r = 0; r < 2; r++) for (const one of all) for (const v of one) s += v; s",
+            "8997000",
+        ),
+    ];
+    for (source, expected) in cases {
+        assert_eq!(eval(source), expected, "{source}");
+    }
+}
+
+#[test]
 fn fast_reads_and_calls_keep_the_rules_of_the_language() {
     let cases = [
         // Getters: receiver, inheritance, primitives, exceptions, depth.
