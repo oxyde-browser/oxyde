@@ -164,6 +164,10 @@ pub enum Longhand {
     StrokeWidth,
     FillOpacity,
     StrokeOpacity,
+    /// `stop-color`
+    StopColor,
+    /// `stop-opacity`
+    StopOpacity,
     FillRule,
     StrokeLinecap,
     StrokeLinejoin,
@@ -1580,6 +1584,8 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
         "stroke-dashoffset" => single(Longhand::StrokeDashoffset, one().and_then(user_length)),
         "fill-opacity" => single(Longhand::FillOpacity, one().and_then(alpha_value)),
         "stroke-opacity" => single(Longhand::StrokeOpacity, one().and_then(alpha_value)),
+        "stop-color" => single(Longhand::StopColor, color_value(tokens)),
+        "stop-opacity" => single(Longhand::StopOpacity, one().and_then(alpha_value)),
         "fill-rule" => single(Longhand::FillRule, keyword(tokens, &["nonzero", "evenodd"])),
         "stroke-linecap" => single(
             Longhand::StrokeLinecap,

@@ -466,6 +466,10 @@ pub struct ComputedStyle {
     pub color: Color,
     /// `background-color`
     pub background_color: Color,
+    /// `stop-color` of a gradient stop.
+    pub stop_color: Color,
+    /// `stop-opacity` (0–1).
+    pub stop_opacity: f32,
     /// `font-size`, en pixels.
     pub font_size: f32,
     /// `font-weight` (1–1000).
@@ -691,6 +695,8 @@ impl ComputedStyle {
             display: Display::Inline,
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
+            stop_color: Color::BLACK,
+            stop_opacity: 1.0,
             font_size: 16.0,
             font_weight: 400.0,
             italic: false,
@@ -1181,6 +1187,8 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         }
         Longhand::Color => style.color = from.color,
         Longhand::BackgroundColor => style.background_color = from.background_color,
+        Longhand::StopColor => style.stop_color = from.stop_color,
+        Longhand::StopOpacity => style.stop_opacity = from.stop_opacity,
         Longhand::FontSize => style.font_size = from.font_size,
         Longhand::FontWeight => style.font_weight = from.font_weight,
         Longhand::FontStyle => style.italic = from.italic,
@@ -1468,6 +1476,16 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             Value::CurrentColor => style.background_color = style.color,
             _ => {}
         },
+        Longhand::StopColor => match &decl.value {
+            Value::Color(c) => style.stop_color = *c,
+            Value::CurrentColor => style.stop_color = style.color,
+            _ => {}
+        },
+        Longhand::StopOpacity => {
+            if let Value::Number(n) = &decl.value {
+                style.stop_opacity = *n;
+            }
+        }
         Longhand::FontSize => {
             if let Some(px) = font_size_px(&decl.value, cx) {
                 style.font_size = px.max(0.0);
@@ -2122,7 +2140,7 @@ pub fn ua_attributes() -> &'static [String] {
 }
 
 /// Attributs de présentation SVG repris tels quels comme déclarations.
-const SVG_PRESENTATION: [&str; 18] = [
+const SVG_PRESENTATION: [&str; 20] = [
     "font-family",
     "font-weight",
     "font-style",
@@ -2131,6 +2149,8 @@ const SVG_PRESENTATION: [&str; 18] = [
     "stroke-width",
     "fill-opacity",
     "stroke-opacity",
+    "stop-color",
+    "stop-opacity",
     "fill-rule",
     "stroke-linecap",
     "stroke-linejoin",
