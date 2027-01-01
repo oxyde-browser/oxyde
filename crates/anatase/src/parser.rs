@@ -272,6 +272,7 @@ pub(crate) fn parse_module(source: &str) -> PResult<(Vec<Stmt>, ModuleInfo)> {
         }
     }
     declared.extend(info.imports.iter().map(|import| Arc::clone(&import.local)));
+    let declared: std::collections::HashSet<Arc<str>> = declared.into_iter().collect();
     for (_, local) in &info.local_exports {
         if !declared.contains(local) {
             return Err(parser

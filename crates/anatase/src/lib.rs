@@ -30,6 +30,7 @@ mod module;
 mod object;
 mod ops;
 mod parser;
+mod prepared;
 mod regexp;
 pub mod value;
 mod vm;
@@ -37,6 +38,7 @@ mod vm;
 pub use builtins::{ConsoleMessage, SharedStorage, system_ms};
 pub use lexer::SyntaxError;
 pub use module::{ImportPreparer, ModuleLoader, module_requests};
+pub use prepared::{prepare_modules, prepare_scripts};
 pub use value::{JsStr, ObjId, PropertyKey, Symbol, Value};
 pub use vm::{
     HostHooks, HostKey, JsResult, NativeDataFn, NativeFn, Vm, WeakObject, set_error_tracing,
@@ -78,9 +80,7 @@ impl Vm {
     /// [`EvalError::Syntax`] si le source est invalide, [`EvalError::Thrown`]
     /// si le script lève une exception non rattrapée.
     pub fn eval(&mut self, source: &str) -> Result<Value, EvalError> {
-        let script = parser::parse_program(source).map_err(EvalError::Syntax)?;
-        let proto = compiler::compile_script(&script.body, script.strict, false, false, false)
-            .map_err(EvalError::Syntax)?;
+        let proto = prepared::take_script(source).map_err(EvalError::Syntax)?;
         let result = self.run_script(proto);
         // Fin de la tâche : les réactions de promesses en attente s'exécutent.
         self.run_microtasks();
@@ -116,6 +116,17 @@ impl Vm {
         self.run_script(proto)
     }
 
+    /// Like [`Vm::eval_script`], for a script of the host: its code is
+    /// compiled once for all the windows that run it.
+    ///
+    /// # Errors
+    /// `SyntaxError` if the source is invalid; any value the script throws.
+    pub fn eval_shared_script(&mut self, source: &'static str) -> vm::JsResult {
+        let proto = prepared::shared_script(source)
+            .map_err(|error| self.error("SyntaxError", &error.message))?;
+        self.run_script(proto)
+    }
+
     /// Messages écrits par `console.*` depuis le dernier appel, dans l'ordre.
     pub fn take_console(&mut self) -> Vec<ConsoleMessage> {
         std::mem::take(&mut self.console)
@@ -147,6 +158,12 @@ pub(crate) fn native_stack_left() -> Option<bool> {
     Some(base.saturating_sub(here) < NATIVE_STACK_BUDGET)
 }
 
+fn large_stack_thread() -> std::thread::Builder {
+    std::thread::Builder::new()
+        .name("anatase".to_owned())
+        .stack_size(SCRIPT_STACK_BYTES)
+}
+
 /// Exécute `work` sur un fil dédié doté d'une grande pile, et attend son résultat.
 ///
 /// L'analyseur, le compilateur et les appels natifs → JavaScript sont
@@ -164,10 +181,7 @@ pub fn with_large_stack<T: Send>(work: impl FnOnce() -> T + Send) -> T {
         work()
     };
     std::thread::scope(|scope| {
-        let spawned = std::thread::Builder::new()
-            .name("anatase".to_owned())
-            .stack_size(SCRIPT_STACK_BYTES)
-            .spawn_scoped(scope, work);
+        let spawned = large_stack_thread().spawn_scoped(scope, work);
         match spawned {
             Ok(handle) => match handle.join() {
                 Ok(value) => value,
