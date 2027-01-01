@@ -1201,6 +1201,14 @@ impl Engine<'_> {
         if matches!(style.width, Size::Px(_)) || self.intrinsic_size(node, &style).is_some() {
             return (max, max);
         }
+        // `aspect-ratio` gives the width, whatever the content, as soon as
+        // the height is known.
+        if style.width == Size::Auto
+            && style.aspect_ratio.is_some()
+            && crate::resolve_height(style.height, height).is_some()
+        {
+            return (max, max);
+        }
         let pad = edges_px(style.padding, width);
         let bw = style.border_widths();
         let extras = pad.left + pad.right + bw.left + bw.right;

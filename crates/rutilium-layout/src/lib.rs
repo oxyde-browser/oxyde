@@ -2646,6 +2646,19 @@ mod tests {
     }
 
     #[test]
+    fn a_ratio_and_a_height_give_an_empty_grid_item_its_width() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} i{height:100px}</style>
+             <nav style='display:grid;width:min-content;grid-auto-flow:column;height:100px'>\
+               <i style='aspect-ratio:1/2'></i>\
+               <i style='aspect-ratio:1/1;max-width:25px'></i>\
+               <i style='aspect-ratio:.1/1;min-width:25px'></i></nav>",
+            800.0,
+        );
+        assert_eq!(rect(&doc, &tree, "nav").w, 100.0);
+    }
+
+    #[test]
     fn a_flexible_grid_in_a_shrink_to_fit_box_takes_its_widest_content() {
         // `minmax(0, 1fr)` lets the column shrink to nothing: the width that
         // the grid asks for is its content on one line, not its longest word.
