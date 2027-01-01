@@ -857,7 +857,7 @@ impl Vm {
 
     /// Retire une racine déclarée par [`Vm::add_root`].
     pub fn remove_root(&mut self, value: &Value) {
-        if let Some(index) = self.roots.iter().position(|v| v == value) {
+        if let Some(index) = self.roots.iter().rposition(|v| v == value) {
             self.roots.swap_remove(index);
         }
     }
