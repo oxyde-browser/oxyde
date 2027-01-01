@@ -561,6 +561,23 @@ impl RealmState {
     }
 }
 
+/// Result of an equality operator on two values that are compared as they
+/// are, without running a script nor building a string; `None` leaves the
+/// operation to [`Vm::binary`].
+fn equal_without_conversion(op: BinaryOp, a: &Value, b: &Value) -> Option<bool> {
+    let building = |value: &Value| matches!(value, Value::Concat(_) | Value::Hole);
+    match op {
+        BinaryOp::StrictEq | BinaryOp::StrictNe if !building(a) && !building(b) => {
+            Some((a == b) == (op == BinaryOp::StrictEq))
+        }
+        BinaryOp::Eq | BinaryOp::Ne => match (a, b) {
+            (Value::String(x), Value::String(y)) => Some((x == y) == (op == BinaryOp::Eq)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Graine du générateur pseudo-aléatoire : tirée de l'horloge, jamais nulle
 /// (xorshift ne quitte pas l'état zéro).
 fn seed() -> u64 {
@@ -2444,7 +2461,16 @@ impl Vm {
                         break;
                     };
                     let (Value::Number(x), Value::Number(y)) = (a, b) else {
-                        break;
+                        let Some(equal) = equal_without_conversion(op, a, b) else {
+                            break;
+                        };
+                        let Some(target) = stack.get_mut(slot(dst)) else {
+                            break;
+                        };
+                        *target = Value::Bool(equal);
+                        pc += 1;
+                        done += 1;
+                        continue;
                     };
                     let (x, y) = (*x, *y);
                     let value = match op {

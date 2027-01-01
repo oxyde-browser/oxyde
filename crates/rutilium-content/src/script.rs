@@ -66,7 +66,11 @@ const CLASS_COMPUTED: u32 = 9;
 /// Instructions accordées par défaut à une tâche (script, événement,
 /// minuteur) avant interruption : un script emballé ne fige pas l'onglet.
 /// Réglable par [`ScriptEngine::set_task_budget`].
-const TASK_BUDGET: u64 = 200_000_000;
+///
+/// Pages that check their visitor before showing anything compute for
+/// hundreds of millions of instructions in one task (650 million on Stack
+/// Overflow); cutting them short leaves a blank page.
+const TASK_BUDGET: u64 = 1_000_000_000;
 /// Nombre maximal de minuteurs exécutés par appel de [`ScriptEngine::run_timers`].
 const MAX_TIMERS_PER_TICK: usize = 500;
 /// Nombre maximal de minuteurs en attente.

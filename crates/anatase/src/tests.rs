@@ -12,6 +12,33 @@ fn eval(source: &str) -> String {
 }
 
 #[test]
+fn equality_of_values_that_need_no_conversion() {
+    let source = "
+        var built = 'a'; built += 'b';
+        var table = [undefined, null, true, false, 0, NaN, '', 'ab', 'cd', 10n, built];
+        var out = '';
+        for (const x of table) {
+            for (const y of table) out += x === y ? 1 : x !== y ? 0 : '?';
+            out += ' ';
+        }
+        out";
+    assert_eq!(
+        eval(source),
+        "10000000000 01000000000 00100000000 00010000000 00001000000 00000000000 \
+         00000010000 00000001001 00000000100 00000000010 00000001001 "
+    );
+    // `==` still converts when the types differ.
+    assert_eq!(
+        eval("['1' == 1, '' == 0, 'a' == 'a', 'a' != 'b', null == undefined, '1' == '01'].join()"),
+        "true,true,true,true,true,false"
+    );
+    assert_eq!(
+        eval("var o = {}, s = Symbol(); [o === o, o === {}, s === s, s === Symbol()].join()"),
+        "true,false,true,false"
+    );
+}
+
+#[test]
 fn arithmetic_and_strings() {
     assert_eq!(eval("1 + 2 * 3"), "7");
     assert_eq!(eval("'a' + 1 + 2"), "a12");
