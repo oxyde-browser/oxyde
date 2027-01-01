@@ -28,6 +28,12 @@ of the version.
   `max-height` and `min-height` change the width along with the height, `aspect-ratio` applies to
   `<iframe>`, `<video>` and `<canvas>`, and an image in `width: 100%` no longer makes a grid column a
   million pixels wide.
+- A flex or grid container that gets its height from `min-height` or `max-height` places its items
+  within that height: a page centred in `min-height: 100vh` is centred, and so is the text of a
+  button with a minimum height.
+- A block inside an inline box, such as a `<div>` in a `<span>` or a link: its percentage height
+  refers to the block around them, and the sizes, margins and padding of the inline box no longer
+  apply to it. The first card of the Amazon home page fills its column.
 - Cascade layers: `@layer` blocks and statements are sorted by the order in which the sheets first
   name them, whatever the specificity of their rules, and `revert-layer` goes back to the layer
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
@@ -108,6 +114,17 @@ of the version.
   tree no longer have the whole page looked up again, only what these rules can reach. On
   recordings, GitHub shows its content after 3.7 s instead of 6.5 s, and the Outlook page of
   microsoft.com after about 32.5 s instead of 36.5 s.
+- Styles: an element added among others only has the rules about places (`:last-child`, `+`…)
+  looked up again for the siblings that change place; what a page prepares out of its tree costs
+  nothing; and a style sheet in use is no longer parsed again because frames were read in between.
+  An element removed then freed from memory is no longer forgotten by `:has()`.
+- Fonts in WOFF and WOFF2 are unpacked once instead of at each layout that a script asks for, and
+  the selectors that scripts give (`matches()`, `closest()`…) are read once. With the line above,
+  the Outlook page of microsoft.com shows its content after about 29 s instead of 31.5 s, on a
+  recording.
+- The first pictures of a page opened with the window have its width, instead of none at all
+  (GitHub showed a few icons on the background of the window for several seconds), and a window
+  resized while a page loads is followed before the end of the load.
 - A page appears before its scripts have run: as soon as its style sheets are there and it has
   something to read, then from time to time while the scripts run. On recordings, the first
   picture comes after 0.6 s instead of 35 s for the Outlook page of microsoft.com, and 0.5 s

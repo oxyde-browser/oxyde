@@ -1136,7 +1136,13 @@ pub(crate) fn placeholder(input: &str) -> Loaded {
     }
 }
 
-fn viewport_hint() -> Option<brookite::Viewport> {
+/// The size noted by [`set_viewport_hint`]. In a renderer process, a change
+/// of size received and not handled yet counts.
+pub(crate) fn viewport_hint() -> Option<brookite::Viewport> {
+    let received = crate::renderer::child::link().and_then(|link| link.take_size());
+    if let Some((width, height)) = received {
+        set_viewport_hint(width, height);
+    }
     let (width, height) = (*VIEWPORT_HINT
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner))?;

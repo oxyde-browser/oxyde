@@ -53,6 +53,8 @@ pub enum Change {
         added: Vec<NodeId>,
         /// The nodes removed.
         removed: Vec<NodeId>,
+        /// The child that followed them, at the time.
+        next: Option<NodeId>,
     },
     /// The element `0` received or lost the focus, or its selection or its
     /// state ([`crate::STATE_MODAL`]…) changed.
@@ -165,11 +167,13 @@ impl ChangeLog {
                 parent,
                 added,
                 removed,
+                next,
                 ..
             } => Change::Children {
                 parent,
                 added,
                 removed,
+                next,
             },
         };
         self.push(version, change);

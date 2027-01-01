@@ -35,11 +35,15 @@ struct Item {
     /// Marge intérieure et bordure sur l'axe principal et sur l'axe transversal.
     main_extras: f32,
     cross_extras: f32,
+    /// Whether the container, a column, has a height that may be too small.
+    may_shrink: bool,
     /// Height of the line, where the item takes it and it is known before the
     /// layout.
     stretched_height: Option<f32>,
     /// Whether the item takes the width of its column.
     stretched_width: bool,
+    /// A percentage height inside has found nothing to refer to.
+    awaits_height: bool,
     /// Taille de base, taille hypothétique et bornes, en boîte de bordure,
     /// sur l'axe principal.
     base: f32,
@@ -91,8 +95,7 @@ pub(crate) fn distribute(alignment: Alignment, free: f32, count: usize) -> (f32,
         Alignment::SpaceEvenly if count > 0 && free > 0.0 => {
             (positive / (n + 1.0), positive / (n + 1.0))
         }
-        // Les répartitions sans espace à distribuer se replient sur le début.
-        Alignment::SpaceAround | Alignment::SpaceEvenly => (free / 2.0, 0.0),
+        // Without room to share, these fall back to the start (`safe center`).
         _ => (0.0, 0.0),
     }
 }
@@ -113,6 +116,9 @@ impl Engine<'_> {
         height: Option<f32>,
         depth: usize,
     ) -> (Vec<Fragment>, f32) {
+        // Height of the container as its limits set it: known, but not one
+        // that percentages refer to.
+        let room_h = height.or(self.room_h.take());
         let row = style.flex_direction.is_row();
         let reverse = style.flex_direction.is_reverse();
         let main_gap = if row { style.column_gap } else { style.row_gap }
@@ -136,6 +142,7 @@ impl Engine<'_> {
                     && matches!(alignment, Alignment::Normal | Alignment::Stretch)
                     && item.style.height == Size::Auto
             });
+            item.may_shrink = !row && room_h.is_some();
             // So has one of a column its width.
             item.stretched_width = !row
                 && style.flex_wrap == FlexWrap::NoWrap
@@ -146,7 +153,7 @@ impl Engine<'_> {
 
         // Taille principale du conteneur : sa largeur, ou sa hauteur si elle
         // est imposée ; sinon la somme des éléments.
-        let container_main = if row { Some(width) } else { height };
+        let container_main = if row { Some(width) } else { room_h };
 
         // Répartition en lignes.
         let mut lines: Vec<Vec<usize>> = Vec::new();
@@ -202,8 +209,18 @@ impl Engine<'_> {
             self.flex_layout_item(item, row, width, height, None, depth);
         }
 
+        // So are percentage bases, when a row stretches this column.
+        self.awaits_height |= !row
+            && height.is_none()
+            && items.iter().any(|i| {
+                matches!(
+                    i.style.flex_basis,
+                    Some(Size::Percent(_) | Size::Calc { .. })
+                )
+            });
+
         // Tailles transversales des lignes.
-        let container_cross = if row { height } else { Some(width) };
+        let container_cross = if row { room_h } else { Some(width) };
         let mut line_cross: Vec<f32> = lines
             .iter()
             .map(|line| {
@@ -266,7 +283,9 @@ impl Engine<'_> {
                 {
                     let stretched = (*cross - item.cross_margins(row)).max(0.0);
                     let stretched = self.flex_clamp_cross(item, row, stretched, width, height);
-                    if (stretched - item.cross).abs() > 0.01 {
+                    // The height of a stretched item is definite: percentages
+                    // inside that had nothing to refer to now do.
+                    if (stretched - item.cross).abs() > 0.01 || (row && item.awaits_height) {
                         self.flex_layout_item(item, row, width, height, Some(stretched), depth);
                     }
                 }
@@ -461,6 +480,8 @@ impl Engine<'_> {
             auto_margin: [false; 4],
             main_extras: 0.0,
             cross_extras: 0.0,
+            may_shrink: false,
+            awaits_height: false,
             stretched_height: None,
             stretched_width: false,
             base: 0.0,
@@ -639,6 +660,8 @@ impl Engine<'_> {
             },
             cb_h: height,
             fixed_h: None,
+            soft_h: false,
+            through: false,
         };
         // En rangée, la mesure se fait sans limite de largeur : la taille de
         // base est celle du contenu le plus large.
@@ -701,6 +724,19 @@ impl Engine<'_> {
         self.out_of_flow.truncate(waiting);
         if !row {
             let h = fragment.border_box.h;
+            // The automatic minimum is the height of the content, not the one
+            // that the item asks for.
+            if item.may_shrink
+                && style.height != Size::Auto
+                && style.min_height == Size::Auto
+                && self.intrinsic_size(node, &style).is_none()
+            {
+                let mut free = (*style).clone();
+                free.height = Size::Auto;
+                let content = self.layout_box(node, &Arc::new(free), space, depth);
+                self.out_of_flow.truncate(waiting);
+                return (h, content.border_box.h.min(h));
+            }
             return (h, h);
         }
         let inner_min = self.min_content_of(Some(node), &style, &fragment.children);
@@ -802,8 +838,13 @@ impl Engine<'_> {
             mode,
             cb_h: height,
             fixed_h,
+            soft_h: !row && height.is_none() && !has_definite_height(&style),
+            through: false,
         };
+        let outer = std::mem::take(&mut self.awaits_height);
         let fragment = self.layout_box(node, &style, space, depth);
+        item.awaits_height = self.awaits_height;
+        self.awaits_height |= outer;
         // Les boîtes hors flux de cette passe remplacent celles de la précédente.
         item.out_of_flow = self.out_of_flow.split_off(waiting);
         item.cross = if row {
@@ -1016,6 +1057,17 @@ pub(crate) fn item_contribution(container: &ComputedStyle, fragment: &Fragment, 
         clamped = clamped.max(based);
     }
     width - own + clamped
+}
+
+/// Whether an item of a column without a height still has a definite one
+/// (Flexbox §9.8): given in pixels, by its ratio, or by a basis that it
+/// keeps.
+fn has_definite_height(style: &ComputedStyle) -> bool {
+    matches!(style.height, Size::Px(_))
+        || style.aspect_ratio.is_some()
+        || (style.flex_grow <= 0.0
+            && style.flex_shrink <= 0.0
+            && matches!(style.flex_basis, Some(Size::Px(_))))
 }
 
 /// Border-box width of `b` for the value `width` of its `width` property,
