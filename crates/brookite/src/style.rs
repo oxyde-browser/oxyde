@@ -681,6 +681,8 @@ pub struct ComputedStyle {
     pub mask: Option<Arc<BackgroundStyle>>,
     /// `box-shadow` ; `None` : `none`.
     pub box_shadow: Option<Arc<[BoxShadow<Size>]>>,
+    /// `filter`; `None` for `none`. Lengths are in pixels.
+    pub filter: Option<Arc<[crate::filter::Filter<f32>]>>,
     /// Propriétés de peinture SVG (`fill`, `stroke`…), toutes héritées.
     pub svg: Arc<SvgStyle>,
 }
@@ -814,6 +816,7 @@ impl ComputedStyle {
             background: None,
             mask: None,
             box_shadow: None,
+            filter: None,
             svg: Arc::clone(&NO_SVG),
         }
     }
@@ -867,6 +870,13 @@ impl ComputedStyle {
             || self.translate.is_some()
             || self.rotate.is_some()
             || self.scale.is_some()
+    }
+
+    /// True if absolute and fixed descendants are placed in this box even if
+    /// it is not positioned: it has a transform or a filter.
+    #[must_use]
+    pub fn holds_out_of_flow(&self) -> bool {
+        self.is_transformed() || self.filter.is_some()
     }
 
     /// Transformation de la boîte, dans le repère dont l'origine est le coin
@@ -1279,6 +1289,7 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
             style.own_ratio_first = from.own_ratio_first;
         }
         Longhand::Transform => style.transform = from.transform.clone(),
+        Longhand::Filter => style.filter.clone_from(&from.filter),
         Longhand::Translate => style.translate = from.translate,
         Longhand::TransformBox => style.transform_box = from.transform_box,
         // Résolues par la cascade, avant toute autre propriété.
@@ -1766,6 +1777,16 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
         Longhand::TransitionTimingFunction => {
             if let Value::Easings(easings) = &decl.value {
                 transition_mut(style).easings.clone_from(easings);
+            }
+        }
+        Longhand::Filter => {
+            if let Value::Filter(list) = &decl.value {
+                let px = |length| match length_px(length, fs, cx) {
+                    Size::Px(px) => px,
+                    _ => 0.0,
+                };
+                style.filter = (!list.is_empty())
+                    .then(|| list.iter().map(|function| function.map(px)).collect());
             }
         }
         Longhand::Transform => {

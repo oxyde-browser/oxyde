@@ -457,7 +457,7 @@ pub fn paint_order<'a>(children: &'a [Fragment], order: &[u32]) -> Vec<&'a Fragm
     // Une boîte transformée s'empile comme une boîte positionnée.
     let layer = |fragment: &Fragment| match fragment {
         Fragment::Box(b)
-            if b.style.is_positioned() || b.style.is_stacked_item() || b.style.is_transformed() =>
+            if b.style.is_positioned() || b.style.is_stacked_item() || b.style.holds_out_of_flow() =>
         {
             Some((b.style.z_index.unwrap_or(0), b.rank(order)))
         }
@@ -1710,8 +1710,9 @@ impl Engine<'_> {
 
         // Une boîte positionnée est le bloc conteneur de ses descendants
         // absolus : sa boîte de marge intérieure (la bordure exclue). Une
-        // boîte transformée l'est aussi, y compris pour les boîtes fixes.
-        let transformed = style.is_transformed();
+        // boîte transformée ou filtrée l'est aussi, y compris pour les boîtes
+        // fixes.
+        let transformed = style.holds_out_of_flow();
         if style.is_positioned() || transformed {
             let padding_box = Rect {
                 x: border_box.x + bw.left,
