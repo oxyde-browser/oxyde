@@ -301,6 +301,10 @@ pub enum Alignment {
     End,
     /// `center`
     Center,
+    /// `safe end`: the end, or the start if the content would overflow.
+    SafeEnd,
+    /// `safe center`
+    SafeCenter,
     /// `baseline`
     Baseline,
     /// `space-between`
@@ -313,7 +317,16 @@ pub enum Alignment {
 
 impl Alignment {
     fn parse(word: &str) -> Self {
-        match word {
+        if let Some(position) = word.strip_prefix("safe ") {
+            return match Self::parse(position) {
+                Self::End => Self::SafeEnd,
+                Self::Center => Self::SafeCenter,
+                other => other,
+            };
+        }
+        match word.strip_prefix("unsafe ").unwrap_or(word) {
+            // LIMIT: baselines are not aligned with one another.
+            "last baseline" => Self::End,
             "stretch" => Self::Stretch,
             "flex-start" | "start" | "self-start" | "left" => Self::Start,
             "flex-end" | "end" | "self-end" | "right" => Self::End,
@@ -2112,7 +2125,13 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
         Longhand::JustifyContent => style.justify_content = Alignment::parse(ident),
         Longhand::AlignItems => style.align_items = Alignment::parse(ident),
         Longhand::AlignSelf => style.align_self = Alignment::parse(ident),
-        Longhand::AlignContent => style.align_content = Alignment::parse(ident),
+        Longhand::AlignContent => {
+            // As in Chromium, whole lines or rows do not go to the end.
+            style.align_content = match ident {
+                "last baseline" => Alignment::Baseline,
+                ident => Alignment::parse(ident),
+            };
+        }
         Longhand::RowGap => style.row_gap = size_of(&decl.value, fs, cx),
         Longhand::ColumnGap => style.column_gap = size_of(&decl.value, fs, cx),
         Longhand::GridTemplateColumns | Longhand::GridTemplateRows => {

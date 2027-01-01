@@ -90,6 +90,8 @@ pub(crate) fn distribute(alignment: Alignment, free: f32, count: usize) -> (f32,
     match alignment {
         Alignment::End => (free, 0.0),
         Alignment::Center => (free / 2.0, 0.0),
+        Alignment::SafeEnd => (positive, 0.0),
+        Alignment::SafeCenter => (positive / 2.0, 0.0),
         Alignment::SpaceBetween if count > 1 => (0.0, positive / (n - 1.0)),
         Alignment::SpaceAround if count > 0 && free > 0.0 => (positive / n / 2.0, positive / n),
         Alignment::SpaceEvenly if count > 0 && free > 0.0 => {
@@ -385,6 +387,8 @@ impl Engine<'_> {
                     (false, false) => match alignment {
                         Alignment::End => cross_free_item,
                         Alignment::Center => cross_free_item / 2.0,
+                        Alignment::SafeEnd => cross_free_item.max(0.0),
+                        Alignment::SafeCenter => cross_free_item.max(0.0) / 2.0,
                         _ => 0.0,
                     },
                 };

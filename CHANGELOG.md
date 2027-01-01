@@ -12,6 +12,8 @@ of the version.
 
 ### Added
 
+- `safe` and `unsafe` alignments (`justify-content: safe center`), and `first baseline` and
+  `last baseline`: these declarations were ignored.
 - Container queries: `@container` rules on the size of a container or on its custom properties
   (`style(--name: value)`), `container-type`, `container-name`, and the units `cqw`, `cqh`, `cqi`,
   `cqb`, `cqmin` and `cqmax`. The button of the sign-up form of GitHub stands beside its field.

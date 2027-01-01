@@ -408,6 +408,60 @@ fn keyword(tokens: &[Token], allowed: &[&str]) -> Option<Value> {
         .then_some(Value::Ident(word))
 }
 
+/// Value of an alignment property: see [`alignments`].
+fn alignment(tokens: &[Token], allowed: &[&str]) -> Option<Value> {
+    match alignments(tokens, allowed)?.as_slice() {
+        [single] => Some(single.clone()),
+        _ => None,
+    }
+}
+
+/// See [`alignments`].
+fn is_baseline(value: &Value) -> bool {
+    matches!(value, Value::Ident(word) if word.ends_with("baseline"))
+}
+
+/// Alignments written one after the other (CSS Box Alignment): a word of
+/// `allowed`, a baseline, or a position after `safe` or `unsafe`.
+fn alignments(tokens: &[Token], allowed: &[&str]) -> Option<Vec<Value>> {
+    let words: Vec<String> = components(tokens)
+        .into_iter()
+        .map(ident_of)
+        .collect::<Option<_>>()?;
+    let mut words = words.into_iter();
+    let mut out = Vec::new();
+    while let Some(word) = words.next() {
+        let value = match word.as_str() {
+            "safe" | "unsafe" => {
+                let position = words.next()?;
+                let places = !matches!(
+                    position.as_str(),
+                    "auto" | "normal" | "stretch" | "baseline"
+                ) && !position.starts_with("space-");
+                if !places || !allowed.contains(&position.as_str()) {
+                    return None;
+                }
+                format!("{word} {position}")
+            }
+            "first" | "last" => {
+                if words.next()? != "baseline" {
+                    return None;
+                }
+                if word == "first" {
+                    "baseline".to_owned()
+                } else {
+                    "last baseline".to_owned()
+                }
+            }
+            "baseline" => word,
+            _ if allowed.contains(&word.as_str()) => word,
+            _ => return None,
+        };
+        out.push(Value::Ident(value));
+    }
+    (!out.is_empty()).then_some(out)
+}
+
 /// `container-type`; of `scroll-state`, only the size that may go with it is
 /// kept.
 fn container_type(tokens: &[Token]) -> Option<Value> {
@@ -1895,11 +1949,14 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
         }
         "justify-content" => single(
             Longhand::JustifyContent,
-            keyword(tokens, CONTENT_ALIGNMENTS),
+            alignment(tokens, CONTENT_ALIGNMENTS).filter(|value| !is_baseline(value)),
         ),
-        "align-content" => single(Longhand::AlignContent, keyword(tokens, CONTENT_ALIGNMENTS)),
-        "align-items" => single(Longhand::AlignItems, keyword(tokens, ITEM_ALIGNMENTS)),
-        "align-self" => single(Longhand::AlignSelf, keyword(tokens, ITEM_ALIGNMENTS)),
+        "align-content" => single(
+            Longhand::AlignContent,
+            alignment(tokens, CONTENT_ALIGNMENTS),
+        ),
+        "align-items" => single(Longhand::AlignItems, alignment(tokens, ITEM_ALIGNMENTS)),
+        "align-self" => single(Longhand::AlignSelf, alignment(tokens, ITEM_ALIGNMENTS)),
         "grid-template-columns" => single(
             Longhand::GridTemplateColumns,
             crate::grid::parse_track_list(tokens).map(Value::Tracks),
@@ -2082,8 +2139,8 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                 )
             }),
         ),
-        "justify-items" => single(Longhand::JustifyItems, keyword(tokens, SELF_ALIGNMENTS)),
-        "justify-self" => single(Longhand::JustifySelf, keyword(tokens, SELF_ALIGNMENTS)),
+        "justify-items" => single(Longhand::JustifyItems, alignment(tokens, SELF_ALIGNMENTS)),
+        "justify-self" => single(Longhand::JustifySelf, alignment(tokens, SELF_ALIGNMENTS)),
         "place-items" | "place-self" | "place-content" => {
             let (block, inline, allowed) = match name {
                 "place-items" => (
@@ -2101,11 +2158,13 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
             if let Some(w) = wide {
                 return Some(vec![(block, w.clone()), (inline, w)]);
             }
-            let words: Option<Vec<Value>> = components(tokens)
-                .into_iter()
-                .map(|t| keyword(std::slice::from_ref(t), allowed))
-                .collect();
-            match words?.as_slice() {
+            match alignments(tokens, allowed)?.as_slice() {
+                // `justify-content` has no baseline: it takes `start`.
+                [both] if inline == Longhand::JustifyContent && is_baseline(both) => Some(vec![
+                    (block, both.clone()),
+                    (inline, Value::Ident("start".to_owned())),
+                ]),
+                [_, second] if inline == Longhand::JustifyContent && is_baseline(second) => None,
                 [both] => Some(vec![(block, both.clone()), (inline, both.clone())]),
                 [first, second] => Some(vec![(block, first.clone()), (inline, second.clone())]),
                 _ => None,
