@@ -424,6 +424,7 @@ impl Vm {
                 specifier,
                 referrer,
                 source,
+                realm: self.realm(),
             }),
             Err(thrown) => self.settle(promise, true, thrown),
         }
@@ -702,6 +703,7 @@ impl Vm {
             specifier: Arc::from(specifier),
             referrer: Arc::from(referrer),
             source: 0,
+            realm: self.realm(),
         });
         Value::Object(promise)
     }

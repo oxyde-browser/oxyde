@@ -491,6 +491,10 @@ pub(crate) struct RealmState {
     promise_ctor: Option<ObjId>,
     array_ctor: Option<ObjId>,
     eval_function: Option<ObjId>,
+    /// Modules loaded in this realm: a module is evaluated once per realm,
+    /// and its namespace never reaches the code of another.
+    modules: IndexMap<JsStr, crate::module::ModuleRecord>,
+    deferred_namespaces: std::collections::HashMap<ObjId, JsStr>,
 }
 
 impl RealmState {
@@ -550,6 +554,9 @@ impl RealmState {
         if let Some((iterator, next)) = self.iteration_intrinsics {
             out.push(Value::Object(iterator));
             out.push(Value::Object(next));
+        }
+        for module in self.modules.values() {
+            module.trace(out);
         }
     }
 }
@@ -891,6 +898,8 @@ impl Vm {
             promise_ctor: None,
             array_ctor: None,
             eval_function: None,
+            modules: IndexMap::new(),
+            deferred_namespaces: std::collections::HashMap::new(),
         }));
         self.switch_realm(id);
         crate::builtins::install(self);
@@ -947,6 +956,11 @@ impl Vm {
         std::mem::swap(&mut self.promise_ctor, &mut state.promise_ctor);
         std::mem::swap(&mut self.array_ctor, &mut state.array_ctor);
         std::mem::swap(&mut self.eval_function, &mut state.eval_function);
+        std::mem::swap(&mut self.modules, &mut state.modules);
+        std::mem::swap(
+            &mut self.deferred_namespaces,
+            &mut state.deferred_namespaces,
+        );
         // `state` porte maintenant l'état du royaume que l'on quitte.
         if let Some(slot) = self.realms.get_mut(usize::from(self.realm)) {
             *slot = Some(state);

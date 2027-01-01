@@ -38,6 +38,9 @@ pub(super) fn create_worker(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsRes
     } else {
         script_url
     };
+    // A worker is under the restrictions of its creator, opaque origin
+    // included.
+    let sandbox = h.sandbox;
     let Some(realm) = vm.create_realm() else {
         return Ok(Value::Null);
     };
@@ -56,6 +59,7 @@ pub(super) fn create_worker(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsRes
         install(vm, &url)?;
         if let Some(h) = host(vm) {
             h.document = document;
+            h.sandbox = sandbox;
         }
         let setup = vm.eval_script(include_str!("worker_scope.js"))?;
         let run = Value::Object(vm.new_function("runScript", 1, run_script));
@@ -101,7 +105,7 @@ fn read_script(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         headers: Vec::new(),
         body: Vec::new(),
         origin: None,
-        initiator: h.url.clone(),
+        initiator: h.initiator(),
         needs_preflight: false,
     };
     Ok(match fetcher(&request) {

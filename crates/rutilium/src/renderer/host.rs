@@ -15,7 +15,9 @@ use std::time::Instant;
 
 use brookite::{Color, Viewport};
 use rutilium_compositor::{ROOT_SCROLLER, ScrollTree};
-use rutilium_content::{ContextInfo, FindStatus, FormPost, KeyInput, MouseInput, Navigation, Page};
+use rutilium_content::{
+    ContextInfo, FindStatus, FormPost, KeyInput, MouseInput, Navigation, Page, Sandbox,
+};
 use rutilium_ipc::{Bytes, ChannelError, Receiver, Sender};
 use rutilium_paint::DisplayList;
 use rutilium_paint::wire::ResourceStore;
@@ -133,6 +135,9 @@ pub(crate) struct RemotePage {
     /// For the process of a frame: the messages its page sent to the
     /// window that embeds it, to be carried by that window's process.
     outbox: Vec<WindowMessage>,
+    /// For the process of a frame: the restrictions of its document, which
+    /// the frames it holds inherit.
+    sandbox: Sandbox,
 }
 
 /// What wakes the browser, shared by a page's process and those of its
@@ -143,6 +148,8 @@ type Wake = Arc<Mutex<Box<dyn Fn() + Send>>>;
 struct RemoteFrame {
     /// Address the page asked for.
     url: Url,
+    /// Restrictions that the next document of the frame is loaded under.
+    sandbox: Sandbox,
     page: Box<RemotePage>,
     /// Messages of the embedding page that wait for the frame's document:
     /// until it is committed, the browser does not know whose it is.
@@ -158,6 +165,8 @@ struct Embedding {
     depth: u8,
     /// The count of the processes of the page at the top.
     tree: Arc<()>,
+    /// Restrictions that the frame is under.
+    sandbox: Sandbox,
 }
 
 /// Processes of frames the browser runs at most, for all its pages
@@ -318,6 +327,14 @@ impl SiteLock {
             .as_ref()
             .is_some_and(|site| sagenite::same_site(site, url))
     }
+
+    /// True if the process may make a request in the name of `document`: a
+    /// document of its site, or `about:blank`, which stands for a document
+    /// of opaque origin (a sandboxed frame). The latter is of another site
+    /// than any server, and gives the request nothing.
+    fn may_ask_for(&self, document: &Url) -> bool {
+        document.as_str() == "about:blank" || self.allows(document)
+    }
 }
 
 fn locked(lock: &Mutex<SiteLock>) -> std::sync::MutexGuard<'_, SiteLock> {
@@ -419,9 +436,14 @@ impl RemotePage {
         } else {
             None
         };
-        let (top, depth, tree) = match embedding {
-            Some(Embedding { top, depth, tree }) => (top, depth, tree),
-            None => (None, 0, Arc::new(())),
+        let (top, depth, tree, sandbox) = match embedding {
+            Some(Embedding {
+                top,
+                depth,
+                tree,
+                sandbox,
+            }) => (top, depth, tree, sandbox),
+            None => (None, 0, Arc::new(()), Sandbox::default()),
         };
         let child = launch()?;
         let waker = Arc::clone(&wake);
@@ -473,6 +495,7 @@ impl RemotePage {
             fetched: 0,
             frames: HashMap::new(),
             outbox: Vec::new(),
+            sandbox,
         };
         if embedded {
             {
@@ -480,7 +503,9 @@ impl RemotePage {
                 lock.embedded = true;
                 lock.top = top;
             }
-            page.send(&ToRenderer::Embed);
+            page.send(&ToRenderer::Embed {
+                sandbox: sandbox.bits(),
+            });
         }
         page.load(url, post);
         Ok(page)
@@ -831,7 +856,7 @@ impl RemotePage {
                 // Un processus ne parle qu'au nom du site qu'il affiche.
                 let parsed = (Url::parse(&url), Url::parse(&document));
                 match parsed {
-                    (Ok(url), Ok(document)) if locked(&self.lock).allows(&document) => {
+                    (Ok(url), Ok(document)) if locked(&self.lock).may_ask_for(&document) => {
                         SocketCommand::Open {
                             id,
                             url,
@@ -1360,10 +1385,11 @@ impl RemotePage {
         });
     }
 
-    /// What a frame of this page is told of the pages around it. Its
+    /// What a frame of this page, under the restrictions `sandbox`, is told
+    /// of the pages around it. Its
     /// cookies are kept under the site of the page at the top, whatever
     /// frames are in between: a frame in between does not name it.
-    fn embedding(&self) -> Embedding {
+    fn embedding(&self, sandbox: Sandbox) -> Embedding {
         let lock = locked(&self.lock);
         Embedding {
             top: if self.embedded {
@@ -1373,6 +1399,7 @@ impl RemotePage {
             },
             depth: self.depth.saturating_add(1),
             tree: Arc::clone(&self.tree),
+            sandbox,
         }
     }
 
@@ -1383,14 +1410,21 @@ impl RemotePage {
     /// The document of a frame has frames of its own: they get processes
     /// too, down to [`MAX_FRAME_DEPTH`], and [`MAX_TREE_FRAMES`] for the
     /// whole page. Past either bound a frame stays empty.
-    fn set_remote_frames(&mut self, frames: Vec<(u32, String)>) {
+    ///
+    /// A frame has at least the restrictions of the document that holds
+    /// it, whatever its process says. Those of a frame that is already
+    /// there count for its next document, as the standard has it.
+    fn set_remote_frames(&mut self, frames: Vec<(u32, String, u8)>) {
         if self.depth >= MAX_FRAME_DEPTH {
             return;
         }
-        let wanted: HashMap<u32, Url> = frames
+        let wanted: HashMap<u32, (Url, Sandbox)> = frames
             .into_iter()
-            .filter_map(|(frame, url)| Some((frame, Url::parse(&url).ok()?)))
-            .filter(|(frame, url)| {
+            .filter_map(|(frame, url, sandbox)| {
+                let sandbox = Sandbox::from_bits(sandbox).and(self.sandbox);
+                Some((frame, (Url::parse(&url).ok()?, sandbox)))
+            })
+            .filter(|(frame, (url, _))| {
                 // A process asks for a process only for another site than
                 // its own: its own documents are its to load.
                 *frame != 0
@@ -1400,9 +1434,10 @@ impl RemotePage {
             .take(MAX_REMOTE_FRAMES)
             .collect();
         self.frames
-            .retain(|frame, held| wanted.get(frame) == Some(&held.url));
-        for (frame, url) in wanted {
-            if self.frames.contains_key(&frame) {
+            .retain(|frame, held| wanted.get(frame).is_some_and(|(url, _)| *url == held.url));
+        for (frame, (url, sandbox)) in wanted {
+            if let Some(held) = self.frames.get_mut(&frame) {
+                held.sandbox = sandbox;
                 continue;
             }
             // The page and the frames that have a process each hold the
@@ -1415,13 +1450,14 @@ impl RemotePage {
                 None,
                 FRAME_VIEWPORT,
                 Arc::clone(&self.wake),
-                Some(self.embedding()),
+                Some(self.embedding(sandbox)),
             ) {
                 Ok(page) => {
                     self.frames.insert(
                         frame,
                         RemoteFrame {
                             url,
+                            sandbox,
                             page: Box::new(page),
                             waiting: Vec::new(),
                         },
@@ -1435,9 +1471,10 @@ impl RemotePage {
 
     /// A message of this process's page for the window `window` of another
     /// process. It is carried only if the origin the page gives for itself
-    /// is of the site this process is locked to.
+    /// is of the site this process is locked to, or opaque (`null`), as is
+    /// that of a sandboxed document: it speaks for no site.
     fn message_from_page(&mut self, window: u32, message: WindowMessage) {
-        if !origin_of_site(&self.lock, &message.origin) {
+        if message.origin != "null" && !origin_of_site(&self.lock, &message.origin) {
             return;
         }
         if self.embedded {
@@ -1469,7 +1506,9 @@ impl RemotePage {
     fn pump_frames(&mut self) {
         let mut for_page = Vec::new();
         let mut stale = false;
-        let Embedding { top, depth, tree } = self.embedding();
+        let Embedding {
+            top, depth, tree, ..
+        } = self.embedding(self.sandbox);
         for (number, frame) in &mut self.frames {
             frame.page.pump();
             // A new picture of the frame, or a new document that has none
@@ -1504,6 +1543,12 @@ impl RemotePage {
                     continue;
                 }
                 if frame.page.can_host(&url) && !frame.page.is_crashed() {
+                    if frame.page.sandbox != frame.sandbox {
+                        frame.page.sandbox = frame.sandbox;
+                        frame.page.send(&ToRenderer::Embed {
+                            sandbox: frame.sandbox.bits(),
+                        });
+                    }
                     frame.page.load(url, post);
                 } else if let Ok(page) = Self::spawn_with(
                     url,
@@ -1514,6 +1559,7 @@ impl RemotePage {
                         top: top.clone(),
                         depth,
                         tree: Arc::clone(&tree),
+                        sandbox: frame.sandbox,
                     }),
                 ) {
                     *frame.page = page;
@@ -1706,7 +1752,7 @@ fn answer(request: NetworkRequest, lock: &Mutex<SiteLock>) -> NetworkReply {
             commit(&target, loader::post_http(&target, &form))
         }
         NetworkRequest::Script(request) => {
-            if !locked(lock).allows(&request.initiator) {
+            if !locked(lock).may_ask_for(&request.initiator) {
                 return NetworkReply::Script(Err(
                     "the request was sent on behalf of another site".to_owned()
                 ));

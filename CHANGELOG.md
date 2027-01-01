@@ -107,6 +107,14 @@ of the version.
 
 ### Fixed
 
+- Security: the `sandbox` attribute of an `<iframe>` is enforced. Without `allow-scripts` no
+  script nor `on…` attribute of the frame runs; without `allow-same-origin` the frame has an
+  origin of its own and reaches neither its page, its cookies nor its storage; without
+  `allow-forms` and `allow-top-navigation` it does not send forms nor navigate the page. The
+  frames it holds are restricted too, in one process or several.
+- Security: an external script or a module that a frame loads runs in the window of the
+  frame. It ran in that of the page, even for a frame of another origin.
+- `iframe.sandbox = "…"` sets the attribute; it was ignored.
 - Frames: the document of an `<iframe>` is drawn with the rules its scripts add through the
   CSSOM (`insertRule`, as CSS-in-JS libraries do) and with its shadow trees, and a `<link>`
   of its receives `load` or `error`, so that a sheet put on once loaded applies.

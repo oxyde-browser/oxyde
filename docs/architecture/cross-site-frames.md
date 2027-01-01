@@ -59,10 +59,40 @@ State that used to be kept once per page is kept per window or per origin:
 | Uncaught errors | Reported to the window whose code threw |
 | Navigation | A window may navigate the page and its own descendant frames |
 
+## Sandboxed frames
+
+The `sandbox` attribute of an `<iframe>` restricts the document loaded in it
+(`rutilium_content::Sandbox`). The restrictions are read when the document is asked for and
+again when it arrives (either is enough to refuse something), added to those of the document
+that holds the frame, and kept with the realm of its window: changing the attribute afterwards
+counts for the next document, and a script that outlives its frame stays bound.
+
+| Without | What is refused |
+| --- | --- |
+| `allow-scripts` | Every script of the document: inline, linked, modules, inserted later, `on…` attributes. The listeners that a page of the same origin adds from outside are the page's code and still run |
+| `allow-same-origin` | The origin: it is opaque, equal to no other, even for two documents of one address. Nothing else is needed for windows, `contentDocument`, storage and cookies, which all ask `frames::origin_of`. Requests, event streams, WebSockets and workers go out in the name of `about:blank`: `Origin: null`, no `SameSite` cookie, and an answer only if the server allows it |
+| `allow-forms` | Forms are not sent |
+| `allow-top-navigation` | `top.location`, `target=_top`, `history.back()`; a link that the user follows is also let through by `allow-top-navigation-by-user-activation` |
+
+The browser carries the restrictions of a remote frame to its process
+(`ToRenderer::Embed`), and adds those of the document that holds it itself: a renderer process
+cannot give its frames more than it has. A process may send messages of origin `null`, which
+speaks for no site.
+
+Left out: `localStorage` and `document.cookie` of an opaque origin are empty instead of
+throwing; the contents of `<noscript>` are not shown in a frame without scripts; a user's
+gesture does not let a *script* navigate the page; pop-ups and dialogs have nothing to refuse
+yet; style sheets, images and parser-inserted scripts are still requested in the name of the
+page, as for any frame (see the known gaps); an attribute added while the document is on its
+way already counts for it, where the standard keeps to the one in force at the start.
+
+A module is loaded and evaluated once per window, not once per page, and a script or module
+that a frame loads runs in the window of that frame.
+
 Which frames are loaded at all is the embedder's choice
 (`rutilium_content::set_frame_filter`); the browser accepts those of the page's site.
 
-Known gaps: the style sheets and images of a frame are requested in the name of the page, not of the frame's document (the same site as long as only same-site frames are loaded; to be given their own initiator with step 4); a frame of another origin has no cookies of its own; `sandbox` gives no opaque origin; transferable objects (ports, buffers) are
+Known gaps: the style sheets and images of a frame are requested in the name of the page, not of the frame's document (the same site as long as only same-site frames are loaded; to be given their own initiator with step 4); a frame of another origin has no cookies of its own; transferable objects (ports, buffers) are
 refused across origins; `X-Frame-Options` and `frame-ancestors` are not enforced; a script
 that kept the window of a frame from before its load keeps the old, empty one.
 

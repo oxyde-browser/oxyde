@@ -1093,9 +1093,15 @@ static VIEWPORT_HINT: std::sync::Mutex<Option<(f32, f32)>> = std::sync::Mutex::n
 /// frame embedded by a page of another process.
 static EMBEDDED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// The restrictions of the frame this process was told of
+/// ([`rutilium_content::Sandbox::bits`]).
+static SANDBOX: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 /// The pages loaded from now on are embedded by a window of another
-/// process: their `parent` and `top` are that window.
-pub(crate) fn set_embedded() {
+/// process, in a frame under the restrictions `sandbox`: their `parent`
+/// and `top` are that window.
+pub(crate) fn set_embedded(sandbox: rutilium_content::Sandbox) {
+    SANDBOX.store(sandbox.bits(), std::sync::atomic::Ordering::Relaxed);
     EMBEDDED.store(true, std::sync::atomic::Ordering::Relaxed);
 }
 
@@ -1175,6 +1181,9 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
     let mut page = Page::from_source(url, &html, xml);
     if EMBEDDED.load(std::sync::atomic::Ordering::Relaxed) {
         page.set_embedded();
+        page.set_sandbox(rutilium_content::Sandbox::from_bits(
+            SANDBOX.load(std::sync::atomic::Ordering::Relaxed),
+        ));
     }
     // A worker's `importScripts` reads a computed address on the spot.
     page.set_blocking_fetcher(std::sync::Arc::new(fetch_for_script_blocking));

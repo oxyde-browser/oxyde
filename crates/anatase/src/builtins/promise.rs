@@ -40,6 +40,9 @@ pub(crate) enum Job {
         /// Phase : 1 `import.source(…)`, chargement seul puis rejet ; 2
         /// `import.defer(…)`, espace de noms différé.
         source: u8,
+        /// Realm of the code that imports: the module is loaded and run
+        /// there, whichever realm is current when the job runs.
+        realm: usize,
     },
 }
 
@@ -377,7 +380,13 @@ impl Vm {
                 specifier,
                 referrer,
                 source,
-            } => self.run_import(promise, &specifier, &referrer, source),
+                realm,
+            } => {
+                let previous = self.realm();
+                self.set_realm(realm);
+                self.run_import(promise, &specifier, &referrer, source);
+                self.set_realm(previous);
+            }
             Job::Reaction {
                 handler,
                 argument,

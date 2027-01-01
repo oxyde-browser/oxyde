@@ -105,7 +105,7 @@
         throw new global.DOMException("Worker: invalid address", "SyntaxError");
       }
       const local = address.protocol === "blob:" || address.protocol === "data:";
-      if (!local && address.origin !== global.location.origin) {
+      if (!local && address.origin !== global.origin) {
         throw new global.DOMException("Worker: the script must be same-origin", "SecurityError");
       }
       const fail = () => later(() => {
