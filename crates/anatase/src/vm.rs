@@ -20,8 +20,8 @@ use crate::ast::BinaryOp;
 use crate::builtins::promise::Job;
 use crate::bytecode::{FunctionKind, FunctionProto, Op, Reg};
 use crate::heap::{
-    Closure, CoKind, CoState, Coroutine, Heap, IterState, Kind, Object, Property, SavedFrame, Slot,
-    UpId, Upvalue,
+    Closure, CoKind, CoState, Coroutine, Heap, IterState, Kind, Links, Object, Property,
+    SavedFrame, Slot, UpId, Upvalue,
 };
 use crate::value::{
     Concat, JsStr, ObjId, Symbol, Value, number_to_string, remainder, to_int32, to_uint32,
@@ -1050,9 +1050,14 @@ impl Vm {
     /// Force un passage du ramasse-miettes. Sans effet pendant l'exécution
     /// d'une fonction native appelée par un script.
     pub fn collect_garbage(&mut self) {
-        if self.native_depth > 0 {
-            return;
+        if self.native_depth == 0 {
+            self.collect(false);
         }
+    }
+
+    /// Frees what cannot be reached any more; with `young_only`, only among
+    /// what the innermost nested run created (see [`Heap::enter_run`]).
+    fn collect(&mut self, young_only: bool) {
         let modified = self.modified_roots();
         let intr = self.intrinsics;
         let fixed = [
@@ -1135,7 +1140,7 @@ impl Vm {
             .map(|(_, id)| *id)
             .chain(self.frames.iter().filter_map(|f| f.this_cell))
             .collect();
-        self.heap.collect(roots.into_iter(), &open);
+        self.heap.collect(roots.into_iter(), &open, young_only);
     }
 
     // ---- Création d'objets -------------------------------------------------
@@ -1716,9 +1721,9 @@ impl Vm {
         let scope = c.scope;
         let lexical_this = c.bound_this.is_some();
         let this = c.bound_this.clone().unwrap_or(this);
-        let this_cell = c.this_cell;
+        let this_cell = c.links().this_cell;
         let new_target = if proto.kind == FunctionKind::Arrow {
-            c.new_target.clone()
+            c.links().new_target.clone()
         } else {
             new_target
         };
@@ -1902,7 +1907,7 @@ impl Vm {
         let is_arrow = proto.kind == FunctionKind::Arrow;
         // Une fonction fléchée hérite de l'objet d'attache (pour `super`).
         let home = match (&self.heap.get(parent).kind, is_arrow) {
-            (Kind::Closure(c), true) => c.home,
+            (Kind::Closure(c), true) => c.links().home,
             _ => None,
         };
         let function_proto = match (proto.is_async, proto.is_generator) {
@@ -1919,7 +1924,7 @@ impl Vm {
                 Some(parent)
             } else {
                 match &self.heap.get(parent).kind {
-                    Kind::Closure(c) => c.ctor,
+                    Kind::Closure(c) => c.links().ctor,
                     _ => None,
                 }
             };
@@ -1931,18 +1936,14 @@ impl Vm {
                 }
             }
         }
-        let closure = Closure {
-            proto,
-            upvalues,
-            bound_this: is_arrow.then_some(this),
+        let links = Links {
             new_target,
             this_cell,
             ctor,
             home,
-            parent: None,
-            fields: None,
-            scope,
+            ..Links::NONE
         };
+        let closure = Closure::new(proto, upvalues, is_arrow.then_some(this), scope, links);
         Some(
             self.heap
                 .alloc(Object::new(Some(function_proto), Kind::Closure(closure))),
@@ -2174,15 +2175,15 @@ impl Vm {
     /// Exécute le cadre qui vient d'être empilé jusqu'à son retour.
     fn run_nested(&mut self, depth: usize) -> JsResult {
         // Si un cadre JavaScript est déjà actif, on est dans une fonction
-        // native : le ramasse-miettes doit attendre son retour.
-        let nested = depth > 0 || self.native_depth > 0;
-        if nested {
-            self.enter_native()?;
+        // native : le ramasse-miettes ne touche pas à ce qu'elle peut tenir.
+        if depth == 0 && self.native_depth == 0 {
+            return self.run(depth);
         }
+        self.enter_native()?;
+        let around = self.heap.enter_run();
         let result = self.run(depth);
-        if nested {
-            self.native_depth -= 1;
-        }
+        self.heap.leave_run(around);
+        self.native_depth -= 1;
         result
     }
 
@@ -2330,7 +2331,7 @@ impl Vm {
             }
             Kind::Closure(c) => {
                 let kind = c.proto.kind;
-                let fields = c.fields;
+                let fields = c.links().fields;
                 if !c.proto.is_constructor() {
                     return Err(self.type_error("the value is not a constructor"));
                 }
@@ -2390,7 +2391,7 @@ impl Vm {
         if let Some(id) = callee.as_object()
             && let Kind::Closure(c) = &self.heap.get(id).kind
         {
-            let (kind, fields) = (c.proto.kind, c.fields);
+            let (kind, fields) = (c.proto.kind, c.links().fields);
             if !c.proto.is_constructor() {
                 return Err(self.type_error("the value is not a constructor"));
             }
@@ -2900,8 +2901,10 @@ impl Vm {
             }
             self.run_simple_ops();
             self.watch_long_script();
-            if self.heap.should_collect() && self.native_depth == 0 {
-                self.collect_garbage();
+            if self.heap.should_collect()
+                && (self.native_depth == 0 || self.heap.should_collect_young())
+            {
+                self.collect(self.native_depth > 0);
             }
             self.tick(1)?;
             let Some(frame) = self.frames.last_mut() else {
@@ -3434,7 +3437,7 @@ impl Vm {
                         self.frames
                             .last()
                             .and_then(|f| match &self.heap.get(f.closure).kind {
-                                Kind::Closure(c) => c.home,
+                                Kind::Closure(c) => c.links().home,
                                 _ => None,
                             });
                     let base = home
@@ -3964,12 +3967,12 @@ impl Vm {
                     // constructeur qui l'entoure.
                     let closure = match &self.heap.get(closure).kind {
                         Kind::Closure(c) if c.proto.kind == FunctionKind::Arrow => {
-                            c.ctor.unwrap_or(closure)
+                            c.links().ctor.unwrap_or(closure)
                         }
                         _ => closure,
                     };
                     let (parent, fields) = match &self.heap.get(closure).kind {
-                        Kind::Closure(c) => (c.parent, c.fields),
+                        Kind::Closure(c) => (c.links().parent, c.links().fields),
                         _ => (None, None),
                     };
                     if parent.is_none() {
@@ -4182,7 +4185,7 @@ impl Vm {
                             object.proto = Some(parent_ctor);
                         }
                         if let Kind::Closure(c) = &mut object.kind {
-                            c.parent = parent_ctor;
+                            c.links_mut().parent = parent_ctor;
                         }
                     }
                     self.set_reg(proto, Value::Object(proto_id));
@@ -4194,7 +4197,7 @@ impl Vm {
                         .as_object()
                         .map(|id| &mut self.heap.get_mut(id).kind)
                     {
-                        c.home = home;
+                        c.links_mut().home = home;
                     }
                 }
                 Op::SetFields { ctor, func } => {
@@ -4204,7 +4207,7 @@ impl Vm {
                         .as_object()
                         .map(|id| &mut self.heap.get_mut(id).kind)
                     {
-                        c.fields = fields;
+                        c.links_mut().fields = fields;
                     }
                 }
             }
@@ -4318,18 +4321,7 @@ impl Vm {
         this: Value,
     ) -> JsResult {
         let is_async = proto.is_async;
-        let closure = Closure {
-            proto,
-            upvalues: Vec::new(),
-            bound_this: None,
-            new_target: Value::Undefined,
-            this_cell: None,
-            ctor: None,
-            home: None,
-            parent: None,
-            fields: None,
-            scope,
-        };
+        let closure = Closure::new(proto, Vec::new(), None, scope, Links::NONE);
         let id = self.heap.alloc(Object::new(
             Some(self.intrinsics.function_proto),
             Kind::Closure(closure),
@@ -4581,7 +4573,7 @@ impl Vm {
                 self.switch_realm(self.heap.get(saved.closure).realm);
                 // Une flèche async créée avant `super()` relit `this` à la reprise.
                 let this_cell = match &self.heap.get(saved.closure).kind {
-                    Kind::Closure(c) => c.this_cell,
+                    Kind::Closure(c) => c.links().this_cell,
                     _ => None,
                 };
                 let resumed_this = match this_cell {

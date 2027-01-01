@@ -106,6 +106,9 @@ of the version.
 
 ### Changed
 
+- The memory of scripts is freed while a script runs under a built-in function, such as a promise or
+  `forEach`, and no longer only after it, and each object takes 152 bytes instead of 272. On the
+  recording of the Outlook page of microsoft.com, the browser peaks at 1.4 GB instead of 2.4 GB.
 - Styles are computed faster: a rule that waits for an ancestor that is not there is put aside at
   once, and the elements that did not change are left alone. On recordings, the Outlook page of
   microsoft.com shows its content after about 25 s instead of 29 s, and GitHub after 3.2 s instead

@@ -44,7 +44,7 @@ fn map_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let proto = vm.intrinsics.map_proto;
     let map = Value::Object(
         vm.heap
-            .alloc(Object::new(Some(proto), Kind::Map(IndexMap::new()))),
+            .alloc(Object::new(Some(proto), Kind::Map(Box::default()))),
     );
     super::weak::fill(vm, &map, &arg(args, 0), "set", true)?;
     Ok(map)
@@ -55,7 +55,7 @@ fn set_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let proto = vm.intrinsics.set_proto;
     let set = Value::Object(
         vm.heap
-            .alloc(Object::new(Some(proto), Kind::Set(IndexMap::new()))),
+            .alloc(Object::new(Some(proto), Kind::Set(Box::default()))),
     );
     super::weak::fill(vm, &set, &arg(args, 0), "add", false)?;
     Ok(set)
@@ -364,10 +364,10 @@ fn set_contains(vm: &mut Vm, id: ObjId, value: &Value) -> bool {
 }
 
 fn new_set(vm: &mut Vm, items: IndexMap<MapKey, Value>) -> Value {
-    Value::Object(
-        vm.heap
-            .alloc(Object::new(Some(vm.intrinsics.set_proto), Kind::Set(items))),
-    )
+    Value::Object(vm.heap.alloc(Object::new(
+        Some(vm.intrinsics.set_proto),
+        Kind::Set(Box::new(items)),
+    )))
 }
 
 fn set_copy(vm: &mut Vm, id: ObjId) -> IndexMap<MapKey, Value> {
