@@ -4,8 +4,7 @@
 //! règle garde un sélecteur complet, où `&` vaut `:is(sélecteur parent)`.
 //!
 //! LIMITES CONNUES : `@import` et `@container` sont ignorés (les règles d'un
-//! `@container` ne s'appliquent jamais) ; `@layer { … }` est aplati (l'ordre
-//! des couches n'est pas appliqué) ; une déclaration placée après une règle
+//! `@container` ne s'appliquent jamais) ; une déclaration placée après une règle
 //! imbriquée est rangée avant elle ; `&` hors de toute règle ne désigne rien.
 
 use std::sync::Arc;
@@ -194,6 +193,18 @@ pub struct Rule {
     pub declarations: Vec<Declaration>,
     /// Conditions `@media` englobantes (toutes doivent correspondre).
     pub media: Vec<MediaList>,
+    /// Cascade layer the rule stands in: a rank in [`Stylesheet::layers`].
+    pub(crate) layer: Option<usize>,
+}
+
+/// A cascade layer that a sheet names (`@layer a.b;`, `@layer a.b { … }`).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layer {
+    /// Names of the layers around it, then its own. That of a layer without
+    /// a name belongs to it alone.
+    pub(crate) path: Vec<Arc<str>>,
+    /// `@media` conditions around it: a layer counts once they match.
+    pub(crate) media: Vec<MediaList>,
 }
 
 /// Feuille de style analysée.
@@ -203,6 +214,8 @@ pub struct Stylesheet {
     ///
     /// Shared: a copy of the sheet does not copy them.
     pub rules: Arc<Vec<Rule>>,
+    /// Cascade layers, in the order in which the sheet names them.
+    pub layers: Arc<Vec<Layer>>,
     /// Polices déclarées par `@font-face`, dans l'ordre du source.
     pub font_faces: Vec<FontFace>,
     /// Règles `@keyframes`, dans l'ordre du source.
@@ -401,9 +414,10 @@ const MAX_NESTING: usize = 16;
 pub fn parse_stylesheet(source: &str) -> Stylesheet {
     let tokens = tokenize(source);
     let mut sheet = Stylesheet::default();
-    let mut rules = Vec::new();
-    parse_rules(&tokens, &[], &mut rules, 0);
-    sheet.rules = Arc::new(rules);
+    let mut parsed = Parsed::default();
+    parse_rules(&tokens, &Around::default(), &mut parsed, 0);
+    sheet.rules = Arc::new(parsed.rules);
+    sheet.layers = Arc::new(parsed.layers);
     collect_font_faces(&tokens, &mut sheet.font_faces, 0);
     let mut keyframes = Vec::new();
     collect_keyframes(&tokens, &mut keyframes, 0);
@@ -515,14 +529,84 @@ fn supports_condition(tokens: &[Token], depth: usize) -> bool {
     }
 }
 
-fn parse_rules(tokens: &[Token], media: &[MediaList], out: &mut Vec<Rule>, depth: usize) {
+/// What a sheet is made of, as it is read.
+#[derive(Default)]
+struct Parsed {
+    rules: Vec<Rule>,
+    layers: Vec<Layer>,
+}
+
+/// What stands around a rule.
+#[derive(Clone, Default)]
+struct Around {
+    media: Vec<MediaList>,
+    layer: Option<usize>,
+}
+
+impl Around {
+    /// The same, inside a `@media` rule of that condition.
+    fn within(&self, condition: &[Token]) -> Self {
+        let mut inner = self.clone();
+        inner.media.push(parse_media_list(condition));
+        inner
+    }
+}
+
+impl Parsed {
+    /// Notes the layer that `name` gives inside `around`, and its rank;
+    /// `None` if that is not the name of a layer. Without a name, the layer
+    /// is a new one.
+    fn layer(&mut self, name: &[Token], around: &Around) -> Option<usize> {
+        /// Numbers the layers without a name, across all sheets.
+        static UNNAMED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let mut path = around
+            .layer
+            .and_then(|at| self.layers.get(at))
+            .map(|layer| layer.path.clone())
+            .unwrap_or_default();
+        let name = trim(name);
+        if name.is_empty() {
+            let number = UNNAMED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            // No identifier holds a space that is not escaped, and the sheet
+            // cannot tell this number.
+            path.push(Arc::from(format!(" {number}")));
+        } else {
+            for part in name.split(|token| *token == Token::Delim('.')) {
+                let [Token::Ident(word)] = part else {
+                    return None;
+                };
+                path.push(Arc::from(word.as_str()));
+            }
+        }
+        let layer = Layer {
+            path,
+            media: around.media.clone(),
+        };
+        let known = self.layers.iter().position(|other| *other == layer);
+        Some(known.unwrap_or_else(|| {
+            self.layers.push(layer);
+            self.layers.len() - 1
+        }))
+    }
+}
+
+fn parse_rules(tokens: &[Token], around: &Around, out: &mut Parsed, depth: usize) {
     let mut i = 0;
     while i < tokens.len() {
         match &tokens[i] {
             Token::Whitespace | Token::Semicolon | Token::CloseBrace => i += 1,
             Token::AtKeyword(name) => {
                 let end = prelude_end(tokens, i + 1);
+                let prelude = tokens.get(i + 1..end).unwrap_or(&[]);
                 if tokens.get(end) != Some(&Token::OpenBrace) {
+                    // `@layer a, b;` only sets the order of the layers.
+                    if name == "layer" && !trim(prelude).is_empty() {
+                        for layer in split_top_level(prelude, &Token::Comma) {
+                            if !trim(layer).is_empty() {
+                                out.layer(layer, around);
+                            }
+                        }
+                    }
                     i = end + 1;
                     continue;
                 }
@@ -530,14 +614,16 @@ fn parse_rules(tokens: &[Token], media: &[MediaList], out: &mut Vec<Rule>, depth
                 let body = tokens.get(end + 1..close).unwrap_or(&[]);
                 if depth < MAX_NESTING {
                     match name.as_str() {
-                        "media" => {
-                            let mut nested = media.to_vec();
-                            nested.push(parse_media_list(&tokens[i + 1..end]));
-                            parse_rules(body, &nested, out, depth + 1);
+                        "media" => parse_rules(body, &around.within(prelude), out, depth + 1),
+                        "layer" => {
+                            if let Some(layer) = out.layer(prelude, around) {
+                                let mut inner = around.clone();
+                                inner.layer = Some(layer);
+                                parse_rules(body, &inner, out, depth + 1);
+                            }
                         }
-                        "layer" => parse_rules(body, media, out, depth + 1),
-                        "supports" if supports_condition(&tokens[i + 1..end], 0) => {
-                            parse_rules(body, media, out, depth + 1);
+                        "supports" if supports_condition(prelude, 0) => {
+                            parse_rules(body, around, out, depth + 1);
                         }
                         _ => {}
                     }
@@ -552,7 +638,7 @@ fn parse_rules(tokens: &[Token], media: &[MediaList], out: &mut Vec<Rule>, depth
                 }
                 let close = matching_close(tokens, end);
                 let body = tokens.get(end + 1..close).unwrap_or(&[]);
-                parse_style_rule(trim(&tokens[i..end]), body, media, out, depth);
+                parse_style_rule(trim(&tokens[i..end]), body, around, out, depth);
                 i = close + 1;
             }
         }
@@ -564,8 +650,8 @@ fn parse_rules(tokens: &[Token], media: &[MediaList], out: &mut Vec<Rule>, depth
 fn parse_style_rule(
     selector: &[Token],
     body: &[Token],
-    media: &[MediaList],
-    out: &mut Vec<Rule>,
+    around: &Around,
+    out: &mut Parsed,
     depth: usize,
 ) {
     let Some(selectors) = parse_selector_list(selector) else {
@@ -601,10 +687,11 @@ fn parse_style_rule(
     }
     let declarations = parse_declarations(&own);
     if !declarations.is_empty() {
-        out.push(Rule {
+        out.rules.push(Rule {
             selectors,
             declarations,
-            media: media.to_vec(),
+            media: around.media.clone(),
+            layer: around.layer,
         });
     }
     if depth >= MAX_NESTING {
@@ -618,20 +705,25 @@ fn parse_style_rule(
                 let condition = &prelude[1..];
                 match name.as_str() {
                     "media" => {
-                        let mut narrowed = media.to_vec();
-                        narrowed.push(parse_media_list(condition));
+                        let narrowed = around.within(condition);
                         parse_style_rule(selector, inner, &narrowed, out, depth + 1);
                     }
-                    "layer" => parse_style_rule(selector, inner, media, out, depth + 1),
+                    "layer" => {
+                        if let Some(layer) = out.layer(condition, around) {
+                            let mut within = around.clone();
+                            within.layer = Some(layer);
+                            parse_style_rule(selector, inner, &within, out, depth + 1);
+                        }
+                    }
                     "supports" if supports_condition(condition, 0) => {
-                        parse_style_rule(selector, inner, media, out, depth + 1);
+                        parse_style_rule(selector, inner, around, out, depth + 1);
                     }
                     _ => {}
                 }
             }
             Some(_) => {
                 if let Some(resolved) = nest_selector(selector, prelude) {
-                    parse_style_rule(&resolved, inner, media, out, depth + 1);
+                    parse_style_rule(&resolved, inner, around, out, depth + 1);
                 }
             }
             None => {}

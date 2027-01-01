@@ -57,7 +57,13 @@ fn some_rules(sheet: &str, random: &mut Random) -> Stylesheet {
         };
         if c == '}' && depth == 0 {
             if random.below(12) == 0 {
-                kept += &rule;
+                // One time in two, in one of a few layers.
+                let layer = ["a", "b", "b.a", "c"][random.below(4)];
+                kept += &match random.below(6) {
+                    0..3 => rule.clone(),
+                    3 => format!("@layer c, {layer};{rule}"),
+                    _ => format!("@layer {layer} {{ {rule} }}"),
+                };
             }
             rule.clear();
         }

@@ -168,7 +168,8 @@ enum Wide {
     /// personnalisée est héritée, et seules les feuilles de l'auteur en
     /// déclarent : les trois mots-clés reviennent au même.
     Inherit,
-    /// `revert-layer` : la déclaration qui précède dans la cascade.
+    /// `revert-layer` : la déclaration qui précède dans la cascade, made in
+    /// another layer.
     RevertLayer,
 }
 
@@ -190,7 +191,8 @@ fn wide_keyword(tokens: &[Token]) -> Option<Wide> {
 struct Resolver<'a> {
     /// Déclarations de l'élément par nom, dans l'ordre de la cascade : la
     /// dernière l'emporte, les précédentes servent à `revert-layer`.
-    own: HashMap<&'a str, Vec<&'a Tokens>>,
+    /// Each with the number of its layer.
+    own: HashMap<&'a str, Vec<(&'a Tokens, u32)>>,
     inherited: &'a CustomProperties,
     /// Valeurs déjà résolues ; `None` : invalide (cycle, référence vide).
     done: HashMap<Arc<str>, Option<Tokens>>,
@@ -220,11 +222,15 @@ impl Resolver<'_> {
         let mut result = self.inherited.get(name).cloned();
         // De la dernière déclaration vers la première, tant que
         // `revert-layer` renvoie à la précédente.
+        let mut reverted = None;
         for index in (0..count).rev() {
-            let Some(raw) = self.own.get(name).and_then(|list| list.get(index)) else {
+            let Some((raw, layer)) = self.own.get(name).and_then(|list| list.get(index)) else {
                 break;
             };
-            let raw = Arc::clone(raw);
+            let (raw, layer) = (Arc::clone(raw), *layer);
+            if reverted == Some(layer) {
+                continue;
+            }
             let substituted = if has_var(&raw) {
                 let mut out = Vec::new();
                 substitute(&raw, &mut |other| self.value(other), 0, &mut out)
@@ -233,7 +239,7 @@ impl Resolver<'_> {
                 Some(raw)
             };
             match substituted.as_deref().map(wide_keyword) {
-                Some(Some(Wide::RevertLayer)) => {}
+                Some(Some(Wide::RevertLayer)) => reverted = Some(layer),
                 Some(Some(Wide::Inherit)) => break,
                 Some(Some(Wide::Initial)) | None => {
                     result = None;
@@ -260,15 +266,15 @@ impl Resolver<'_> {
 /// référence sans valeur ni repli) n'est pas définie.
 #[must_use]
 pub(crate) fn resolve(
-    own: &[(&Arc<str>, &Tokens)],
+    own: &[(&Arc<str>, &Tokens, u32)],
     inherited: &CustomProperties,
 ) -> CustomProperties {
     if own.is_empty() {
         return inherited.clone();
     }
-    let mut by_name: HashMap<&str, Vec<&Tokens>> = HashMap::new();
-    for (name, tokens) in own {
-        by_name.entry(&***name).or_default().push(*tokens);
+    let mut by_name: HashMap<&str, Vec<(&Tokens, u32)>> = HashMap::new();
+    for (name, tokens, layer) in own {
+        by_name.entry(&***name).or_default().push((*tokens, *layer));
     }
     let mut resolver = Resolver {
         own: by_name,
@@ -278,7 +284,7 @@ pub(crate) fn resolve(
         cyclic: std::collections::HashSet::new(),
     };
     let mut map = HashMap::clone(&inherited.0);
-    for (name, _) in own {
+    for (name, ..) in own {
         match resolver.value(name) {
             Some(value) => {
                 map.insert(Arc::clone(name), value);
@@ -344,7 +350,8 @@ mod tests {
             .iter()
             .map(|(name, value)| (Arc::from(*name), tokens(value)))
             .collect();
-        let refs: Vec<(&Arc<str>, &Tokens)> = owned.iter().map(|(n, t)| (n, t)).collect();
+        let refs: Vec<(&Arc<str>, &Tokens, u32)> =
+            (0..).zip(&owned).map(|(at, (n, t))| (n, t, at)).collect();
         resolve(&refs, inherited)
     }
 
