@@ -1565,7 +1565,7 @@ impl Engine<'_> {
         if self
             .doc
             .element(node)
-            .is_some_and(|e| e.is_html("input") || e.is_html("select"))
+            .is_some_and(|e| e.is_html("input") || e.is_html("select") || e.is_html("textarea"))
         {
             let content = Rect {
                 x: border_box.x + bw.left + pad.left,

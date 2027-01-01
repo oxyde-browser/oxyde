@@ -20,6 +20,10 @@ of the version.
 - `border-radius` for each corner: one to four values, percentages (`50%` makes a disc), elliptical
   corners after a slash, the four `border-*-radius` properties and their logical names. Borders
   whose sides differ follow round corners, and share them by colour.
+- `::placeholder` (and `::-webkit-input-placeholder`): the hint of a field takes the colour, the
+  opacity and the font the page gives it. A field whose label stands in for the hint, like the
+  e-mail field of the GitHub home page, no longer shows one over the other. An empty `<textarea>`
+  shows its hint.
 - Cascade layers: `@layer` blocks and statements are sorted by the order in which the sheets first
   name them, whatever the specificity of their rules, and `revert-layer` goes back to the layer
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.

@@ -363,6 +363,48 @@ impl Engine<'_> {
         })
     }
 
+    /// Style of the hint (`placeholder`) of the field `node`, of style
+    /// `style`. Its opacity goes into its colour.
+    fn hint_style(&self, node: NodeId, style: &ComputedStyle) -> ComputedStyle {
+        let Some(own) = self
+            .styles
+            .pseudo(node, brookite::PseudoElement::Placeholder)
+        else {
+            let mut hint = style.clone();
+            hint.color = brookite::PLACEHOLDER_COLOR;
+            return hint;
+        };
+        let mut hint = ComputedStyle::clone(own);
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "between 0 and 255"
+        )]
+        let alpha = (f32::from(hint.color.a) * hint.opacity.clamp(0.0, 1.0)).round() as u8;
+        hint.color.a = alpha;
+        hint
+    }
+
+    /// Hint of the empty `<textarea>` `node`, over several lines if needed.
+    fn area_hint(&mut self, node: NodeId, style: &ComputedStyle, content: Rect) -> Vec<Fragment> {
+        let hint = self.doc.element(node).and_then(|e| e.attr("placeholder"));
+        let Some(text) = hint.filter(|text| !text.is_empty()).map(str::to_owned) else {
+            return Vec::new();
+        };
+        if !self.doc.text_content(node).is_empty() {
+            return Vec::new();
+        }
+        let hint = self.hint_style(node, style);
+        let mut layout = self.control_line(&text, &hint, node);
+        layout.break_all_lines(Some(content.w));
+        layout.align(Alignment::Start, AlignmentOptions::default());
+        let line = Rect {
+            h: layout.height(),
+            ..content
+        };
+        vec![Self::control_text(layout, content.x, line)]
+    }
+
     /// Champ de texte : valeur ou texte indicatif, et curseur s'il a le focus.
     fn text_field(
         &mut self,
@@ -398,11 +440,12 @@ impl Engine<'_> {
         } else {
             (value.to_owned(), caret, anchor, false)
         };
-        let mut shown = style.clone();
-        if muted {
-            shown.color.a = shown.color.a / 2 + shown.color.a / 16;
-        }
-        let layout = self.control_line(&text, &shown, node);
+        let layout = if muted {
+            let hint = self.hint_style(node, style);
+            self.control_line(&text, &hint, node)
+        } else {
+            self.control_line(&text, style, node)
+        };
         let height = layout.height();
         #[expect(
             clippy::cast_possible_truncation,
@@ -505,6 +548,9 @@ impl Engine<'_> {
             }
             return fragments;
         }
+        if element.is_html("textarea") {
+            return self.area_hint(node, style, content);
+        }
         if !element.is_html("input") {
             return Vec::new();
         }
@@ -583,5 +629,58 @@ mod tests {
     fn the_indent_of_a_text_area_does_not_shift_its_caret() {
         assert_eq!(caret_at_the_end(""), Some(3));
         assert_eq!(caret_at_the_end("text-indent:40px"), Some(3));
+    }
+
+    /// Colour and number of lines of the text shown in the only field of `html`.
+    fn shown(html: &str) -> Option<(brookite::Color, usize)> {
+        fn find(fragment: &Fragment) -> Option<(brookite::Color, usize)> {
+            match fragment {
+                Fragment::Box(b) => b.children.iter().find_map(find),
+                Fragment::Text(t) if !t.boxes.is_empty() => t.boxes.iter().find_map(find),
+                Fragment::Text(t) => {
+                    let run = t
+                        .layout
+                        .lines()
+                        .flat_map(|l| l.items())
+                        .find_map(|i| match i {
+                            rutilium_text::parley::PositionedLayoutItem::GlyphRun(run) => Some(run),
+                            rutilium_text::parley::PositionedLayoutItem::InlineBox(_) => None,
+                        })?;
+                    let [r, g, b, a] = run.style().brush.color;
+                    let color = brookite::Color { r, g, b, a };
+                    Some((color, t.layout.len()))
+                }
+            }
+        }
+        let doc = rutilium_html::parse_document(html);
+        let viewport = brookite::Viewport {
+            width: 400.0,
+            height: 600.0,
+        };
+        let sheets = brookite::collect_style_elements(&doc);
+        let styles = brookite::compute_styles(&doc, &sheets, viewport);
+        let mut text = rutilium_text::TextContext::new();
+        let tree = crate::layout_document(&doc, &styles, &mut text, viewport, &|_| None);
+        tree.root.as_ref().and_then(find)
+    }
+
+    #[test]
+    fn the_hint_of_a_field_follows_its_style() {
+        let gray = brookite::PLACEHOLDER_COLOR;
+        assert_eq!(
+            shown("<input placeholder=hint style='color:red'>"),
+            Some((gray, 1))
+        );
+        let faint = shown("<style>::placeholder{opacity:0}</style><input placeholder=hint>");
+        assert_eq!(faint.map(|(color, _)| color.a), Some(0));
+        let area = "placeholder='a hint of several words' style='width:60px'";
+        let (color, lines) = shown(&format!("<textarea {area}></textarea>")).expect("a hint");
+        assert_eq!(color, gray);
+        assert!(lines > 1);
+        let red = brookite::Color::rgb(255, 0, 0);
+        assert_eq!(
+            shown("<textarea placeholder=hint style='color:red'>text</textarea>"),
+            Some((red, 1))
+        );
     }
 }
