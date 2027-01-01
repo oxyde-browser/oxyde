@@ -7,7 +7,7 @@
 //!
 //! LIMITES CONNUES (suivies dans `conformance/`) :
 //! - pour `flex` et `grid`, voir les modules [`flex`] et [`grid`] ;
-//! - tableaux : cellules de largeur égale, pas d'algorithme de tableau automatique ;
+//! - tableaux : voir le module [`table`] ; des cellules hors de tout tableau s'empilent ;
 //! - pas de flottants (`float`) ; `position: sticky` est mis en page comme `relative` sans décalage, et retenu dans la
 //!   partie visible à la composition (`rutilium_paint::Sticky`) ;
 //! - une boîte positionnée est peinte après le contenu de son bloc conteneur,
@@ -2162,9 +2162,8 @@ impl Engine<'_> {
         height: Option<f32>,
         depth: usize,
     ) -> (Vec<Fragment>, f32) {
-        let mut fragments = Vec::new();
         if depth > MAX_DEPTH {
-            return (fragments, 0.0);
+            return (Vec::new(), 0.0);
         }
         let mut children = Vec::new();
         self.flow_children(node, &mut children, depth);
@@ -2173,7 +2172,7 @@ impl Engine<'_> {
             return self.layout_table(node, x, y, width, height, depth);
         }
         if style.display == Display::TableRow {
-            return self.layout_stray_row(node, style, x, y, width, depth);
+            return self.layout_stray_row(node, style, x, y, width, height, depth);
         }
         if style.flex_container {
             return self.layout_flex(style, node, &children, x, y, width, height, depth);
@@ -2181,7 +2180,23 @@ impl Engine<'_> {
         if style.grid_container {
             return self.layout_grid(style, node, &children, x, y, width, height, depth);
         }
+        self.layout_flow(node, style, children, x, y, width, height, depth)
+    }
 
+    /// Lays out `children`, from the element `node`, as blocks and lines.
+    #[expect(clippy::too_many_arguments, reason = "boîte de contenu explicite")]
+    fn layout_flow(
+        &mut self,
+        node: NodeId,
+        style: &Arc<ComputedStyle>,
+        children: Vec<NodeId>,
+        x: f32,
+        y: f32,
+        width: f32,
+        height: Option<f32>,
+        depth: usize,
+    ) -> (Vec<Fragment>, f32) {
+        let mut fragments = Vec::new();
         if style.display == Display::ListItem
             && let Some(marker) = self.list_marker(node, style, x, y)
         {
@@ -3724,6 +3739,67 @@ mod tests {
         assert_eq!(b.x, a.x + a.w, "pas d'espacement en mode fusionné");
         assert_eq!(b.w, 32.0, "la bordure commune n'est comptée qu'une fois");
         assert_eq!(i.y - b.y, 2.0 + 40.0, "contenu centré verticalement");
+    }
+
+    #[test]
+    fn what_is_not_a_cell_shares_an_anonymous_one() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} .t{display:table} .c{display:table-cell;width:30px;height:20px}\
+             .b{width:50px;height:10px} .a{position:absolute;width:5px;height:5px}</style>\
+             <div class=t><div id=a1 class=b></div><div id=a2 class=b></div></div>\
+             <div class=t><div id=b1 class=b></div> <div id=b2 class=c></div>\
+             <div id=b3 class=b></div><div id=b4 class=b></div></div>\
+             <div class=t id=text>some text</div>\
+             <div class=t id=out><div id=o class=a></div> <div id=oc class=c></div></div>",
+            800.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.x, r.y)
+        };
+        assert_eq!((at("a1"), at("a2")), ((0.0, 0.0), (0.0, 10.0)), "stacked");
+        assert_eq!((at("b1").0, at("b2")), (0.0, (50.0, 20.0)));
+        assert_eq!((at("b3"), at("b4")), ((80.0, 20.0), (80.0, 30.0)));
+        let text = rect(&doc, &tree, "text");
+        assert!(text.w > 20.0 && text.h > 10.0, "text shows: {text:?}");
+        assert_eq!(at("o"), at("oc"), "a box out of flow takes no column");
+        assert_eq!(rect(&doc, &tree, "out").w, 30.0);
+    }
+
+    #[test]
+    fn percentage_heights_refer_to_a_cell_of_known_height() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} table{border-spacing:0} td{padding:0} i{display:block}\
+             .f{height:100%}</style>\
+             <table height=200><tr style='height:80px'><td><i id=a style='height:50%'></i>\
+             <tr><td><i id=b class=f>x</i></table>\
+             <table><tr><td style='height:60px'><i id=c class=f></i><td style='height:70px'></table>\
+             <table><tr><td><i id=d class=f></i><td style='height:70px'></table>\
+             <div style='display:table;height:90px'><i id=e class=f></i></div>",
+            800.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.y, r.h)
+        };
+        // The row without a height takes what the other leaves.
+        assert_eq!((at("a"), at("b")), ((20.0, 40.0), (80.0, 120.0)));
+        assert_eq!(at("c"), (200.0, 70.0));
+        assert_eq!(
+            at("d").1,
+            0.0,
+            "neither the cell nor the table has a height"
+        );
+        assert_eq!(at("e"), (340.0, 90.0));
+    }
+
+    #[test]
+    fn nested_cells_of_known_height_are_laid_out_few_times() {
+        let open = "<table style='height:100%'><tr><td style='height:9px'><i>a</i>".repeat(60);
+        crate::cache::LAID_OUT.with(|count| count.set(0));
+        layout(&format!("<div style='height:500px'>{open}</div>"), 800.0);
+        let count = crate::cache::LAID_OUT.with(std::cell::Cell::get);
+        assert!(count < 20_000, "{count} boxes laid out");
     }
 
     #[test]

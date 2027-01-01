@@ -157,15 +157,18 @@ impl Lexer {
         // times in a large script: finding the line must not walk the
         // source from its start each time.
         let starts = self.line_starts.get_or_init(|| {
-            std::iter::once(0)
-                .chain(
-                    self.src
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, c)| **c == '\n')
-                        .map(|(at, _)| at + 1),
-                )
-                .collect()
+            /// Characters looked at together: a minified script has few
+            /// lines, and most groups none.
+            const GROUP: usize = 64;
+            let mut starts = vec![0];
+            for (rank, group) in self.src.chunks(GROUP).enumerate() {
+                if group.iter().filter(|c| **c == '\n').count() == 0 {
+                    continue;
+                }
+                let ends = group.iter().enumerate().filter(|(_, c)| **c == '\n');
+                starts.extend(ends.map(|(at, _)| rank * GROUP + at + 1));
+            }
+            starts
         });
         let index = index.min(self.src.len());
         // Lines that start at or before `index`: never zero.
@@ -754,6 +757,13 @@ mod tests {
         assert_eq!(at(500), (4, 3));
         // A copy made to read ahead shares the line table.
         assert_eq!(lexer.clone().error_at(3, "x").line, 2);
+        // Line breaks on both sides of a group of characters.
+        for before in 60..70 {
+            let lexer = Lexer::new(&format!("{}\n\nb", "a".repeat(before)));
+            let error = lexer.error_at(before + 2, "x");
+            assert_eq!((error.line, error.column), (3, 1));
+            assert_eq!(lexer.error_at(before, "x").line, 1);
+        }
     }
 
     fn toks(src: &str) -> Vec<Tok> {
