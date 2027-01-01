@@ -50,6 +50,7 @@ struct SpaceKey {
     cb_h: Option<u32>,
     fixed_h: Option<u32>,
     soft_h: bool,
+    through: bool,
     /// Whether the box has a block formatting context of its own, which
     /// its parent also decides.
     bfc: bool,
@@ -370,6 +371,7 @@ impl Engine<'_> {
             cb_h: space.cb_h.map(f32::to_bits),
             fixed_h: space.fixed_h.map(f32::to_bits),
             soft_h: space.soft_h,
+            through: space.through,
             bfc,
         };
         if let Some(fragment) = self.kept_box(node, style, key, depth) {

@@ -1220,6 +1220,7 @@ impl Engine<'_> {
             cb_h: height,
             fixed_h: None,
             soft_h: false,
+            through: false,
         };
         let fragment = self.layout_box(node, &style, space, depth);
         self.out_of_flow.truncate(waiting);
@@ -1383,6 +1384,7 @@ impl Engine<'_> {
             cb_h: area_h,
             fixed_h,
             soft_h: false,
+            through: false,
         };
         let fragment = self.layout_box(node, &style, space, depth);
         item.out_of_flow = self.out_of_flow.split_off(waiting);

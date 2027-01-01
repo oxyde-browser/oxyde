@@ -165,6 +165,7 @@ impl Engine<'_> {
             cb_h,
             fixed_h: None,
             soft_h: false,
+            through: false,
         };
         let fragment = self.layout_box(node, style, space, depth);
         let outer_w = fragment.border_box.w + margin.left + margin.right;

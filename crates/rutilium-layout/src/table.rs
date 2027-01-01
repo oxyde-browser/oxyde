@@ -854,6 +854,7 @@ impl Engine<'_> {
             cb_h: None,
             fixed_h: None,
             soft_h: false,
+            through: false,
         };
         let fragment = self.layout_box(node, style, space, depth);
         let end = fragment.border_box.y + fragment.border_box.h + px(style.margin.bottom, width);
@@ -963,6 +964,7 @@ impl Engine<'_> {
                 cb_h: None,
                 fixed_h: None,
                 soft_h: false,
+                through: false,
             };
             // La hauteur demandée par la cellule est un minimum pour sa
             // rangée : la cellule est mise en page à la hauteur de son
