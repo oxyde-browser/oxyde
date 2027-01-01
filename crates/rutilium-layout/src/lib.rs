@@ -2172,7 +2172,7 @@ impl Engine<'_> {
             return self.layout_table(node, x, y, width, height, depth);
         }
         if style.display == Display::TableRow {
-            return self.layout_stray_row(node, style, x, y, width, depth);
+            return self.layout_stray_row(node, style, x, y, width, height, depth);
         }
         if style.flex_container {
             return self.layout_flex(style, node, &children, x, y, width, height, depth);

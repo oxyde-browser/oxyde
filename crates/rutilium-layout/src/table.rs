@@ -999,6 +999,7 @@ impl Engine<'_> {
 
     /// Rangée hors de tout tableau : elle forme un tableau anonyme.
     #[inline(never)]
+    #[expect(clippy::too_many_arguments, reason = "boîte de contenu explicite")]
     pub(crate) fn layout_stray_row(
         &mut self,
         node: NodeId,
@@ -1006,6 +1007,7 @@ impl Engine<'_> {
         x: f32,
         y: f32,
         width: f32,
+        height: Option<f32>,
         depth: usize,
     ) -> (Vec<Fragment>, f32) {
         let mut row = self.table_row_source(node, depth);
@@ -1018,7 +1020,7 @@ impl Engine<'_> {
             }],
         };
         self.plan_table(node, style, source, None, width, 0.0, depth);
-        self.layout_table(node, x, y, width, None, depth)
+        self.layout_table(node, x, y, width, height, depth)
     }
 
     /// Met en page le tableau planifié pour `node` dans la boîte de contenu
@@ -1151,7 +1153,7 @@ impl Engine<'_> {
                 out_of_flow,
                 natural,
                 wanted: natural.max(wanted_h),
-                awaits: awaits && (height.is_some() || cell.style.height != Size::Auto),
+                awaits: awaits && (height.is_some() || matches!(cell.style.height, Size::Px(_))),
                 baseline,
             });
         }
