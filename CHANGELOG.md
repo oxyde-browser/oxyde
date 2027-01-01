@@ -120,6 +120,9 @@ of the version.
 - The icons of YouTube's side menu show. `document.all` exists, with the behaviour that the
   standard gives it: a page that compares a missing value with it no longer takes every
   missing value for a suspicious one.
+- `<center>` and the `align` attribute place the blocks they hold, and a table of a page
+  without a doctype no longer inherits the text alignment and font around it: Hacker News
+  reads as it should. `document.compatMode` tells such a page apart.
 - A button centres its content in both directions, and the width and height given to it
   include its borders. Form controls no longer take the letter case, the spacing or the line
   height of the page around them.

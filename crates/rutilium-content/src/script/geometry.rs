@@ -20,7 +20,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anatase::{JsResult, Value, Vm};
-use brookite::{BorderStyle, Color, ComputedStyle, Display, LineHeight, Size, StyleMap};
+use brookite::{BorderStyle, Color, ComputedStyle, Display, LineHeight, Size, StyleMap, TextAlign};
 use rutilium_dom::{Document, NodeId};
 use rutilium_layout::{Fragment, Rect};
 use rutilium_text::TextContext;
@@ -836,7 +836,12 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
             LineHeight::Number(n) => px(n * style.font_size),
             LineHeight::Px(v) => px(v),
         },
-        "text-align" => format!("{:?}", style.text_align).to_ascii_lowercase(),
+        "text-align" => match style.text_align {
+            TextAlign::WebkitLeft => "-webkit-left".to_owned(),
+            TextAlign::WebkitRight => "-webkit-right".to_owned(),
+            TextAlign::WebkitCenter => "-webkit-center".to_owned(),
+            other => format!("{other:?}").to_ascii_lowercase(),
+        },
         "white-space" => match format!("{:?}", style.white_space).as_str() {
             "PreWrap" => "pre-wrap".to_owned(),
             "PreLine" => "pre-line".to_owned(),

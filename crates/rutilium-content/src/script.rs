@@ -1209,7 +1209,12 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
         )),
         "wholeText" if matches!(links.data, NodeData::Text(_)) => string(&doc.whole_text(node)),
         "characterSet" | "charset" | "inputEncoding" if is_document => string("UTF-8"),
-        "compatMode" if is_document => string("CSS1Compat"),
+        "compatMode" if is_document => {
+            // The mode is that of the page: a document made by a script is
+            // never in quirks mode.
+            let quirks = node == doc.root() && doc.quirks_mode == rutilium_dom::QuirksMode::Quirks;
+            string(if quirks { "BackCompat" } else { "CSS1Compat" })
+        }
         "contentType" if is_document => string(
             u32::try_from(data)
                 .ok()

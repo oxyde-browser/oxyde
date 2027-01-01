@@ -5531,6 +5531,22 @@ mod tests {
     }
 
     #[test]
+    fn only_the_page_itself_is_in_quirks_mode() {
+        for (doctype, mode) in [("", "BackCompat"), ("<!doctype html>", "CSS1Compat")] {
+            let mut p = page(&format!(
+                "{doctype}<p id=p></p><script>
+                   const made = document.implementation.createHTMLDocument('');
+                   document.getElementById('p').textContent =
+                     document.compatMode + ' ' + made.compatMode;
+                 </script>"
+            ));
+            p.run_scripts();
+            let seen = body_text(&p);
+            assert!(seen.contains(&format!("{mode} CSS1Compat")), "{seen}");
+        }
+    }
+
+    #[test]
     fn generated_bindings_are_up_to_date() {
         // Le fichier versionné doit être exactement ce que le générateur
         // produit à partir des fichiers IDL.
