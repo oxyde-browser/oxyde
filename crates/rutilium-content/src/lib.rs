@@ -474,7 +474,7 @@ fn sheet_sources(doc: &Document, base: &Url) -> u64 {
             if !style && !el.is_html("link") {
                 continue;
             }
-            (node, scope, in_noscript(doc, node)).hash(&mut hasher);
+            (node, scope, is_inert(doc, node)).hash(&mut hasher);
             el.attr("media").hash(&mut hasher);
             if style {
                 doc.sheet_text(node).hash(&mut hasher);
@@ -1723,11 +1723,13 @@ fn is_script_data(url: &Url) -> bool {
     .any(|known| essence.eq_ignore_ascii_case(known))
 }
 
-/// Vrai si `node` est dans un `<noscript>` : les scripts étant actifs, son
-/// contenu est inerte.
-fn in_noscript(doc: &Document, node: NodeId) -> bool {
-    doc.ancestors(node)
-        .any(|a| doc.element(a).is_some_and(|e| e.is_html("noscript")))
+/// True if `node` is in a `<noscript>` or a `<template>`: what they hold is
+/// inert, its sheets and images too.
+fn is_inert(doc: &Document, node: NodeId) -> bool {
+    doc.ancestors(node).any(|a| {
+        doc.element(a)
+            .is_some_and(|e| e.is_html("noscript") || e.is_html("template"))
+    })
 }
 
 /// Adresse de l'image d'un `<img>` et sa densité (pixels d'image par pixel
@@ -1758,7 +1760,7 @@ fn is_lazy(doc: &Document, node: NodeId) -> bool {
 /// frame show.
 fn frame_image_targets(doc: &Document, base: &Url, viewport: Viewport) -> Vec<Url> {
     doc.descendants(doc.root())
-        .filter(|node| !in_noscript(doc, *node))
+        .filter(|node| !is_inert(doc, *node))
         .filter_map(|node| {
             let el = doc.element(node).filter(|el| el.is_html("img"))?;
             image_target(doc, node, el, base, viewport).map(|(url, _)| url)
@@ -1789,7 +1791,7 @@ fn collect_images(
         let Some(el) = doc.element(node) else {
             continue;
         };
-        if !el.is_html("img") || in_noscript(doc, node) {
+        if !el.is_html("img") || is_inert(doc, node) {
             continue;
         }
         let Some((target, density)) = image_target(doc, node, el, base, viewport) else {
@@ -1854,8 +1856,9 @@ fn collect_sheets(
         let Some(el) = doc.element(node) else {
             continue;
         };
-        // Le contenu d'un `<noscript>` est inerte : ses feuilles aussi.
-        if in_noscript(doc, node) {
+        // Le contenu d'un `<noscript>` ou d'un `<template>` est inerte : ses
+        // feuilles aussi.
+        if is_inert(doc, node) {
             continue;
         }
         if brookite::is_style_element(el) {
@@ -1933,7 +1936,7 @@ impl Page {
             };
             // Les scripts sont actifs : le contenu d'un `<noscript>` est
             // inerte, ses images, cadres et scripts ne sont pas chargés.
-            if in_noscript(&doc, node) {
+            if is_inert(&doc, node) {
                 continue;
             }
             if el.is_html("iframe") && frames.len() < MAX_FRAMES {
@@ -10985,6 +10988,29 @@ mod tests {
                  close:accord"
             )
         );
+    }
+
+    #[test]
+    fn what_a_template_holds_is_inert() {
+        let mut p = page(
+            "<body><style>p { width: 10px }</style><p id=p>t</p>
+             <template id=t><style>p { width: 20px }</style><img src='/a.png'></template>
+             <script>
+               const out = [document.styleSheets.length, getComputedStyle(p).width];
+               document.body.append(t.content.cloneNode(true));
+               out.push(document.styleSheets.length, getComputedStyle(p).width);
+               document.body.setAttribute('data-out', out.join(' '));
+             </script>",
+        );
+        assert!(p.pending_images().is_empty());
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some("1 10px 2 20px")
+        );
+        assert_eq!(p.pending_images().len(), 1);
     }
 
     #[test]

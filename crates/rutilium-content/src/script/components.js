@@ -1326,6 +1326,8 @@
     && element.hasAttribute("href");
   function sheetOf(element) {
     if (!element.isConnected || element.hasAttribute("data-rutilium-adopted")) return null;
+    // What a template holds stays under it until a script reads `content`.
+    if (element.closest("template") !== null) return null;
     const link = element.localName === "link";
     if (link && !isSheetLink(element)) return null;
     const source = link ? element.getAttribute("href") : element.textContent;
