@@ -2055,45 +2055,67 @@ impl Page {
             }
         }
         // The same sheet may be awaited by the document of a frame.
-        let mut in_frame = false;
-        for slot in self.frame_sheets.values_mut().flatten() {
-            if let SheetSlot::External { url: u, sheet, .. } = slot
-                && u == url
-                && sheet.is_none()
-            {
-                let mut parsed = parse_stylesheet(css);
-                parsed.rewrite_image_urls(|raw| u.join(raw).ok().map(String::from));
-                *sheet = Some(parsed);
-                in_frame = true;
+        let mut awaited_by: Vec<Option<NodeId>> = found.then_some(None).into_iter().collect();
+        for (element, slots) in &mut self.frame_sheets {
+            for slot in slots {
+                if let SheetSlot::External { url: u, sheet, .. } = slot
+                    && u == url
+                    && sheet.is_none()
+                {
+                    let mut parsed = parse_stylesheet(css);
+                    parsed.rewrite_image_urls(|raw| u.join(raw).ok().map(String::from));
+                    *sheet = Some(parsed);
+                    if !awaited_by.contains(&Some(*element)) {
+                        awaited_by.push(Some(*element));
+                    }
+                }
             }
         }
-        self.dirty |= found || in_frame;
-        if in_frame && !found {
-            if self.collect_all_fonts() {
-                self.sync_layout_env();
-            }
-            return true;
+        if awaited_by.is_empty() {
+            return false;
         }
-        if found {
-            self.collect_all_fonts();
+        self.dirty = true;
+        if self.collect_all_fonts() || found {
             self.sync_layout_env();
-            self.dispatch_sheet_event(url, event);
         }
-        found
+        self.dispatch_sheet_event(url, event, &awaited_by);
+        true
+    }
+
+    /// The roots under which `<link>` elements ask for resources: the document
+    /// of the page (`None`) and those of its loaded frames, by `<iframe>`
+    /// element, each with the address its relative addresses are resolved
+    /// against.
+    fn link_scopes(&mut self) -> Vec<(Option<NodeId>, NodeId, Url)> {
+        let mut scopes = vec![(None, self.doc.root(), self.base.clone())];
+        if let Some(engine) = self.engine.as_mut() {
+            for (element, document) in engine.frame_documents(&self.doc) {
+                scopes.push((Some(element), document, self.frame_base(element).clone()));
+            }
+        }
+        scopes
     }
 
     /// Fires `kind` (`load` or `error`) on every `<link rel=stylesheet>`
-    /// of the document whose sheet is at `url`. Script loaders wait for
+    /// whose sheet is at `url`, in the documents that awaited it (the page,
+    /// `None`, or the frame of an `<iframe>` element). Script loaders wait for
     /// this event before they go on (a bundler's CSS chunk, for one).
     ///
     /// A sheet that arrives before the page has a script engine (a
     /// `<link>` of the source, fetched before the scripts run) is noted:
     /// its event is fired by [`Page::pump_link_events`] once scripts ran.
-    fn dispatch_sheet_event(&mut self, url: &Url, kind: &'static str) {
+    fn dispatch_sheet_event(
+        &mut self,
+        url: &Url,
+        kind: &'static str,
+        awaited_by: &[Option<NodeId>],
+    ) {
         let links: Vec<NodeId> = self
-            .doc
-            .descendants(self.doc.root())
-            .filter(|&node| {
+            .link_scopes()
+            .iter()
+            .filter(|(owner, ..)| awaited_by.contains(owner))
+            .flat_map(|(_, scope, base)| self.doc.descendants(*scope).map(move |node| (node, base)))
+            .filter(|&(node, base)| {
                 self.doc.element(node).is_some_and(|el| {
                     el.is_html("link")
                         && el
@@ -2101,10 +2123,11 @@ impl Page {
                             .is_some_and(|r| attr_has_token(r, "stylesheet"))
                         && el
                             .attr("href")
-                            .and_then(|h| self.base.join(h).ok())
+                            .and_then(|h| base.join(h).ok())
                             .is_some_and(|target| target == *url)
                 })
             })
+            .map(|(node, _)| node)
             .collect();
         let Some(mut engine) = self.engine.take() else {
             self.link_events
@@ -2132,7 +2155,11 @@ impl Page {
             return;
         }
         self.preloads_scanned = Some(self.doc.version());
-        for node in self.doc.descendants(self.doc.root()) {
+        let scopes = self.link_scopes();
+        for node in scopes
+            .iter()
+            .flat_map(|(_, scope, _)| self.doc.descendants(*scope))
+        {
             let Some(el) = self.doc.element(node).filter(|el| el.is_html("link")) else {
                 continue;
             };
@@ -4067,16 +4094,15 @@ impl Page {
     }
 
     /// Copy of the document of the frame `element`, as a document of its
-    /// own, and the address its relative addresses are resolved against.
-    fn frame_copy(&self, element: NodeId, document: NodeId) -> (Document, Url) {
-        let mut copy = Document::new();
-        let children: Vec<NodeId> = self.doc.children(document).collect();
-        for child in children {
-            let imported = copy.import(&self.doc, child);
-            let root = copy.root();
-            copy.append_child(root, imported);
-        }
-        (copy, self.frame_base(element).clone())
+    /// own, with the node each of its nodes was made from, and the address
+    /// its relative addresses are resolved against.
+    fn frame_copy(
+        &self,
+        element: NodeId,
+        document: NodeId,
+    ) -> (Document, Vec<Option<NodeId>>, Url) {
+        let (copy, origin) = self.doc.copy_of_document(document);
+        (copy, origin, self.frame_base(element).clone())
     }
 
     /// The address of the document shown in the frame `element`: the last
@@ -4140,7 +4166,7 @@ impl Page {
             .retain(|element, _| documents.iter().any(|(e, _)| e == element));
         let mut copies = Vec::new();
         for (element, document) in documents {
-            let (copy, base) = self.frame_copy(element, document);
+            let (copy, _, base) = self.frame_copy(element, document);
             let previous = self.frame_sheets.remove(&element).unwrap_or_default();
             self.frame_sheets.insert(
                 element,
@@ -4279,7 +4305,7 @@ impl Page {
     ) -> (DisplayList, FrameView) {
         /// Frames held by frames are drawn this deep.
         const MAX_DEPTH: usize = 4;
-        let (copy, base) = self.frame_copy(element, document);
+        let (copy, origin, base) = self.frame_copy(element, document);
         let sheets = match self.frame_sheets.get(&element) {
             Some(slots) => usable_sheets(slots),
             None => usable_sheets(&collect_sheets(
@@ -4331,17 +4357,6 @@ impl Page {
                 && let Some(image) = self.frame_images.entry(url).or_default().image.clone()
             {
                 backgrounds.insert(raw, image);
-            }
-        }
-        // The copy keeps the order of the document: its nodes are
-        // matched with the document's, one for one.
-        let mut origin = vec![None; copy.len()];
-        for (inner, outer) in copy
-            .descendants(copy.root())
-            .zip(self.doc.descendants(document))
-        {
-            if let Some(slot) = origin.get_mut(inner.index()) {
-                *slot = Some(outer);
             }
         }
         // The frames that this document holds, by element of the copy.
@@ -9113,6 +9128,54 @@ mod tests {
             }),
             "{items:?}"
         );
+    }
+
+    #[test]
+    fn a_frame_shows_the_sheets_its_scripts_make() {
+        use rutilium_paint::DisplayItem;
+        let mut text = TextContext::new();
+        // Rules added one by one, as CSS-in-JS libraries do; a sheet put on
+        // once it is loaded; a shadow tree with its own sheet.
+        let mut p = page(
+            "<body style='margin:0'>
+             <iframe src='inner.html' style='border:0;width:100px;height:60px;display:block'></iframe>",
+        );
+        let frame = Url::parse("https://exemple.test/dossier/inner.html").expect("url");
+        assert!(p.set_frame(
+            &frame,
+            Some(
+                "<body style='margin:0'><style id=s></style>
+                 <link rel=stylesheet media=print href='look.css' onload='this.media=\"all\"'>
+                 <div id=rule></div><div id=linked></div><div id=host></div>
+                 <script>
+                   document.getElementById('s').sheet.insertRule(
+                     '#rule { width: 41px; height: 5px; background: rgb(1, 2, 3) }', 0);
+                   document.getElementById('host').attachShadow({ mode: 'open' }).innerHTML =
+                     '<style>p { margin: 0; width: 43px; height: 5px; background: rgb(1, 2, 3) }</style><p></p>';
+                 </script>"
+            )
+        ));
+        p.run_scripts();
+        p.load_ready_frames();
+        let sheet = Url::parse("https://exemple.test/dossier/look.css").expect("url");
+        assert_eq!(p.pending_stylesheets(), vec![sheet.clone()]);
+        assert!(p.set_stylesheet(
+            &sheet,
+            "#linked { width: 42px; height: 5px; background: rgb(1, 2, 3) }"
+        ));
+        p.update(&mut text, VIEWPORT);
+        let widths: Vec<f32> = p
+            .display_list()
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                DisplayItem::Rect { rect, color, .. } if *color == Color::rgb(1, 2, 3) => {
+                    Some(rect.w)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(widths, [41.0, 42.0, 43.0]);
     }
 
     #[test]
