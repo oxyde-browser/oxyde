@@ -121,6 +121,10 @@ partial interface Element {
   [CEReactions] undefined insertAdjacentHTML(DOMString position, (TrustedHTML or DOMString) string);
 };
 
+partial interface Range {
+  [CEReactions, NewObject] DocumentFragment createContextualFragment((TrustedHTML or DOMString) string);
+};
+
 // Web Storage (https://html.spec.whatwg.org/multipage/webstorage.html).
 [Exposed=Window]
 interface Storage {
