@@ -251,6 +251,12 @@ impl Stylesheet {
             && self.media == other.media
     }
 
+    /// Whether copies of this sheet are in use elsewhere.
+    #[must_use]
+    pub fn is_shared(&self) -> bool {
+        Arc::strong_count(&self.rules) > 1
+    }
+
     /// Récrit l'adresse de chaque image de fond (`url(…)`) des règles :
     /// `rewrite` rend la nouvelle adresse, ou `None` pour garder l'ancienne.
     /// Sert à rapporter les adresses relatives à l'adresse de la feuille.

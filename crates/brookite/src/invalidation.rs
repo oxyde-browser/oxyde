@@ -308,6 +308,14 @@ impl Sought {
         });
     }
 
+    /// Calls `f` with every subject that looks for something.
+    fn every<'a>(&'a self, mut f: impl FnMut(&'a Seekers)) {
+        f(&self.any);
+        for map in [&self.ids, &self.classes, &self.tags, &self.attrs] {
+            map.values().for_each(&mut f);
+        }
+    }
+
     /// Calls `f` with the subjects that may have been looking for `element`.
     fn seekers<'a>(&'a self, element: &ElementData, mut f: impl FnMut(&'a Seekers)) {
         let lower = |map: &'a HashMap<Box<str>, Seekers>, name: &str| {
@@ -345,6 +353,43 @@ impl Sought {
     }
 }
 
+/// Selectors that look at the place of an element among its siblings. The
+/// element looked at is a child of the one whose children change.
+#[derive(Debug, Default)]
+struct Places {
+    /// Any child: `:nth-last-child()`…
+    any: Dependents,
+    /// A child that follows the change: `:nth-child()`, `+`…
+    following: Dependents,
+    /// A child that is, or was, at one end: `:first-child`, `:last-child`…
+    ends: Dependents,
+    /// Any child of a `<fieldset>`, whose first `<legend>` stands apart.
+    fieldset: Dependents,
+}
+
+/// Which children of an element have another place once some come or go.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Placed {
+    Any,
+    Following,
+    Ends,
+}
+
+impl Places {
+    fn add(&mut self, placed: Placed, scope: Scope<'_>, subject: &Subject<'_>) {
+        // The siblings of a child that follows are, for a selector, further
+        // on; those of a child at one end can be anywhere.
+        let dependents = match (placed, scope) {
+            (Placed::Following, Scope::Element | Scope::Descendants | Scope::Siblings) => {
+                &mut self.following
+            }
+            (Placed::Ends, Scope::Element | Scope::Descendants) => &mut self.ends,
+            _ => &mut self.any,
+        };
+        dependents.add(scope, subject, true);
+    }
+}
+
 /// What the rules of a set of style sheets look at in a document.
 #[derive(Debug, Default)]
 pub(crate) struct Dependencies {
@@ -354,10 +399,8 @@ pub(crate) struct Dependencies {
     ids: HashMap<Box<str>, Dependents>,
     /// By local name, in lower case.
     attrs: HashMap<Box<str>, Dependents>,
-    /// Selectors that look at the place of an element among its siblings:
-    /// `:first-child`, `+`… The element looked at is a child of the one
-    /// whose children change.
-    position: Dependents,
+    /// Selectors that look at the place of an element among its siblings.
+    places: Places,
     /// Selectors that look at the text or children of an element (`:empty`).
     content: Dependents,
     /// Selectors that look for elements in a tree (`:has()`): the insertion
@@ -442,7 +485,7 @@ impl Dependencies {
                 }
                 Combinator::NextSibling | Combinator::SubsequentSibling => {
                     // The sibling on the left can come and go.
-                    self.position.add(scope, subject, true);
+                    self.places.add(Placed::Following, scope, subject);
                     scope = scope.max(Scope::Siblings);
                 }
             }
@@ -494,16 +537,16 @@ impl Dependencies {
             // These never change while the element stays where it is.
             Pseudo::Root | Pseudo::Scope | Pseudo::Always | Pseudo::Never => {}
             Pseudo::Empty => self.content.add(scope, subject, true),
-            Pseudo::FirstChild
-            | Pseudo::LastChild
-            | Pseudo::OnlyChild
-            | Pseudo::NthChild(..)
-            | Pseudo::NthLastChild(..)
-            | Pseudo::FirstOfType
+            Pseudo::FirstChild | Pseudo::LastChild | Pseudo::OnlyChild => {
+                self.places.add(Placed::Ends, scope, subject);
+            }
+            Pseudo::NthChild(..) | Pseudo::FirstOfType | Pseudo::NthOfType(..) => {
+                self.places.add(Placed::Following, scope, subject);
+            }
+            Pseudo::NthLastChild(..)
             | Pseudo::LastOfType
             | Pseudo::OnlyOfType
-            | Pseudo::NthOfType(..)
-            | Pseudo::NthLastOfType(..) => self.position.add(scope, subject, true),
+            | Pseudo::NthLastOfType(..) => self.places.add(Placed::Any, scope, subject),
             Pseudo::Link => self.attr("href", scope, subject),
             Pseudo::Focus | Pseudo::Modal | Pseudo::PopoverOpen => {
                 self.state.add(scope, subject, true);
@@ -524,7 +567,7 @@ impl Dependencies {
             Pseudo::Disabled | Pseudo::Enabled => {
                 // From a `<fieldset>`, except in its first `<legend>`.
                 self.attr("disabled", inherited, subject);
-                self.position.add(inherited, subject, true);
+                self.places.fieldset.add(inherited, subject, true);
             }
             Pseudo::Required | Pseudo::Optional => self.attr("required", scope, subject),
             Pseudo::PlaceholderShown => {
@@ -548,7 +591,7 @@ impl Dependencies {
                         Combinator::Descendant | Combinator::Child => true,
                         Combinator::NextSibling | Combinator::SubsequentSibling => {
                             // What stands between the two can come and go.
-                            self.position.add(Scope::Document, subject, true);
+                            self.places.add(Placed::Any, Scope::Document, subject);
                             false
                         }
                     };
@@ -648,6 +691,10 @@ enum Area {
     Node(NodeId),
     Children(NodeId),
     Descendants(NodeId),
+    /// The node and the siblings that follow it.
+    Following(NodeId),
+    /// The same, and what is inside them.
+    InsideFollowing(NodeId),
 }
 
 /// Areas to go through, each with its subjects, without repetition.
@@ -683,6 +730,123 @@ impl<'a> Areas<'a> {
         self.push(Area::Descendants(parent), &dependents.siblings);
         self.push(Area::Descendants(doc.root()), &dependents.document);
         self.hold(&dependents.held);
+    }
+
+    /// The subjects `dependents`, seen from any child of `parent`.
+    fn among(&mut self, doc: &Document, parent: NodeId, dependents: &'a Dependents) {
+        self.push(Area::Children(parent), &dependents.element);
+        self.push(Area::Descendants(parent), &dependents.descendants);
+        self.push(Area::Descendants(parent), &dependents.siblings);
+        self.push(Area::Descendants(doc.root()), &dependents.document);
+        self.hold(&dependents.held);
+    }
+
+    /// The subjects `places`, once the children of `parent` went through
+    /// `moves`.
+    fn placed(
+        &mut self,
+        doc: &Document,
+        parent: NodeId,
+        moves: &Moves,
+        gone: &HashSet<NodeId>,
+        places: &'a Places,
+    ) {
+        self.among(doc, parent, &places.any);
+        if doc.element(parent).is_some_and(|e| e.is_html("fieldset")) {
+            self.among(doc, parent, &places.fieldset);
+        }
+        let children = || doc.children(parent).filter(|c| doc.element(*c).is_some());
+        // A child that has not moved is still in the same order with the
+        // others that have not.
+        let first = if moves.before.iter().any(|next| gone.contains(next)) {
+            children().next()
+        } else {
+            doc.children(parent)
+                .skip_while(|c| !moves.added.contains(c) && !moves.before.contains(c))
+                .find(|c| doc.element(*c).is_some())
+        };
+        let following = &places.following;
+        if let Some(first) = first {
+            self.push(Area::Following(first), &following.element);
+            self.push(Area::InsideFollowing(first), &following.descendants);
+            self.push(Area::InsideFollowing(first), &following.siblings);
+        }
+        // Those at the ends now, and those that were: the last of the ones
+        // that have not moved, unless it was one that moved.
+        let still = || children().filter(|c| !moves.added.contains(c));
+        let ends = [
+            children().next(),
+            children().last(),
+            still().next(),
+            still().last(),
+        ];
+        for end in ends.into_iter().flatten() {
+            self.push(Area::Node(end), &places.ends.element);
+            self.push(Area::Node(end), &places.ends.descendants);
+            self.push(Area::Descendants(end), &places.ends.descendants);
+        }
+    }
+}
+
+/// The elements that came among the children of an element, or left them.
+#[derive(Default)]
+struct Moves {
+    added: HashSet<NodeId>,
+    /// What followed the ones that left.
+    before: HashSet<NodeId>,
+}
+
+/// Tells the nodes that may have been in the tree at some time from those
+/// that have always been out of it: fragments, templates…
+struct Presence {
+    /// For a node removed since, the parents it left.
+    left: HashMap<NodeId, Vec<NodeId>>,
+    /// Nodes known to have always been out.
+    out: HashSet<NodeId>,
+}
+
+impl Presence {
+    fn since(doc: &Document, version: u64) -> Option<Self> {
+        let mut left: HashMap<NodeId, Vec<NodeId>> = HashMap::new();
+        for change in doc.changes_since(version)? {
+            if let Change::Children {
+                parent, removed, ..
+            } = change
+            {
+                for node in removed {
+                    left.entry(*node).or_default().push(*parent);
+                }
+            }
+        }
+        Some(Self {
+            left,
+            out: HashSet::new(),
+        })
+    }
+
+    /// Whether `node` is or may have been in the tree. A node out of it
+    /// left it with one of those that hold it now, or with itself: one of
+    /// them was removed from a parent that was in the tree.
+    fn is_possible(
+        &mut self,
+        doc: &Document,
+        node: NodeId,
+        known: impl Fn(NodeId) -> bool,
+    ) -> bool {
+        let mut seen = HashSet::new();
+        let mut list = vec![node];
+        while let Some(node) = list.pop() {
+            if self.out.contains(&node) || !seen.insert(node) {
+                continue;
+            }
+            if node == doc.root() || known(node) {
+                return true;
+            }
+            list.extend(doc.node(node).parent.or_else(|| doc.shadow_host(node)));
+            list.extend(self.left.get(&node).into_iter().flatten());
+        }
+        self.out.extend(seen);
+        false
     }
 }
 
@@ -743,10 +907,10 @@ fn words(value: Option<&str>) -> HashSet<&str> {
 /// whether an element had a style at that time. `None` if it is not
 /// known, or not worth telling: every element is then to look up again.
 /// `len`: number of nodes of the document at `version`.
-pub(crate) fn stale_elements(
-    doc: &Document,
+pub(crate) fn stale_elements<'a>(
+    doc: &'a Document,
     version: u64,
-    dependencies: &Dependencies,
+    dependencies: &'a Dependencies,
     len: usize,
     known: impl Fn(NodeId) -> bool,
 ) -> Option<Stale> {
@@ -768,9 +932,22 @@ pub(crate) fn stale_elements(
     // subtree inserted since: only the insertion counts.
     // With shadow trees, an element of the tree can be without a style: a
     // child of a host that no slot takes.
-    let present = |node: NodeId| {
-        node == doc.root() || known(node) || (doc.has_shadow_roots() && node.index() < len)
+    let mut presence = None;
+    let mut present = |node: NodeId| -> Option<bool> {
+        if node == doc.root() || known(node) {
+            return Some(true);
+        }
+        if !doc.has_shadow_roots() || node.index() >= len {
+            return Some(false);
+        }
+        if presence.is_none() {
+            presence = Some(Presence::since(doc, version)?);
+        }
+        Some(presence.as_mut()?.is_possible(doc, node, &known))
     };
+    // Children that came or went, by parent, and all those that left one.
+    let mut moves: HashMap<NodeId, Moves> = HashMap::new();
+    let mut gone: HashSet<NodeId> = HashSet::new();
     for change in doc.changes_since(version)? {
         match change {
             Change::Attribute {
@@ -779,7 +956,7 @@ pub(crate) fn stale_elements(
                 ns,
                 old,
             } => {
-                if !present(*node) || !compared.insert((*node, *ns, name.as_str())) {
+                if !present(*node)? || !compared.insert((*node, *ns, name.as_str())) {
                     continue;
                 }
                 let Some(element) = doc.element(*node) else {
@@ -838,9 +1015,12 @@ pub(crate) fn stale_elements(
                 }
             }
             Change::Text(node) => {
-                let Some(parent) = doc.node(*node).parent.filter(|p| present(*p)) else {
+                let Some(parent) = doc.node(*node).parent else {
                     continue;
                 };
+                if !present(parent)? {
+                    continue;
+                }
                 changed = true;
                 areas.around(doc, parent, &dependencies.content);
             }
@@ -848,20 +1028,29 @@ pub(crate) fn stale_elements(
                 parent,
                 added,
                 removed,
+                next,
             } => {
-                moved.extend(added);
-                moved.extend(removed);
-                if !present(*parent) {
+                gone.extend(removed);
+                // What moves between two places out of the tree is told by
+                // the change that brings it in, or that took it out.
+                if !present(*parent)? {
                     continue;
                 }
+                moved.extend(added);
+                moved.extend(removed);
                 changed = true;
                 areas.around(doc, *parent, &dependencies.content);
-                let position = &dependencies.position;
-                areas.push(Area::Children(*parent), &position.element);
-                areas.push(Area::Descendants(*parent), &position.descendants);
-                areas.push(Area::Descendants(*parent), &position.siblings);
-                areas.push(everywhere, &position.document);
-                areas.hold(&position.held);
+                // A text has no place among the elements.
+                let counts = |node: &NodeId| doc.element(*node).is_some() || doc.is_freed(*node);
+                let elements = added.iter().filter(|node| counts(node));
+                let left = removed.iter().any(counts);
+                if left || added.iter().any(counts) {
+                    let moves = moves.entry(*parent).or_default();
+                    moves.added.extend(elements);
+                    if left {
+                        moves.before.extend(next);
+                    }
+                }
             }
             Change::State(node) => {
                 changed = true;
@@ -874,6 +1063,9 @@ pub(crate) fn stale_elements(
                 stale.insert(*host);
             }
         }
+    }
+    for (parent, moves) in &moves {
+        areas.placed(doc, *parent, moves, &gone, &dependencies.places);
     }
     if changed {
         areas.push(everywhere, &dependencies.any);
@@ -888,11 +1080,15 @@ pub(crate) fn stale_elements(
         budget = budget.checked_sub(1)?;
         if seen.insert(node) {
             stale.insert(node);
-            if let Some(element) = doc.element(node) {
-                dependencies.sought.seekers(element, |seekers| {
-                    areas.push(everywhere, &seekers.document);
-                    areas.hold(&seekers.held);
-                });
+            let found = |seekers: &'a Seekers| {
+                areas.push(everywhere, &seekers.document);
+                areas.hold(&seekers.held);
+            };
+            if doc.is_freed(node) {
+                // What it was is forgotten: anyone may have looked for it.
+                dependencies.sought.every(found);
+            } else if let Some(element) = doc.element(node) {
+                dependencies.sought.seekers(element, found);
             }
             // `:focus-within` sees the focus come and go with its element.
             if doc.focus() == Some(node) {
@@ -971,6 +1167,15 @@ pub(crate) fn stale_elements(
             }
             Area::Descendants(node) => {
                 each_inside(doc, node, |inner| test(inner, &mut stale))?;
+            }
+            Area::Following(node) | Area::InsideFollowing(node) => {
+                let siblings = std::iter::successors(Some(node), |n| doc.node(*n).next_sibling);
+                for sibling in siblings {
+                    test(sibling, &mut stale)?;
+                    if matches!(area, Area::InsideFollowing(_)) {
+                        each_inside(doc, sibling, |inner| test(inner, &mut stale))?;
+                    }
+                }
             }
         }
     }

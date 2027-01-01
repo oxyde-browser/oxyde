@@ -46,6 +46,11 @@ const SHEET: &str = "
     div:not(:has(:not(:empty))) { order: 18 } .c:is(:has(.b), .a) > :has(:disabled) { order: 19 } *:has(.a:lang(fr)) { order: 20 }
     .a:focus .c { order: 21 } :focus ~ .b { order: 22 } .b:focus-within > .a { order: 23 } p:focus-within + .c { order: 24 }
     .a:not(:focus-within) .b { order: 25 } .c:modal p { order: 26 } .b:has(.a:focus-within) { order: 27 } .b :modal { order: 28 }
+    :last-child .a { order: 29 } :first-child > .b { order: 30 } :only-child .c { order: 31 } .a:first-child ~ .b { order: 32 }
+    :nth-child(2) .b { order: 33 } :nth-last-child(2) .a { order: 34 } .a + * .c { order: 35 } .b ~ * { order: 36 }
+    p:last-of-type .b { order: 37 } span:first-of-type > .a { order: 38 } :nth-of-type(2) .c { order: 39 } p:only-of-type { order: 40 }
+    .a:last-child ~ p { order: 41 } .c:not(:last-child) > * { order: 42 } .b:has(:last-child) { order: 43 } .b:has(> .a + .c) { order: 44 }
+    .a + .b + .c { order: 45 } .a:nth-child(odd) + :last-child { order: 46 } :is(:disabled, .a) + .b { order: 47 }
     @media (min-width: 9000px) { .a .b { display: none } }
 ";
 
@@ -225,6 +230,12 @@ fn cached_styles_are_the_computed_ones() {
             for _ in 0..=random.below(4) {
                 done += " ";
                 done += &mutate(&mut doc, &mut nodes, &mut random);
+            }
+            // What is out of the tree is forgotten, now and then.
+            if random.below(6) == 0 && nodes.iter().any(|n| doc.is_connected(*n)) {
+                nodes.retain(|node| doc.is_connected(*node));
+                doc.free_detached(&nodes.iter().copied().collect());
+                done += " memory freed";
             }
             let fresh = compute_styles(&doc, &sheets, VIEWPORT);
             let cached = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache);
