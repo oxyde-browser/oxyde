@@ -2589,6 +2589,11 @@ const OPERATIONS: &[(&str, &str, NativeFn)] = &[
     ("Range", "deleteContents", ce!(range::delete_contents)),
     ("Range", "extractContents", ce!(range::extract_contents)),
     ("Range", "cloneContents", ce!(range::clone_contents)),
+    (
+        "Range",
+        "createContextualFragment",
+        ce!(range::create_contextual_fragment),
+    ),
     ("Range", "insertNode", ce!(range::insert_node)),
     ("Range", "surroundContents", ce!(range::surround_contents)),
     ("Range", "cloneRange", ce!(range::clone_range)),

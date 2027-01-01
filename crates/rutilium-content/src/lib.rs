@@ -1640,7 +1640,8 @@ fn json_string_table(text: &str, wanted: &str) -> Vec<(String, String)> {
 /// Adresse du module désigné par `specifier` dans le module `referrer`.
 /// Comme dans un navigateur, un spécificateur « nu » (`"lodash"`) ne désigne
 /// rien : seuls les chemins (`./`, `../`, `/`) et les adresses absolues sont
-/// résolus, et seulement vers `http`, `https` ou le protocole de la page.
+/// résolus, et seulement vers `http`, `https`, le protocole de la page ou
+/// un script écrit dans son adresse (`data:text/javascript,…`).
 pub(crate) fn resolve_module(referrer: &Url, specifier: &str) -> Option<Url> {
     let relative = ["./", "../", "/"].iter().any(|p| specifier.starts_with(p));
     let url = if relative {
@@ -1648,7 +1649,29 @@ pub(crate) fn resolve_module(referrer: &Url, specifier: &str) -> Option<Url> {
     } else {
         Url::parse(specifier).ok()?
     };
-    (matches!(url.scheme(), "http" | "https") || url.scheme() == referrer.scheme()).then_some(url)
+    (matches!(url.scheme(), "http" | "https")
+        || url.scheme() == referrer.scheme()
+        || is_script_data(&url))
+    .then_some(url)
+}
+
+/// Whether `url` is a `data:` address that holds a script: a module of any
+/// other type is refused, as an answer from a server would be.
+fn is_script_data(url: &Url) -> bool {
+    if url.scheme() != "data" {
+        return false;
+    }
+    let (head, _) = url.path().split_once(',').unwrap_or_default();
+    let essence = head.split(';').next().unwrap_or_default().trim();
+    [
+        "text/javascript",
+        "application/javascript",
+        "application/x-javascript",
+        "text/ecmascript",
+        "application/ecmascript",
+    ]
+    .iter()
+    .any(|known| essence.eq_ignore_ascii_case(known))
 }
 
 /// Vrai si `node` est dans un `<noscript>` : les scripts étant actifs, son
@@ -6714,6 +6737,97 @@ mod tests {
              UTC|string ; one|other|one|two ; il y a 3 jours|in 2 hours|hier ; a, b et c|a, b, or c ; \
              aEéz|a2,a10|-1 ; Bonjour/à/tous|États-Unis|fr-FR|en-US|en-GB ; TypeError ; RangeError",
             "{console:?}"
+        );
+    }
+
+    #[test]
+    fn a_module_may_be_written_in_its_address() {
+        let mut p = page(
+            "<p id=p></p>
+             <script type=module>
+               import { un } from 'data:text/javascript,export const un = 1';
+               note('statique ' + un);
+             </script>
+             <script>
+               const note = text => { document.getElementById('p').textContent += text + ';'; };
+               import('data:text/javascript;charset=utf-8,export default 2')
+                 .then(m => note('import ' + m.default), e => note('refus'));
+               import('data:text/plain,export default 3')
+                 .then(() => note('texte pris'), e => note('texte ' + e.name));
+               import('data:text/javascript,import \"./x.js\"')
+                 .then(() => note('relatif pris'), e => note('relatif ' + e.name));
+               const inserted = document.createElement('script');
+               inserted.type = 'module';
+               inserted.src = 'data:text/javascript,note(%22element%22)';
+               inserted.onload = () => note('load');
+               document.head.appendChild(inserted);
+             </script>",
+        );
+        let text_of = |url: &Url| match url.path().split_once(',') {
+            Some((_, text)) => text.replace("%20", " ").replace("%22", "\""),
+            None => panic!("{url} is not a data address"),
+        };
+        for url in p.pending_modules() {
+            let text = text_of(&url);
+            p.set_module(&url, Some(text));
+        }
+        p.run_scripts();
+        for _ in 0..3 {
+            for request in p.take_fetches() {
+                let body = text_of(&request.url).into_bytes();
+                let _ = p.complete_fetch(
+                    request.id,
+                    Ok(FetchResponse {
+                        url: request.url.clone(),
+                        status: 200,
+                        headers: Vec::new(),
+                        body,
+                    }),
+                );
+            }
+        }
+        let seen = body_text(&p);
+        for expected in [
+            "statique 1;",
+            "import 2;",
+            "texte TypeError;",
+            "relatif TypeError;",
+            "element;",
+            "load;",
+        ] {
+            assert!(seen.contains(expected), "{expected} missing from {seen}");
+        }
+    }
+
+    #[test]
+    fn a_range_makes_a_fragment_from_markup() {
+        let mut p = page(
+            "<p id=p></p><script>
+               const out = document.getElementById('p');
+               const range = document.createRange();
+               range.selectNode(out);
+               const made = range.createContextualFragment(
+                 '<b>gras</b> et <i>fin</i><script>window.ran = (window.ran || 0) + 1;<\\/script>');
+               const before = [made instanceof DocumentFragment, made.childNodes.length,
+                 made.ownerDocument === document, String(window.ran)];
+               const inert = document.implementation.createHTMLDocument('');
+               const away = inert.createRange();
+               away.selectNodeContents(inert.body);
+               const apart = away.createContextualFragment('<img><script>window.ran = 9;<\\/script>');
+               before.push(apart.ownerDocument === inert, apart.firstChild.ownerDocument === inert);
+               inert.body.appendChild(apart);
+               document.body.appendChild(made);
+               let refused = '';
+               try { range.createContextualFragment(); } catch (e) { refused = e.name; }
+               out.textContent = [...before, window.ran, document.querySelector('b').textContent,
+                 refused].join(' ');
+             </script>",
+        );
+        p.run_scripts();
+        let seen = body_text(&p);
+        assert!(
+            seen.contains("true 4 true undefined true true 1 gras TypeError"),
+            "{seen}"
         );
     }
 
