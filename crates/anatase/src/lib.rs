@@ -27,6 +27,7 @@ mod heap;
 mod internal;
 pub mod lexer;
 mod module;
+mod names;
 mod object;
 mod ops;
 mod parser;
