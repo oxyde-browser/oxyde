@@ -245,10 +245,8 @@ pub(super) fn clone_contents(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsRe
 
 /// `createContextualFragment`: the nodes that `string` describes, in a
 /// fragment of the document. Its scripts run once inserted, unlike those
-/// of `innerHTML`.
-///
-/// LIMITATION: the markup is read as the content of a `<body>`, whatever
-/// element the range starts in, as for `innerHTML`.
+/// of `innerHTML`. The markup is read as the content of the element that
+/// the range starts in, or of a `<body>` if that is `<html>` or nothing.
 pub(super) fn create_contextual_fragment(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let (_, range) = range_of(vm, this)?;
     if args.is_empty() {
@@ -258,12 +256,15 @@ pub(super) fn create_contextual_fragment(vm: &mut Vm, this: &Value, args: &[Valu
         ));
     }
     let markup = vm.to_string(&arg(args, 0))?;
-    let (source, body) = super::parse_markup(&markup);
     let fragment = apply(vm, |doc| {
+        let start = range.start.0;
+        let context = std::iter::once(start)
+            .chain(doc.ancestors(start))
+            .find(|node| doc.element(*node).is_some())
+            .filter(|node| !doc.element(*node).is_some_and(|e| e.is_html("html")));
+        let (source, root) = super::parse_markup(doc, context.unwrap_or(doc.root()), &markup);
         let fragment = doc.create_fragment();
-        if let Some(body) = body {
-            doc.replace_children_with_copies(fragment, &source, body);
-        }
+        doc.replace_children_with_copies(fragment, &source, root);
         // The nodes belong to the document of the range: one that a script
         // made to hold markup stays apart from the page.
         let document = doc.owner(range.start.0);

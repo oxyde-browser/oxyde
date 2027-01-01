@@ -210,7 +210,118 @@ pub struct Selector {
     specificity: u32,
     /// Pseudo-élément désigné, à la place du sujet.
     pseudo_element: Option<PseudoElement>,
+    /// Names that the ancestors of the element must have between them.
+    above: [NameBit; 4],
 }
+
+/// Place of a name in [`Names`].
+type NameBit = u16;
+
+/// A summary of the names (tag, identifier, classes, attributes) that some
+/// elements have between them. It can say that a name is there when it is
+/// not, never the reverse.
+///
+/// Most rules of a large page wait for an ancestor that is not there. With
+/// the names of all the ancestors at hand, they are put aside without going
+/// up the tree.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Names([u64; 8]);
+
+/// What a name of [`Names`] is the name of.
+#[derive(Clone, Copy)]
+enum NameKind {
+    Tag = 1,
+    Id,
+    Class,
+    Attr,
+}
+
+impl Names {
+    /// No name.
+    pub(crate) const NONE: Self = Self([0; 8]);
+    /// Any name: nothing is known of these elements.
+    pub(crate) const ANY: Self = Self([u64::MAX; 8]);
+
+    /// Place of `name`; for a tag or an attribute, in any case.
+    fn bit(kind: NameKind, name: &str) -> NameBit {
+        // FNV-1a. A page that looks for names of the same place only loses
+        // the time that this saves.
+        let fold = matches!(kind, NameKind::Tag | NameKind::Attr);
+        let mut hash = 0xcbf2_9ce4_8422_2325_u64 ^ kind as u64;
+        for byte in name.bytes() {
+            let byte = if fold {
+                byte.to_ascii_lowercase()
+            } else {
+                byte
+            };
+            hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
+        }
+        NameBit::try_from((hash ^ (hash >> 32)) % 512).unwrap_or(0)
+    }
+
+    fn insert(&mut self, bit: NameBit) {
+        if let Some(word) = self.0.get_mut(usize::from(bit / 64)) {
+            *word |= 1 << (bit % 64);
+        }
+    }
+
+    fn has(&self, bit: NameBit) -> bool {
+        self.0
+            .get(usize::from(bit / 64))
+            .is_none_or(|word| word & (1 << (bit % 64)) != 0)
+    }
+
+    /// Adds the names of `el`.
+    pub(crate) fn add(&mut self, el: &ElementData) {
+        self.insert(Self::bit(NameKind::Tag, &el.name));
+        if let Some(id) = el.id() {
+            self.insert(Self::bit(NameKind::Id, id));
+        }
+        for class in el.classes() {
+            self.insert(Self::bit(NameKind::Class, class));
+        }
+        for attr in &el.attrs {
+            // A selector names it whole or, with `*|`, by its local name.
+            self.insert(Self::bit(NameKind::Attr, &attr.name));
+            if attr.local().len() != attr.name.len() {
+                self.insert(Self::bit(NameKind::Attr, attr.local()));
+            }
+        }
+    }
+}
+
+/// Names that `ancestors`, the left of a selector, asks of the ancestors of
+/// the element, at most four; [`ALWAYS`] in the places left over.
+fn names_above(ancestors: &[(Combinator, Compound)]) -> [NameBit; 4] {
+    let mut out = [ALWAYS; 4];
+    let bits = ancestors
+        .iter()
+        // A sibling is not an ancestor, but what is above it is. `:host` is
+        // not in the tree of the element.
+        .filter(|(combinator, compound)| {
+            matches!(combinator, Combinator::Descendant | Combinator::Child)
+                && !compound
+                    .pseudos
+                    .iter()
+                    .any(|p| matches!(p, Pseudo::Host(_)))
+        })
+        .flat_map(|(_, compound)| {
+            let id = compound.id.iter().map(|id| Names::bit(NameKind::Id, id));
+            let classes = compound.classes.iter();
+            let attrs = compound.attrs.iter();
+            let tag = compound.tag.iter();
+            id.chain(classes.map(|class| Names::bit(NameKind::Class, class)))
+                .chain(attrs.map(|attr| Names::bit(NameKind::Attr, &attr.name)))
+                .chain(tag.map(|tag| Names::bit(NameKind::Tag, tag)))
+        });
+    for (slot, bit) in out.iter_mut().zip(bits) {
+        *slot = bit;
+    }
+    out
+}
+
+/// Out of the places of [`Names`]: it counts as there.
+const ALWAYS: NameBit = NameBit::MAX;
 
 /// Exigence du sujet d'un sélecteur (voir [`Selector::subject_key`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -279,6 +390,12 @@ impl Selector {
             }
             _ => f(key),
         }
+    }
+
+    /// False if no element whose ancestors have the names `above` between
+    /// them can match, nor its pseudo-elements.
+    pub(crate) fn can_match_under(&self, above: &Names) -> bool {
+        self.above.iter().all(|bit| above.has(*bit))
     }
 
     /// The rightmost compound: what the selected element must be.
@@ -893,6 +1010,7 @@ fn parse_selector(tokens: &[Token]) -> Option<Selector> {
         combinator = prev_combinator;
     }
     Some(Selector {
+        above: names_above(&ancestors),
         subject,
         ancestors,
         specificity,
@@ -1292,6 +1410,86 @@ mod tests {
         assert_eq!(first_match(html, "p:not(#b, #e)"), ["p#c"]);
         assert_eq!(first_match(html, "span:empty, :root"), ["html", "span#d"]);
         assert_eq!(first_match(html, "p:hover"), Vec::<String>::new());
+    }
+
+    /// A rule put aside for what is above an element must be one that does
+    /// not match it.
+    #[test]
+    fn names_above_never_put_a_match_aside() {
+        const PARTS: [&str; 21] = [
+            "div",
+            "LI",
+            "svg",
+            "foreignObject",
+            ".a",
+            ".B",
+            "#i",
+            "[data-X]",
+            "[*|href]",
+            "[xlink\\:href]",
+            "[class~=a]",
+            "*",
+            ":is(.a, .c)",
+            ":not(.a)",
+            ":host",
+            ":host(.h)",
+            "section:host",
+            ":first-child",
+            "p.c",
+            ".a.c#i[title]",
+            "span.a.c[title][data-x]#i",
+        ];
+        const PAGE: &str = "<div class='a c' id=i title=t data-x><ul><li class=a><p class=c>x</p>
+            <span class='a c' title data-x id=i><b>y</b><i class=B>z</i></span></li><li><p>w</p></li></ul>
+            <svg xlink:href=u data-X><g class=a><foreignObject><p class='a B'>v</p></foreignObject></g></svg>
+            <section class=h><p class=a><b>s</b></p><div class=a><p><slot></slot></p></div>
+            <p class=c>t</p></section></div>";
+        let mut doc = rutilium_html::parse_document(PAGE);
+        // The last two children of the section make its shadow tree.
+        let host = doc
+            .descendants(doc.root())
+            .find(|n| doc.element(*n).is_some_and(|el| el.name == "section"))
+            .expect("a section");
+        let inner: Vec<NodeId> = doc.children(host).skip(1).collect();
+        let shadow = doc.attach_shadow(host, true).expect("no shadow tree yet");
+        for node in inner {
+            doc.append_child(shadow, node);
+        }
+        let mut names: Vec<(NodeId, Names)> = Vec::new();
+        for root in std::iter::once(doc.root()).chain(doc.shadow_root_list()) {
+            for node in doc.descendants(root).filter(|n| doc.element(*n).is_some()) {
+                let mut above = Names::NONE;
+                let parents =
+                    std::iter::successors(parent_element(&doc, node), |n| parent_element(&doc, *n));
+                parents
+                    .filter_map(|n| doc.element(n))
+                    .for_each(|el| above.add(el));
+                names.push((node, above));
+            }
+        }
+        let (mut matched, mut aside, mut hosts) = (0, 0, 0);
+        for first in PARTS {
+            for second in PARTS {
+                for third in PARTS {
+                    for (one, two) in [(" ", " "), (" > ", " "), (" ", " + "), (" ~ ", " > ")] {
+                        let text = format!("{first}{one}{second}{two}{third}");
+                        let Some(list) = sel(&text) else {
+                            continue;
+                        };
+                        for (node, above) in &names {
+                            let matches = list[0].matches(&doc, *node);
+                            let possible = list[0].can_match_under(above);
+                            assert!(possible || !matches, "{text} on {node:?}");
+                            matched += u32::from(matches);
+                            hosts += u32::from(matches && first == "section:host");
+                            aside += u32::from(!possible);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(matched > 1000 && hosts > 0, "{matched} {hosts}");
+        assert!(aside > 100_000, "{aside}");
     }
 
     #[test]

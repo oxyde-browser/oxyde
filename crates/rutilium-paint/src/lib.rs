@@ -230,7 +230,7 @@ pub enum DisplayItem {
 /// INVARIANT : `data` contient exactement `width × height × 4` octets RGBA
 /// (alpha non prémultiplié) ; garanti par [`Image::from_rgba`], seul constructeur.
 #[derive(Clone, Debug)]
-pub struct Image(peniko::ImageData);
+pub struct Image(peniko::ImageData, f32);
 
 impl Image {
     /// Construit une image à partir de pixels RGBA8. `None` si la taille est
@@ -243,13 +243,36 @@ impl Image {
         if expected == 0 || rgba.len() != expected {
             return None;
         }
-        Some(Self(peniko::ImageData {
-            data: peniko::Blob::new(std::sync::Arc::new(rgba)),
-            format: peniko::ImageFormat::Rgba8,
-            alpha_type: peniko::ImageAlphaType::Alpha,
-            width,
-            height,
-        }))
+        Some(Self(
+            peniko::ImageData {
+                data: peniko::Blob::new(std::sync::Arc::new(rgba)),
+                format: peniko::ImageFormat::Rgba8,
+                alpha_type: peniko::ImageAlphaType::Alpha,
+                width,
+                height,
+            },
+            1.0,
+        ))
+    }
+
+    /// The same image, `density` of whose pixels make one CSS pixel.
+    #[must_use]
+    pub fn with_density(self, density: f32) -> Self {
+        Self(self.0, density)
+    }
+
+    /// The same image, drawn for its box: `object-fit` and `object-position`
+    /// do not apply to it.
+    #[must_use]
+    pub fn for_its_box(self) -> Self {
+        self.with_density(0.0)
+    }
+
+    /// Width and height in CSS pixels; `None` if it was drawn for its box.
+    #[must_use]
+    #[expect(clippy::cast_precision_loss, reason = "sides of at most 16,384 pixels")]
+    pub fn natural_size(&self) -> Option<(f32, f32)> {
+        (self.1 > 0.0).then(|| (self.0.width as f32 / self.1, self.0.height as f32 / self.1))
     }
 
     /// Largeur en pixels.
@@ -1636,14 +1659,21 @@ fn paint_decorations(
         let rect = content_rect(b);
         if rect.w > 0.0 && rect.h > 0.0 {
             // `border-radius` découpe aussi le contenu d'un élément remplacé.
-            let rounded = radius.is_round();
-            if rounded {
+            let place = image
+                .natural_size()
+                .map_or(rect, |natural| background::fitted(b, rect, natural));
+            let overflows = place.x < rect.x
+                || place.y < rect.y
+                || place.x + place.w > rect.x + rect.w
+                || place.y + place.h > rect.y + rect.h;
+            let clipped = radius.is_round() || overflows;
+            if clipped {
                 // At the edge of the content, inside the border.
                 let (rect, radius) = background::box_rect(b, brookite::BgBox::Content);
                 list.items.push(DisplayItem::PushClip { rect, radius });
             }
-            list.items.push(DisplayItem::Image { rect, image });
-            if rounded {
+            list.items.push(DisplayItem::Image { rect: place, image });
+            if clipped {
                 list.items.push(DisplayItem::PopClip);
             }
         }
@@ -1756,6 +1786,65 @@ mod tests {
             _ => None,
         });
         assert_eq!(clip, Some((60.0, [[30.0; 2]; 4])));
+    }
+
+    #[test]
+    fn an_image_is_fitted_in_its_box() {
+        let image = Image::from_rgba(4, 2, vec![0; 32])
+            .expect("eight pixels")
+            .with_density(0.1);
+        // The image is 40 by 20 pixels, its box 60 by 60.
+        for (css, place, clipped) in [
+            ("", (0.0, 0.0, 60.0, 60.0), false),
+            ("object-position: 5px 0", (5.0, 0.0, 60.0, 60.0), true),
+            ("object-fit: contain", (0.0, 15.0, 60.0, 30.0), false),
+            ("object-fit: cover", (-30.0, 0.0, 120.0, 60.0), true),
+            ("object-fit: none", (10.0, 20.0, 40.0, 20.0), false),
+            ("object-fit: scale-down", (10.0, 20.0, 40.0, 20.0), false),
+            (
+                "object-fit: none; object-position: right 5px top",
+                (15.0, 0.0, 40.0, 20.0),
+                false,
+            ),
+            (
+                "object-fit: cover; object-position: 100% 50%",
+                (-60.0, 0.0, 120.0, 60.0),
+                true,
+            ),
+        ] {
+            let doc = rutilium_html::parse_document(&format!(
+                "<style>body{{margin:0}} img{{width:60px;height:60px;{css}}}</style><img src=a.png>"
+            ));
+            let viewport = Viewport {
+                width: 400.0,
+                height: 300.0,
+            };
+            let sheets = brookite::collect_style_elements(&doc);
+            let styles = brookite::compute_styles(&doc, &sheets, viewport);
+            let img = |node| doc.element(node).is_some_and(|e| e.is_html("img"));
+            let mut text = rutilium_text::TextContext::new();
+            let tree =
+                rutilium_layout::layout_document(&doc, &styles, &mut text, viewport, &|node| {
+                    image.natural_size().filter(|_| img(node))
+                });
+            let list = paint(
+                &tree,
+                viewport,
+                &|node| img(node).then(|| image.clone()),
+                &|_| None,
+            );
+            let at = list
+                .items
+                .iter()
+                .position(|item| matches!(item, DisplayItem::Image { .. }))
+                .expect("the image is painted");
+            let DisplayItem::Image { rect, .. } = list.items[at] else {
+                unreachable!()
+            };
+            assert_eq!((rect.x, rect.y, rect.w, rect.h), place, "{css}");
+            let clip = matches!(list.items.get(at + 1), Some(DisplayItem::PopClip));
+            assert_eq!(clip, clipped, "{css}");
+        }
     }
 
     #[test]

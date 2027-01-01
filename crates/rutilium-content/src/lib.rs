@@ -4271,9 +4271,12 @@ impl Page {
         let image_of = |node: NodeId| {
             images
                 .get(&node)
-                .and_then(|slot| slot.image.clone())
+                .and_then(|slot| Some(slot.image.clone()?.with_density(slot.density)))
                 .or_else(|| canvases.get(&node).cloned())
-                .or_else(|| svgs.get(&node).map(|(_, image)| image.clone()))
+                .or_else(|| {
+                    svgs.get(&node)
+                        .map(|(_, image)| image.clone().for_its_box())
+                })
         };
         self.list = rutilium_paint::paint_with(
             &tree,
@@ -4603,7 +4606,10 @@ impl Page {
             styles = brookite::compute_styles_cached(&copy, &sheets, viewport, None, &mut cache);
             passes += 1;
         };
-        let image_of = |node: NodeId| shown.get(&node).map(|(image, _)| image.clone());
+        let image_of = |node: NodeId| {
+            let (image, density) = shown.get(&node)?;
+            Some(image.clone().with_density(*density))
+        };
         // The background images of the frame that are loaded; one the
         // styles name at this size only is asked for from now on.
         let mut backgrounds = rutilium_paint::BackgroundImages::new();
@@ -7218,6 +7224,57 @@ mod tests {
     }
 
     #[test]
+    fn markup_given_by_a_script_is_read_in_its_context() {
+        let mut p = page(
+            "<p id=p></p><table><tbody id=rows></tbody></table><svg id=icon></svg>
+             <script>
+               const p = document.getElementById('p');
+               const note = (text) => { p.textContent += text + ';'; };
+               const template = document.createElement('template');
+               template.innerHTML = '<tr><td>1</td></tr>';
+               note(template.content.firstChild.localName);
+               const rows = document.getElementById('rows');
+               rows.innerHTML = '<tr><td>a</td><td>b</td></tr>';
+               note(rows.firstChild.localName + ' ' + rows.rows.length);
+               rows.firstChild.insertAdjacentHTML('afterend', '<tr><td>c</td></tr>');
+               rows.lastChild.insertAdjacentHTML('beforeend', '<th>d</th>');
+               note(rows.innerHTML);
+               rows.firstChild.outerHTML = '<tr id=new></tr>';
+               note(rows.firstChild.id);
+               const icon = document.getElementById('icon');
+               icon.innerHTML = '<path d=\"M0 0\"/><g/>';
+               note([...icon.childNodes].map((n) => n.localName + ' ' + n.namespaceURI.slice(-3)).join());
+               const range = document.createRange();
+               range.selectNodeContents(rows);
+               note(range.createContextualFragment('<tr></tr>').firstChild.localName);
+               const host = document.createElement('div');
+               host.attachShadow({ mode: 'open' }).innerHTML = '<b>x</b><tr>y';
+               note(host.shadowRoot.innerHTML);
+               document.head.insertAdjacentHTML('beforeend', '<meta name=m>');
+               note(document.head.lastChild.localName);
+             </script>",
+        );
+        p.run_scripts();
+        let console: Vec<String> = p.take_console().into_iter().map(|m| m.text).collect();
+        assert_eq!(
+            body_text(&p).split(';').collect::<Vec<_>>(),
+            [
+                "tr",
+                "tr 1",
+                "<tr><td>a</td><td>b</td></tr><tr><td>c</td><th>d</th></tr>",
+                "new",
+                "path svg,g svg",
+                "tr",
+                "<b>x</b>y",
+                "meta",
+                // The cells of the table, after the paragraph.
+                "cd",
+            ],
+            "{console:?}"
+        );
+    }
+
+    #[test]
     fn host_tasks_run_in_the_event_loop() {
         let mut p = page(
             "<body><p id='p'></p><div id='zone'></div><script>
@@ -9137,7 +9194,7 @@ mod tests {
         use rutilium_paint::DisplayItem;
         let mut text = TextContext::new();
         let mut p = page(
-            "<body style='margin:0;color:rgb(0,128,0)'>             <svg id=a viewBox='0 0 10 5' style='display:block;width:100px'>               <title>pas de texte</title><rect width='5' height='5' fill='currentColor'/>\n               <text y='4' font-size='1'>ni ici</text></svg>             <svg id=b width='30' height='20' style='display:block'><circle r='5'/></svg>",
+            "<body style='margin:0;color:rgb(0,128,0)'>             <svg id=a viewBox='0 0 10 5' style='display:block;width:100px'>               <title>pas de texte</title><rect width='5' height='5' fill='currentColor'/>\n               <text y='4' font-size='1'>ni ici</text></svg>             <svg id=b width='30' height='20' style='display:block;object-fit:none;object-position:9px 9px'><circle r='5'/></svg>",
         );
         p.update(&mut text, VIEWPORT);
         let images: Vec<(f32, f32, f32, f32, u32, u32)> = p

@@ -8,7 +8,7 @@
 
 use brookite::{
     BgBox, BgImage, BgLayer, BgPosition, BgRepeat, BgSize, Color, ColorStop, Gradient,
-    GradientShape, LineDirection, RadialExtent, Size,
+    GradientShape, LineDirection, ObjectFit, RadialExtent, Size,
 };
 use rutilium_layout::BoxFragment;
 
@@ -332,6 +332,29 @@ fn tiles(start: f32, size: f32, low: f32, high: f32, repeat: BgRepeat) -> (f32, 
     )]
     let count = ((high - first) / size).ceil().clamp(1.0, 1.0e6) as usize;
     (first, count)
+}
+
+/// Where an image of `natural` size goes in the content box `area` of `b`
+/// (`object-fit`, `object-position`).
+pub(crate) fn fitted(b: &BoxFragment, area: Rect, natural: (f32, f32)) -> Rect {
+    let (iw, ih) = natural;
+    let (across, down) = (area.w / iw, area.h / ih);
+    let scale = match b.style.object_fit {
+        _ if !(iw > 0.0 && ih > 0.0) => None,
+        ObjectFit::Fill => None,
+        ObjectFit::None => Some(1.0),
+        ObjectFit::Contain => Some(across.min(down)),
+        ObjectFit::Cover => Some(across.max(down)),
+        ObjectFit::ScaleDown => Some(across.min(down).min(1.0)),
+    };
+    let (w, h) = scale.map_or((area.w, area.h), |scale| (iw * scale, ih * scale));
+    let (x, y) = b.style.object_position;
+    Rect {
+        x: area.x + offset(x, area.w - w),
+        y: area.y + offset(y, area.h - h),
+        w,
+        h,
+    }
 }
 
 /// Peint une couche de fond de `b`.
