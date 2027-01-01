@@ -92,6 +92,11 @@ of the version.
   styles and text did not change is no longer shaped again at each layout, and a box nested
   in shrink-to-fit containers is no longer laid out again at each level. On a recording of
   the GitHub home page, the 48 layouts of the load take 7.3 s instead of 18.9 s.
+- A page appears before its scripts have run: as soon as its style sheets are there and it has
+  something to read, then from time to time while the scripts run. On recordings, the first
+  picture comes after 0.6 s instead of 35 s for the Outlook page of microsoft.com, and 0.5 s
+  instead of 3.6 s for the GitHub home page. The page can be scrolled meanwhile; what is clicked
+  or typed waits for the scripts. With `--single-process`, pages still appear once loaded.
 - Pages that add style sheets while they load, as web components do, are faster: a sheet that
   comes or goes only has the styles of the elements it reaches computed again, and a page that
   has generated content is no longer copied whole at each layout. On a recording of the

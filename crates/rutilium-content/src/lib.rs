@@ -1343,6 +1343,24 @@ impl std::fmt::Debug for Task {
     }
 }
 
+/// Whoever shows a page while it is still loading.
+pub trait Progress {
+    /// True if the page is to be shown now. Asked often: must be cheap.
+    fn is_due(&mut self) -> bool;
+    /// Shows `page` as it stands: [`Page::update`] brings its picture up to
+    /// date, and runs no script.
+    fn show(&mut self, page: &mut Page);
+}
+
+/// Nobody: the page is only looked at once loaded.
+impl Progress for () {
+    fn is_due(&mut self) -> bool {
+        false
+    }
+
+    fn show(&mut self, _page: &mut Page) {}
+}
+
 /// Une page chargée.
 #[derive(Debug)]
 pub struct Page {
@@ -2713,6 +2731,12 @@ impl Page {
     /// `load`. À appeler une fois, après avoir fourni les scripts externes et
     /// les modules importés. Les exceptions vont dans la console.
     pub fn run_scripts(&mut self) {
+        self.run_scripts_showing(&mut ());
+    }
+
+    /// Like [`Page::run_scripts`]; between two scripts, `progress` may show
+    /// the page as it stands.
+    pub fn run_scripts_showing(&mut self, progress: &mut dyn Progress) {
         // Sans script, le moteur n'est créé que pour porter les documents des
         // cadres, qui se dessinent.
         if self.scripts.is_empty() && self.frames.iter().all(|frame| frame.document.is_none()) {
@@ -2761,6 +2785,7 @@ impl Page {
                 _ => continue,
             };
             engine.eval_element(&mut self.doc, script_nodes.get(index).copied(), source);
+            engine = self.show_progress(engine, progress);
         }
         // Les modules sont différés : ils s'exécutent après les scripts classiques.
         engine.set_modules(
@@ -2771,10 +2796,12 @@ impl Page {
         );
         for (id, source) in &entries {
             engine.eval_module(&mut self.doc, source, id);
+            engine = self.show_progress(engine, progress);
         }
         let root = self.doc.root();
         engine.set_ready_state(&mut self.doc, "interactive");
         engine.dispatch(&mut self.doc, Some(root), "DOMContentLoaded");
+        engine = self.show_progress(engine, progress);
         // Les cadres se chargent avant l'événement `load` de la page.
         for frame in &mut self.frames {
             frame.loaded = true;
@@ -2816,6 +2843,26 @@ impl Page {
         self.autofocus();
         self.note_preloads();
         self.discover_frame_resources();
+    }
+
+    /// Between two scripts of the document: lets `progress` show the page,
+    /// if it asks to.
+    fn show_progress(
+        &mut self,
+        mut engine: Box<ScriptEngine>,
+        progress: &mut dyn Progress,
+    ) -> Box<ScriptEngine> {
+        if !progress.is_due() {
+            return engine;
+        }
+        engine.take_dirty();
+        self.engine = Some(engine);
+        self.dom_changed();
+        progress.show(self);
+        let mut engine = self.engine.take().unwrap_or_else(|| self.new_engine());
+        // The images the scripts added may be known by now.
+        engine.set_layout_env(self.layout_env());
+        engine
     }
 
     /// La page est chargée : le premier élément `autofocus` prend le focus,

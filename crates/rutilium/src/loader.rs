@@ -1146,6 +1146,19 @@ fn viewport_hint() -> Option<brookite::Viewport> {
 /// Comme [`load`] ; `post` : la page est demandée par `POST` avec ce corps
 /// (soumission d'un formulaire).
 pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> Loaded {
+    load_showing(url, post, &mut ())
+}
+
+/// Like [`load_with`]; `progress` may show the page from the moment its
+/// style sheets are there, before its images and while its scripts run.
+///
+/// LIMIT: with `--single-process` nothing asks for it, and the window only
+/// shows a page once it is loaded.
+pub(crate) fn load_showing(
+    url: Url,
+    post: Option<rutilium_content::FormPost>,
+    progress: &mut dyn rutilium_content::Progress,
+) -> Loaded {
     // Adresse de diagnostic. Dans un processus de rendu, elle le fait
     // planter pour de bon ; chargée dans le navigateur lui-même, elle montre
     // seulement l'écran correspondant.
@@ -1202,6 +1215,7 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
             Err(_) => page.fail_stylesheet(sheet_url),
         };
     }
+    show_if_due(&mut page, progress);
     let fonts = page.pending_fonts();
     for (font_url, fetched) in fonts
         .iter()
@@ -1210,6 +1224,7 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
         // Une police indisponible laisse place aux polices du système.
         page.set_font(font_url, fetched.ok().map(|(_, bytes)| bytes));
     }
+    show_if_due(&mut page, progress);
     let images = page.pending_images();
     for (image_url, fetched) in images
         .iter()
@@ -1237,6 +1252,7 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
         });
         page.set_frame_typed(frame_url, html.as_deref(), xml);
     }
+    show_if_due(&mut page, progress);
     let scripts = page.pending_scripts();
     for (script_url, fetched) in
         scripts
@@ -1264,11 +1280,18 @@ pub(crate) fn load_with(url: Url, post: Option<rutilium_content::FormPost>) -> L
         page.set_viewport(viewport);
     }
     journal("document resources received", started);
+    show_if_due(&mut page, progress);
     let before = Instant::now();
-    page.run_scripts();
+    page.run_scripts_showing(progress);
     journal("document scripts run", before);
     report_console(&mut page);
     Loaded { page, error: None }
+}
+
+fn show_if_due(page: &mut Page, progress: &mut dyn rutilium_content::Progress) {
+    if progress.is_due() {
+        progress.show(page);
+    }
 }
 
 /// Soumet au pot du client HTTP les cookies écrits par les scripts de la

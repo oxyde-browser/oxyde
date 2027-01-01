@@ -32,7 +32,7 @@ use crate::lang::tr;
 use crate::loader::{self, LoadError};
 use crate::network::CookieScope;
 
-/// Fin d'un chargement mené par un processus de rendu.
+/// A document that a renderer process shows from now on, or its failure.
 pub(crate) struct Commit {
     pub(crate) url: Url,
     pub(crate) error: Option<LoadError>,
@@ -109,6 +109,11 @@ pub(crate) struct RemotePage {
     crashed: bool,
     /// True once a picture of the last committed document has arrived.
     shown: bool,
+    /// True once the last committed document is loaded: pictures of it can
+    /// come before.
+    loaded: bool,
+    /// True once a picture of that document has arrived since it is loaded.
+    complete: bool,
     /// Site auquel ce processus est voué, tenu par le navigateur seul.
     lock: Arc<Mutex<SiteLock>>,
     /// Wakes the browser when this process, or the process of one of its
@@ -485,6 +490,8 @@ impl RemotePage {
             wheel_listeners: 0,
             crashed: false,
             shown: false,
+            loaded: false,
+            complete: false,
             lock: Arc::default(),
             wake,
             embedded,
@@ -806,7 +813,19 @@ impl RemotePage {
         None
     }
 
-    /// Chargements terminés depuis le dernier appel.
+    /// Whether the last committed document is loaded, its scripts run.
+    pub(crate) fn is_loaded(&self) -> bool {
+        self.loaded
+    }
+
+    /// Whether a picture of the last committed document has arrived since
+    /// it is loaded: those that came before may lack what its scripts add.
+    pub(crate) fn is_complete(&self) -> bool {
+        self.complete
+    }
+
+    /// Documents that took the place of the last one since the last call.
+    /// They may still be loading ([`RemotePage::is_loaded`]).
     pub(crate) fn take_commits(&mut self) -> Vec<Commit> {
         std::mem::take(&mut self.commits)
     }
@@ -951,8 +970,16 @@ impl RemotePage {
                         self.scroll = ScrollTree::new();
                         self.commits.push(Commit { url, error });
                         self.shown = false;
+                        self.loaded = false;
+                        self.complete = false;
                         redraw = true;
                     }
+                }
+                FromRenderer::Loaded => {
+                    self.loaded = true;
+                    // What is under the pointer can be asked again.
+                    self.hover.set(None);
+                    redraw = true;
                 }
                 FromRenderer::Frame(frame) => {
                     let frame = *frame;
@@ -985,6 +1012,7 @@ impl RemotePage {
                             self.wheel_listeners = frame.wheel;
                             self.dirty = true;
                             self.shown = true;
+                            self.complete = self.loaded;
                             redraw = true;
                         }
                         Err(error) => {
@@ -1257,6 +1285,11 @@ impl RemotePage {
             }
             return;
         }
+        // While the page loads, its process reads nothing: the positions
+        // the pointer goes through would wait there by the thousand.
+        if kind == MouseKind::Move && !self.loaded {
+            return;
+        }
         self.send(&ToRenderer::Mouse {
             kind: kind.code(),
             x: input.x,
@@ -1330,7 +1363,7 @@ impl RemotePage {
             }
         }
         let blocking = self.wheel_listeners >= 2;
-        if self.wheel_listeners > 0 {
+        if self.wheel_listeners > 0 && self.loaded {
             self.send(&ToRenderer::Wheel {
                 x,
                 y,
@@ -1358,7 +1391,7 @@ impl RemotePage {
         {
             return frame.page.over_link(x, y);
         }
-        if self.hover.get() != Some((x, y)) && !self.crashed {
+        if self.hover.get() != Some((x, y)) && !self.crashed && self.loaded {
             self.hover.set(Some((x, y)));
             let _ = self.sender.send(&ToRenderer::Hover { x, y });
         }

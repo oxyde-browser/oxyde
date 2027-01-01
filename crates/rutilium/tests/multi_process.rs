@@ -264,3 +264,49 @@ fn find_in_page_highlights_the_same_matches_in_both_modes() {
         "le surlignage diffère entre les deux modes"
     );
 }
+
+#[test]
+fn a_page_is_shown_before_its_scripts_are_over() {
+    const PAGE: &str = "<!doctype html><title>t</title><body style='background:#fff'>\
+        <p id=p style='font-size:40px'>before</p>\
+        <script>const end = Date.now() + 700; while (Date.now() < end);</script>\
+        <script>document.getElementById('p').textContent = 'after';</script>";
+    let file = output_path("slow").with_extension("html");
+    std::fs::write(&file, PAGE).expect("temporary page");
+    let url = url::Url::from_file_path(&file)
+        .expect("absolute path")
+        .to_string();
+    let shot = |extra: &[&str]| {
+        let output = output_path(&format!("slow-{}", extra.len()));
+        let run = Command::new(env!("CARGO_BIN_EXE_rutilium"))
+            .env("RUTILIUM_JOURNAL", "1")
+            .args(["--no-profile", "--page-only", "--size", "400x200"])
+            .args(["--screenshot", output.to_str().expect("UTF-8 path")])
+            .args(extra)
+            .arg(&url)
+            .output()
+            .expect("rutilium runs");
+        let log = String::from_utf8_lossy(&run.stderr).into_owned();
+        let image = run.status.success().then(|| pixels(&output));
+        let _ = std::fs::remove_file(&output);
+        (image, log)
+    };
+    let (local, log) = shot(&[]);
+    let (remote, remote_log) = shot(&["--multi-process"]);
+    let _ = std::fs::remove_file(&file);
+    let Some(local) = local else {
+        eprintln!("this machine cannot draw, test skipped: {log}");
+        return;
+    };
+    let early = "picture of the page while it loads";
+    assert!(!log.contains(early), "{log}");
+    // One before the scripts, one between the two at least.
+    let scripts = remote_log.find("document scripts run").expect("journal");
+    assert!(
+        remote_log[..scripts].matches(early).count() >= 2,
+        "{remote_log}"
+    );
+    // The capture waits for the scripts all the same.
+    let (.., remote) = remote.expect("a picture from the renderer process");
+    assert!(differing(&local.2, &remote) < 20, "the pictures differ");
+}

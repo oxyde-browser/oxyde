@@ -301,24 +301,23 @@ impl Renderer {
                 if url.as_str() == "about:crash" {
                     std::process::abort();
                 }
-                let loaded = loader::load_with(url, post);
-                self.link.send(&FromRenderer::Committed {
-                    url: loaded.page.url().to_string(),
-                    error: loaded.error,
-                })?;
-                self.page = Some(loaded.page);
-                self.known_scroll.clear();
-                self.sent_found = rutilium_content::FindStatus::default();
-                self.sent_focus = None;
-                self.fetches.clear();
-                self.force_frame = true;
-                // The frames of the page that is left are no longer.
-                self.frames_version = None;
-                if !self.sent_frames.is_empty() {
-                    self.sent_frames.clear();
-                    self.link
-                        .send(&FromRenderer::RemoteFrames { frames: Vec::new() })?;
+                let mut pictures = EarlyPictures {
+                    renderer: self,
+                    committed: false,
+                    next: Instant::now(),
+                    failure: None,
+                };
+                let loaded = loader::load_showing(url, post, &mut pictures);
+                let committed = pictures.committed;
+                if let Some(failure) = pictures.failure {
+                    return Err(failure);
                 }
+                if !committed {
+                    self.commit(&loaded.page, loaded.error)?;
+                }
+                self.page = Some(loaded.page);
+                self.force_frame = true;
+                self.link.send(&FromRenderer::Loaded)?;
             }
             ToRenderer::Embed { sandbox } => {
                 loader::set_embedded(rutilium_content::Sandbox::from_bits(sandbox));
@@ -531,12 +530,66 @@ impl Renderer {
         Ok(())
     }
 
+    /// `page` takes the place of the last document, in the browser too.
+    fn commit(&mut self, page: &Page, error: Option<LoadError>) -> Result<(), ChannelError> {
+        self.link.send(&FromRenderer::Committed {
+            url: page.url().to_string(),
+            error,
+        })?;
+        self.page = None;
+        self.known_scroll.clear();
+        self.sent_found = rutilium_content::FindStatus::default();
+        self.sent_focus = None;
+        self.fetches.clear();
+        // The frames of the page that is left are no longer.
+        self.frames_version = None;
+        if !self.sent_frames.is_empty() {
+            self.sent_frames.clear();
+            self.link
+                .send(&FromRenderer::RemoteFrames { frames: Vec::new() })?;
+        }
+        Ok(())
+    }
+
+    /// Sends the picture of `page`. `loading`: its scripts are not over.
+    fn send_picture(
+        &mut self,
+        page: &mut Page,
+        scroll: Vec<(u32, f32, f32)>,
+        loading: bool,
+    ) -> Result<(), ChannelError> {
+        let (url, title) = (page.url().to_string(), page.title());
+        // A page that loads does not answer yet: the browser scrolls it
+        // without waiting for what its wheel listeners say.
+        let wheel = page.wheel_listeners().min(if loading { 1 } else { 2 });
+        self.sent_meta = (url.clone(), title.clone());
+        self.sent_wheel = wheel;
+        let background = page.background();
+        let (content_w, content_h) = page.content_size();
+        let frame = Frame {
+            list: self.resources.encode(page.display_list()),
+            content: [content_w, content_h],
+            background: [background.r, background.g, background.b, background.a],
+            scroll,
+            url,
+            title,
+            wheel,
+        };
+        self.link.send(&FromRenderer::Frame(Box::new(frame)))
+    }
+
     /// Fait avancer la page jusqu'à maintenant et envoie au navigateur ce
     /// qui a changé.
     fn advance(&mut self) -> Result<(), ChannelError> {
-        let Some(page) = self.page.as_mut() else {
+        let Some(mut page) = self.page.take() else {
             return Ok(());
         };
+        let sent = self.advance_page(&mut page);
+        self.page = Some(page);
+        sent
+    }
+
+    fn advance_page(&mut self, page: &mut Page) -> Result<(), ChannelError> {
         page.tick(Instant::now());
         loader::report_console(page);
         // Feuilles de style et images que les scripts viennent d'ajouter.
@@ -629,20 +682,7 @@ impl Renderer {
         }
         self.known_scroll = current;
         self.force_frame = false;
-        self.sent_meta = meta.clone();
-        self.sent_wheel = wheel;
-        let background = page.background();
-        let (content_w, content_h) = page.content_size();
-        let frame = Frame {
-            list: self.resources.encode(page.display_list()),
-            content: [content_w, content_h],
-            background: [background.r, background.g, background.b, background.a],
-            scroll,
-            url: meta.0,
-            title: meta.1,
-            wheel,
-        };
-        self.link.send(&FromRenderer::Frame(Box::new(frame)))
+        self.send_picture(page, scroll, false)
     }
 
     fn run(&mut self) -> Result<(), ChannelError> {
@@ -663,6 +703,56 @@ impl Renderer {
             }
             self.advance()?;
         }
+    }
+}
+
+/// Sends the browser pictures of a page that is still loading: the first
+/// one as soon as it has something to read, the others from time to time
+/// while the scripts run.
+struct EarlyPictures<'a> {
+    renderer: &'a mut Renderer,
+    /// True once the browser knows of the new document.
+    committed: bool,
+    /// When the next picture is due.
+    next: Instant,
+    /// The browser can no longer be spoken to.
+    failure: Option<ChannelError>,
+}
+
+/// Shortest time between two pictures of a page that loads.
+const PICTURE_PAUSE: Duration = Duration::from_millis(250);
+
+/// A picture waits at least that many times what the last one took, so
+/// that they slow the load down by a tenth at most.
+const PICTURE_SHARE: u32 = 10;
+
+impl EarlyPictures<'_> {
+    fn send(&mut self, page: &mut Page) -> Result<(), ChannelError> {
+        page.update(&mut self.renderer.text, self.renderer.viewport);
+        // The page that is left stays until this one has something to say.
+        if !self.committed {
+            if !page.display_list().has_content() {
+                return Ok(());
+            }
+            self.renderer.commit(page, None)?;
+            self.committed = true;
+        }
+        self.renderer.send_picture(page, Vec::new(), true)
+    }
+}
+
+impl rutilium_content::Progress for EarlyPictures<'_> {
+    fn is_due(&mut self) -> bool {
+        self.failure.is_none() && Instant::now() >= self.next
+    }
+
+    fn show(&mut self, page: &mut Page) {
+        let start = Instant::now();
+        if let Err(failure) = self.send(page) {
+            self.failure = Some(failure);
+        }
+        self.next = Instant::now() + PICTURE_PAUSE.max(start.elapsed() * PICTURE_SHARE);
+        loader::journal("picture of the page while it loads", start);
     }
 }
 

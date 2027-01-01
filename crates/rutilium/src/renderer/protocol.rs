@@ -491,8 +491,9 @@ pub(crate) enum FromRenderer {
     Socket(SocketOrder),
     /// Requête réseau ; la réponse porte le même `id`.
     Network { id: u64, request: NetworkRequest },
-    /// Le chargement demandé est terminé : adresse finale, et l'erreur s'il
-    /// a échoué.
+    /// The document asked for takes the place of the last one: its final
+    /// address, and the error if it could not be had. It may still be
+    /// loading: [`FromRenderer::Loaded`] tells when it no longer is.
     Committed {
         url: String,
         error: Option<LoadError>,
@@ -536,6 +537,8 @@ pub(crate) enum FromRenderer {
     /// An element of the page's own document took the focus: the page
     /// takes the keyboard back from a frame of another process.
     Focused,
+    /// The load asked for is over: the scripts of the document have run.
+    Loaded,
 }
 ipc_enum!(FromRenderer {
     0 => Network { id, request },
@@ -551,4 +554,5 @@ ipc_enum!(FromRenderer {
     10 => RemoteFrames { frames },
     11 => Message { window, text, target_origin, origin },
     12 => Focused,
+    13 => Loaded,
 });
