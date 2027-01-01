@@ -435,11 +435,7 @@ impl Engine<'_> {
         self.floats = outer_floats;
         self.out_of_flow.truncate(waiting);
         let max = self.max_content_of(style, &children, unbounded).ceil();
-        let min = children
-            .iter()
-            .map(|c| self.min_content(c))
-            .fold(0.0_f32, f32::max)
-            .min(max);
+        let min = self.min_content_of(Some(node), style, &children).min(max);
         self.cell_sizes.insert(node, (min, max));
         (min, max)
     }
