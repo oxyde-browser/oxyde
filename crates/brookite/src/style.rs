@@ -3279,6 +3279,13 @@ struct Entry {
     asked_generated: Asked,
 }
 
+impl Entry {
+    /// True if this style hangs on a container.
+    fn asks(&self) -> bool {
+        !self.asked.is_empty() || !self.asked_generated.is_empty()
+    }
+}
+
 /// How the style of a parent differs from the last computation.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Difference {
@@ -3383,9 +3390,10 @@ pub fn compute_styles_cached(
         let changed = kept.change_sheets(author_sheets, &copies);
         if let Some(stale) = &mut stale {
             let mut candidates = Vec::new();
+            let mut trees = Trees::default();
             for node in styled_nodes(doc) {
                 if !stale.contains(node)
-                    && let Some(place) = Place::of(doc, node)
+                    && let Some(place) = Place::of(doc, node, &mut trees)
                     && changed.reach(doc, &place, &mut candidates)
                 {
                     stale.insert(node);
@@ -3468,6 +3476,18 @@ impl Reuse {
         }
     }
 
+    /// Leaves to the next computation the `entry` of `node`, the same as in
+    /// the last one.
+    fn keep(&mut self, node: NodeId, entry: Box<Entry>) {
+        if let Some(slot) = self.differences.get_mut(node.index()) {
+            *slot = Difference::None;
+        }
+        self.asks |= entry.asks();
+        if let Some(slot) = self.new.get_mut(node.index()) {
+            *slot = Some(entry);
+        }
+    }
+
     fn store(&mut self, node: NodeId, old: Option<&Arc<ComputedStyle>>, entry: Entry) {
         let difference = match old {
             Some(old) if Arc::ptr_eq(old, &entry.output) => Difference::None,
@@ -3482,7 +3502,7 @@ impl Reuse {
         if let Some(slot) = self.differences.get_mut(node.index()) {
             *slot = difference;
         }
-        self.asks |= !entry.asked.is_empty() || !entry.asked_generated.is_empty();
+        self.asks |= entry.asks();
         if let Some(slot) = self.new.get_mut(node.index()) {
             *slot = Some(Box::new(entry));
         }
@@ -3550,14 +3570,48 @@ fn styled_nodes(doc: &Document) -> Vec<NodeId> {
     }
 }
 
+/// The shadow tree each element stands in, known from its parent: looked up
+/// for every element, it would go up the whole tree each time.
+#[derive(Default)]
+struct Trees {
+    /// By node index, root of the shadow tree if it is in one.
+    known: Vec<Option<Option<NodeId>>>,
+}
+
+impl Trees {
+    /// Same as [`Document::containing_shadow_root`]. Quick when the parent of
+    /// `node` was asked for before.
+    fn of(&mut self, doc: &Document, node: NodeId) -> Option<NodeId> {
+        if let Some(Some(tree)) = self.known.get(node.index()) {
+            return *tree;
+        }
+        let tree = match doc.node(node).parent {
+            Some(parent) if doc.shadow_host(parent).is_some() => Some(parent),
+            Some(parent) => match self.known.get(parent.index()) {
+                Some(Some(tree)) => *tree,
+                _ => doc.containing_shadow_root(node),
+            },
+            None => doc.containing_shadow_root(node),
+        };
+        if self.known.is_empty() {
+            self.known.resize(doc.len(), None);
+        }
+        if let Some(slot) = self.known.get_mut(node.index()) {
+            *slot = Some(tree);
+        }
+        tree
+    }
+}
+
 impl<'a> Place<'a> {
     /// Place of the element `node`; `None` if the node is not one.
-    fn of(doc: &'a Document, node: NodeId) -> Option<Self> {
+    fn of(doc: &'a Document, node: NodeId, trees: &mut Trees) -> Option<Self> {
+        let element = doc.element(node)?;
         // Arbre de l'élément, arbre fantôme qu'il porte, emplacement où il
         // est distribué : chacun dit quelles feuilles le concernent.
         let (tree, own_shadow, slot) = if doc.has_shadow_roots() {
             (
-                doc.containing_shadow_root(node),
+                trees.of(doc, node),
                 doc.shadow_root(node),
                 doc.assigned_slot(node),
             )
@@ -3566,7 +3620,7 @@ impl<'a> Place<'a> {
         };
         Some(Self {
             node,
-            element: doc.element(node)?,
+            element,
             top: doc
                 .node(node)
                 .parent
@@ -3574,7 +3628,7 @@ impl<'a> Place<'a> {
             tree,
             own_shadow,
             slot,
-            slot_tree: slot.and_then(|slot| doc.containing_shadow_root(slot)),
+            slot_tree: slot.and_then(|slot| trees.of(doc, slot)),
             above: Names::ANY,
         })
     }
@@ -3597,10 +3651,11 @@ fn cascade(
     let mut root_font_size = initial.font_size;
     let mut candidates = Vec::new();
     let mut above = Above::default();
+    let mut trees = Trees::default();
 
     let flat = doc.has_shadow_roots();
     for node in styled_nodes(doc) {
-        let Some(mut place) = Place::of(doc, node) else {
+        let Some(mut place) = Place::of(doc, node, &mut trees) else {
             continue;
         };
         let Place {
@@ -3711,11 +3766,7 @@ fn cascade(
             Some((_, old)) => Reuse::settle(Some(old), style),
             None => style,
         };
-        // The style kept is still that of the last answers.
         let mut asked = questions.finish();
-        if let Some(entry) = same_base {
-            asked.join(&entry.asked);
-        }
         if let Some(slot) = map.styles.get_mut(node.index()) {
             *slot = Some(Arc::clone(&style));
         }
@@ -3765,7 +3816,20 @@ fn cascade(
                     .insert((node.index(), which), Arc::clone(generated));
             }
         }
+        // Nothing new: the entry serves again as it is.
+        let kept_base = same_base.is_some();
+        let untouched = kept_base
+            && asked.is_empty()
+            && kept_generated.is_some_and(|entry| Arc::ptr_eq(&entry.output, &style));
         if let Some(reuse) = reuse.as_mut() {
+            if untouched && let Some(entry) = same_rules {
+                reuse.keep(node, entry);
+                continue;
+            }
+            // The style kept is still that of the last answers.
+            if let Some(entry) = same_rules.as_ref().filter(|_| kept_base) {
+                asked.join(&entry.asked);
+            }
             let entry = Entry {
                 base,
                 important,
