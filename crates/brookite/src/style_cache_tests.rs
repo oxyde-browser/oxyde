@@ -41,6 +41,11 @@ const SHEET: &str = "
     :where(.b, #x) + :is(p, .a) { order: 3 } .c .a > div > :not(:first-child) { order: 4 }
     div:has(.a + .b) { order: 5 } p:has(.a .c) { order: 6 } .a:has(:is(p, .c) > [title]) { order: 7 }
     span:has(input:has(+ p)) { order: 8 } .c:has(+ span) { order: 10 } #y:has(~ .b) { order: 11 } div:has(:focus) { order: 9 }
+    .a:not(:has(.b)) .c { order: 12 } :is(.a:has(.c), #x) p { order: 13 } #x:has(:not(.a)) span { order: 14 }
+    .b:has([title]:first-child) .a { order: 15 } .a:has(.b) .c:has(.a) { order: 16 } .a:has(.c) + p { order: 17 }
+    div:not(:has(:not(:empty))) { order: 18 } .c:is(:has(.b), .a) > :has(:disabled) { order: 19 } *:has(.a:lang(fr)) { order: 20 }
+    .a:focus .c { order: 21 } :focus ~ .b { order: 22 } .b:focus-within > .a { order: 23 } p:focus-within + .c { order: 24 }
+    .a:not(:focus-within) .b { order: 25 } .c:modal p { order: 26 } .b:has(.a:focus-within) { order: 27 } .b :modal { order: 28 }
     @media (min-width: 9000px) { .a .b { display: none } }
 ";
 
@@ -105,7 +110,7 @@ fn mutate(doc: &mut Document, nodes: &mut Vec<NodeId>, random: &mut Random) -> S
         "p", "div", "span", "a", "input", "fieldset", "legend", "form", "table", "td", "slot",
     ];
     let node = nodes[random.below(nodes.len())];
-    match random.below(14) {
+    match random.below(15) {
         0..=2 => {
             let class = random.pick(&["", "a", "b", "c", "a b", "b c", "a c", "a b c"]);
             doc.set_attr(node, "class", class);
@@ -234,6 +239,7 @@ const INNER: &str = "
     :host(:first-child) .a { height: 1px } :host(:has(.c)) .b { height: 2px } :host([title]) > div { height: 3px }
     ::slotted(.a) { left: 1px } .b::slotted(p) { left: 2px } .c ::slotted(*) { left: 3px }
     ::slotted(:last-child) { top: 1px } slot { display: contents } .a > .b { top: 2px } p + slot { top: 3px }
+    :host(:focus-within) .b { z-index: 3 } :host(:focus) .a { z-index: 4 } .a:focus-within p { z-index: 5 }
     :host.b :first-child { z-index: 1 } :host(.a) :has(.c) { z-index: 2 }
     .c::before { content: 'c' } #x .b { right: 1px }
 ";
@@ -274,6 +280,18 @@ fn cached_styles_follow_shadow_trees() {
                     ..inner.clone()
                 });
                 done += " new shadow tree";
+            }
+            // One without a sheet of its own.
+            if step == 20 {
+                let host = nodes[random.below(nodes.len())];
+                if !hosts.contains(&host)
+                    && let Some(root) = doc.attach_shadow(host, true)
+                {
+                    let slot = doc.create_element("slot", Namespace::Html, Vec::new());
+                    doc.append_child(root, slot);
+                    nodes.push(slot);
+                    done += &format!(" new shadow tree on {host:?}");
+                }
             }
             for _ in 0..=random.below(4) {
                 done += " ";

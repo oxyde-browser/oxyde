@@ -96,6 +96,10 @@ of the version.
   The modules and scripts of a page are compiled on several threads, and modules asked at the
   same time are downloaded together. On recordings, GitHub shows its content after 6.5 s instead
   of 8.9 s, and the Outlook page of microsoft.com after 36.5 s instead of 42.3 s.
+- Styles: an element added to a page whose sheets use `:has()`, a focus that moves or a new shadow
+  tree no longer have the whole page looked up again, only what these rules can reach. On
+  recordings, GitHub shows its content after 3.7 s instead of 6.5 s, and the Outlook page of
+  microsoft.com after about 32.5 s instead of 36.5 s.
 - A page appears before its scripts have run: as soon as its style sheets are there and it has
   something to read, then from time to time while the scripts run. On recordings, the first
   picture comes after 0.6 s instead of 35 s for the Outlook page of microsoft.com, and 0.5 s

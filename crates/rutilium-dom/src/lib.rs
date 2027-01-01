@@ -635,10 +635,16 @@ impl Document {
     /// `anchor` et `caret`, où se tient le curseur.
     pub fn set_field_selection(&mut self, node: Option<NodeId>, anchor: usize, caret: usize) {
         if self.focus != node || self.caret != caret || self.anchor != anchor {
-            self.focus = node;
+            let before = std::mem::replace(&mut self.focus, node);
             self.caret = caret;
             self.anchor = anchor;
-            self.note_state();
+            for node in before
+                .filter(|old| Some(*old) != node)
+                .into_iter()
+                .chain(node)
+            {
+                self.note(Change::State(node));
+            }
         }
     }
 
@@ -669,7 +675,7 @@ impl Document {
         let root = self.create_fragment();
         self.shadow_roots.insert(host, root);
         self.shadow_hosts.insert(root, (host, open));
-        self.note_state();
+        self.note(Change::Shadow(host));
         Some(root)
     }
 
@@ -744,14 +750,14 @@ impl Document {
         } else {
             self.states.insert(node, next);
         }
-        self.note_state();
+        self.note(Change::State(node));
     }
 
-    /// Moves the version on for a change of [`Change::State`].
-    fn note_state(&mut self) {
+    /// Moves the version on for `change`.
+    fn note(&mut self, change: Change) {
         self.version = self.version.wrapping_add(1);
         if self.changes.wants(self.version) {
-            self.changes.push(self.version, Change::State);
+            self.changes.push(self.version, change);
         }
     }
 

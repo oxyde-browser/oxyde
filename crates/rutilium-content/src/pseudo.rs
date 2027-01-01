@@ -249,8 +249,8 @@ mod tests {
 
     fn mutate(doc: &mut Document, nodes: &mut Vec<NodeId>, random: &mut Random) -> String {
         const CLASSES: &str = "abcdefghijklmnopqrstuv";
-        const TAGS: [&str; 9] = [
-            "p", "div", "span", "li", "table", "td", "img", "slot", "select",
+        const TAGS: [&str; 10] = [
+            "p", "div", "span", "li", "table", "td", "img", "slot", "select", "input",
         ];
         let class = |random: &mut Random| {
             let mut one = || {
@@ -260,7 +260,7 @@ mod tests {
             format!("{} {}", one(), one())
         };
         let node = nodes[random.below(nodes.len())];
-        match random.below(12) {
+        match random.below(13) {
             0..=2 => {
                 let class = class(random);
                 doc.set_attr(node, "class", &class);
@@ -285,7 +285,7 @@ mod tests {
                 format!("style {style} on {node:?}")
             }
             5..=6 => {
-                let new = doc.create_element(TAGS[random.below(9)], Namespace::Html, Vec::new());
+                let new = doc.create_element(TAGS[random.below(10)], Namespace::Html, Vec::new());
                 doc.set_attr(new, "class", &class(random));
                 let text = doc.create_text("some words here");
                 doc.append_child(new, text);
@@ -315,10 +315,15 @@ mod tests {
                 format!("text in {node:?}")
             }
             _ => {
-                if random.below(4) == 0 {
-                    doc.set_focus(Some(node), 0);
+                match random.below(4) {
+                    0 => doc.set_focus(None, 0),
+                    1 => {
+                        let on = random.below(2) == 0;
+                        doc.set_state(node, rutilium_dom::STATE_SELECT_OPEN, on);
+                    }
+                    caret => doc.set_focus(Some(node), caret - 2),
                 }
-                format!("focus on {node:?}")
+                format!("state of {node:?}")
             }
         }
     }
@@ -345,7 +350,7 @@ mod tests {
             let (mut styles, mut cache) = (StyleCache::default(), LayoutCache::default());
             for step in 0..40 {
                 let mut done = format!("seed {seed} step {step}:");
-                if step == 10 && random.below(2) == 0 {
+                if step == 10 || random.below(12) == 0 {
                     let host = nodes[random.below(nodes.len())];
                     if let Some(root) = doc.attach_shadow(host, true) {
                         for tag in ["slot", "p", "slot"] {
