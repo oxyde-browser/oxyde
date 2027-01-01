@@ -47,6 +47,7 @@ struct SpaceKey {
     mode: (u8, u32),
     cb_h: Option<u32>,
     fixed_h: Option<u32>,
+    soft_h: bool,
     /// Whether the box has a block formatting context of its own, which
     /// its parent also decides.
     bfc: bool,
@@ -68,6 +69,7 @@ struct Kept {
     grids: Vec<(NodeId, GridTracks)>,
     tables: Vec<(NodeId, (f32, f32))>,
     inline_origin: (f32, f32),
+    awaits_height: bool,
     /// Layout that made or used it last.
     pass: u64,
 }
@@ -347,6 +349,7 @@ impl Engine<'_> {
             },
             cb_h: space.cb_h.map(f32::to_bits),
             fixed_h: space.fixed_h.map(f32::to_bits),
+            soft_h: space.soft_h,
             bfc,
         };
         if let Some(fragment) = self.kept_box(node, style, key, depth) {
@@ -359,8 +362,12 @@ impl Engine<'_> {
         let outer_shrink = std::mem::replace(&mut self.shrink_peak, shrink);
         let outer_depth = std::mem::replace(&mut self.depth_peak, depth);
 
+        let outer_awaits = std::mem::take(&mut self.awaits_height);
+
         let fragment = self.layout_box_anew(node, style, space, depth);
 
+        let awaits_height = self.awaits_height;
+        self.awaits_height |= outer_awaits;
         let reach = self.shrink_peak - shrink;
         self.shrink_peak = self.shrink_peak.max(outer_shrink);
         let below = self.depth_peak - depth;
@@ -390,6 +397,7 @@ impl Engine<'_> {
                 .filter_map(|table| Some((table, *self.table_sizes.get(&table)?)))
                 .collect(),
             inline_origin: self.inline_origin,
+            awaits_height,
             pass: self.cache.pass,
         };
         self.cache.keep(node, kept);
@@ -425,6 +433,7 @@ impl Engine<'_> {
         self.shrink_peak = self.shrink_peak.max(shrink + kept.reach);
         self.depth_peak = self.depth_peak.max(depth + kept.below);
         self.inline_origin = kept.inline_origin;
+        self.awaits_height |= kept.awaits_height;
         self.out_of_flow
             .extend(kept.out_of_flow.iter().map(|item| OutOfFlow {
                 depth: (item.depth + depth).saturating_sub(kept.depth),

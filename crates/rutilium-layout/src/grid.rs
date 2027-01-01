@@ -752,6 +752,8 @@ impl Engine<'_> {
         height: Option<f32>,
         depth: usize,
     ) -> (Vec<Fragment>, f32) {
+        // See `layout_flex`.
+        let room_h = height.or(self.room_h.take());
         let column_gap = style.column_gap.resolve(width).unwrap_or(0.0);
         let row_gap = match style.row_gap {
             Size::Auto => 0.0,
@@ -991,8 +993,19 @@ impl Engine<'_> {
             });
         }
         let stretch_rows = matches!(style.align_content, Alignment::Normal | Alignment::Stretch);
-        let row_heights = size_tracks(&row_sizes, &contributions, height, row_gap, stretch_rows);
-        let row_offsets = track_offsets(&row_heights, row_gap, height, style.align_content);
+        // A maximum height does not shrink the rows: only a minimum gives them
+        // room to share.
+        let mut row_heights =
+            size_tracks(&row_sizes, &contributions, height, row_gap, stretch_rows);
+        if let Some(room) = room_h.filter(|_| height.is_none())
+            && track_offsets(&row_heights, row_gap, None, Alignment::Start)
+                .last()
+                .zip(row_heights.last())
+                .is_some_and(|(offset, last)| offset + last < room)
+        {
+            row_heights = size_tracks(&row_sizes, &contributions, room_h, row_gap, stretch_rows);
+        }
+        let row_offsets = track_offsets(&row_heights, row_gap, room_h, style.align_content);
 
         // Placement final : chaque élément dans sa zone, étiré ou aligné.
         let mut fragments = Vec::with_capacity(items.len());
@@ -1193,6 +1206,7 @@ impl Engine<'_> {
             mode: Width::ShrinkToFit,
             cb_h: height,
             fixed_h: None,
+            soft_h: false,
         };
         let fragment = self.layout_box(node, &style, space, depth);
         self.out_of_flow.truncate(waiting);
@@ -1355,6 +1369,7 @@ impl Engine<'_> {
             mode,
             cb_h: area_h,
             fixed_h,
+            soft_h: false,
         };
         let fragment = self.layout_box(node, &style, space, depth);
         item.out_of_flow = self.out_of_flow.split_off(waiting);
