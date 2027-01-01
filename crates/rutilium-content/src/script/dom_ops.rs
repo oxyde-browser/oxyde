@@ -4,7 +4,6 @@
 //! Les algorithmes et les contrôles du standard sont dans `rutilium_dom` : ce
 //! module convertit les arguments et traduit un refus en `DOMException`.
 //!
-//! LIMITES CONNUES : `insertAdjacentHTML` analyse son fragment comme le contenu d'un `<body>`.
 
 use anatase::{JsResult, Value, Vm};
 use rutilium_dom::{Document, DomError, NodeId};
@@ -226,14 +225,22 @@ pub(super) fn insert_adjacent_html(vm: &mut Vm, this: &Value, args: &[Value]) ->
     let Some(h) = host(vm) else {
         return Ok(Value::Undefined);
     };
-    let fragment = rutilium_html::parse_document(&format!("<!DOCTYPE html><body>{html}"));
-    let mut nodes = Vec::new();
-    if let Some(body) = fragment.find_html_element(fragment.root(), "body") {
-        let children: Vec<NodeId> = fragment.children(body).collect();
-        for child in children {
-            nodes.push(h.doc.import(&fragment, child));
-        }
-    }
+    // The markup is read as the content of the element it ends up in, or of
+    // a `<body>` if that is `<html>`.
+    let context = h
+        .doc
+        .adjacent_insertion_point(element, &position)
+        .ok()
+        .flatten()
+        .map(|(parent, _)| parent)
+        .filter(|parent| !h.doc.element(*parent).is_some_and(|e| e.is_html("html")))
+        .unwrap_or_else(|| h.doc.root());
+    let (fragment, root) = super::parse_markup(&h.doc, context, &html);
+    let children: Vec<NodeId> = fragment.children(root).collect();
+    let nodes: Vec<NodeId> = children
+        .into_iter()
+        .map(|child| h.doc.import(&fragment, child))
+        .collect();
     insert_adjacent(vm, element, &position, &nodes)?;
     Ok(Value::Undefined)
 }

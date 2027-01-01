@@ -22,7 +22,7 @@ use anatase::{ConsoleMessage, HostHooks, HostKey, JsResult, NativeFn, ObjId, Val
 use brookite::selector::{Selector, parse_selector_list};
 use brookite::syntax::tokenize;
 use rutilium_bindings::InterfaceDescriptor;
-use rutilium_dom::{Document, Namespace, NodeData, NodeId};
+use rutilium_dom::{Document, ElementData, Namespace, NodeData, NodeId};
 use url::Url;
 
 mod animations;
@@ -700,23 +700,29 @@ fn inner_html(doc: &Document, node: NodeId) -> String {
     out
 }
 
-/// Analyse le balisage `html` affecté à `innerHTML` ou `outerHTML` ; rend
-/// le document d'analyse et le nœud dont les enfants sont le résultat.
-fn parse_markup(html: &str) -> (Document, Option<NodeId>) {
-    // LIMITE : le fragment est analysé comme le contenu d'un `<body>`, quel
-    // que soit l'élément de contexte.
-    let fragment = rutilium_html::parse_document(&format!("<!DOCTYPE html><body>{html}"));
-    let body = fragment.find_html_element(fragment.root(), "body");
-    (fragment, body)
+/// Parses the markup `html` as the content of `context`, for `innerHTML` and
+/// the like; returns the document it is in and the node whose children are
+/// the result. What is not an element stands for a `<body>`, except a shadow
+/// tree, which stands for its host.
+fn parse_markup(doc: &Document, context: NodeId, html: &str) -> (Document, NodeId) {
+    let node = doc.shadow_host(context).unwrap_or(context);
+    let in_form = std::iter::once(node)
+        .chain(doc.ancestors(node))
+        .any(|n| doc.element(n).is_some_and(|e| e.is_html("form")));
+    let body = ElementData {
+        name: "body".to_owned(),
+        ns: Namespace::Html,
+        prefix: None,
+        attrs: Vec::new(),
+    };
+    let element = doc.element(node).unwrap_or(&body);
+    rutilium_html::parse_fragment(html, element, in_form, doc.quirks_mode)
 }
 
 /// Remplace les enfants de `node` par le résultat de l'analyse de `html`.
 fn set_inner_html(doc: &mut Document, node: NodeId, html: &str) {
-    let (fragment, body) = parse_markup(html);
-    match body {
-        Some(body) => doc.replace_children_with_copies(node, &fragment, body),
-        None => doc.replace_all(None, node),
-    }
+    let (fragment, root) = parse_markup(doc, node, html);
+    doc.replace_children_with_copies(node, &fragment, root);
 }
 
 /// `outerHTML` en écriture : remplace `node` par le résultat de l'analyse
@@ -727,17 +733,11 @@ fn set_outer_html(
     node: NodeId,
     html: &str,
 ) -> Result<(), rutilium_dom::DomError> {
-    if doc.outer_replacement_parent(node)?.is_none() {
+    let Some(parent) = doc.outer_replacement_parent(node)? else {
         return Ok(());
-    }
-    let (fragment, body) = parse_markup(html);
-    match body {
-        Some(body) => doc.replace_with_copies(node, &fragment, body),
-        None => {
-            doc.remove(node);
-            Ok(())
-        }
-    }
+    };
+    let (fragment, root) = parse_markup(doc, parent, html);
+    doc.replace_with_copies(node, &fragment, root)
 }
 
 /// Most texts of selectors kept, and the longest one. A script asks the
