@@ -1098,6 +1098,63 @@ fn bounded_width(style: &ComputedStyle, inner: f32, extras: f32) -> f32 {
     width
 }
 
+/// Ratio of the border box of a replaced element that has one: with
+/// `box-sizing: border-box`, `aspect-ratio` is about that box.
+fn outer_ratio(style: &ComputedStyle) -> Option<f32> {
+    style
+        .aspect_ratio
+        .filter(|_| style.border_box && !style.own_ratio_first)
+}
+
+/// Width of the content of a replaced element of automatic width that keeps
+/// its ratio: its `natural` one, or the one that its height and the limits of
+/// its height give through the ratio (CSS 2 §10.4). `cb_w` and `cb_h` are the
+/// sizes that percentages refer to, if known, and `fixed_h` the height that
+/// the parent sets; `extras` holds the paddings and borders of each axis.
+fn replaced_width(
+    style: &ComputedStyle,
+    (iw, ih): (f32, f32),
+    (cb_w, cb_h, fixed_h): (Option<f32>, Option<f32>, Option<f32>),
+    (extras_w, extras_h): (f32, f32),
+) -> f32 {
+    if iw <= 0.0 || ih <= 0.0 {
+        return iw;
+    }
+    let inner = |size: f32, extras: f32| {
+        if style.border_box {
+            (size - extras).max(0.0)
+        } else {
+            size
+        }
+    };
+    let content_h = |size| resolve_height(size, cb_h).map(|h| inner(h, extras_h));
+    let content_w = |size| resolve_height(size, cb_w).map(|w| inner(w, extras_w));
+    let by_height = |h: f32| match outer_ratio(style) {
+        Some(ratio) => ((h + extras_h) * ratio - extras_w).max(0.0),
+        None => iw * h / ih,
+    };
+    let least = content_h(style.min_height).unwrap_or(0.0);
+    let most = content_h(style.max_height)
+        .unwrap_or(f32::INFINITY)
+        .max(least);
+    if let Some(h) = fixed_h.or_else(|| content_h(style.height)) {
+        return by_height(h.clamp(least, most));
+    }
+    let height = match outer_ratio(style) {
+        Some(ratio) => ((iw + extras_w) / ratio - extras_h).max(0.0),
+        None => ih,
+    };
+    // The limits of the height hold the width too, unless a limit of the
+    // width says otherwise.
+    if height > most {
+        by_height(most).max(content_w(style.min_width).unwrap_or(0.0).min(iw))
+    } else if height < least {
+        by_height(least).min(content_w(style.max_width).unwrap_or(f32::INFINITY).max(iw))
+    } else {
+        iw
+    }
+}
+
 /// Marge résultant de la fusion de deux marges adjacentes (CSS 2 §8.3.1) :
 /// la plus grande de deux marges positives, la plus négative de deux marges
 /// négatives, leur somme si elles sont de signes contraires.
@@ -1287,19 +1344,6 @@ impl Engine<'_> {
         let intrinsic = dimensions.map(|(w, h, _)| (w, h));
         // Une image garde ses proportions ; un champ de formulaire, non.
         let keeps_ratio = dimensions.is_some_and(|(_, _, ratio)| ratio);
-        // With `box-sizing: border-box`, the ratio that `aspect-ratio` gives to
-        // such an element is that of its border box.
-        let outer_ratio = style
-            .aspect_ratio
-            .filter(|_| style.border_box && keeps_ratio && !style.own_ratio_first);
-        let replaced_w = |h: f32, (iw, ih): (f32, f32)| match outer_ratio {
-            Some(ratio) => ((h + extras_h) * ratio - extras_w).max(0.0),
-            None => iw * h / ih,
-        };
-        let replaced_h = |w: f32, (iw, ih): (f32, f32)| match outer_ratio {
-            Some(ratio) => ((w + extras_w) / ratio - extras_h).max(0.0),
-            None => ih * w / iw,
-        };
         // `aspect-ratio` ne vaut pas pour un élément remplacé, qui a le sien.
         let ratio = style.aspect_ratio.filter(|_| intrinsic.is_none());
         let specified = style
@@ -1308,41 +1352,12 @@ impl Engine<'_> {
             .map(to_content_w)
             .or_else(|| {
                 // Élément remplacé : largeur intrinsèque, ou déduite de la hauteur imposée.
-                let (iw, ih) = intrinsic?;
-                if !(keeps_ratio && iw > 0.0 && ih > 0.0) {
-                    return Some(iw);
-                }
-                let content_h = |size| {
-                    resolve_height(size, cb_h).map(|h| {
-                        if style.border_box {
-                            (h - extras_h).max(0.0)
-                        } else {
-                            h
-                        }
-                    })
-                };
-                let least = content_h(style.min_height).unwrap_or(0.0);
-                let most = content_h(style.max_height)
-                    .unwrap_or(f32::INFINITY)
-                    .max(least);
-                if let Some(h) = fixed_h.or_else(|| content_h(style.height)) {
-                    return Some(replaced_w(h.clamp(least, most), (iw, ih)));
-                }
-                let natural = replaced_h(iw, (iw, ih));
-                // The limits of the height hold the width too, through the
-                // ratio, unless a limit of the width says otherwise
-                // (CSS 2 §10.4).
-                let width = |size: Size| size.resolve(cb_w).map(to_content_w);
-                let (narrowest, widest) = (
-                    width(style.min_width).unwrap_or(0.0),
-                    width(style.max_width).unwrap_or(f32::INFINITY),
-                );
-                Some(if natural > most {
-                    replaced_w(most, (iw, ih)).max(narrowest.min(iw))
-                } else if natural < least {
-                    replaced_w(least, (iw, ih)).min(widest.max(iw))
+                let natural = intrinsic?;
+                Some(if keeps_ratio {
+                    let given = (Some(cb_w), cb_h, fixed_h);
+                    replaced_width(style, natural, given, (extras_w, extras_h))
                 } else {
-                    iw
+                    natural.0
                 })
             })
             .or_else(|| {
@@ -1528,7 +1543,10 @@ impl Engine<'_> {
         let specified_h = definite_h.or_else(|| ratio_h(content_w)).or_else(|| {
             intrinsic.map(|(iw, ih)| {
                 if iw > 0.0 && keeps_ratio {
-                    replaced_h(content_w, (iw, ih))
+                    match outer_ratio(style) {
+                        Some(ratio) => ((content_w + extras_w) / ratio - extras_h).max(0.0),
+                        None => ih * content_w / iw,
+                    }
                 } else {
                     ih
                 }
@@ -1888,6 +1906,43 @@ impl Engine<'_> {
             })
     }
 
+    /// Border-box width that the replaced element or form control `b` has by
+    /// itself, whatever it was given; `None` for another box, or for a width
+    /// set in pixels.
+    fn natural_width(&self, b: &BoxFragment) -> Option<f32> {
+        if matches!(b.style.width, Size::Px(_)) {
+            return None;
+        }
+        let (w, h, keeps) = self.intrinsic_dimensions(b.node?, &b.style, None)?;
+        let automatic = b.style.width == Size::Auto;
+        // A percentage height that was known has done its work.
+        if automatic
+            && !matches!(b.style.height, Size::Auto | Size::Px(_))
+            && b.border_box.w < UNLIMITED / 2.0
+        {
+            return Some(b.border_box.w);
+        }
+        let pad = edges_px(b.style.padding, 0.0);
+        let bw = b.style.border_widths();
+        let extras = (
+            pad.left + pad.right + bw.left + bw.right,
+            pad.top + pad.bottom + bw.top + bw.bottom,
+        );
+        let natural = if keeps {
+            replaced_width(&b.style, (w, h), (None, None, None), extras)
+        } else {
+            w
+        };
+        let natural = bounded_width(&b.style, natural, extras.0);
+        // The box may be wider, stretched by what is around it. Narrower, a
+        // percentage was known: that of a container sized by its height, say.
+        Some(if automatic {
+            natural
+        } else {
+            natural.min(b.border_box.w)
+        })
+    }
+
     /// Whether the width of `b` is that of its container for want of a size:
     /// it asks for no room by itself.
     fn fills_the_room(&self, b: &BoxFragment) -> bool {
@@ -1935,6 +1990,7 @@ impl Engine<'_> {
                 for inline in &t.boxes {
                     if let Fragment::Box(b) = inline
                         && (matches!(b.style.width, Size::Percent(_) | Size::Calc { .. })
+                            || !matches!(b.style.min_width, Size::Auto | Size::Px(_))
                             || self.fills_the_room(b))
                     {
                         let margins = px(b.style.margin.left, available)
@@ -1953,21 +2009,13 @@ impl Engine<'_> {
                 if self.fills_the_room(b) {
                     return bounded_width(&b.style, 0.0, extras) + margins;
                 }
-                let intrinsic = b.node.and_then(|n| self.intrinsic_size(n, &b.style));
-                // Une largeur en pourcentage ne dit rien de la place que
-                // le contenu demande : measured against an unbounded
-                // width, the box asks for its intrinsic width. Against a
-                // width that was known (a container sized by its height
-                // and `aspect-ratio`, say), the percentage stands.
-                if let (Some((w, _)), Size::Percent(_) | Size::Calc { .. }) =
-                    (intrinsic, b.style.width)
-                {
-                    return bounded_width(&b.style, w, extras).min(b.border_box.w) + margins;
+                if let Some(width) = self.natural_width(b) {
+                    return width + margins;
                 }
                 if let Some(width) = flex::specified_width(b) {
                     return width + margins;
                 }
-                if matches!(b.style.width, Size::Px(_)) || intrinsic.is_some() {
+                if matches!(b.style.width, Size::Px(_)) {
                     return b.border_box.w + margins;
                 }
                 let grid = b
@@ -3223,7 +3271,11 @@ mod tests {
              <div class=row><canvas id=row width=80 height=40></canvas></div>
              <div class=grid><canvas id=grid width=80 height=40 style='width:100%'></canvas></div>
              <div style='display:flex;width:60px'>
-               <canvas id=shrunk width=80 height=40 style='max-width:100%'></canvas></div>",
+               <canvas id=shrunk width=80 height=40 style='max-width:100%'></canvas></div>
+             <div style='display:flex;flex-direction:column'>
+               <canvas id=column width=80 height=40></canvas></div>
+             <div style='display:flex'><div style='display:flex;flex-direction:column'>
+               <canvas id=nested width=80 height=40 style='min-width:50%'></canvas></div></div>",
             800.0,
         );
         let size = |id: &str| {
@@ -3241,6 +3293,9 @@ mod tests {
         assert_eq!(size("row"), (100.0, 50.0));
         assert_eq!(size("grid"), (200.0, 100.0));
         assert_eq!(size("shrunk"), (60.0, 30.0));
+        // A column stretches it, without changing what it asks for.
+        assert_eq!(size("column"), (200.0, 100.0));
+        assert_eq!(size("nested"), (80.0, 40.0));
     }
 
     #[test]

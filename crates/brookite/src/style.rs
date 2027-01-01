@@ -2258,6 +2258,17 @@ fn presentational_hints(
             if let Some(v) = el.attr("height") {
                 push("height", &dimension(v));
             }
+            // Together, they give the ratio of a picture that is not there
+            // yet (HTML §15.4.3).
+            let number = |name: &str| {
+                let value = el.attr(name)?.trim().parse::<f32>().ok()?;
+                (value > 0.0).then_some(value)
+            };
+            if matches!(el.name.as_str(), "img" | "video")
+                && let (Some(w), Some(h)) = (number("width"), number("height"))
+            {
+                push("aspect-ratio", &format!("auto {w} / {h}"));
+            }
         }
         _ => {}
     }

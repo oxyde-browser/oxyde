@@ -1199,24 +1199,30 @@ impl Engine<'_> {
         let max = fragment.border_box.w;
         // Une largeur en pourcentage ne se résout qu'une fois la piste connue.
         if matches!(style.width, Size::Px(_)) {
-            return (max, max);
+            let width = crate::flex::specified_width(&fragment).unwrap_or(max);
+            return (width, width);
         }
         if self.intrinsic_size(node, &style).is_some() {
-            let Some(min) = self.compressed_width(&fragment) else {
+            let relative = |size: Size| !matches!(size, Size::Auto | Size::Px(_));
+            let compressed = self.compressed_width(&fragment);
+            if compressed.is_none() && !relative(style.min_width) {
                 return (max, max);
-            };
+            }
             // It shrinks with its track, which its natural size widens.
             let mut natural = (*style).clone();
-            let relative = |size: Size| !matches!(size, Size::Auto | Size::Px(_));
             if relative(natural.width) {
                 natural.width = Size::Auto;
             }
             if relative(natural.max_width) {
                 natural.max_width = Size::Auto;
             }
+            if relative(natural.min_width) {
+                natural.min_width = Size::Auto;
+            }
             let natural = self.layout_box(node, &Arc::new(natural), space, depth);
             self.out_of_flow.truncate(waiting);
-            return (min.min(natural.border_box.w), natural.border_box.w);
+            let max = natural.border_box.w;
+            return (compressed.map_or(max, |min| min.min(max)), max);
         }
         // `aspect-ratio` gives the width, whatever the content, as soon as
         // the height is known.

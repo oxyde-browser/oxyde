@@ -38,6 +38,8 @@ struct Item {
     /// Height of the line, where the item takes it and it is known before the
     /// layout.
     stretched_height: Option<f32>,
+    /// Whether the item takes the width of its column.
+    stretched_width: bool,
     /// Taille de base, taille hypothétique et bornes, en boîte de bordure,
     /// sur l'axe principal.
     base: f32,
@@ -134,6 +136,11 @@ impl Engine<'_> {
                     && matches!(alignment, Alignment::Normal | Alignment::Stretch)
                     && item.style.height == Size::Auto
             });
+            // So has one of a column its width.
+            item.stretched_width = !row
+                && style.flex_wrap == FlexWrap::NoWrap
+                && matches!(alignment, Alignment::Normal | Alignment::Stretch)
+                && item.style.width == Size::Auto;
             self.flex_base_size(item, row, width, height, depth);
         }
 
@@ -455,6 +462,7 @@ impl Engine<'_> {
             main_extras: 0.0,
             cross_extras: 0.0,
             stretched_height: None,
+            stretched_width: false,
             base: 0.0,
             hypothetical: 0.0,
             min: 0.0,
@@ -662,7 +670,22 @@ impl Engine<'_> {
                             .is_some_and(|(_, _, ratio)| ratio))
             })
             .map(|h| (h - item.cross_margins(row) - item.cross_extras).max(0.0));
-        let space = Space { fixed_h, ..space };
+        // The width gives the height of an image.
+        let mode = if item.stretched_width
+            && !(item.auto_margin[1] || item.auto_margin[3])
+            && self.intrinsic_size(node, &style).is_some()
+        {
+            let outer = (width - item.cross_margins(row)).max(0.0);
+            let outer = self.flex_clamp_cross(item, row, outer, width, height);
+            Width::Fixed((outer - item.cross_extras).max(0.0))
+        } else {
+            space.mode
+        };
+        let space = Space {
+            fixed_h,
+            mode,
+            ..space
+        };
         // The base size of an image leaves its own limits out: they only hold
         // the size that it ends up with.
         let limited = style.min_width != Size::Auto || style.max_width != Size::Auto;
@@ -941,10 +964,10 @@ impl Engine<'_> {
                 if let Some(width) = specified_width(b) {
                     return width + margins;
                 }
-                if matches!(b.style.width, Size::Px(_))
-                    || b.node
-                        .is_some_and(|n| self.intrinsic_size(n, &b.style).is_some())
-                {
+                if let Some(width) = self.natural_width(b) {
+                    return width + margins;
+                }
+                if matches!(b.style.width, Size::Px(_)) {
                     return b.border_box.w + margins;
                 }
                 let pad = edges_px(b.style.padding, 0.0);
