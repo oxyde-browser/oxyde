@@ -17,6 +17,9 @@ of the version.
   `border-inline`, `border-block` with their `-width`, `-style` and `-color` forms, and
   `inline-size`, `block-size` with their `min-` and `max-` forms. They map to the physical
   properties of horizontal, left-to-right text.
+- `border-radius` for each corner: one to four values, percentages (`50%` makes a disc), elliptical
+  corners after a slash, the four `border-*-radius` properties and their logical names. Borders
+  whose sides differ follow round corners, and share them by colour.
 - `text-indent`: indent of the first line of a block, as a length or a percentage, with
   `each-line`.
 - Rutilium logo: icon of the executable and of the window on Windows, symbol in the title bar
@@ -107,6 +110,8 @@ of the version.
 - Frames: the document of an `<iframe>` is drawn with the rules its scripts add through the
   CSSOM (`insertRule`, as CSS-in-JS libraries do) and with its shadow trees, and a `<link>`
   of its receives `load` or `error`, so that a sheet put on once loaded applies.
+- Windows: a compromised renderer process can no longer read the registry of the user, nor
+  the memory of the other tabs and of the network process.
 - The icons of YouTube's side menu show. `document.all` exists, with the behaviour that the
   standard gives it: a page that compares a missing value with it no longer takes every
   missing value for a suspicious one.

@@ -45,11 +45,11 @@ pub use background::{
 };
 pub use custom::CustomProperties;
 pub use grid::{Breadth, GridAreas, GridLine, Repeat, TrackEntry, TrackList, TrackSize};
-pub use properties::{ContentItem, Side};
+pub use properties::{ContentItem, Corner, Side};
 pub use selector::PseudoElement;
 pub use style::{
-    Alignment, BorderStyle, Clear, ComputedStyle, Display, Edges, FlexDirection, FlexWrap, Float,
-    LineHeight, ListStyle, Overflow, OverflowWrap, Overscroll, Position, Size, SizeKeyword,
+    Alignment, BorderStyle, Clear, ComputedStyle, Corners, Display, Edges, FlexDirection, FlexWrap,
+    Float, LineHeight, ListStyle, Overflow, OverflowWrap, Overscroll, Position, Size, SizeKeyword,
     StyleCache, StyleMap, TextAlign, TextTransform, VerticalAlign, Visibility, WhiteSpace,
     WordBreak, collect_style_elements, compute_styles, compute_styles_at, compute_styles_cached,
     is_style_element, ua_attributes,

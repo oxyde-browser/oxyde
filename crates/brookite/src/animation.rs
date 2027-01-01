@@ -454,7 +454,6 @@ fn all_longhands() -> Vec<Longhand> {
         Longhand::FontSize,
         Longhand::FontWeight,
         Longhand::LineHeight,
-        Longhand::BorderRadius,
         Longhand::Width,
         Longhand::Height,
         Longhand::MinWidth,
@@ -481,6 +480,7 @@ fn all_longhands() -> Vec<Longhand> {
         Longhand::TransformOriginX,
         Longhand::TransformOriginY,
     ];
+    all.extend(crate::properties::CORNERS.map(Longhand::BorderRadius));
     for side in sides {
         all.extend([
             Longhand::Margin(side),
@@ -677,8 +677,13 @@ fn interpolate(
         }
         Longhand::FontSize => out.font_size = lerp(from.font_size, to.font_size, t).max(0.0),
         Longhand::FontWeight => out.font_weight = lerp(from.font_weight, to.font_weight, t),
-        Longhand::BorderRadius => {
-            out.border_radius = lerp(from.border_radius, to.border_radius, t).max(0.0);
+        Longhand::BorderRadius(corner) => {
+            let corner = corner as usize;
+            let (a, b) = (from.border_radius[corner], to.border_radius[corner]);
+            match (size(a.0, b.0), size(a.1, b.1)) {
+                (Some(x), Some(y)) => out.border_radius[corner] = (x, y),
+                _ => discrete(out),
+            }
         }
         Longhand::FlexGrow => out.flex_grow = lerp(from.flex_grow, to.flex_grow, t).max(0.0),
         Longhand::FlexShrink => {

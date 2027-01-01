@@ -353,7 +353,7 @@ impl Engine<'_> {
     fn control_mark(rect: Rect, color: brookite::Color, radius: f32) -> Fragment {
         let mut style = ComputedStyle::initial();
         style.background_color = color;
-        style.border_radius = radius;
+        style.border_radius = [(brookite::Size::Px(radius), brookite::Size::Px(radius)); 4];
         Fragment::Box(BoxFragment {
             forgotten: None,
             node: None,

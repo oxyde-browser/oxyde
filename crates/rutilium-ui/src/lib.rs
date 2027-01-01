@@ -692,7 +692,7 @@ impl Painter<'_> {
             rect: r,
             color,
             width,
-            radius,
+            radius: radius.into(),
         });
     }
 
@@ -771,7 +771,7 @@ impl Painter<'_> {
         if clipped {
             self.list.items.push(DisplayItem::PushClip {
                 rect: rect(x, y, max_w, h),
-                radius: 0.0,
+                radius: 0.0.into(),
             });
         }
         self.list.text(&layout, x, top);
@@ -1227,7 +1227,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
         if scrolling {
             p.list.items.push(DisplayItem::PushClip {
                 rect: list_clip,
-                radius: 0.0,
+                radius: 0.0.into(),
             });
             y -= state.tab_scroll.clamp(0.0, tab_scroll_max);
         }
@@ -1431,7 +1431,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
             let header = rect(frame.x, frame.y, frame.w, 32.0);
             p.list.items.push(DisplayItem::PushClip {
                 rect: frame,
-                radius: 12.0,
+                radius: 12.0.into(),
             });
             p.fill(header, theme::PANE_HEADER, 0.0);
             p.list.items.push(DisplayItem::PopClip);
@@ -1470,7 +1470,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
                     rect: frame,
                     color: state.accent,
                     width: 2.0,
-                    radius: 12.0,
+                    radius: 12.0.into(),
                 });
             }
         }
@@ -1484,7 +1484,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
             PaneContent::NewTab => {
                 p.list.items.push(DisplayItem::PushClip {
                     rect: frame,
-                    radius: 12.0,
+                    radius: 12.0.into(),
                 });
                 panes::new_tab(&mut p, state, tab_index, page, count > 1);
                 p.list.items.push(DisplayItem::PopClip);
@@ -1492,7 +1492,7 @@ pub fn build_chrome(state: &ChromeState<'_>, text: &mut TextContext) -> Chrome {
             PaneContent::Error(error) => {
                 p.list.items.push(DisplayItem::PushClip {
                     rect: frame,
-                    radius: 12.0,
+                    radius: 12.0.into(),
                 });
                 panes::error(&mut p, &error, tab_index, page, count > 1);
                 p.list.items.push(DisplayItem::PopClip);
