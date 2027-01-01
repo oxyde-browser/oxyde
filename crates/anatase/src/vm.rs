@@ -1050,9 +1050,14 @@ impl Vm {
     /// Force un passage du ramasse-miettes. Sans effet pendant l'exécution
     /// d'une fonction native appelée par un script.
     pub fn collect_garbage(&mut self) {
-        if self.native_depth > 0 {
-            return;
+        if self.native_depth == 0 {
+            self.collect(false);
         }
+    }
+
+    /// Frees what cannot be reached any more; with `young_only`, only among
+    /// what the innermost nested run created (see [`Heap::enter_run`]).
+    fn collect(&mut self, young_only: bool) {
         let modified = self.modified_roots();
         let intr = self.intrinsics;
         let fixed = [
@@ -1135,7 +1140,7 @@ impl Vm {
             .map(|(_, id)| *id)
             .chain(self.frames.iter().filter_map(|f| f.this_cell))
             .collect();
-        self.heap.collect(roots.into_iter(), &open);
+        self.heap.collect(roots.into_iter(), &open, young_only);
     }
 
     // ---- Création d'objets -------------------------------------------------
@@ -2174,15 +2179,15 @@ impl Vm {
     /// Exécute le cadre qui vient d'être empilé jusqu'à son retour.
     fn run_nested(&mut self, depth: usize) -> JsResult {
         // Si un cadre JavaScript est déjà actif, on est dans une fonction
-        // native : le ramasse-miettes doit attendre son retour.
-        let nested = depth > 0 || self.native_depth > 0;
-        if nested {
-            self.enter_native()?;
+        // native : le ramasse-miettes ne touche pas à ce qu'elle peut tenir.
+        if depth == 0 && self.native_depth == 0 {
+            return self.run(depth);
         }
+        self.enter_native()?;
+        let around = self.heap.enter_run();
         let result = self.run(depth);
-        if nested {
-            self.native_depth -= 1;
-        }
+        self.heap.leave_run(around);
+        self.native_depth -= 1;
         result
     }
 
@@ -2900,8 +2905,10 @@ impl Vm {
             }
             self.run_simple_ops();
             self.watch_long_script();
-            if self.heap.should_collect() && self.native_depth == 0 {
-                self.collect_garbage();
+            if self.heap.should_collect()
+                && (self.native_depth == 0 || self.heap.should_collect_young())
+            {
+                self.collect(self.native_depth > 0);
             }
             self.tick(1)?;
             let Some(frame) = self.frames.last_mut() else {

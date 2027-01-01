@@ -2490,6 +2490,66 @@ fn garbage_collection_reclaims_memory() {
     assert_eq!(value, Value::Number(2.0));
 }
 
+/// A script called by a native function frees what it made, and nothing that
+/// the functions waiting for it still hold.
+#[test]
+fn garbage_collection_runs_under_native_functions() {
+    fn live(vm: &mut Vm, _: &Value, _: &[Value]) -> crate::vm::JsResult {
+        Ok(Value::Number(f64::from(
+            u32::try_from(vm.live_objects()).unwrap_or(u32::MAX),
+        )))
+    }
+    let mut vm = Vm::new();
+    let live = vm.new_function("live", 0, live);
+    let global = vm.global();
+    vm.define_hidden(global, "live", Value::Object(live));
+    let run = |vm: &mut Vm, source: &str| {
+        let value = vm.eval(source).expect("valid script");
+        vm.display(&value)
+    };
+    // In one long callback, closures and their variables included.
+    let most = run(
+        &mut vm,
+        "var most = 0;
+         [0].forEach(() => {
+             for (let i = 0; i < 100000; i++) {
+                 const o = { i, a: [i] }; const f = () => o; f();
+                 if (i % 1000 === 0) most = Math.max(most, live());
+             }
+         });
+         most < 40000",
+    );
+    assert_eq!(most, "true", "{}", run(&mut vm, "most"));
+    // What is made under a function belongs to the function around it.
+    let source = "
+        const burn = n => { for (let i = 0; i < n; i++) ({ i, a: [i] }); };
+        // Results of earlier calls, held by `map`, `from` and `reduce`.
+        const a = [1, 2, 3].map(i => { const o = { v: [i] }; burn(20000); return o; });
+        const b = Array.from({ length: 3 }, (_, i) => { burn(20000); return { v: [i] }; });
+        const c = [1, 2, 3].reduce((all, i) => { burn(20000); return { all, v: [i] }; }, null);
+        // Objects that only a waiting function knows, changed meanwhile.
+        const d = [{ v: 1 }, { v: 2 }].sort((x, y) => { x.w = { s: 'x' }; burn(20000); return y.v - x.v; });
+        let hidden = [{ v: 1 }, { v: 2 }];
+        const e = []; hidden.forEach((o, i, all) => {
+            all.length = 0; hidden = null; o.deep = { i }; burn(20000); e.push(o.deep.i);
+        });
+        // A cell of an older closure filled with a new object.
+        let cell = null; const read = () => cell;
+        [0].forEach(() => { cell = { v: [7] }; burn(20000); });
+        // Generators and accessors run under native functions too.
+        const g = [...(function* () { for (let i = 0; i < 3; i++) { const o = { i }; burn(20000); yield o; } })()];
+        const h = JSON.stringify({ get x() { const o = { y: [1] }; burn(20000); return o; }, toJSON() { burn(20000); return { z: this.x }; } });
+        const s = 'aXbX'.replace(/X/g, () => { const o = { t: '-' }; burn(20000); return o.t; });
+        [a.map(o => o.v[0]), b.map(o => o.v[0]), c.v[0] + c.all.v[0] + c.all.all.v[0],
+         d.map(o => o.v + (o.w ? o.w.s : '')), e, read().v[0], g.map(o => o.i), h, s].join('|')";
+    assert_eq!(
+        run(&mut vm, source),
+        "1,2,3|0,1,2|6|2,1x|0|7|0,1,2|{\"z\":{\"y\":[1]}}|a-b-"
+    );
+    vm.collect_garbage();
+    assert_eq!(run(&mut vm, "read().v[0] + a[0].v[0]"), "8");
+}
+
 #[test]
 fn runaway_scripts_are_interrupted() {
     let mut vm = Vm::new();

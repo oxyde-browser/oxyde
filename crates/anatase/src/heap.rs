@@ -1044,6 +1044,28 @@ pub(crate) struct Heap {
     /// suite, sans réemployer d'emplacement libre, pour que tous les royaumes
     /// rangent leurs intrinsèques dans le même ordre.
     pub(crate) append_only: bool,
+    /// What was created since the oldest nested run began, oldest first
+    /// (see [`Heap::enter_run`]).
+    young: Young,
+}
+
+/// Slots filled during nested runs of the interpreter, in the order they
+/// were.
+#[derive(Debug, Default)]
+struct Young {
+    objects: Vec<u32>,
+    upvalues: Vec<u32>,
+    /// Nested runs in progress; nothing is listed when there is none.
+    runs: usize,
+    /// Where the innermost of them begins in the two lists.
+    start: RunStart,
+}
+
+/// Place of the start of a nested run in the lists of [`Young`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RunStart {
+    objects: usize,
+    upvalues: usize,
 }
 
 impl Heap {
@@ -1061,6 +1083,7 @@ impl Heap {
             collections: 0,
             realm: 0,
             append_only: false,
+            young: Young::default(),
             has_undetectable: false,
         }
     }
@@ -1089,10 +1112,16 @@ impl Heap {
             && let Some(slot) = self.objects.get_mut(index as usize)
         {
             *slot = Some(object);
+            if self.young.runs > 0 {
+                self.young.objects.push(index);
+            }
             return ObjId(index);
         }
         let index = u32::try_from(self.objects.len()).unwrap_or(u32::MAX);
         self.objects.push(Some(object));
+        if self.young.runs > 0 {
+            self.young.objects.push(index);
+        }
         ObjId(index)
     }
 
@@ -1151,10 +1180,16 @@ impl Heap {
             && let Some(slot) = self.upvalues.get_mut(index as usize)
         {
             *slot = Some(upvalue);
+            if self.young.runs > 0 {
+                self.young.upvalues.push(index);
+            }
             return UpId(index);
         }
         let index = u32::try_from(self.upvalues.len()).unwrap_or(u32::MAX);
         self.upvalues.push(Some(upvalue));
+        if self.young.runs > 0 {
+            self.young.upvalues.push(index);
+        }
         UpId(index)
     }
 
@@ -1173,13 +1208,95 @@ impl Heap {
         self.allocated_since_gc >= self.threshold
     }
 
+    /// Notes that a nested run of the interpreter begins: a native function
+    /// has called a script. Gives what [`Heap::leave_run`] takes back.
+    ///
+    /// Native functions hold objects that no root leads to. One that waits
+    /// for a script to return cannot hold an object created since the call:
+    /// those, and those alone, can be freed during the run. Everything older
+    /// counts as in use.
+    pub(crate) fn enter_run(&mut self) -> RunStart {
+        self.young.runs += 1;
+        let start = RunStart {
+            objects: self.young.objects.len(),
+            upvalues: self.young.upvalues.len(),
+        };
+        std::mem::replace(&mut self.young.start, start)
+    }
+
+    /// Notes that the innermost nested run ends. What it created may now be
+    /// held by the function that asked for it: it belongs to the run around.
+    pub(crate) fn leave_run(&mut self, around: RunStart) {
+        self.young.start = around;
+        self.young.runs = self.young.runs.saturating_sub(1);
+        if self.young.runs == 0 {
+            self.young = Young::default();
+        }
+    }
+
+    /// True if the innermost nested run has created enough objects for a
+    /// collection limited to them.
+    pub(crate) fn should_collect_young(&self) -> bool {
+        self.young
+            .objects
+            .len()
+            .saturating_sub(self.young.start.objects)
+            >= self.threshold
+    }
+
+    /// Everything that the innermost nested run did not create.
+    fn older(&self) -> (Vec<ObjId>, Vec<UpId>) {
+        /// Filled slots of `slots`, those of `young` left out.
+        fn others<T>(slots: &[Option<T>], young: &[u32]) -> Vec<u32> {
+            let mut old: Vec<bool> = slots.iter().map(Option::is_some).collect();
+            for index in young {
+                if let Some(flag) = old.get_mut(*index as usize) {
+                    *flag = false;
+                }
+            }
+            (0..)
+                .zip(old)
+                .filter_map(|(i, old)| old.then_some(i))
+                .collect()
+        }
+        let Young {
+            objects,
+            upvalues,
+            start,
+            ..
+        } = &self.young;
+        let objects = objects.get(start.objects..).unwrap_or_default();
+        let upvalues = upvalues.get(start.upvalues..).unwrap_or_default();
+        (
+            others(&self.objects, objects)
+                .into_iter()
+                .map(ObjId)
+                .collect(),
+            others(&self.upvalues, upvalues)
+                .into_iter()
+                .map(UpId)
+                .collect(),
+        )
+    }
+
     /// Marque tout ce qui est atteignable depuis `roots` (valeurs) et
     /// `upvalue_roots` (cellules encore ouvertes), puis libère le reste.
-    pub(crate) fn collect(&mut self, roots: impl Iterator<Item = Value>, upvalue_roots: &[UpId]) {
+    /// With `young_only`, only what the innermost nested run created is
+    /// freed (see [`Heap::enter_run`]).
+    pub(crate) fn collect(
+        &mut self,
+        roots: impl Iterator<Item = Value>,
+        upvalue_roots: &[UpId],
+        young_only: bool,
+    ) {
         let mut marked = vec![false; self.objects.len()];
         let mut marked_upvalues = vec![false; self.upvalues.len()];
-        let mut pending: Vec<ObjId> = Vec::new();
-        let mut pending_upvalues: Vec<UpId> = upvalue_roots.to_vec();
+        let (mut pending, mut pending_upvalues) = if young_only {
+            self.older()
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        pending_upvalues.extend_from_slice(upvalue_roots);
         let push = |value: &Value, pending: &mut Vec<ObjId>| {
             if let Value::Object(id) = value {
                 pending.push(*id);
@@ -1383,6 +1500,12 @@ impl Heap {
                     .push(u32::try_from(index).unwrap_or(u32::MAX));
             }
         }
+        // A freed slot is listed again when it is filled again.
+        let Young {
+            objects, upvalues, ..
+        } = &mut self.young;
+        objects.retain(|i| matches!(self.objects.get(*i as usize), Some(Some(_))));
+        upvalues.retain(|i| matches!(self.upvalues.get(*i as usize), Some(Some(_))));
         self.allocated_since_gc = 0;
         // Prochaine collecte quand le tas aura doublé, pour amortir le coût du marquage.
         self.threshold = (self.live_objects() * 2).max(GC_MIN_THRESHOLD);
@@ -1414,7 +1537,7 @@ mod tests {
             .props
             .insert(Arc::from("g"), Property::data(Value::Object(garbage)));
 
-        heap.collect(std::iter::once(Value::Object(root)), &[]);
+        heap.collect(std::iter::once(Value::Object(root)), &[], false);
         assert_eq!(heap.live_objects(), 2);
         assert_eq!(heap.collections, 1);
         assert!(heap.get(root).props.contains_key("c"));
@@ -1431,7 +1554,7 @@ mod tests {
         let captured = ordinary(&mut heap);
         let up = heap.alloc_upvalue(Upvalue::Closed(Value::Object(captured)));
         let dead_up = heap.alloc_upvalue(Upvalue::Closed(Value::Null));
-        heap.collect(std::iter::empty(), &[up]);
+        heap.collect(std::iter::empty(), &[up], false);
         assert_eq!(heap.live_objects(), 1);
         assert!(heap.upvalue(up).is_some());
         assert!(heap.upvalue(dead_up).is_none());
@@ -1441,7 +1564,7 @@ mod tests {
     fn stale_ids_are_harmless() {
         let mut heap = Heap::new();
         let id = ordinary(&mut heap);
-        heap.collect(std::iter::empty(), &[]);
+        heap.collect(std::iter::empty(), &[], false);
         assert!(heap.get(id).props.is_empty());
         heap.get_mut(id)
             .props
