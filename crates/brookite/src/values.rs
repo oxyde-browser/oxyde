@@ -915,17 +915,32 @@ mod tests {
         };
         assert_eq!(id.resolve(1000.0), 600.0);
         assert_eq!(id.resolve(400.0), 400.0);
-        assert_eq!(id.evaluate(16.0, 16.0, (1000.0, 800.0)), None);
+        assert_eq!(
+            id.evaluate(16.0, 16.0, (1000.0, 800.0), &|| (0.0, 0.0)),
+            None
+        );
         let Some(Length::Math(id)) = len("clamp(1rem, 2.5vw, 2rem)") else {
             panic!("comparaison gardée");
         };
-        assert_eq!(id.evaluate(16.0, 16.0, (1000.0, 800.0)), Some(25.0));
-        assert_eq!(id.evaluate(16.0, 16.0, (2000.0, 800.0)), Some(32.0));
-        assert_eq!(id.evaluate(16.0, 16.0, (320.0, 800.0)), Some(16.0));
+        assert_eq!(
+            id.evaluate(16.0, 16.0, (1000.0, 800.0), &|| (0.0, 0.0)),
+            Some(25.0)
+        );
+        assert_eq!(
+            id.evaluate(16.0, 16.0, (2000.0, 800.0), &|| (0.0, 0.0)),
+            Some(32.0)
+        );
+        assert_eq!(
+            id.evaluate(16.0, 16.0, (320.0, 800.0), &|| (0.0, 0.0)),
+            Some(16.0)
+        );
         let Some(Length::Math(id)) = len("calc(100vw - max(2rem, 10vw) * 2)") else {
             panic!("comparaison gardée");
         };
-        assert_eq!(id.evaluate(16.0, 16.0, (1000.0, 800.0)), Some(800.0));
+        assert_eq!(
+            id.evaluate(16.0, 16.0, (1000.0, 800.0), &|| (0.0, 0.0)),
+            Some(800.0)
+        );
         // La même expression n'est rangée qu'une fois.
         assert_eq!(len("min(100%, 600px)"), len("min( 100% , 600px )"));
     }
