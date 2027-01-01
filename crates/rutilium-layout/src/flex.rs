@@ -95,8 +95,7 @@ pub(crate) fn distribute(alignment: Alignment, free: f32, count: usize) -> (f32,
         Alignment::SpaceEvenly if count > 0 && free > 0.0 => {
             (positive / (n + 1.0), positive / (n + 1.0))
         }
-        // Les répartitions sans espace à distribuer se replient sur le début.
-        Alignment::SpaceAround | Alignment::SpaceEvenly => (free / 2.0, 0.0),
+        // Without room to share, these fall back to the start (`safe center`).
         _ => (0.0, 0.0),
     }
 }
