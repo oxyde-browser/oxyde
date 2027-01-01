@@ -333,6 +333,23 @@ fn array_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     };
     if fast || method.is_some() {
         let mut sink = Sink::receiver(vm, this, None)?;
+        if let Some(method) = &method
+            && vm.iterates_by_index(&items, method)
+        {
+            // A list of the page: its length is read again at each step, as
+            // an iterator would.
+            let mut k = 0;
+            loop {
+                vm.tick(1)?;
+                if k >= length_of(vm, &items)? {
+                    return sink.finish(vm, k, true);
+                }
+                let value = vm.get_element(&items, &number(k))?;
+                let value = transform(vm, value, k)?;
+                sink.put(vm, k, value)?;
+                k += 1;
+            }
+        }
         let iterator = match &method {
             Some(method) => vm.iterator_from_method(&items, method)?,
             None => vm.iterator_for(&items)?,
@@ -395,8 +412,29 @@ pub(super) fn install_from_async(vm: &mut Vm) {
 
 // ---- Modification en place -------------------------------------------------------
 
+/// True if nothing can refuse `count` more elements at the end of an array,
+/// nor see them written: not a frozen array, nor a read-only length, nor an
+/// index on the prototypes.
+fn grows_freely(vm: &Vm, t: &Target, count: usize) -> bool {
+    let object = vm.heap.get(t.id);
+    #[expect(clippy::cast_precision_loss, reason = "index bien en deçà de 2^53")]
+    let unseen = |k: usize| !vm.prototypes_hold_index(k as f64);
+    object.extensible
+        && object.props.is_empty()
+        && object.proto == Some(vm.intrinsics.array_proto)
+        && (t.len..t.len + count).all(unseen)
+}
+
 fn push(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let t = target(vm, this)?;
+    if grows_freely(vm, &t, args.len())
+        && let Kind::Array(items) = &mut vm.heap.get_mut(t.id).kind
+        && items.len() == t.len
+        && t.len + args.len() <= MAX_LENGTH
+    {
+        items.extend_from_slice(args);
+        return Ok(number(t.len + args.len()));
+    }
     #[expect(clippy::cast_precision_loss, reason = "comparaison à 2^53 - 1")]
     if (t.len + args.len()) as f64 > MAX_SAFE_LENGTH {
         return Err(vm.type_error("array length exceeded"));
@@ -450,18 +488,7 @@ fn shift(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
 fn unshift(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let t = target(vm, this)?;
     let count = args.len();
-    // Chemin direct : seulement si rien sur le tableau ne peut refuser
-    // l'écriture (tableau figé, longueur en lecture seule).
-    #[expect(clippy::cast_precision_loss, reason = "index bien en deçà de 2^53")]
-    let plain = {
-        let object = vm.heap.get(t.id);
-        object.extensible
-            && object.props.is_empty()
-            && object.proto == Some(vm.intrinsics.array_proto)
-            // Les index créés ne doivent rien croiser sur les prototypes.
-            && (t.len..t.len + count).all(|k| !vm.prototypes_hold_index(k as f64))
-    };
-    if plain
+    if grows_freely(vm, &t, count)
         && let Some(items) = dense_mut(vm, t.id)
         && items.len() == t.len
     {

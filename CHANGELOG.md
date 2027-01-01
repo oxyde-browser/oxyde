@@ -109,6 +109,12 @@ of the version.
 
 ### Changed
 
+- Scripts run faster: reading a global variable, a getter or a method of an array or of a string,
+  calling a built-in function, `try`, `push`, `apply` and `Array.from` on a list of the page. On the
+  recording of the Outlook page of microsoft.com, the content shows about 3 s sooner.
+- The memory of scripts is freed while a script runs under a built-in function, such as a promise or
+  `forEach`, and no longer only after it, and each object takes 152 bytes instead of 272. On the
+  recording of the Outlook page of microsoft.com, the browser peaks at 1.4 GB instead of 2.4 GB.
 - Styles are computed faster: a rule that waits for an ancestor that is not there is put aside at
   once, and the elements that did not change are left alone. On recordings, the Outlook page of
   microsoft.com shows its content after about 25 s instead of 29 s, and GitHub after 3.2 s instead
@@ -176,6 +182,8 @@ of the version.
 
 ### Fixed
 
+- An event of the browser could be freed from memory while its listeners ran, if the page had
+  replaced `window.event`: the next listener received another object.
 - Style sheets and images inside a `<template>` no longer count for the page.
 - A box with an endless corner radius (`3.4e38px`, `calc(infinity * 1px)`) is a pill again
   and not a square: the buttons of Proton. `vmin`, `vmax` and their variants are understood,

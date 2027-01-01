@@ -113,3 +113,32 @@ fn an_object_is_not_a_handler() {
         "[object Object]"
     );
 }
+
+#[test]
+fn an_event_of_the_browser_survives_a_listener_that_fills_the_memory() {
+    // Neither the frame, left by the tail call, nor `window.event` holds the
+    // event while the memory is collected, and what the listener creates
+    // takes the place of anything freed.
+    assert_eq!(
+        out_after_load(
+            "<body><script>
+             'use strict';
+             const seen = [];
+             function churn(rest) {
+               const kept = [];
+               for (let i = 0; i < 60000; i += 1) kept.push({ type: 'other', rest });
+               return kept.length;
+             }
+             document.addEventListener('DOMContentLoaded', function () {
+               window.event = null;
+               return churn(1);
+             });
+             document.addEventListener('DOMContentLoaded', (event) => {
+               seen.push(event.type, event.target === document, event instanceof Event);
+               document.body.setAttribute('data-out', seen.join(' '));
+             });
+             </script>"
+        ),
+        "DOMContentLoaded true true"
+    );
+}

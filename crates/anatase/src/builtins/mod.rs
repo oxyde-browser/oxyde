@@ -961,7 +961,11 @@ fn function_apply(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 
 /// Éléments d'un objet « de type tableau » (`length` et index).
 pub(crate) fn array_like_to_vec(vm: &mut Vm, value: &Value) -> JsResult<Vec<Value>> {
-    if let Some(Kind::Array(_)) = value.as_object().map(|id| &vm.heap.get(id).kind) {
+    if let Some(Kind::Array(items)) = value.as_object().map(|id| &vm.heap.get(id).kind) {
+        // Without a hole, the elements are read without running any script.
+        if !items.contains(&Value::Hole) {
+            return Ok(items.clone());
+        }
         return vm.iterate_to_vec(value);
     }
     if value.as_object().is_none() {
