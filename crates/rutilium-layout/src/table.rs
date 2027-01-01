@@ -96,6 +96,7 @@ struct ColumnSizes {
 /// Ordonnée de la ligne de base de la première ligne de texte de `fragments`.
 fn first_baseline(fragments: &[Fragment]) -> Option<f32> {
     fragments.iter().find_map(|fragment| match fragment {
+        Fragment::Text(t) if t.hint => None,
         Fragment::Text(t) => t
             .layout
             .lines()

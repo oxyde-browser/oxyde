@@ -346,7 +346,17 @@ impl Engine<'_> {
             preserves_space: false,
             boxes: Vec::new(),
             decorations: Vec::new(),
+            hint: false,
         }))
+    }
+
+    /// Fragment of the hint of a field, in the place of its value.
+    fn hint_text(layout: TextLayout, x: f32, content: Rect) -> Fragment {
+        let mut fragment = Self::control_text(layout, x, content);
+        if let Fragment::Text(text) = &mut fragment {
+            text.hint = true;
+        }
+        fragment
     }
 
     /// Boîte pleine, sans nœud : curseur ou marque d'un contrôle.
@@ -402,7 +412,7 @@ impl Engine<'_> {
             h: layout.height(),
             ..content
         };
-        vec![Self::control_text(layout, content.x, line)]
+        vec![Self::hint_text(layout, content.x, line)]
     }
 
     /// Champ de texte : valeur ou texte indicatif, et curseur s'il a le focus.
@@ -486,7 +496,14 @@ impl Engine<'_> {
                 0.0,
             ));
         }
-        fragments.push(Self::control_text(layout, content.x - scroll, content));
+        if muted {
+            fragments.push(Self::hint_text(layout, content.x - scroll, content));
+            // The empty value, which gives the field its baseline.
+            let empty = self.control_line("", style, node);
+            fragments.push(Self::control_text(empty, content.x, content));
+        } else {
+            fragments.push(Self::control_text(layout, content.x - scroll, content));
+        }
         if focused {
             fragments.push(Self::control_mark(
                 Rect {
