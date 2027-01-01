@@ -224,6 +224,8 @@ pub struct Stylesheet {
     pub font_faces: Vec<FontFace>,
     /// Règles `@keyframes`, dans l'ordre du source.
     pub keyframes: Arc<Vec<crate::animation::Keyframes>>,
+    /// `@property` rules, in the order of the source.
+    pub registered: Arc<Vec<crate::custom::Registration>>,
     /// Racine fantôme dont la feuille est issue : ses règles ne valent que
     /// dans cet arbre (et, par `:host` et `::slotted()`, pour son hôte et
     /// les nœuds qu'il y distribue). `None` : feuille du document.
@@ -433,6 +435,7 @@ pub fn parse_stylesheet(source: &str) -> Stylesheet {
     parse_rules(&tokens, &Around::default(), &mut parsed, 0);
     sheet.rules = Arc::new(parsed.rules);
     sheet.layers = Arc::new(parsed.layers);
+    sheet.registered = Arc::new(parsed.registered);
     collect_font_faces(&tokens, &mut sheet.font_faces, 0);
     let mut keyframes = Vec::new();
     collect_keyframes(&tokens, &mut keyframes, 0);
@@ -552,6 +555,7 @@ fn supports_condition(tokens: &[Token], depth: usize) -> bool {
 /// What a sheet is made of, as it is read.
 #[derive(Default)]
 struct Parsed {
+    registered: Vec<crate::custom::Registration>,
     rules: Vec<Rule>,
     layers: Vec<Layer>,
     /// Ranks in `layers` of those with the same path.
@@ -653,6 +657,11 @@ fn parse_rules(tokens: &[Token], around: &Around, out: &mut Parsed, depth: usize
                 if depth < MAX_NESTING {
                     match name.as_str() {
                         "media" => parse_rules(body, &around.within(prelude), out, depth + 1),
+                        "property" => {
+                            let media = around.media.clone();
+                            let rule = crate::custom::parse_registration(prelude, body, media);
+                            out.registered.extend(rule);
+                        }
                         "container" => {
                             parse_rules(body, &around.within_container(prelude), out, depth + 1);
                         }
