@@ -243,6 +243,32 @@ pub(super) fn clone_contents(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsRe
     Ok(wrap(vm, fragment))
 }
 
+/// `createContextualFragment`: the nodes that `string` describes, in a
+/// fragment of the document. Its scripts run once inserted, unlike those
+/// of `innerHTML`.
+///
+/// LIMITATION: the markup is read as the content of a `<body>`, whatever
+/// element the range starts in, as for `innerHTML`.
+pub(super) fn create_contextual_fragment(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
+    range_of(vm, this)?;
+    if args.is_empty() {
+        return Err(vm.error(
+            "TypeError",
+            "createContextualFragment: 1 argument(s) expected",
+        ));
+    }
+    let markup = vm.to_string(&arg(args, 0))?;
+    let (source, body) = super::parse_markup(&markup);
+    let fragment = apply(vm, |doc| {
+        let fragment = doc.create_fragment();
+        if let Some(body) = body {
+            doc.replace_children_with_copies(fragment, &source, body);
+        }
+        Ok(fragment)
+    })?;
+    Ok(wrap(vm, fragment))
+}
+
 pub(super) fn delete_contents(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let (id, range) = range_of(vm, this)?;
     if range.start == range.end {
