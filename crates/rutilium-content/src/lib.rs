@@ -416,9 +416,12 @@ struct KeptSheets {
     readings: u64,
 }
 
-/// Readings after which a sheet that none of them used is forgotten: a
-/// script that changes a sheet again and again leaves its former texts
-/// behind. The page, its script engine and its frames read in turn.
+/// Readings after which a sheet that none of them used, and that nobody
+/// holds, is forgotten: a script that changes a sheet again and again
+/// leaves its former texts behind. The page, its script engine and its
+/// frames read in turn; one of them can be silent for long and still hold
+/// its sheets. Parsed again for another, they would be other sheets, and
+/// each computation would start from those of the other.
 const KEPT_READINGS: u64 = 32;
 
 impl InlineSheets {
@@ -433,7 +436,8 @@ impl InlineSheets {
         let mut kept = self.lock();
         kept.readings += 1;
         let oldest = kept.readings.saturating_sub(KEPT_READINGS);
-        kept.sheets.retain(|_, (_, used)| *used >= oldest);
+        kept.sheets
+            .retain(|_, (sheet, used)| *used >= oldest || sheet.is_shared());
     }
 
     fn parse(&self, text: String) -> Stylesheet {
@@ -9267,6 +9271,22 @@ mod tests {
             doc.element(body).and_then(|e| e.attr("data-out")),
             Some("rgb(1, 2, 3)|8px|rgb(1, 2, 3)|[]|rgb(9, 9, 9)|20px|true|true")
         );
+    }
+
+    #[test]
+    fn a_sheet_that_someone_holds_is_not_parsed_again() {
+        let sheets = InlineSheets::default();
+        let read = |text: &str| sheets.parse(text.to_owned());
+        let held = read("a { color: red }");
+        drop(read("b { color: red }"));
+        for _ in 0..2 * KEPT_READINGS {
+            sheets.start_reading();
+        }
+        assert!(std::sync::Arc::ptr_eq(
+            &held.rules,
+            &read("a { color: red }").rules
+        ));
+        assert_eq!(sheets.lock().sheets.len(), 1, "the other is forgotten");
     }
 
     #[test]

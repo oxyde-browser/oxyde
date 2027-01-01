@@ -827,7 +827,12 @@ impl Presence {
     /// Whether `node` is or may have been in the tree. A node out of it
     /// left it with one of those that hold it now, or with itself: one of
     /// them was removed from a parent that was in the tree.
-    fn is_possible(&mut self, doc: &Document, node: NodeId, known: impl Fn(NodeId) -> bool) -> bool {
+    fn is_possible(
+        &mut self,
+        doc: &Document,
+        node: NodeId,
+        known: impl Fn(NodeId) -> bool,
+    ) -> bool {
         let mut seen = HashSet::new();
         let mut list = vec![node];
         while let Some(node) = list.pop() {
