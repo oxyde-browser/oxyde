@@ -20,6 +20,9 @@ of the version.
 - `border-radius` for each corner: one to four values, percentages (`50%` makes a disc), elliptical
   corners after a slash, the four `border-*-radius` properties and their logical names. Borders
   whose sides differ follow round corners, and share them by colour.
+- Cascade layers: `@layer` blocks and statements are sorted by the order in which the sheets first
+  name them, whatever the specificity of their rules, and `revert-layer` goes back to the layer
+  below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
 - Inner shadows (`box-shadow: inset …`), which many sites use to outline their buttons and fields.
 - `text-indent`: indent of the first line of a block, as a length or a percentage, with
   `each-line`.

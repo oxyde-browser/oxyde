@@ -18,9 +18,9 @@ use crate::grid::{GridAreas, GridLine, TrackList, TrackSize};
 use crate::invalidation::{Dependencies, Stale, stale_elements};
 use crate::properties::{ContentItem, Declaration, Longhand, Side, Value, parse_declarations};
 use crate::selector::{PseudoElement, Selector};
-use crate::stylesheet::{Stylesheet, Viewport, parse_stylesheet};
+use crate::stylesheet::{Layer, Stylesheet, Viewport, parse_stylesheet};
 use crate::svg::{SvgLineCap, SvgLineJoin, SvgStyle};
-use crate::syntax::tokenize;
+use crate::syntax::{Token, tokenize};
 use crate::transform::{Affine, TransformFunction};
 use crate::values::{Color, Length};
 
@@ -2325,8 +2325,82 @@ fn presentational_hints(
     }
 }
 
-/// Entrée de cascade : (rang d'origine, spécificité, ordre, déclaration).
-type Matched<'a> = (u8, u32, u32, &'a Declaration);
+/// A declaration in the cascade.
+struct Matched<'a> {
+    /// Rang d'origine.
+    rank: u8,
+    /// Number of its cascade layer ([`LayerNumbers`]), [`UNLAYERED`] or
+    /// [`STYLE_ATTRIBUTE`].
+    layer: u32,
+    specificity: u32,
+    order: u32,
+    declaration: &'a Declaration,
+}
+
+/// Layer of the presentational hints (`width="44"`), under all the others.
+const HINTS: u32 = 0;
+/// Lowest number of the layers of the sheets.
+const FIRST_LAYER: u32 = HINTS + 1;
+/// Layer of the rules that stand in none.
+const UNLAYERED: u32 = u32::MAX - 1;
+/// Layer of the `style` attribute, over all those of the rules.
+const STYLE_ATTRIBUTE: u32 = u32::MAX;
+
+/// Sorts `matched` from the weakest declaration to the strongest. A later
+/// layer wins over an earlier one, and the rules without a layer over all;
+/// between `!important` declarations, the other way round.
+fn sort_cascade(matched: &mut [Matched<'_>]) {
+    matched.sort_by_key(|m| {
+        let layer = if m.declaration.important && m.layer != STYLE_ATTRIBUTE {
+            UNLAYERED - m.layer
+        } else {
+            m.layer
+        };
+        (m.rank, layer, m.specificity, m.order)
+    });
+}
+
+/// Where a declaration stands in the cascade: rank of its origin, number of its
+/// layer.
+pub(crate) type Rung = (u8, u32);
+
+/// Whether a `revert-layer` that wins at `from` discards the declarations of
+/// its property at `rung`: those of its layer and above. An `!important` one
+/// goes back under the normal declarations of its layer, and so discards all
+/// that stand between; that of the `style` attribute only leaves it.
+pub(crate) fn discards(from: Rung, rung: Rung) -> bool {
+    let (rank, layer) = from;
+    if layer == STYLE_ATTRIBUTE {
+        rung.1 == STYLE_ATTRIBUTE
+    } else {
+        rung >= (rank.min(RANK_AGENT_IMPORTANT - rank), layer)
+    }
+}
+
+/// Removes from `list`, sorted in the order of the cascade, what each
+/// winning `revert-layer` [`discards`].
+fn revert_layers<D: std::borrow::Borrow<Declaration>>(list: &mut Vec<(u8, u32, D)>) {
+    let reverts = |d: &Declaration| matches!(d.value, Value::RevertLayer);
+    let mut properties: Vec<Longhand> = Vec::new();
+    for (.., d) in list.iter() {
+        let d = d.borrow();
+        if reverts(d) && !properties.contains(&d.property) {
+            properties.push(d.property);
+        }
+    }
+    for property in properties {
+        while let Some((rank, layer, _)) = list
+            .iter()
+            .rfind(|(.., d)| d.borrow().property == property)
+            .filter(|(.., d)| reverts(d.borrow()))
+        {
+            let from = (*rank, *layer);
+            list.retain(|(rank, layer, d)| {
+                d.borrow().property != property || !discards(from, (*rank, *layer))
+            });
+        }
+    }
+}
 
 /// Ajoute à `out` les déclarations des règles actives de `rules` qui
 /// s'appliquent à `node`.
@@ -2469,7 +2543,7 @@ const RANK_AGENT_IMPORTANT: u8 = 5;
 fn collect_matching<'a>(
     doc: &Document,
     node: NodeId,
-    rules: &'a [crate::stylesheet::Rule],
+    (rules, layers): (&'a [crate::stylesheet::Rule], &[u32]),
     candidates: &[usize],
     (role, pseudo): (Role, Option<PseudoElement>),
     order: &mut u32,
@@ -2492,6 +2566,10 @@ fn collect_matching<'a>(
         else {
             continue;
         };
+        let layer = rule
+            .layer
+            .and_then(|at| layers.get(at).copied())
+            .unwrap_or(UNLAYERED);
         for d in &rule.declarations {
             *order = order.saturating_add(1);
             let rank = match (role, d.important) {
@@ -2502,7 +2580,13 @@ fn collect_matching<'a>(
                 (Role::Host | Role::Slotted(_), true) => RANK_INNER_IMPORTANT,
                 (Role::Agent, true) => RANK_AGENT_IMPORTANT,
             };
-            out.push((rank, spec, *order, d));
+            out.push(Matched {
+                rank,
+                layer,
+                specificity: spec,
+                order: *order,
+                declaration: d,
+            });
         }
     }
 }
@@ -2626,6 +2710,128 @@ struct Prepared {
     author_generated: Vec<RuleIndex>,
     /// False if no rule has a `::before` or `::after` selector.
     generates: bool,
+    layers: LayerNumbers,
+}
+
+/// Cascade layers of the author sheets, in the order of the cascade.
+#[derive(Debug, Default, PartialEq)]
+struct LayerNumbers {
+    /// For each sheet, number of each of its layers: the higher, the
+    /// stronger.
+    of_sheet: Vec<Vec<u32>>,
+    /// The layers of each tree, from the weakest to the strongest.
+    sorted: Vec<(Option<NodeId>, Vec<Arc<str>>)>,
+}
+
+impl LayerNumbers {
+    fn new(sheets: &[Stylesheet], viewport: Viewport) -> Self {
+        /// A layer and those it holds, in the order of their first mention.
+        #[derive(Default)]
+        struct Node {
+            inner: Vec<(Arc<str>, Node)>,
+            ranks: HashMap<Arc<str>, usize>,
+        }
+        /// Lists the layers, each after those it holds: what it declares
+        /// itself wins over them.
+        fn list(node: Node, path: &mut Vec<Arc<str>>, out: &mut Vec<Vec<Arc<str>>>) {
+            for (name, inner) in node.inner {
+                path.push(name);
+                list(inner, path, out);
+                out.push(path.clone());
+                path.pop();
+            }
+        }
+        if sheets.iter().all(|sheet| sheet.layers.is_empty()) {
+            return Self::default();
+        }
+        // A sheet can apply twice (adopted twice): each time, its layers
+        // without a name are other ones.
+        let mut copies: HashMap<_, usize> = HashMap::new();
+        let paths: Vec<Vec<Vec<Arc<str>>>> = sheets
+            .iter()
+            .map(|sheet| {
+                let copy = copies.entry(Arc::as_ptr(&sheet.layers)).or_default();
+                *copy += 1;
+                let path = |layer: &Layer| {
+                    let mut path = layer.path.clone();
+                    for name in path.iter_mut().filter(|n| *copy > 1 && n.starts_with(' ')) {
+                        *name = Arc::from(format!("{name} {copy}"));
+                    }
+                    path
+                };
+                sheet.layers.iter().map(path).collect()
+            })
+            .collect();
+        let mut trees: Vec<(Option<NodeId>, Node)> = Vec::new();
+        for (sheet, paths) in sheets.iter().zip(&paths) {
+            if sheet.layers.is_empty() || !sheet.media.matches(viewport) {
+                continue;
+            }
+            let at = trees
+                .iter()
+                .position(|(scope, _)| *scope == sheet.scope)
+                .unwrap_or_else(|| {
+                    trees.push((sheet.scope, Node::default()));
+                    trees.len() - 1
+                });
+            for (layer, path) in sheet.layers.iter().zip(paths) {
+                if !layer.media.iter().all(|media| media.matches(viewport)) {
+                    continue;
+                }
+                let mut node = &mut trees[at].1;
+                for name in path {
+                    let next = node.inner.len();
+                    let at = *node.ranks.entry(Arc::clone(name)).or_insert(next);
+                    if at == next {
+                        node.inner.push((Arc::clone(name), Node::default()));
+                    }
+                    node = &mut node.inner[at].1;
+                }
+            }
+        }
+        let mut numbers: HashMap<(Option<NodeId>, Vec<Arc<str>>), u32> = HashMap::new();
+        let mut sorted = Vec::new();
+        for (scope, root) in trees {
+            let mut layers = Vec::new();
+            list(root, &mut Vec::new(), &mut layers);
+            for (layer, number) in layers.into_iter().zip(FIRST_LAYER..) {
+                sorted.push((scope, layer.clone()));
+                numbers.insert((scope, layer), number);
+            }
+        }
+        let of_sheet = sheets
+            .iter()
+            .zip(&paths)
+            .map(|(sheet, paths)| {
+                let number = |path: &Vec<Arc<str>>| {
+                    numbers
+                        .get(&(sheet.scope, path.clone()))
+                        .copied()
+                        .unwrap_or(FIRST_LAYER)
+                };
+                paths.iter().map(number).collect()
+            })
+            .collect();
+        Self { of_sheet, sorted }
+    }
+
+    /// Numbers of the layers of the sheet of rank `sheet`.
+    fn of(&self, sheet: usize) -> &[u32] {
+        self.of_sheet.get(sheet).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether the layers found in both follow each other in the same order.
+    fn agrees_with(&self, other: &Self) -> bool {
+        let common = |a: &Self, b: &Self| {
+            let known: std::collections::HashSet<_> = b.sorted.iter().collect();
+            a.sorted
+                .iter()
+                .filter(|layer| known.contains(layer))
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        common(self, other) == common(other, self)
+    }
 }
 
 /// Ranks of the rules of `sheet` that apply in `viewport`.
@@ -2682,11 +2888,13 @@ fn index_sheet(sheet: &Stylesheet, viewport: Viewport) -> (RuleIndex, RuleIndex)
 impl Prepared {
     fn new(sheets: &[Stylesheet], viewport: Viewport) -> Self {
         let indexes = sheets.iter().map(|sheet| index_sheet(sheet, viewport));
-        Self::with_indexes(indexes.unzip(), viewport)
+        let layers = LayerNumbers::new(sheets, viewport);
+        Self::with_indexes(indexes.unzip(), layers, viewport)
     }
 
     fn with_indexes(
         (author, author_generated): (Vec<RuleIndex>, Vec<RuleIndex>),
+        layers: LayerNumbers,
         viewport: Viewport,
     ) -> Self {
         let (agent, agent_generated) = index_sheet(&UA_SHEET, viewport);
@@ -2700,6 +2908,7 @@ impl Prepared {
             agent_generated,
             author_generated,
             generates,
+            layers,
         }
     }
 }
@@ -2820,7 +3029,11 @@ impl Kept {
                 Some(at)
             })
             .collect();
-        copies.iter().any(Option::is_some).then_some(copies)
+        // A sheet that comes or goes can change the order of the layers that
+        // the others share, and with it that of their rules.
+        let layers = LayerNumbers::new(sheets, self.prepared.viewport);
+        (copies.iter().any(Option::is_some) && layers.agrees_with(&self.prepared.layers))
+            .then_some(copies)
     }
 
     /// Takes `sheets` in the place of those it has, `copies` being what
@@ -2856,7 +3069,8 @@ impl Kept {
                 self.dependencies = None;
             }
         }
-        self.prepared = Prepared::with_indexes(indexes, viewport);
+        let layers = LayerNumbers::new(sheets, viewport);
+        self.prepared = Prepared::with_indexes(indexes, layers, viewport);
         self.sheets = sheets.to_vec();
         changed
     }
@@ -3313,7 +3527,7 @@ fn element_style(
     collect_matching(
         doc,
         node,
-        &UA_SHEET.rules,
+        (&UA_SHEET.rules, &[]),
         candidates,
         (Role::Agent, None),
         &mut order,
@@ -3340,7 +3554,7 @@ fn element_style(
         hints.extend(parse_declarations(&tokenize("text-align:initial")));
     }
     let hint_base = order;
-    for (sheet, index) in author_sheets.iter().zip(&prepared.author) {
+    for (rank, (sheet, index)) in author_sheets.iter().zip(&prepared.author).enumerate() {
         // Une feuille ne vaut que dans son arbre ; celle d'un arbre
         // fantôme atteint aussi son hôte et ce qu'il y distribue.
         let role = if sheet.scope == place.tree {
@@ -3363,7 +3577,7 @@ fn element_style(
         collect_matching(
             doc,
             node,
-            &sheet.rules,
+            (&sheet.rules, prepared.layers.of(rank)),
             candidates,
             (role, None),
             &mut order,
@@ -3372,7 +3586,13 @@ fn element_style(
     }
     // Indications de présentation : origine auteur, spécificité nulle, avant toute règle.
     for d in &hints {
-        matched.push((RANK_AUTHOR, 0, hint_base, d));
+        matched.push(Matched {
+            rank: RANK_AUTHOR,
+            layer: HINTS,
+            specificity: 0,
+            order: hint_base,
+            declaration: d,
+        });
     }
     let inline = el
         .attr("style")
@@ -3385,9 +3605,15 @@ fn element_style(
         } else {
             RANK_AUTHOR
         };
-        matched.push((rank, u32::MAX, order, d));
+        matched.push(Matched {
+            rank,
+            layer: STYLE_ATTRIBUTE,
+            specificity: 0,
+            order,
+            declaration: d,
+        });
     }
-    matched.sort_by_key(|(rank, spec, ord, _)| (*rank, *spec, *ord));
+    sort_cascade(&mut matched);
     style_from(&matched, parent, root_font_size, is_root, prepared.viewport)
 }
 
@@ -3419,13 +3645,14 @@ fn generated_styles(
         collect_matching(
             doc,
             node,
-            &UA_SHEET.rules,
+            (&UA_SHEET.rules, &[]),
             candidates,
             (Role::Agent, Some(which)),
             &mut order,
             &mut matched,
         );
-        for (sheet, index) in author_sheets.iter().zip(&prepared.author_generated) {
+        let sheets = author_sheets.iter().zip(&prepared.author_generated);
+        for (rank, (sheet, index)) in sheets.enumerate() {
             if sheet.scope != tree || index.all.is_empty() {
                 continue;
             }
@@ -3433,7 +3660,7 @@ fn generated_styles(
             collect_matching(
                 doc,
                 node,
-                &sheet.rules,
+                (&sheet.rules, prepared.layers.of(rank)),
                 candidates,
                 (Role::Member, Some(which)),
                 &mut order,
@@ -3444,7 +3671,7 @@ fn generated_styles(
             continue;
         }
         reached = true;
-        matched.sort_by_key(|(rank, spec, ord, _)| (*rank, *spec, *ord));
+        sort_cascade(&mut matched);
         let mut size = root_font_size;
         let generated = style_from(&matched, style, &mut size, false, prepared.viewport).style;
         if generated.content.is_some() {
@@ -3476,23 +3703,24 @@ fn style_from(
 ) -> Cascaded {
     // Propriétés personnalisées d'abord : les `var()` des autres
     // déclarations en dépendent.
-    let own_custom: Vec<(&Arc<str>, &crate::custom::Tokens)> = matched
+    let own_custom: Vec<(&Arc<str>, &crate::custom::Tokens, Rung)> = matched
         .iter()
-        .filter_map(|(.., declaration)| match &declaration.value {
-            Value::Custom { name, tokens } => Some((name, tokens)),
+        .filter_map(|m| match &m.declaration.value {
+            Value::Custom { name, tokens } => Some((name, tokens, (m.rank, m.layer))),
             _ => None,
         })
         .collect();
     let custom = crate::custom::resolve(&own_custom, &parent.custom);
     // Les déclarations en attente sont substituées, puis analysées à la
     // place qu'elles occupent dans la cascade.
-    let expanded: Vec<(u8, Declaration)>;
+    let mut expanded: Vec<(u8, u32, Declaration)>;
     let list: Vec<(u8, &Declaration)> = if matched
         .iter()
-        .any(|(.., declaration)| declaration.property == Longhand::Pending)
+        .any(|m| m.declaration.property == Longhand::Pending)
     {
         let mut out = Vec::with_capacity(matched.len());
-        for (rank, .., declaration) in matched {
+        for m in matched {
+            let (rank, layer, declaration) = (m.rank, m.layer, m.declaration);
             match &declaration.value {
                 Value::Custom { .. } => {}
                 Value::Pending { name, tokens } => {
@@ -3503,30 +3731,37 @@ fn style_from(
                         0,
                         &mut value,
                     );
-                    if valid {
-                        let mut parsed = Vec::new();
-                        crate::properties::parse_value(
-                            name,
-                            crate::syntax::trim(&value),
-                            declaration.important,
-                            &mut parsed,
-                        );
-                        out.extend(parsed.into_iter().map(|d| (*rank, d)));
+                    let mut parsed = Vec::new();
+                    let mut parse = |value: &[Token]| {
+                        let important = declaration.important;
+                        crate::properties::parse_value(name, value, important, &mut parsed);
+                        !parsed.is_empty()
+                    };
+                    // Invalid once its variables are known, the declaration
+                    // still wins over those before it: it counts as `unset`.
+                    if !valid || !parse(crate::syntax::trim(&value)) {
+                        parse(&[Token::Ident("unset".into())]);
                     }
+                    out.extend(parsed.into_iter().map(|d| (rank, layer, d)));
                 }
-                _ => out.push((*rank, (*declaration).clone())),
+                _ => out.push((rank, layer, declaration.clone())),
             }
         }
         expanded = out;
+        revert_layers(&mut expanded);
         expanded
             .iter()
-            .map(|(rank, declaration)| (*rank, declaration))
+            .map(|(rank, _, declaration)| (*rank, declaration))
             .collect()
     } else {
-        matched
+        let mut list: Vec<(u8, u32, &Declaration)> = matched
             .iter()
-            .filter(|(.., declaration)| declaration.property != Longhand::Custom)
-            .map(|(rank, .., declaration)| (*rank, *declaration))
+            .filter(|m| m.declaration.property != Longhand::Custom)
+            .map(|m| (m.rank, m.layer, m.declaration))
+            .collect();
+        revert_layers(&mut list);
+        list.into_iter()
+            .map(|(rank, _, declaration)| (rank, declaration))
             .collect()
     };
 
@@ -3821,8 +4056,8 @@ mod tests {
         assert_eq!(div.border_color_of(Side::Top), dark);
         assert_eq!(div.width, Size::Px(80.0));
         // Redéfinie plus bas, la propriété vaut pour le sous-arbre ; son nom
-        // est sensible à la casse ; une référence sans valeur invalide la
-        // déclaration, pas celles d'avant.
+        // est sensible à la casse ; une déclaration dont une
+        // référence est sans valeur vaut `unset`.
         let span = style_of(&doc, &map, "span");
         assert_eq!(span.background_color, Color::rgb(255, 0, 0));
         assert_eq!(
@@ -3831,7 +4066,7 @@ mod tests {
         );
         assert_eq!(span.margin.left, Size::Px(0.0));
         let em = style_of(&doc, &map, "em");
-        assert_eq!(em.color, Color::rgb(0, 0, 255));
+        assert_eq!(em.color, dark);
         // L'ordre et `!important` valent pour une déclaration substituée ;
         // l'attribut `style` déclare et lit des propriétés.
         let p = style_of(&doc, &map, "p");
@@ -4015,6 +4250,136 @@ mod tests {
         let table = style_of(&doc, &map, "table");
         assert_eq!(table.background_color, Color::rgb(255, 0, 0));
         assert_eq!(table.width, Size::Percent(50.0));
+    }
+
+    /// `width` of the `<p>` of a page with these rules.
+    fn width_with(css: &str, attributes: &str) -> Size {
+        let (doc, map) = styled(&format!("<style>{css}</style><p {attributes}>x</p>"));
+        style_of(&doc, &map, "p").width
+    }
+
+    #[test]
+    fn layers_come_before_specificity() {
+        let width = |css: &str| width_with(css, "id=i class=c");
+        let px = Size::Px;
+        // No layer wins over any layer, a later layer over an earlier one.
+        assert_eq!(
+            width("p { width: 1px } @layer a { #i { width: 2px } }"),
+            px(1.0)
+        );
+        let two = "@layer a { #i { width: 1px } } @layer b { p { width: 2px } }";
+        assert_eq!(width(two), px(2.0));
+        assert_eq!(width(&format!("@layer b, a; {two}")), px(1.0));
+        // A statement counts only where its condition holds.
+        assert_eq!(
+            width(&format!("@media print {{ @layer b, a; }} {two}")),
+            px(2.0)
+        );
+        // What a layer declares itself wins over the layers it holds.
+        let nested = "@layer a { p { width: 1px } @layer z { #i { width: 2px } } }
+                      @layer a.y { #i { width: 3px } }";
+        assert_eq!(width(nested), px(1.0));
+        let inner = "@layer a { @layer z { #i { width: 2px } } } @layer a.y { p { width: 3px } }";
+        assert_eq!(width(inner), px(3.0));
+        // Inside a rule, and without a name.
+        assert_eq!(width("p { width: 1px; @layer a { width: 2px } }"), px(1.0));
+        assert_eq!(
+            width("@layer { #i { width: 1px } } @layer { p { width: 2px } }"),
+            px(2.0)
+        );
+        // `!important` turns the order round.
+        let important = "@layer a { p { width: 1px !important } }
+                         @layer b { #i { width: 2px !important } } #i { width: 3px !important }";
+        assert_eq!(width(important), px(1.0));
+        assert_eq!(width("@layer a b { p { width: 1px } }"), Size::Auto);
+    }
+
+    #[test]
+    fn a_sheet_applied_twice_has_other_unnamed_layers_each_time() {
+        let (doc, _) = styled("<p>x</p>");
+        let sheet = |width| parse_stylesheet(&format!("@layer {{ p {{ width: {width}px }} }}"));
+        let (a, b) = (sheet(1), sheet(2));
+        let styles = compute_styles(&doc, &[a.clone(), b, a], VIEWPORT);
+        assert_eq!(style_of(&doc, &styles, "p").width, Size::Px(1.0));
+    }
+
+    #[test]
+    fn the_style_attribute_wins_over_layers() {
+        let css = "@layer a { p { width: 1px !important } } p { width: 2px }";
+        assert_eq!(width_with(css, "style='width: 3px'"), Size::Px(1.0));
+        assert_eq!(
+            width_with(css, "style='width: 3px !important'"),
+            Size::Px(3.0)
+        );
+        assert_eq!(
+            width_with("p { width: 2px }", "style='width: revert-layer'"),
+            Size::Px(2.0)
+        );
+    }
+
+    #[test]
+    fn revert_layer_leaves_the_whole_layer() {
+        let width = |css: &str| width_with(css, "id=i class=c");
+        let base = "@layer a { p { width: 1px } } @layer b { p { width: 2px }";
+        assert_eq!(
+            width(&format!("{base} .c {{ width: revert-layer }} }}")),
+            Size::Px(1.0)
+        );
+        // A stronger declaration of the same layer still wins.
+        assert_eq!(
+            width(&format!(
+                "{base} .c {{ width: revert-layer }} #i {{ width: 3px }} }}"
+            )),
+            Size::Px(3.0)
+        );
+        assert_eq!(
+            width("p { width: 1px } .c { width: revert-layer }"),
+            Size::Auto
+        );
+        // Under the weakest layer stand the attributes of the element.
+        let (doc, map) = styled(
+            "<style>@layer { td { width: revert-layer } }</style>
+             <table><tr><td width=44>x</table>",
+        );
+        assert_eq!(style_of(&doc, &map, "td").width, Size::Px(44.0));
+        // The same for a custom property, and through one.
+        assert_eq!(
+            width(
+                "@layer a { p { --w: 1px } } p { --w: 2px; width: var(--w) }
+                 .c { --w: revert-layer }"
+            ),
+            Size::Px(1.0)
+        );
+        assert_eq!(
+            width(&format!(
+                "{base} .c {{ width: var(--none, revert-layer) }} }}"
+            )),
+            Size::Px(1.0)
+        );
+    }
+
+    #[test]
+    fn an_important_revert_layer_leaves_what_stands_between() {
+        let width = |css: &str, attributes| width_with(css, attributes);
+        // Back under the layer `a`: the rule without a layer goes too.
+        let css = "@layer z { p { width: 1px } }
+                   @layer a { p { width: 2px; width: revert-layer !important } } p { width: 3px }";
+        assert_eq!(width(css, "style='width: 4px'"), Size::Px(1.0));
+        // That of the attribute only leaves the attribute.
+        let inline = "style='width: 4px; width: revert-layer !important'";
+        assert_eq!(width("p { width: 3px }", inline), Size::Px(3.0));
+        let important = "@layer a { p { width: 2px !important } } p { width: 3px }";
+        assert_eq!(width(important, inline), Size::Px(2.0));
+        // The same for a custom property.
+        let custom = "@layer z { p { --w: 1px } } p { --w: 3px; width: var(--w) }
+                      @layer a { p { --w: revert-layer !important } }";
+        assert_eq!(width(custom, "style='--w: 4px'"), Size::Px(1.0));
+    }
+
+    #[test]
+    fn a_layer_of_countless_names_is_an_error() {
+        let css = format!("@layer a{} {{ p {{ width: 1px }} }}", ".a".repeat(300_000));
+        assert_eq!(width_with(&css, ""), Size::Auto);
     }
 
     #[test]
