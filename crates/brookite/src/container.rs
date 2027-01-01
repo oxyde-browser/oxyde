@@ -715,3 +715,170 @@ impl<'a> Questions<'a> {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::style::{Size, StyleCache, compute_styles_cached};
+    use crate::stylesheet::parse_stylesheet;
+
+    /// Width of `#in`, in a container of 300 by 200 pixels whose text is
+    /// 20 pixels high, with `css`.
+    fn width(css: &str) -> Size {
+        let doc = rutilium_html::parse_document(
+            "<!doctype html><body><div id=out style='--k: a  b; font-size: 20px'><p><i id=in></i></p></div>",
+        );
+        let find = |id: &str| {
+            doc.descendants(doc.root())
+                .find(|n| doc.element(*n).is_some_and(|e| e.id() == Some(id)))
+                .expect("in the test page")
+        };
+        let sheets = [
+            parse_stylesheet("#out { container: box / size } #in { width: 1px }"),
+            parse_stylesheet(css),
+        ];
+        let viewport = Viewport {
+            width: 1000.0,
+            height: 800.0,
+        };
+        let mut cache = StyleCache::default();
+        let sizes = ContainerSizes::from([(find("out"), (300.0, 200.0))]);
+        cache.containers_changed(&doc, &StyleMap::default(), sizes, None);
+        let styles = compute_styles_cached(&doc, &sheets, viewport, None, &mut cache);
+        styles.get(find("in")).expect("in the test page").width
+    }
+
+    #[test]
+    fn conditions_ask_the_nearest_container_that_can_answer() {
+        for (condition, held) in [
+            ("(width: 300px)", true),
+            ("(min-width: 300px) and (max-height: 200px)", true),
+            ("(width > 300px)", false),
+            ("(width >= 15em)", true),
+            ("(width > 15em)", false),
+            ("(width > 18rem)", true),
+            ("(300px >= width)", true),
+            ("(200px < width <= 300px)", true),
+            ("(200px < width < 300px)", false),
+            ("(400px > inline-size > 200px)", true),
+            ("(200px < width > 100px)", false),
+            ("(width = calc(100px + 200px))", true),
+            ("(width > 10cqw)", true),
+            ("(width)", true),
+            ("(aspect-ratio > 1/1)", true),
+            ("(aspect-ratio: 3 / 2)", true),
+            ("(orientation: landscape)", true),
+            ("(orientation: portrait)", false),
+            ("not (width > 300px)", true),
+            ("not (width > 300px) and (height)", false),
+            ("(width > 300px) or (height > 100px)", true),
+            ("(width) and (height) or (width)", false),
+            ("((width > 300px) or (height > 100px)) and (width)", true),
+            ("box (width)", true),
+            ("box", true),
+            ("other (width)", false),
+            ("other", false),
+            ("other (width), box (width)", true),
+            // Not understood: false, whatever stands around it.
+            ("(color)", false),
+            ("not (color)", false),
+            ("(width) or (color)", false),
+            ("scroll-state(stuck: top)", false),
+            ("", false),
+            ("style(--k)", true),
+            ("style(--k: a  b)", true),
+            ("style(--k: a)", false),
+            ("style(--z)", false),
+            ("style(--z: initial)", true),
+            ("style(not (--k: a))", true),
+            ("style((--k: a) or (--k))", true),
+            ("style(color: red)", false),
+            ("(width) and style(--k)", true),
+        ] {
+            let css = format!("@container {condition} {{ #in {{ width: 2px }} }}");
+            let expected = if held { 2.0 } else { 1.0 };
+            assert_eq!(width(&css), Size::Px(expected), "{condition}");
+        }
+    }
+
+    #[test]
+    fn rules_nest_in_a_container_rule() {
+        for css in [
+            "@container (width) { @media (width > 1px) { @container box (height) { #in { width: 2px } } } }",
+            "#in { @container (width) { width: 2px } }",
+            "#in { @container (width) { @container (height) { width: 2px } } }",
+            "@container (width) { p { #in& { width: 9px } #in { width: 2px } } }",
+        ] {
+            assert_eq!(width(css), Size::Px(2.0), "{css}");
+        }
+        let css = "@container (width) { @container (height: 1px) { #in { width: 2px } } }";
+        assert_eq!(width(css), Size::Px(1.0));
+    }
+
+    #[test]
+    fn units_measure_the_container() {
+        for (value, expected) in [
+            ("10cqw", 30.0),
+            ("10cqi", 30.0),
+            ("10cqh", 20.0),
+            ("10cqb", 20.0),
+            ("10cqmin", 20.0),
+            ("10cqmax", 30.0),
+            ("calc(10cqw - 5px)", 25.0),
+            ("min(10cqw, 25px)", 25.0),
+            ("calc(10cqw + 1vw)", 40.0),
+        ] {
+            assert_eq!(
+                width(&format!("#in {{ width: {value} }}")),
+                Size::Px(expected),
+                "{value}"
+            );
+        }
+        // Without a container, they measure the window.
+        let css = "#out { container-type: normal } #in { width: 10cqw }";
+        assert_eq!(width(css), Size::Px(100.0));
+        // A container of its width only does not answer for the height.
+        let css = "#out { container-type: inline-size } #in { width: calc(10cqw + 10cqh) }";
+        assert_eq!(width(css), Size::Px(110.0));
+    }
+
+    #[test]
+    fn container_properties_are_read() {
+        let read = |declarations: &str| {
+            let doc = rutilium_html::parse_document("<!doctype html><body>");
+            let sheets = [parse_stylesheet(&format!("body {{ {declarations} }}"))];
+            let viewport = Viewport {
+                width: 10.0,
+                height: 10.0,
+            };
+            let styles = crate::compute_styles(&doc, &sheets, viewport);
+            let body = doc
+                .find_html_element(doc.root(), "body")
+                .expect("in the test page");
+            let style = styles.get(body).expect("in the test page");
+            let names = style
+                .container_name
+                .as_deref()
+                .unwrap_or_default()
+                .join(" ");
+            (style.container_type, names)
+        };
+        use ContainerType::{InlineSize, Normal, Size};
+        for (declarations, kind, names) in [
+            ("container-type: inline-size", InlineSize, ""),
+            ("container: a b / size", Size, "a b"),
+            ("container: a b/size", Size, "a b"),
+            ("container: none / inline-size", InlineSize, ""),
+            ("container-type: size; container: a", Normal, "a"),
+            ("container-type: size; container-type: block-size", Size, ""),
+            ("container-name: a; container-name: not", Normal, "a"),
+            ("container-type: size scroll-state", Size, ""),
+        ] {
+            assert_eq!(
+                read(declarations),
+                (kind, names.to_owned()),
+                "{declarations}"
+            );
+        }
+    }
+}

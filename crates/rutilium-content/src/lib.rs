@@ -11141,4 +11141,60 @@ mod tests {
             Some("Neuf  undeux html")
         );
     }
+
+    #[test]
+    fn containers_settle_before_a_script_or_the_screen_sees_them() {
+        let mut p = page(
+            "<style>
+               .n { container-type: inline-size; width: 50% } #top { width: 400px }
+               .t { width: 10px; transition: width 1s }
+               @container (width >= 300px) { .n .n { background: red } }
+               @container (width < 300px) { .t { width: 20px } .t::before { content: 'a' } }
+               @container (width < 150px) { .n { width: 80px } .t { width: 30px } }
+               @container (width < 90px) { .t { width: 40px } }
+             </style>
+             <body><div class=n id=top><div class=n><div class=n id=low><div class=n><p class=t id=t>x</p></div></div></div></div>
+             <script>
+               const out = [], t = document.getElementById('t');
+               // The first read is of a style alone.
+               out.push(getComputedStyle(t).width, t.offsetWidth, document.getElementById('low').offsetWidth);
+               document.getElementById('top').style.width = '4000px';
+               out.push(getComputedStyle(document.getElementById('low')).width);
+               // The answer changed, thus a transition to 10px starts.
+               out.push(getComputedStyle(t).width);
+               document.body.setAttribute('data-out', out.join(' '));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some("40px 40 100 1000px 40px")
+        );
+        // The screen, without any script.
+        let mut p = page(
+            "<style>
+               .n { container-type: inline-size; width: 50% } .t { width: 10px; transition: width 1s }
+               @container (width < 300px) { .t { width: 20px } }
+               @container (width < 150px) { .n { width: 80px } .t { width: 30px } }
+               @container (width < 90px) { .t { width: 40px } }
+             </style>
+             <body><div class=n style='width: 400px'><div class=n><div class=n><div class=n><p class=t>x</p></div></div></div></div>",
+        );
+        let viewport = Viewport {
+            width: 800.0,
+            height: 600.0,
+        };
+        p.update(&mut TextContext::new(), viewport);
+        let t = p
+            .doc
+            .find_html_element(p.doc.root(), "p")
+            .expect("in the test page");
+        assert_eq!(
+            p.styles.get(t).expect("in the test page").width,
+            brookite::Size::Px(40.0)
+        );
+        assert!(!p.animations.needs_frames());
+    }
 }
