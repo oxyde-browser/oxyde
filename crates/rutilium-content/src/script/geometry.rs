@@ -812,6 +812,32 @@ fn easings(list: Option<&[brookite::Easing]>) -> String {
     }
 }
 
+/// Text of a position on one axis.
+fn position_text(position: brookite::BgPosition<Size>) -> String {
+    let Some(offset) = position.offset else {
+        return format!("{}%", position.percent);
+    };
+    let (px, percent) = match offset {
+        Size::Px(px) => (px, 0.0),
+        Size::Percent(percent) => (0.0, percent),
+        Size::Calc { px, percent } => (px, percent),
+        other => (other.resolve(0.0).unwrap_or(0.0), 0.0),
+    };
+    let (px, percent) = if position.from_end {
+        (-px, 100.0 - percent)
+    } else {
+        (px, percent)
+    };
+    if px == 0.0 && percent != 0.0 || matches!(offset, Size::Percent(_)) {
+        format!("{percent}%")
+    } else if percent == 0.0 {
+        format!("{px}px")
+    } else {
+        let sign = if px < 0.0 { '-' } else { '+' };
+        format!("calc({percent}% {sign} {}px)", px.abs())
+    }
+}
+
 fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) -> Option<String> {
     let borders = style.border_widths();
     let pad = |edge: Size| edge.resolve(base).unwrap_or(0.0);
@@ -957,6 +983,18 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
             .map_or_else(|| "auto".to_owned(), |z| z.to_string()),
         "overflow-x" => format!("{:?}", style.overflow_x).to_ascii_lowercase(),
         "overflow-y" => format!("{:?}", style.overflow_y).to_ascii_lowercase(),
+        "object-fit" => match style.object_fit {
+            brookite::ObjectFit::Fill => "fill",
+            brookite::ObjectFit::Contain => "contain",
+            brookite::ObjectFit::Cover => "cover",
+            brookite::ObjectFit::None => "none",
+            brookite::ObjectFit::ScaleDown => "scale-down",
+        }
+        .to_owned(),
+        "object-position" => {
+            let (x, y) = style.object_position;
+            format!("{} {}", position_text(x), position_text(y))
+        }
         "container-type" => match style.container_type {
             brookite::ContainerType::Normal => "normal",
             brookite::ContainerType::InlineSize => "inline-size",
@@ -1380,6 +1418,8 @@ const COMPUTED_NAMES: &[&str] = &[
     "max-width",
     "min-height",
     "min-width",
+    "object-fit",
+    "object-position",
     "opacity",
     "order",
     "overflow-x",

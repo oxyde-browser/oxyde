@@ -37,6 +37,8 @@ of the version.
 - A block inside an inline box, such as a `<div>` in a `<span>` or a link: its percentage height
   refers to the block around them, and the sizes, margins and padding of the inline box no longer
   apply to it. The first card of the Amazon home page fills its column.
+- `object-fit` and `object-position`: a photo or a logo whose box has another shape is cropped or
+  fitted instead of being stretched.
 - Cascade layers: `@layer` blocks and statements are sorted by the order in which the sheets first
   name them, whatever the specificity of their rules, and `revert-layer` goes back to the layer
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
@@ -104,6 +106,10 @@ of the version.
 
 ### Changed
 
+- Styles are computed faster: a rule that waits for an ancestor that is not there is put aside at
+  once, and the elements that did not change are left alone. On recordings, the Outlook page of
+  microsoft.com shows its content after about 25 s instead of 29 s, and GitHub after 3.2 s instead
+  of 3.8 s.
 - A script that takes less than 15 seconds may run five times more instructions, and comparing
   strings with `===` is about four times faster. Pages that check their visitor first, such as
   Stack Overflow or Amazon, were cut short and stayed blank.
