@@ -109,6 +109,9 @@ pub enum Longhand {
     GridTemplateAreas,
     JustifyItems,
     JustifySelf,
+    TextOverflow,
+    LineClamp,
+    BoxOrient,
     BorderSpacingH,
     BorderSpacingV,
     BorderCollapse,
@@ -577,6 +580,8 @@ const DISPLAYS: &[&str] = &[
     "table-caption",
     "flow-root",
     "contents",
+    "-webkit-box",
+    "-webkit-inline-box",
 ];
 
 /// Composants hors blancs.
@@ -1667,6 +1672,25 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                     "inline-start",
                     "inline-end",
                 ],
+            ),
+        ),
+        "text-overflow" => single(
+            Longhand::TextOverflow,
+            keyword(tokens, &["clip", "ellipsis"]),
+        ),
+        "-webkit-line-clamp" => single(
+            Longhand::LineClamp,
+            keyword(tokens, &["none"]).or_else(|| {
+                one()
+                    .and_then(integer)
+                    .filter(|value| matches!(value, Value::Number(n) if *n >= 1.0))
+            }),
+        ),
+        "-webkit-box-orient" => single(
+            Longhand::BoxOrient,
+            keyword(
+                tokens,
+                &["horizontal", "vertical", "inline-axis", "block-axis"],
             ),
         ),
         "z-index" => single(Longhand::ZIndex, one().and_then(integer_or_auto)),

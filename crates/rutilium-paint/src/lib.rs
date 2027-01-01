@@ -23,7 +23,7 @@ pub use rutilium_layout::Rect;
 
 use brookite::{Color, Overflow, Overscroll, Position, Side, Size, Viewport, Visibility};
 use rutilium_dom::NodeId;
-use rutilium_layout::{BoxFragment, Fragment, LayoutTree, TextFragment};
+use rutilium_layout::{BoxFragment, Cuts, Fragment, LayoutTree, TextFragment};
 use rutilium_text::TextLayout;
 use rutilium_text::parley::{FontData, PositionedLayoutItem};
 
@@ -434,12 +434,24 @@ impl DisplayList {
 
     /// Ajoute les glyphes et décorations de `layout`, dont l'origine est (`x`, `y`).
     pub fn text(&mut self, layout: &TextLayout, x: f32, y: f32) {
-        for line in layout.lines() {
+        self.cut_text(layout, (x, y), &Cuts::default());
+    }
+
+    /// The same, without what `cuts` leaves out, and with its ellipses.
+    fn cut_text(&mut self, layout: &TextLayout, (x, y): (f32, f32), cuts: &Cuts) {
+        let shown = cuts.shown.unwrap_or(usize::MAX);
+        for (rank, line) in layout.lines().enumerate().take(shown) {
+            let cut = cuts.lines.iter().find(|cut| cut.line == rank);
+            let end = cut.map_or(f32::INFINITY, |cut| cut.x);
             let metrics = *line.metrics();
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else {
                     continue;
                 };
+                if run.offset() >= end {
+                    continue;
+                }
+                let advance = run.advance().min(end - run.offset());
                 let style = run.style();
                 let [r, g, b, a] = style.brush.color;
                 let color = Color { r, g, b, a };
@@ -448,7 +460,7 @@ impl DisplayList {
                     Rect {
                         x: x + run.offset(),
                         y: y + metrics.block_min_coord,
-                        w: run.advance(),
+                        w: advance,
                         h: metrics.block_max_coord - metrics.block_min_coord,
                     },
                     Color {
@@ -463,6 +475,8 @@ impl DisplayList {
                 let font_metrics = *inner.font_metrics();
                 let glyphs: Vec<GlyphPos> = run
                     .positioned_glyphs()
+                    // A mark without an advance goes with its letter.
+                    .take_while(|gl| gl.x < end - 0.02 || (gl.advance <= 0.0 && gl.x < end + 0.02))
                     .map(|gl| GlyphPos {
                         id: gl.id,
                         x: x + gl.x,
@@ -488,7 +502,7 @@ impl DisplayList {
                         Rect {
                             x: x + run.offset(),
                             y: y + run.baseline() - offset,
-                            w: run.advance(),
+                            w: advance,
                             h: size.max(1.0),
                         },
                         color,
@@ -507,6 +521,9 @@ impl DisplayList {
                         d.size.unwrap_or(font_metrics.strikethrough_size),
                     );
                 }
+            }
+            if let Some(cut) = cut {
+                self.text(&cut.ellipsis, x + cut.x, y + cut.y);
             }
         }
     }
@@ -1660,10 +1677,12 @@ fn paint_text(
     for decoration in &t.decorations {
         paint_decorations(list, decoration, images, frames);
     }
-    list.text(&t.layout, t.x, t.y);
+    list.cut_text(&t.layout, (t.x, t.y), &t.cuts);
     // Les boîtes positionnées sont peintes par leur contexte d'empilement.
-    for child in t.boxes.iter().filter(|child| !hoistable(child)) {
-        paint_fragment(list, child, images, frames);
+    for (rank, child) in t.boxes.iter().enumerate() {
+        if !hoistable(child) && !t.cuts.boxes.contains(&rank) {
+            paint_fragment(list, child, images, frames);
+        }
     }
 }
 

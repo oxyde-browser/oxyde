@@ -20,6 +20,7 @@
 
 mod cache;
 mod controls;
+mod ellipsis;
 mod find;
 mod flex;
 mod floats;
@@ -29,6 +30,7 @@ mod table;
 
 pub use cache::LayoutCache;
 pub use controls::{PASSWORD_MASK, area_caret_at, field_caret_at};
+pub use ellipsis::{Cuts, LineCut};
 pub use find::{MAX_MATCHES, TextMatch, clip_around, find_matches, find_text};
 pub use selection::{TextSelection, select_all, select_between, select_word};
 
@@ -137,6 +139,8 @@ pub struct TextFragment {
     /// document order (an element before those it contains). They carry no
     /// children; they are painted under the text.
     pub decorations: Vec<BoxFragment>,
+    /// Lines cut short, if any.
+    pub cuts: Cuts,
 }
 
 /// Résultat de la mise en page d'un nœud.
@@ -335,6 +339,7 @@ pub fn layout_document_cached(
         inline_origin: (0.0, 0.0),
         room_h: None,
         awaits_height: false,
+        clamp: None,
         grids: std::collections::HashMap::new(),
         floats: Vec::new(),
         tables: std::collections::HashMap::new(),
@@ -1041,6 +1046,8 @@ struct Engine<'a> {
     room_h: Option<f32>,
     /// Set when the percentage height of a box has nothing to refer to.
     awaits_height: bool,
+    /// Clamp on the lines of the block formatting context laid out.
+    clamp: Option<ellipsis::Clamp>,
     /// Pistes des conteneurs en grille déjà mis en page.
     grids: std::collections::HashMap<NodeId, GridTracks>,
     /// Flottants du contexte de formatage de blocs en cours.
@@ -1088,7 +1095,13 @@ fn is_block_display(display: Display) -> bool {
 /// Ordonnée de la ligne de base de la dernière ligne de texte de `fragments`.
 fn last_baseline(fragments: &[Fragment]) -> Option<f32> {
     fragments.iter().rev().find_map(|f| match f {
-        Fragment::Text(t) => t.layout.last_baseline().map(|b| t.y + b),
+        Fragment::Text(t) => match t.cuts.shown {
+            Some(shown) => {
+                let line = t.layout.get(shown.checked_sub(1)?)?;
+                Some(t.y + line.metrics().baseline)
+            }
+            None => t.layout.last_baseline().map(|b| t.y + b),
+        },
         Fragment::Box(b) => last_baseline(&b.children),
     })
 }
@@ -2172,6 +2185,12 @@ impl Engine<'_> {
             fragments.push(marker);
         }
 
+        let clamps = style.clamped_lines();
+        if let Some(lines) = clamps {
+            let goes_on = self.clamp.as_ref().is_some_and(|clamp| clamp.goes_on);
+            self.clamp = Some(ellipsis::Clamp::new(lines, goes_on));
+        }
+        let (waiting, floating) = (self.out_of_flow.len(), self.floats.len());
         let mut cursor = y;
         let mut pending_margin = 0.0_f32;
         let mut run: Vec<NodeId> = Vec::new();
@@ -2311,6 +2330,21 @@ impl Engine<'_> {
             &mut fragments,
         );
         cursor += pending_margin;
+        if clamps.is_some()
+            && let Some(clamp) = self.clamp.take()
+            && let Some(bottom) = clamp.bottom
+        {
+            // What comes after the last line shown takes no room.
+            cursor = cursor.min(bottom);
+            if clamp.ends_whole && clamp.left_out && !clamp.goes_on {
+                // The last line shown was whole, and other lines follow: it
+                // is laid out again with an ellipsis.
+                self.out_of_flow.truncate(waiting);
+                self.floats.truncate(floating);
+                self.clamp = Some(ellipsis::Clamp::new(0, true));
+                return self.layout_children(node, style, x, y, width, height, depth);
+            }
+        }
         (fragments, (cursor - y).max(0.0))
     }
 
@@ -2374,7 +2408,7 @@ impl Engine<'_> {
         } else {
             0.0
         };
-        let fragment = self.layout_inline(
+        let mut fragment = self.layout_inline(
             &nodes,
             style,
             parent,
@@ -2384,7 +2418,12 @@ impl Engine<'_> {
             indent,
             depth,
         );
-        *cursor += fragment.layout.height();
+        *cursor += self.cut_lines(&mut fragment, style, parent, width);
+        if let Some(clamp) = &mut self.clamp
+            && clamp.left == 0
+        {
+            clamp.bottom.get_or_insert(*cursor);
+        }
         fragments.push(Fragment::Text(Box::new(fragment)));
     }
 
@@ -2432,6 +2471,7 @@ impl Engine<'_> {
             preserves_space: false,
             boxes: Vec::new(),
             decorations: Vec::new(),
+            cuts: Cuts::default(),
         })))
     }
 
@@ -2803,6 +2843,7 @@ impl Engine<'_> {
             preserves_space: !style.white_space.collapses(),
             boxes,
             decorations,
+            cuts: Cuts::default(),
         }
     }
 }

@@ -795,6 +795,10 @@ fn css_name(property: &str) -> String {
         return property.to_owned();
     }
     let mut out = String::new();
+    // `webkitLineClamp`: `-webkit-line-clamp`.
+    if property.starts_with("webkit") {
+        out.push('-');
+    }
     for c in property.chars() {
         if c.is_ascii_uppercase() {
             out.push('-');
