@@ -677,6 +677,23 @@ impl Parsed {
     }
 }
 
+/// Rules with a block after which `@import` is an error.
+const KNOWN_RULES: [&str; 13] = [
+    "media",
+    "supports",
+    "layer",
+    "container",
+    "font-face",
+    "font-feature-values",
+    "keyframes",
+    "-webkit-keyframes",
+    "counter-style",
+    "property",
+    "page",
+    "scope",
+    "starting-style",
+];
+
 /// Reads what follows `@import`; `None` if it is not valid, or under
 /// `supports()` with something the engine does not know.
 fn parse_import(prelude: &[Token], around: &Around, out: &mut Parsed) -> Option<Import> {
@@ -754,13 +771,15 @@ fn parse_rules(tokens: &[Token], around: &Around, out: &mut Parsed, depth: usize
                     } else if depth == 0 && !out.started && name.eq_ignore_ascii_case("import") {
                         let import = parse_import(prelude, around, out);
                         out.imports.extend(import);
-                    } else if !name.eq_ignore_ascii_case("charset") {
-                        out.started = true;
                     }
+                    // `@layer` may stand before the imports, not between.
+                    out.started |= name.eq_ignore_ascii_case("namespace")
+                        || name == "layer" && !out.imports.is_empty();
                     i = end + 1;
                     continue;
                 }
-                out.started = true;
+                // A rule that is not known is as if it were not there.
+                out.started |= KNOWN_RULES.contains(&name.to_ascii_lowercase().as_str());
                 let close = matching_close(tokens, end);
                 let body = tokens.get(end + 1..close).unwrap_or(&[]);
                 if depth < MAX_NESTING {
@@ -785,7 +804,6 @@ fn parse_rules(tokens: &[Token], around: &Around, out: &mut Parsed, depth: usize
                 i = close + 1;
             }
             _ => {
-                out.started = true;
                 let end = prelude_end(tokens, i);
                 if tokens.get(end) != Some(&Token::OpenBrace) {
                     i = end + 1;
@@ -812,6 +830,7 @@ fn parse_style_rule(
     let Some(selectors) = parse_selector_list(selector) else {
         return;
     };
+    out.started = true;
     // Le corps mêle déclarations (jusqu'au `;`) et règles (jusqu'à leur
     // bloc) : les premières sont rassemblées, les secondes relevées.
     let mut own: Vec<Token> = Vec::new();
@@ -933,6 +952,26 @@ fn nest_selector(parent: &[Token], nested: &[Token]) -> Option<Vec<Token>> {
 #[cfg(test)]
 mod attribute_tests {
     use super::parse_stylesheet;
+
+    #[test]
+    fn imports_stand_before_every_valid_rule() {
+        let urls = |css: &str| -> Vec<String> {
+            let sheet = parse_stylesheet(css);
+            sheet.imports.into_iter().map(|import| import.url).collect()
+        };
+        assert_eq!(
+            urls(
+                "@charset 'utf-8'; @layer a; # { } :nope { } @nope { } @media;
+                 @import 'a'; @IMPORT url(b) print; @import url( 'c' ) layer(x.y) screen;
+                 @import 'd' layer(1); @import 'e' { } @import 'f' supports(not (top: 0));
+                 @import url('g') layer supports((top: 0) and (left: 0)); @layer b; @import 'h';"
+            ),
+            ["a", "b", "c", "g"]
+        );
+        assert!(urls("p { } @import 'a';").is_empty());
+        assert!(urls("@namespace x 'y'; @import 'a';").is_empty());
+        assert!(urls("@font-face { } @import 'a';").is_empty());
+    }
 
     #[test]
     fn a_sheet_lists_the_attributes_it_reads() {
