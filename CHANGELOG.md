@@ -104,6 +104,9 @@ of the version.
 
 ### Fixed
 
+- Frames: the document of an `<iframe>` is drawn with the rules its scripts add through the
+  CSSOM (`insertRule`, as CSS-in-JS libraries do) and with its shadow trees, and a `<link>`
+  of its receives `load` or `error`, so that a sheet put on once loaded applies.
 - The icons of YouTube's side menu show. `document.all` exists, with the behaviour that the
   standard gives it: a page that compares a missing value with it no longer takes every
   missing value for a suspicious one.
