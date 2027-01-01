@@ -2607,6 +2607,7 @@ const RANK_AUTHOR_IMPORTANT: u8 = 3;
 const RANK_INNER_IMPORTANT: u8 = 4;
 const RANK_AGENT_IMPORTANT: u8 = 5;
 
+#[expect(clippy::too_many_arguments, reason = "the state of one cascade")]
 fn collect_matching<'a>(
     doc: &Document,
     node: NodeId,
