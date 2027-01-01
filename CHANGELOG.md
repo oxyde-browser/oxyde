@@ -173,6 +173,7 @@ of the version.
 
 ### Fixed
 
+- Style sheets and images inside a `<template>` no longer count for the page.
 - A box with an endless corner radius (`3.4e38px`, `calc(infinity * 1px)`) is a pill again
   and not a square: the buttons of Proton. `vmin`, `vmax` and their variants are understood,
   and so are `infinity`, `pi`, `e` and `nan` in `calc()`.
