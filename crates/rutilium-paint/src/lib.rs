@@ -1812,12 +1812,18 @@ mod tests {
             };
             let sheets = brookite::collect_style_elements(&doc);
             let styles = brookite::compute_styles(&doc, &sheets, viewport);
+            let img = |node| doc.element(node).is_some_and(|e| e.is_html("img"));
             let mut text = rutilium_text::TextContext::new();
             let tree =
-                rutilium_layout::layout_document(&doc, &styles, &mut text, viewport, &|_| {
-                    Some(image.natural_size())
+                rutilium_layout::layout_document(&doc, &styles, &mut text, viewport, &|node| {
+                    img(node).then(|| image.natural_size())
                 });
-            let list = paint(&tree, viewport, &|_| Some(image.clone()), &|_| None);
+            let list = paint(
+                &tree,
+                viewport,
+                &|node| img(node).then(|| image.clone()),
+                &|_| None,
+            );
             let at = list
                 .items
                 .iter()
