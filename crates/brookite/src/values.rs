@@ -51,11 +51,39 @@ pub enum Length {
     Vw(f32),
     /// Centième de la hauteur de la fenêtre.
     Vh(f32),
+    /// Hundredth of the width of the query container.
+    Cqw(f32),
+    /// Hundredth of the height of the query container.
+    Cqh(f32),
     /// Somme de longueurs d'unités différentes (`calc(100% - 20px)`).
     Calc(Linear),
     /// Comparaison entre unités différentes (`min(100%, 600px)`,
     /// `clamp(1rem, 2.5vw, 2rem)`).
     Math(MathId),
+}
+
+impl Length {
+    /// Length in pixels for a font of `em` pixels, that of the root element of
+    /// `rem` pixels, a window of `viewport` pixels and the query container that
+    /// `container` measures; `None` if it hangs on a percentage.
+    #[must_use]
+    pub fn absolute(
+        self,
+        em: f32,
+        rem: f32,
+        viewport: (f32, f32),
+        container: &dyn Fn() -> (f32, f32),
+    ) -> Option<f32> {
+        match self {
+            Self::Math(id) => id.evaluate(em, rem, viewport, container),
+            other => match Linear::of(other) {
+                Expr::Leaf(linear) if !linear.has_percent => {
+                    Some(linear.absolute(em, rem, viewport, container))
+                }
+                _ => None,
+            },
+        }
+    }
 }
 
 /// Somme pondérée de longueurs : le résultat d'un `calc()` qui mêle des
@@ -69,6 +97,8 @@ pub struct Linear {
     pub percent: f32,
     pub vw: f32,
     pub vh: f32,
+    pub cqw: f32,
+    pub cqh: f32,
     /// Vrai si l'expression contient un pourcentage, même nul : elle dépend
     /// alors du bloc conteneur (`calc(0px + 0%)` n'est pas `0px`).
     pub has_percent: bool,
@@ -88,6 +118,8 @@ impl Linear {
             }
             Length::Vw(v) => linear.vw = v,
             Length::Vh(v) => linear.vh = v,
+            Length::Cqw(v) => linear.cqw = v,
+            Length::Cqh(v) => linear.cqh = v,
             Length::Calc(inner) => linear = inner,
         }
         Expr::Leaf(linear)
@@ -101,6 +133,8 @@ impl Linear {
             percent: self.percent + sign * other.percent,
             vw: self.vw + sign * other.vw,
             vh: self.vh + sign * other.vh,
+            cqw: self.cqw + sign * other.cqw,
+            cqh: self.cqh + sign * other.cqh,
             has_percent: self.has_percent || other.has_percent,
         }
     }
@@ -113,15 +147,43 @@ impl Linear {
             percent: self.percent * factor,
             vw: self.vw * factor,
             vh: self.vh * factor,
+            cqw: self.cqw * factor,
+            cqh: self.cqh * factor,
             has_percent: self.has_percent,
         }
+    }
+
+    /// Part of the sum that does not hang on the containing block, in pixels.
+    /// `container` gives the size of the query container; it is called only
+    /// if the sum has one of its units.
+    pub(crate) fn absolute(
+        &self,
+        em: f32,
+        rem: f32,
+        viewport: (f32, f32),
+        container: &dyn Fn() -> (f32, f32),
+    ) -> f32 {
+        let mut px = self.px
+            + self.em * em
+            + self.rem * rem
+            + self.vw * viewport.0 / 100.0
+            + self.vh * viewport.1 / 100.0;
+        if self.cqw != 0.0 || self.cqh != 0.0 {
+            let (width, height) = container();
+            px += self.cqw * width / 100.0 + self.cqh * height / 100.0;
+        }
+        px
     }
 
     /// La longueur la plus simple qui vaut cette somme.
     fn simplify(self) -> Length {
         let others = |keep: f32| {
-            let total =
-                self.px.abs() + self.em.abs() + self.rem.abs() + self.vw.abs() + self.vh.abs();
+            let total: f32 = [
+                self.px, self.em, self.rem, self.vw, self.vh, self.cqw, self.cqh,
+            ]
+            .map(f32::abs)
+            .iter()
+            .sum();
             (total - keep.abs()).abs() < f32::EPSILON
         };
         if self.has_percent {
@@ -381,9 +443,9 @@ pub fn fold_calc(tokens: &[Token]) -> Option<Vec<Token>> {
     Some(out)
 }
 
-/// `v` hundredths of the smaller side of the window, or of the larger one.
-fn window_side(v: f32, smaller: bool) -> Length {
-    let sides = [Length::Vw(v), Length::Vh(v)].map(Linear::of).to_vec();
+/// The smaller of two lengths of `v` hundredths of a side, or the larger one.
+fn shorter_side(sides: [Length; 2], v: f32, smaller: bool) -> Length {
+    let sides = sides.map(Linear::of).to_vec();
     // A negative value turns the comparison around.
     Length::Math(MathId::intern(Expr::extreme(sides, smaller != (v < 0.0))))
 }
@@ -402,8 +464,16 @@ pub fn parse_length(token: &Token) -> Option<Length> {
             "rem" => Length::Rem(*v),
             "vw" | "vi" | "svw" | "lvw" | "dvw" => Length::Vw(*v),
             "vh" | "vb" | "svh" | "lvh" | "dvh" => Length::Vh(*v),
-            "vmin" | "svmin" | "lvmin" | "dvmin" => window_side(*v, true),
-            "vmax" | "svmax" | "lvmax" | "dvmax" => window_side(*v, false),
+            "vmin" | "svmin" | "lvmin" | "dvmin" => {
+                shorter_side([Length::Vw(*v), Length::Vh(*v)], *v, true)
+            }
+            "vmax" | "svmax" | "lvmax" | "dvmax" => {
+                shorter_side([Length::Vw(*v), Length::Vh(*v)], *v, false)
+            }
+            "cqw" | "cqi" => Length::Cqw(*v),
+            "cqh" | "cqb" => Length::Cqh(*v),
+            "cqmin" => shorter_side([Length::Cqw(*v), Length::Cqh(*v)], *v, true),
+            "cqmax" => shorter_side([Length::Cqw(*v), Length::Cqh(*v)], *v, false),
             "pt" => Length::Px(*v * 96.0 / 72.0),
             "pc" => Length::Px(*v * 16.0),
             "in" => Length::Px(*v * 96.0),
@@ -845,17 +915,32 @@ mod tests {
         };
         assert_eq!(id.resolve(1000.0), 600.0);
         assert_eq!(id.resolve(400.0), 400.0);
-        assert_eq!(id.evaluate(16.0, 16.0, (1000.0, 800.0)), None);
+        assert_eq!(
+            id.evaluate(16.0, 16.0, (1000.0, 800.0), &|| (0.0, 0.0)),
+            None
+        );
         let Some(Length::Math(id)) = len("clamp(1rem, 2.5vw, 2rem)") else {
             panic!("comparaison gardée");
         };
-        assert_eq!(id.evaluate(16.0, 16.0, (1000.0, 800.0)), Some(25.0));
-        assert_eq!(id.evaluate(16.0, 16.0, (2000.0, 800.0)), Some(32.0));
-        assert_eq!(id.evaluate(16.0, 16.0, (320.0, 800.0)), Some(16.0));
+        assert_eq!(
+            id.evaluate(16.0, 16.0, (1000.0, 800.0), &|| (0.0, 0.0)),
+            Some(25.0)
+        );
+        assert_eq!(
+            id.evaluate(16.0, 16.0, (2000.0, 800.0), &|| (0.0, 0.0)),
+            Some(32.0)
+        );
+        assert_eq!(
+            id.evaluate(16.0, 16.0, (320.0, 800.0), &|| (0.0, 0.0)),
+            Some(16.0)
+        );
         let Some(Length::Math(id)) = len("calc(100vw - max(2rem, 10vw) * 2)") else {
             panic!("comparaison gardée");
         };
-        assert_eq!(id.evaluate(16.0, 16.0, (1000.0, 800.0)), Some(800.0));
+        assert_eq!(
+            id.evaluate(16.0, 16.0, (1000.0, 800.0), &|| (0.0, 0.0)),
+            Some(800.0)
+        );
         // La même expression n'est rangée qu'une fois.
         assert_eq!(len("min(100%, 600px)"), len("min( 100% , 600px )"));
     }

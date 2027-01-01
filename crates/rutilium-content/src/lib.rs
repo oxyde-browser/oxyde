@@ -651,6 +651,45 @@ impl Animations {
         (styles, time)
     }
 
+    /// True if the last styles hang on the size of a container.
+    fn asks_containers(&self) -> bool {
+        self.lock().cache.asks_containers()
+    }
+
+    /// Forgets what the last computation did to the animations.
+    fn rewind(&self) {
+        let mut state = self.lock();
+        let state = &mut *state;
+        state.cache.rewind(&mut state.animator);
+    }
+
+    /// Styles of `doc` again, if the sizes that its containers have in `tree`,
+    /// laid out with `styles`, give other ones.
+    fn restyle_containers(
+        &self,
+        doc: &Document,
+        sheets: &[Stylesheet],
+        viewport: Viewport,
+        styles: &StyleMap,
+        tree: &LayoutTree,
+    ) -> Option<(StyleMap, Option<f64>)> {
+        {
+            let mut state = self.lock();
+            let state = &mut *state;
+            if !state.cache.asks_containers()
+                || !state.cache.containers_changed(
+                    doc,
+                    styles,
+                    container_sizes(styles, tree),
+                    Some(&mut state.animator),
+                )
+            {
+                return None;
+            }
+        }
+        Some(self.styles(doc, sheets, viewport))
+    }
+
     /// Styles of `doc` without any animation, whose state does not move.
     fn still_styles(&self, doc: &Document, sheets: &[Stylesheet], viewport: Viewport) -> StyleMap {
         let mut state = self.lock();
@@ -786,23 +825,41 @@ fn usable_sheets(slots: &[SheetSlot]) -> Vec<Stylesheet> {
         .collect()
 }
 
-/// Calcule le style puis la mise en page de `doc` dans son état du moment,
-/// pour une fenêtre de taille `viewport`.
+/// How many times a page is laid out at most before its styles and the sizes
+/// of its containers agree. A container has the size that the containers
+/// around it lead to: each layout settles one more level of them.
+const MAX_CONTAINER_PASSES: usize = 64;
+
+/// Size of the content box of each container of `tree`.
+fn container_sizes(styles: &StyleMap, tree: &LayoutTree) -> brookite::ContainerSizes {
+    let container = |node: NodeId| styles.get(node).is_some_and(|style| style.contains_width());
+    rutilium_paint::content_boxes(tree, &container)
+        .into_iter()
+        .map(|(node, rect)| (node, (rect.w, rect.h)))
+        .collect()
+}
+
 /// Styles calculés du document `doc`, sans mise en page : ce que demande
 /// une lecture de style qui ne dépend d'aucune boîte (`display`,
 /// `visibility`, une couleur…). Rend aussi l'instant du calcul s'il en
-/// dépend (animation ou transition en cours).
+/// dépend (animation ou transition en cours). `None` if the styles hang on
+/// the size of a container: only [`layout_snapshot`] knows them then.
 pub(crate) fn style_snapshot(
     doc: &Document,
     env: &LayoutEnv,
     viewport: (f32, f32),
-) -> (StyleMap, Option<f64>) {
+) -> Option<(StyleMap, Option<f64>)> {
     let (sheets, _) = snapshot_sheets(doc, env);
     let viewport = Viewport {
         width: viewport.0,
         height: viewport.1,
     };
-    env.animations.styles(doc, &sheets, viewport)
+    let found = env.animations.styles(doc, &sheets, viewport);
+    if env.animations.asks_containers() {
+        env.animations.rewind();
+        return None;
+    }
+    Some(found)
 }
 
 pub(crate) fn layout_snapshot(
@@ -823,8 +880,8 @@ pub(crate) fn layout_snapshot(
         width: viewport.0,
         height: viewport.1,
     };
-    let (styles, time) = env.animations.styles(doc, &sheets, viewport);
-    let intrinsic = |node: NodeId| {
+    let (mut styles, mut time) = env.animations.styles(doc, &sheets, viewport);
+    let intrinsic = |styles: &StyleMap, node: NodeId| {
         env.sizes
             .get(&node)
             .copied()
@@ -840,8 +897,22 @@ pub(crate) fn layout_snapshot(
                     .flatten()
             })
     };
-    let tree = pseudo::layout(doc, &styles, text, viewport, &intrinsic, cache);
-    (styles, tree, time, attributes)
+    let mut passes = 1;
+    loop {
+        let sizes = |node: NodeId| intrinsic(&styles, node);
+        let tree = pseudo::layout(doc, &styles, text, viewport, &sizes, cache);
+        let again = (passes < MAX_CONTAINER_PASSES)
+            .then(|| {
+                env.animations
+                    .restyle_containers(doc, &sheets, viewport, &styles, &tree)
+            })
+            .flatten();
+        let Some(restyled) = again else {
+            return (styles, tree, time, attributes);
+        };
+        (styles, time) = restyled;
+        passes += 1;
+    }
 }
 
 /// Images de fond de la page (`background-image: url(…)`), connues une
@@ -4129,8 +4200,6 @@ impl Page {
         let sheets = usable_sheets(&self.sheets);
         (self.styles, _) = self.animations.styles(&self.doc, &sheets, viewport);
         self.styled = true;
-        self.backgrounds
-            .discover(&self.doc, &self.styles, &self.base);
         // Les canevas redessinés depuis la dernière peinture.
         if let Some(engine) = self.engine.as_mut() {
             for (index, width, height, rgba) in engine.take_canvas_frames() {
@@ -4143,39 +4212,60 @@ impl Page {
                 };
             }
         }
-        let images = &self.images;
         // Les `<svg>` sont des éléments remplacés : leur taille propre vient
         // de leurs attributs.
         let svg_roots: std::collections::HashSet<NodeId> =
             svg::outer_roots(&self.doc).into_iter().collect();
-        let svg_sizes: HashMap<NodeId, (f32, f32)> = svg_roots
-            .iter()
-            .filter_map(|node| {
-                let style = self.styles.get(*node).map(|s| &**s);
-                Some((*node, svg::layout_size(&self.doc, *node, style)?))
-            })
-            .collect();
-        #[expect(clippy::cast_precision_loss, reason = "côtés d'image bornés à 16 384")]
-        let intrinsic = |node: NodeId| {
-            images
-                .get(&node)
-                .and_then(|slot| Some((slot.image.as_ref()?, slot.density)))
-                .map(|(image, density)| {
-                    (
-                        image.width() as f32 / density,
-                        image.height() as f32 / density,
+        let mut passes = 1;
+        let tree = loop {
+            let svg_sizes: HashMap<NodeId, (f32, f32)> = svg_roots
+                .iter()
+                .filter_map(|node| {
+                    let style = self.styles.get(*node).map(|s| &**s);
+                    Some((*node, svg::layout_size(&self.doc, *node, style)?))
+                })
+                .collect();
+            let images = &self.images;
+            #[expect(clippy::cast_precision_loss, reason = "côtés d'image bornés à 16 384")]
+            let intrinsic = |node: NodeId| {
+                images
+                    .get(&node)
+                    .and_then(|slot| Some((slot.image.as_ref()?, slot.density)))
+                    .map(|(image, density)| {
+                        (
+                            image.width() as f32 / density,
+                            image.height() as f32 / density,
+                        )
+                    })
+                    .or_else(|| svg_sizes.get(&node).copied())
+            };
+            let tree = pseudo::layout(
+                &self.doc,
+                &self.styles,
+                text,
+                viewport,
+                &intrinsic,
+                &mut self.layout_cache,
+            );
+            let again = (passes < MAX_CONTAINER_PASSES)
+                .then(|| {
+                    self.animations.restyle_containers(
+                        &self.doc,
+                        &sheets,
+                        viewport,
+                        &self.styles,
+                        &tree,
                     )
                 })
-                .or_else(|| svg_sizes.get(&node).copied())
+                .flatten();
+            let Some((styles, _)) = again else {
+                break tree;
+            };
+            self.styles = styles;
+            passes += 1;
         };
-        let tree = pseudo::layout(
-            &self.doc,
-            &self.styles,
-            text,
-            viewport,
-            &intrinsic,
-            &mut self.layout_cache,
-        );
+        self.backgrounds
+            .discover(&self.doc, &self.styles, &self.base);
         let frame_lists = self.paint_frames(&tree, text);
         self.render_svgs(&tree, &svg_roots, text);
         let images = &self.images;
@@ -4478,7 +4568,9 @@ impl Page {
             width: rect.w,
             height: rect.h,
         };
-        let styles = brookite::compute_styles(&copy, &sheets, viewport);
+        let mut cache = brookite::StyleCache::default();
+        let mut styles =
+            brookite::compute_styles_cached(&copy, &sheets, viewport, None, &mut cache);
         // The images of the frame, by element of the copy.
         let mut shown: HashMap<NodeId, (Image, f32)> = HashMap::new();
         for node in copy.descendants(copy.root()) {
@@ -4502,8 +4594,18 @@ impl Page {
                 )
             })
         };
-        let frame_tree =
-            rutilium_layout::layout_document(&copy, &styles, text, viewport, &intrinsic);
+        let mut passes = 1;
+        let frame_tree = loop {
+            let tree = rutilium_layout::layout_document(&copy, &styles, text, viewport, &intrinsic);
+            if passes == MAX_CONTAINER_PASSES
+                || !cache.asks_containers()
+                || !cache.containers_changed(&copy, &styles, container_sizes(&styles, &tree), None)
+            {
+                break tree;
+            }
+            styles = brookite::compute_styles_cached(&copy, &sheets, viewport, None, &mut cache);
+            passes += 1;
+        };
         let image_of = |node: NodeId| shown.get(&node).map(|(image, _)| image.clone());
         // The background images of the frame that are loaded; one the
         // styles name at this size only is asked for from now on.
@@ -11115,5 +11217,61 @@ mod tests {
             doc.element(body).and_then(|e| e.attr("data-out")),
             Some("Neuf  undeux html")
         );
+    }
+
+    #[test]
+    fn containers_settle_before_a_script_or_the_screen_sees_them() {
+        let mut p = page(
+            "<style>
+               .n { container-type: inline-size; width: 50% } #top { width: 400px }
+               .t { width: 10px; transition: width 1s }
+               @container (width >= 300px) { .n .n { background: red } }
+               @container (width < 300px) { .t { width: 20px } .t::before { content: 'a' } }
+               @container (width < 150px) { .n { width: 80px } .t { width: 30px } }
+               @container (width < 90px) { .t { width: 40px } }
+             </style>
+             <body><div class=n id=top><div class=n><div class=n id=low><div class=n><p class=t id=t>x</p></div></div></div></div>
+             <script>
+               const out = [], t = document.getElementById('t');
+               // The first read is of a style alone.
+               out.push(getComputedStyle(t).width, t.offsetWidth, document.getElementById('low').offsetWidth);
+               document.getElementById('top').style.width = '4000px';
+               out.push(getComputedStyle(document.getElementById('low')).width);
+               // The answer changed, thus a transition to 10px starts.
+               out.push(getComputedStyle(t).width);
+               document.body.setAttribute('data-out', out.join(' '));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some("40px 40 100 1000px 40px")
+        );
+        // The screen, without any script.
+        let mut p = page(
+            "<style>
+               .n { container-type: inline-size; width: 50% } .t { width: 10px; transition: width 1s }
+               @container (width < 300px) { .t { width: 20px } }
+               @container (width < 150px) { .n { width: 80px } .t { width: 30px } }
+               @container (width < 90px) { .t { width: 40px } }
+             </style>
+             <body><div class=n style='width: 400px'><div class=n><div class=n><div class=n><p class=t>x</p></div></div></div></div>",
+        );
+        let viewport = Viewport {
+            width: 800.0,
+            height: 600.0,
+        };
+        p.update(&mut TextContext::new(), viewport);
+        let t = p
+            .doc
+            .find_html_element(p.doc.root(), "p")
+            .expect("in the test page");
+        assert_eq!(
+            p.styles.get(t).expect("in the test page").width,
+            brookite::Size::Px(40.0)
+        );
+        assert!(!p.animations.needs_frames());
     }
 }

@@ -43,6 +43,7 @@ impl Engine<'_> {
             || style.grid_container
             || style.overflow_x != Overflow::Visible
             || style.overflow_y != Overflow::Visible
+            || style.contains_width()
             || matches!(
                 style.display,
                 Display::InlineBlock | Display::Table | Display::TableCell | Display::TableCaption
@@ -66,6 +67,7 @@ impl Engine<'_> {
             || style.display == Display::Table
             || style.overflow_x != Overflow::Visible
             || style.overflow_y != Overflow::Visible
+            || style.contains_width()
             || self.intrinsic_size(node, style).is_some()
     }
 

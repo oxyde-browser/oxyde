@@ -957,6 +957,23 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
             .map_or_else(|| "auto".to_owned(), |z| z.to_string()),
         "overflow-x" => format!("{:?}", style.overflow_x).to_ascii_lowercase(),
         "overflow-y" => format!("{:?}", style.overflow_y).to_ascii_lowercase(),
+        "container-type" => match style.container_type {
+            brookite::ContainerType::Normal => "normal",
+            brookite::ContainerType::InlineSize => "inline-size",
+            brookite::ContainerType::Size => "size",
+        }
+        .to_owned(),
+        "container" => {
+            let name = resolved(style, rect, base, "container-name")?;
+            match resolved(style, rect, base, "container-type")? {
+                kind if kind == "normal" => name,
+                kind => format!("{name} / {kind}"),
+            }
+        }
+        "container-name" => match &style.container_name {
+            None => "none".to_owned(),
+            Some(names) => names.join(" "),
+        },
         "overscroll-behavior-x" => format!("{:?}", style.overscroll_x).to_ascii_lowercase(),
         "overscroll-behavior-y" => format!("{:?}", style.overscroll_y).to_ascii_lowercase(),
         "visibility" => format!("{:?}", style.visibility).to_ascii_lowercase(),
@@ -1217,7 +1234,9 @@ fn style_only(vm: &mut Vm, node: NodeId) -> Option<Arc<ComputedStyle>> {
     });
     if !fresh {
         let env = h.layout_env.as_ref()?;
-        let (styles, time) = crate::style_snapshot(&h.doc, env, viewport);
+        let Some((styles, time)) = crate::style_snapshot(&h.doc, env, viewport) else {
+            return style_of(vm, node);
+        };
         h.styles_only = Some(StylesOnly {
             version,
             viewport,
@@ -1334,6 +1353,8 @@ const COMPUTED_NAMES: &[&str] = &[
     "clear",
     "color",
     "column-gap",
+    "container-name",
+    "container-type",
     "display",
     "fill",
     "fill-opacity",

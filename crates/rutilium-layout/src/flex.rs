@@ -938,6 +938,9 @@ impl Engine<'_> {
         style: &ComputedStyle,
         children: &[Fragment],
     ) -> f32 {
+        if style.contains_width() {
+            return 0.0;
+        }
         let single_line = style.flex_container
             && style.flex_direction.is_row()
             && style.flex_wrap == FlexWrap::NoWrap;

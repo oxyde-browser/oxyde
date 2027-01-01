@@ -1274,11 +1274,9 @@ impl TreeBuilder {
                 }
             }
             Token::Eof => {
-                if self.close_template() {
-                    self.process(self.mode, token);
-                } else {
-                    self.done = true;
-                }
+                // The tokenizer gives the end of the text again, for what is
+                // around the template: no call per level of nesting.
+                self.done = !self.close_template();
             }
             _ => self.mode_in_body(token),
         }
@@ -1830,10 +1828,16 @@ impl TreeBuilder {
     fn mode_in_column_group(&mut self, token: Token) {
         match token {
             Token::Characters(s) => {
-                let (ws, rest) = Self::split_ws(&s);
+                let (mut ws, mut rest) = Self::split_ws(&s);
                 self.insert_text(ws);
-                if !rest.is_empty() {
-                    self.in_column_group_else(Token::Characters(rest.to_owned()));
+                while !rest.is_empty() {
+                    if self.current_is("colgroup") {
+                        self.in_column_group_else(Token::Characters(rest.to_owned()));
+                        return;
+                    }
+                    // The content of a `<colgroup>` alone: only spaces stay.
+                    (ws, rest) = Self::split_ws(rest.trim_start_matches(|c| !WS.contains(&c)));
+                    self.insert_text(ws);
                 }
             }
             Token::Comment(c) => self.insert_comment(&c),
@@ -2426,6 +2430,21 @@ mod tests {
     }
 
     #[test]
+    fn templates_nested_without_end_do_not_use_the_stack() {
+        let src = "<template>".repeat(300_000);
+        let doc = parse_document(&src);
+        assert!(doc.find_html_element(doc.root(), "body").is_some());
+        let context = ElementData {
+            name: "div".to_owned(),
+            ns: Namespace::Html,
+            prefix: None,
+            attrs: Vec::new(),
+        };
+        let (doc, root) = parse_fragment(&src, &context, false, QuirksMode::NoQuirks);
+        assert_eq!(doc.children(root).count(), 1);
+    }
+
+    #[test]
     fn a_fragment_depends_on_the_element_it_goes_in() {
         let parsed = |name: &str, ns: Namespace, src: &str| {
             let context = ElementData {
@@ -2464,6 +2483,7 @@ mod tests {
             html("select", "<option>a<option>b"),
             "option('a') option('b')"
         );
+        assert_eq!(html("colgroup", "zx\nx<col> "), "'\n' col ' '");
         assert_eq!(html("textarea", "<b>&amp;"), "'<b>&'");
         assert_eq!(html("style", "<b>&amp;"), "'<b>&amp;'");
         assert_eq!(
