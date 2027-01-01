@@ -2,7 +2,7 @@
 
 ## What you need
 
-- Windows (the only target today; Linux, macOS and Android are on the roadmap).
+- Windows (the only target today; macOS, Linux and mobile systems are on the roadmap).
 - Rust 1.90 or later, installed through `rustup`.
 - `cargo-deny` for the dependency check: `cargo install cargo-deny`.
 

@@ -465,8 +465,8 @@ installer and updates.
 
 ### Milestone 10 — Other systems
 
-Linux, macOS, Android, iOS and iPadOS, through `rutilium-platform`. iOS restricts third-party
-engines and JIT: to be decided when the time comes.
+macOS, Linux, then mobile: Rustine OS, Android, iOS and iPadOS. Windows stays the only target
+until then. Detail, starting state and order: step Q.
 
 ### Order followed so far
 
@@ -1334,8 +1334,140 @@ End of milestone 7: the screens of the mock-up that are missing.
 
 ### Q — Other systems (1.0 and after)
 
-Milestone 10, through `rutilium-platform`: Linux, macOS, then Android; iOS and iPadOS
-restrict third-party engines and JIT, to be decided when the time comes.
+Milestone 10, extended on 1 January 2027. Windows comes first and stays the only published
+version until then. Order: the foundation shared by all ports (Q1), macOS (Q2), Linux (Q3),
+then mobile, whose first target is [Rustine OS](https://github.com/Mister6mik/rustine) (Q4),
+Android (Q5), and iOS and iPadOS (Q6). Rustine OS depends on Q1 only: it does not have to
+wait for the desktop ports.
+
+A system is supported when its build is checked on every commit, the conformance suites lose
+nothing on it, and the 50 reference sites have been measured on it.
+
+Starting state, tried on 1 January 2027 (`cargo check` of the `rutilium` crate from Linux;
+nothing has been linked or run on a real machine of these systems):
+
+| Target | Result |
+|---|---|
+| `aarch64-apple-darwin` | compiles |
+| `aarch64-apple-ios` | compiles; no mobile interface exists |
+| `aarch64-linux-android` | fails: an `android-activity` backend must be chosen, and it brings C code |
+| `armv7-unknown-linux-musleabihf` | fails on fontconfig alone; details in Q4 |
+
+#### Q1 — Foundation shared by all ports
+
+- [ ] **Engine separated from the window.** `winit` is already confined to
+      `crates/rutilium/src/app.rs`, but the browser is an executable that owns its window.
+      Turn it into a library that a host drives through a small interface: the host provides
+      a surface (GPU, or a plain buffer of 32-bit pixels with its width, height, stride and
+      channel order), sends touch, scrolling, keyboard and text input, and learns which
+      rectangle has changed. The Windows application becomes the first host.
+- [ ] **Rendering by the processor alone**, without a graphics card. `rutilium-gpu` always
+      needs a wgpu device, even with its compute stages on the processor. Add a second
+      painter of the same `DisplayList`, in pure Rust; candidates: `vello_cpu`, or
+      `tiny-skia`, which already draws the canvas and SVG. Checked by the reference tests
+      against the GPU painter.
+- [ ] `rutilium-platform` carries what depends on the system: local time and processor time
+      (UTC and nothing outside Windows today), clipboard, system fonts, default paths.
+- [ ] A **sandbox per system**: `rutilium-sandbox` starts processes without any protection
+      outside Windows. No port is published without one.
+- [ ] `cargo deny` and continuous integration extended to each ported target, so that the
+      "100% Rust" rule holds there too.
+
+#### Q2 — macOS
+
+- [ ] Window, Metal rendering, menu bar, Cmd shortcuts, trackpad gestures, input methods.
+- [ ] Sandbox of the renderer and network processes; passwords in the Keychain, Touch ID.
+- [ ] Signed and notarized application, Apple silicon first; updates.
+
+#### Q3 — Linux
+
+- [ ] Wayland then X11, Vulkan rendering, desktop portals (files, theme), input methods.
+- [ ] Remove the C code that `wayland-backend` compiles; decide how system fonts are found
+      without linking fontconfig.
+- [ ] Sandbox through namespaces, seccomp and, where the kernel has it, Landlock.
+- [ ] Packages: Flatpak first, then an archive.
+
+#### Q4 — Mobile version, first target: Rustine OS
+
+Rustine is a small Linux system whose first program is written in Rust, for a 32-bit ARM
+phone with 1 GB of memory and a screen 720 pixels wide. It has no
+graphics driver so far: programs write their pixels to `/dev/fb0`. What works there will work on any larger phone.
+
+Starting state, tried on 1 January 2027: with the system font lookup of `parley` turned off,
+the engine (`rutilium-content`, `sagenite`, `rutilium-ui`, `rutilium-storage`) compiles for
+`armv7-unknown-linux-musleabihf` and links into a static executable with `rust-lld`, without
+a C compiler. Under QEMU, it parses `tests/pages/demo.html`, runs a script and lays out the
+page 360 pixels wide. Nothing was painted, no site was loaded, and no phone was involved.
+
+- [ ] **Static build** for `armv7-unknown-linux-musleabihf`, kept green by continuous
+      integration. To do: make system fonts an option of `rutilium-text` (fontconfig is the
+      only C library in the way), leave `winit` and wgpu out of this build, run the test
+      suites in 32 bits under QEMU (the page generator of `rutilium-bench` already overflows
+      a 32-bit `usize`).
+- [ ] **Host for Rustine**: engine and processor painter of Q1, output to the framebuffer,
+      touch read from the kernel (`/dev/input`), on-screen keyboard.
+- [ ] **Fonts**: only the three bundled families (Inter, Space Grotesk, JetBrains Mono) are
+      available without system fonts; choose a fallback for emoji and the other scripts, and
+      count its weight.
+- [ ] **360 logical pixels wide**: `<meta name="viewport">` (not read today), browser
+      interface for a narrow screen, tabs and address bar within reach of the thumb.
+- [ ] **Touch**: scrolling with inertia, tap, long press, **two-finger zoom** that magnifies
+      the page without laying it out again. Pages already receive `touchstart` and the
+      events that follow; the window does not forward the touch screen yet, and pointer
+      events of type `touch` are missing.
+- [ ] **Memory: less than 300 MB per page**, out of 1 GB for the whole system. This is the
+      heaviest item. Peaks measured on recorded pages, in 64 bits and a single process:
+      Reddit 557 MB, GitHub 881 MB, YouTube home page 1,003 MB, the Microsoft page that
+      Outlook redirects to about 2,200 MB. First measure where it goes (DOM, styles,
+      JavaScript heap, decoded images, display list), then reduce: images decoded at their
+      displayed size and released off screen, compact styles, a cap per page, inactive tabs
+      unloaded. Shared with the "Memory" item of step L, and useful on every system.
+- [ ] **Number of processes**: decide, figures in hand, what one process per site costs on
+      1 GB, without giving up the isolation of hostile content. The phone runs a 4.19 kernel,
+      which has seccomp and namespaces but not Landlock.
+- [ ] **HTTPS in pure Rust**: already the case, `rustls` with `rustls-rustcrypto`, and root
+      certificates are bundled. Remaining: check it on ARM against the sites of step K,
+      measure the handshake on the phone's processor, and follow `rustls-rustcrypto`, still
+      published as a pre-release.
+- [ ] **Speed without JIT**: the interpreter must stay usable on this processor; the JIT of
+      step L will target ARM after x86-64.
+- [ ] **Asked of Rustine OS**: a network connection with name resolution
+      (`/etc/resolv.conf`), a correct clock (certificates are refused otherwise), touch
+      events, a writable folder for the profile, entropy at startup.
+
+Order: static build, processor painter, a local page on the phone's screen, touch, then a
+real site over HTTPS; memory is measured from the first page on.
+
+Finished when, on the phone itself, a Wikipedia article loads over HTTPS, scrolls and zooms
+with the fingers, and stays under 300 MB; then the reference sites are measured one by one.
+
+#### Q5 — Android
+
+- [ ] Host in an Android activity, reusing the mobile interface, touch and memory work of Q4;
+      GPU rendering when the device allows it.
+- [ ] Settle the C code brought by `android-activity`.
+- [ ] Isolated processes of the system for the renderers; Android keyboard, share menu,
+      permissions, default browser.
+- [ ] 64-bit ARM first; signed package, then a store.
+
+#### Q6 — iOS and iPadOS
+
+Apple only accepts an engine other than WebKit in certain regions and under conditions
+(checked on 1 January 2027, to be read again when the time comes):
+
+- the [European Union](https://developer.apple.com/support/alternative-browser-engines), from
+  iOS 17.4 and iPadOS 18, and
+  [Japan](https://developer.apple.com/support/alternative-browser-engines-jp), from iOS 26.2,
+  iPhone only;
+- 80% of test262, which `anatase` exceeds (99.4%, to be confirmed on an Apple processor), and
+  90% of Web Platform Tests relative to the best browser, which is far off; both also hold
+  without JIT;
+- a memory-safe language for what reads web content, separate processes, third-party cookies
+  blocked by default, vulnerabilities fixed quickly and published.
+
+- [ ] Port to an iPhone or iPad for development, on top of Q2 and Q4.
+- [ ] Measure the distance to the 90% of Web Platform Tests, over the whole suite.
+- [ ] Decide then: request the entitlement for these regions, or wait.
 
 ### R — Public benchmarks (1.0)
 
