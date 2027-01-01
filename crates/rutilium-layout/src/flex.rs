@@ -662,6 +662,7 @@ impl Engine<'_> {
             cb_h: height,
             fixed_h: None,
             soft_h: false,
+            through: false,
         };
         // En rangée, la mesure se fait sans limite de largeur : la taille de
         // base est celle du contenu le plus large.
@@ -839,6 +840,7 @@ impl Engine<'_> {
             cb_h: height,
             fixed_h,
             soft_h: !row && height.is_none() && !has_definite_height(&style),
+            through: false,
         };
         let outer = std::mem::take(&mut self.awaits_height);
         let fragment = self.layout_box(node, &style, space, depth);

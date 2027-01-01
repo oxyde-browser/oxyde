@@ -362,6 +362,7 @@ pub fn layout_document_cached(
                 cb_h: Some(viewport.height),
                 fixed_h: None,
                 soft_h: false,
+                through: false,
             };
             let mut root = engine.layout_box(node, style, space, 0);
             // Bloc conteneur initial : les boîtes fixes, et les boîtes
@@ -709,6 +710,9 @@ struct Space {
     /// `fixed_h` comes from the content (an item of a column without a
     /// height): the percentages inside do not refer to it.
     soft_h: bool,
+    /// The box is an inline one that a block breaks: it is laid out as a
+    /// block, but percentage heights inside refer to what is around it.
+    through: bool,
 }
 
 /// Boîte hors flux (`position: absolute` ou `fixed`) en attente de son bloc
@@ -1199,6 +1203,39 @@ fn brush(style: &ComputedStyle, node: NodeId, with_background: bool) -> TextBrus
     }
 }
 
+/// Takes from the style of an inline box what a block inside it makes void:
+/// its sizes never apply, and its margins, borders and padding only go
+/// around the lines before and after the block.
+fn without_box(style: &mut Arc<ComputedStyle>) {
+    let plain = ComputedStyle::initial();
+    if style.width == plain.width
+        && style.height == plain.height
+        && style.min_width == plain.min_width
+        && style.min_height == plain.min_height
+        && style.max_width == plain.max_width
+        && style.max_height == plain.max_height
+        && style.width_keyword == plain.width_keyword
+        && style.aspect_ratio == plain.aspect_ratio
+        && style.margin == plain.margin
+        && style.padding == plain.padding
+        && style.border_style == plain.border_style
+    {
+        return;
+    }
+    let style = Arc::make_mut(style);
+    style.width = plain.width;
+    style.height = plain.height;
+    style.min_width = plain.min_width;
+    style.min_height = plain.min_height;
+    style.max_width = plain.max_width;
+    style.max_height = plain.max_height;
+    style.width_keyword = plain.width_keyword;
+    style.aspect_ratio = plain.aspect_ratio;
+    style.margin = plain.margin;
+    style.padding = plain.padding;
+    style.border_style = plain.border_style;
+}
+
 /// Style Parley correspondant à un style calculé. `family` doit provenir de
 /// [`css_font_family`] et vivre aussi longtemps que le résultat.
 fn text_style<'f>(
@@ -1332,6 +1369,7 @@ impl Engine<'_> {
             cb_h,
             fixed_h,
             soft_h,
+            through,
         } = space;
         self.shrink_peak = self.shrink_peak.max(self.shrink_depth);
         let pad = edges_px(style.padding, cb_w);
@@ -1497,7 +1535,11 @@ impl Engine<'_> {
                 .any(|h| !matches!(h, Size::Auto | Size::Px(_)));
         // What the percentages inside refer to.
         let soft_h = soft_h && style.display != Display::Table;
-        let basis_h = definite_h.filter(|_| !soft_h);
+        let basis_h = if through {
+            cb_h
+        } else {
+            definite_h.filter(|_| !soft_h)
+        };
         let room_h = definite_h.filter(|_| soft_h && aligns_children);
         // Les boîtes hors flux rencontrées plus bas attendent ce bloc conteneur.
         let out_of_flow_start = self.out_of_flow.len();
@@ -1798,6 +1840,7 @@ impl Engine<'_> {
             cb_h: Some(cb.h),
             fixed_h,
             soft_h: false,
+            through: false,
         };
         let fragment = self.layout_box(item.node, style, space, item.depth);
         let (w, h) = (fragment.border_box.w, fragment.border_box.h);
@@ -2179,9 +2222,13 @@ impl Engine<'_> {
                 depth,
                 &mut fragments,
             );
-            let Some(child_style) = self.style(child).cloned() else {
+            let Some(mut child_style) = self.style(child).cloned() else {
                 continue;
             };
+            let through = child_style.display == Display::Inline;
+            if through {
+                without_box(&mut child_style);
+            }
             let margin_top = px(child_style.margin.top, width);
             let margin_bottom = px(child_style.margin.bottom, width);
             // Fusion des marges entre frères adjacents.
@@ -2220,6 +2267,7 @@ impl Engine<'_> {
                 cb_h: height,
                 fixed_h: None,
                 soft_h: false,
+                through,
             };
             let waiting = self.out_of_flow.len();
             let fragment = self.layout_box(child, &child_style, space, depth);
@@ -2470,6 +2518,7 @@ impl Engine<'_> {
                 cb_h: height,
                 fixed_h: None,
                 soft_h: false,
+                through: false,
             };
             let fragment = self.layout_box(node, &style, space, depth);
             // La boîte en ligne réservée inclut les marges. `layout_box` a déjà
@@ -3382,6 +3431,26 @@ mod tests {
         assert_eq!(at("g"), (250.0, 50.0));
         // A maximum does not make a row lower than its content.
         assert_eq!(at("h"), (300.0, 20.0));
+    }
+
+    #[test]
+    fn an_inline_box_around_a_block_has_no_size_of_its_own() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} .h{height:100px;width:200px}
+               .s{width:50px;height:20px;padding:5px;margin:9px;border:1px solid}</style>
+             <div class=h><span><b><div id=one style='height:50%'></div></b></span></div>
+             <div class=h><span class=s><div id=two style='height:100%'></div></span></div>
+             <div class=h style='display:flex'><span class=s><div id=three style='height:50%'></div></span></div>",
+            800.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.x, r.y, r.w, r.h)
+        };
+        assert_eq!(at("one"), (0.0, 0.0, 200.0, 50.0));
+        assert_eq!(at("two"), (0.0, 100.0, 200.0, 100.0));
+        // A flex item is no longer an inline box.
+        assert_eq!(at("three"), (15.0, 215.0, 50.0, 10.0));
     }
 
     #[test]
