@@ -15,7 +15,7 @@ use rutilium_dom::NodeId;
 use rutilium_text::parley::{Alignment, AlignmentOptions, PositionedLayoutItem};
 use rutilium_text::{TextLayout, css_font_family};
 
-use crate::{Engine, TextFragment, brush, text_style};
+use crate::{ANCHOR_BASE, Engine, TextFragment, brush, text_style};
 
 /// A line whose end is replaced by an ellipsis.
 #[derive(Clone)]
@@ -118,19 +118,43 @@ impl Engine<'_> {
             }
             // Right edges of the pieces of the line, from left to right.
             let mut edges: Vec<f32> = Vec::new();
+            // The white space at the end, if what is out of the flow hides it
+            // from the text library.
+            let (mut spaces, mut hides) = (0.0, false);
             for item in line.items() {
                 match item {
+                    // A spacer: room, but nothing to see.
+                    PositionedLayoutItem::GlyphRun(run) if run.run().font_size() == 0.0 => {}
                     PositionedLayoutItem::GlyphRun(run) => {
+                        (spaces, hides) = (0.0, false);
+                        for cluster in run.run().clusters() {
+                            spaces = if cluster.is_space_or_nbsp() {
+                                spaces + cluster.advance()
+                            } else {
+                                0.0
+                            };
+                        }
                         let mut x = run.offset();
                         for glyph in run.glyphs() {
                             x += glyph.advance;
                             edges.push(x);
                         }
                     }
-                    PositionedLayoutItem::InlineBox(placed) => edges.push(placed.x + placed.width),
+                    PositionedLayoutItem::InlineBox(placed) if placed.id >= ANCHOR_BASE => {
+                        hides = true;
+                    }
+                    PositionedLayoutItem::InlineBox(placed) => {
+                        (spaces, hides) = (0.0, false);
+                        edges.push(placed.x + placed.width);
+                    }
                 }
             }
-            let end = edges.iter().copied().fold(0.0, f32::max) - line.metrics().hanging_advance;
+            let hanging = if hides {
+                spaces
+            } else {
+                line.metrics().hanging_advance
+            };
+            let end = edges.iter().copied().fold(0.0, f32::max) - hanging;
             let clamped = last == Some(rank);
             if !clamped && (!ends || end <= width + 0.05) {
                 continue;

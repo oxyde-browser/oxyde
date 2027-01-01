@@ -2656,8 +2656,10 @@ impl Engine<'_> {
         // next one: only then does the collapsing need this help, and the
         // text is otherwise left whole, with its wrap opportunities.
         let mut hidden = true;
-        // True when the last thing on the line is an inline box.
-        let mut after_box = false;
+        // Whether the text library would end a line beside a box here. It goes
+        // by the last text, of which there is none at the start: a spacer
+        // without width tells it that `white-space` has changed.
+        let mut breaks = true;
         let spacer_style = |width: f32, wraps: bool, brush: Option<TextBrush>| TextStyle {
             font_size: 0.0,
             line_height: ParleyLineHeight::Absolute(0.0),
@@ -2678,12 +2680,15 @@ impl Engine<'_> {
                 spacer!($width, $wraps, SPACER)
             };
             ($width:expr, $wraps:expr, $mark:expr) => {{
-                let spacer = spacer_style($width, $wraps, brushes.last().copied());
+                // One without width is no part of the element.
+                let brush = brushes.last().copied().filter(|_| $width > 0.0);
+                let spacer = spacer_style($width, $wraps, brush);
                 let _ = write!(key, "\u{1}{spacer:?}\u{2}1:{}\u{3}", $mark);
                 builder.push_style_span(spacer);
                 builder.push_text($mark.encode_utf8(&mut [0; 4]));
                 builder.pop_style_span();
                 source.push($mark);
+                breaks = $wraps;
             }};
         }
         let root_wraps = style.white_space.wraps();
@@ -2723,10 +2728,10 @@ impl Engine<'_> {
                     builder.pop_style_span();
                 }
                 InlineItem::Text(text) => {
-                    let collapses = closing
+                    let (collapses, wraps) = closing
                         .last()
-                        .map_or(style.white_space.collapses(), |(_, collapses, _)| {
-                            *collapses
+                        .map_or((style.white_space.collapses(), root_wraps), |span| {
+                            (span.1, span.2)
                         });
                     // A spacer hides the neighbouring text from the white
                     // space collapsing: a space that follows another space,
@@ -2738,7 +2743,7 @@ impl Engine<'_> {
                     };
                     if !text.is_empty() {
                         hidden = false;
-                        after_box = false;
+                        breaks = wraps;
                         after_space = text.ends_with('\u{2028}')
                             || (collapses && text.ends_with(COLLAPSIBLE));
                     }
@@ -2751,6 +2756,11 @@ impl Engine<'_> {
                     }
                 }
                 InlineItem::Anchor(index) => {
+                    let wraps = closing.last().map_or(root_wraps, |(_, _, wraps)| *wraps);
+                    if breaks != wraps {
+                        spacer!(0.0, wraps, SPACER_START);
+                        hidden = true;
+                    }
                     let _ = write!(key, "\u{4}{index}");
                     builder.push_inline_box(InlineBox {
                         id: ANCHOR_BASE + *index as u64,
@@ -2766,14 +2776,10 @@ impl Engine<'_> {
                     let Some(Fragment::Box(b)) = boxes.get(*index) else {
                         continue;
                     };
-                    // Two boxes side by side can be on different lines, unless
-                    // `white-space` keeps them together: a spacer without
-                    // width does.
                     let wraps = closing.last().map_or(root_wraps, |(_, _, wraps)| *wraps);
-                    if after_box && !wraps {
-                        spacer!(0.0, false);
+                    if breaks != wraps {
+                        spacer!(0.0, wraps, SPACER_START);
                     }
-                    after_box = true;
                     after_space = false;
                     hidden = false;
                     let margin = edges_px(b.style.margin, width);
@@ -2792,6 +2798,11 @@ impl Engine<'_> {
                     };
                     let _ = write!(key, "\u{5}{placed:?}");
                     builder.push_inline_box(placed);
+                    if !wraps {
+                        // A box that goes past the end does not send the line
+                        // back to where it can break: the text after it does.
+                        spacer!(0.0, false);
+                    }
                 }
             }
         }
@@ -3469,6 +3480,43 @@ mod tests {
         // A column stretches it, without changing what it asks for.
         assert_eq!(size("column"), (200.0, 100.0));
         assert_eq!(size("nested"), (80.0, 40.0));
+    }
+
+    #[test]
+    fn boxes_stay_on_the_line_under_nowrap() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;width:40px;font-size:10px} i{display:inline-block;width:14px;height:8px}\
+             .n,nobr{white-space:nowrap}</style>\
+             <div class=n><i id=a></i><i></i><i></i><i id=b></i></div>\
+             <div class=n><b><i id=c></i></b> <b><i></i></b> <b><i></i></b><b><i id=d></i></b></div>\
+             <div><i></i> <nobr><i id=e></i><i id=f></i></nobr></div>",
+            800.0,
+        );
+        let y = |id: &str| rect(&doc, &tree, id).y;
+        assert_eq!(y("a"), y("b"));
+        assert_eq!(rect(&doc, &tree, "b").x, 42.0);
+        assert_eq!(y("c"), y("d"));
+        assert_eq!(
+            (rect(&doc, &tree, "e").x, y("e")),
+            (0.0, y("f")),
+            "goes down whole"
+        );
+    }
+
+    #[test]
+    fn an_old_flex_box_holds_its_text_and_inline_elements_together() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} div{display:-webkit-box;width:600px} i{display:inline-block}\
+             p{margin:0}</style>\
+             <div id=a style='-webkit-box-orient:vertical'>some <b>bold</b> text <i id=i>x</i>\
+             <p id=p>block</p></div><div id=b>some <b>bold</b> text</div><p id=one>x</p>",
+            800.0,
+        );
+        let r = |id: &str| rect(&doc, &tree, id);
+        let line = r("one").h;
+        assert!(r("i").x > 30.0);
+        assert_eq!((r("p").y, r("a").h), (line, 2.0 * line));
+        assert_eq!(r("b").h, line);
     }
 
     #[test]
