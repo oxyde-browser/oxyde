@@ -1409,6 +1409,9 @@ impl Engine<'_> {
         if shrink && self.shrink_depth < MAX_SHRINK_DEPTH {
             // Grille : la somme de ses colonnes sans contrainte.
             let wanted = match self.grids.get(&node).filter(|_| style.grid_container) {
+                Some(tracks) if keyword == SizeKeyword::MinContent => {
+                    tracks.min_content.unwrap_or(tracks.max_content)
+                }
                 Some(tracks) => tracks.max_content,
                 None if keyword == SizeKeyword::MinContent => {
                     self.min_content_of(Some(node), style, &children)
@@ -2622,6 +2625,24 @@ mod tests {
                 h: 20.0
             }
         );
+    }
+
+    #[test]
+    fn percentages_count_as_their_content_until_the_tracks_are_sized() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} b{display:inline-block; width:60px} p,i{display:block; margin:0}</style>
+             <section style='float:left;display:grid'><i style='width:100%'><b></b></i></section>
+             <nav style='clear:both;display:grid;width:min-content'><p><b></b> <b></b></p></nav>
+             <div style='width:10px'><aside style='float:left;display:grid;grid-template-columns:50%'>\
+               <p><b></b></p></aside></div>",
+            800.0,
+        );
+        let width = |tag: &str| rect(&doc, &tree, tag).w;
+        // The item in percent, a grid as narrow as it can be, a column in
+        // percent of a width that depends on it.
+        assert_eq!(width("section"), 60.0);
+        assert_eq!(width("nav"), 60.0);
+        assert_eq!(width("aside"), 60.0);
     }
 
     #[test]

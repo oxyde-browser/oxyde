@@ -922,7 +922,19 @@ impl Engine<'_> {
                 reason = "number of tracks well under 2^24"
             )]
             let gaps = column_gap * column_sizes.len().saturating_sub(1) as f32;
-            let columns = size_tracks(&column_sizes, &contributions, Some(0.0), column_gap, false);
+            // A percentage of a width not known yet counts as `auto`.
+            let indefinite = |breadth: Breadth<Size>| match breadth {
+                Breadth::Length(Size::Percent(_) | Size::Calc { .. }) => Breadth::Auto,
+                other => other,
+            };
+            let sizes: Vec<TrackSize<Size>> = column_sizes
+                .iter()
+                .map(|size| TrackSize {
+                    min: indefinite(size.min),
+                    max: indefinite(size.max),
+                })
+                .collect();
+            let columns = size_tracks(&sizes, &contributions, Some(0.0), column_gap, false);
             Some(columns.iter().sum::<f32>() + gaps)
         };
         let column_widths = size_tracks(
@@ -1194,6 +1206,14 @@ impl Engine<'_> {
         let extras = pad.left + pad.right + bw.left + bw.right;
         let inner = self.min_content_of(Some(node), &style, &fragment.children);
         let min = crate::bounded_width(&style, inner, extras);
+        // A percentage of a track not sized yet counts as `auto`.
+        let max = if matches!(style.width, Size::Percent(_) | Size::Calc { .. }) {
+            let margins =
+                [style.margin.left, style.margin.right].map(|m| m.resolve(1.0e6).unwrap_or(0.0));
+            self.max_content(&Fragment::Box(fragment), 1.0e6) - margins[0] - margins[1]
+        } else {
+            max
+        };
         (min.min(max), max)
     }
 
