@@ -20,7 +20,7 @@ use crate::properties::{ContentItem, Declaration, Longhand, Side, Value, parse_d
 use crate::selector::{PseudoElement, Selector};
 use crate::stylesheet::{Layer, Stylesheet, Viewport, parse_stylesheet};
 use crate::svg::{SvgLineCap, SvgLineJoin, SvgStyle};
-use crate::syntax::tokenize;
+use crate::syntax::{Token, tokenize};
 use crate::transform::{Affine, TransformFunction};
 use crate::values::{Color, Length};
 
@@ -2237,9 +2237,25 @@ fn sort_cascade(matched: &mut [Matched<'_>]) {
     });
 }
 
+/// Where a declaration stands in the cascade: rank of its origin, number of its
+/// layer.
+pub(crate) type Rung = (u8, u32);
+
+/// Whether a `revert-layer` that wins at `from` discards the declarations of
+/// its property at `rung`: those of its layer and above. An `!important` one
+/// goes back under the normal declarations of its layer, and so discards all
+/// that stand between; that of the `style` attribute only leaves it.
+pub(crate) fn discards(from: Rung, rung: Rung) -> bool {
+    let (rank, layer) = from;
+    if layer == STYLE_ATTRIBUTE {
+        rung.1 == STYLE_ATTRIBUTE
+    } else {
+        rung >= (rank.min(RANK_AGENT_IMPORTANT - rank), layer)
+    }
+}
+
 /// Removes from `list`, sorted in the order of the cascade, what each
-/// winning `revert-layer` discards: the declarations of its property made in
-/// its layer, for the same origin.
+/// winning `revert-layer` [`discards`].
 fn revert_layers<D: std::borrow::Borrow<Declaration>>(list: &mut Vec<(u8, u32, D)>) {
     let reverts = |d: &Declaration| matches!(d.value, Value::RevertLayer);
     let mut properties: Vec<Longhand> = Vec::new();
@@ -2249,16 +2265,15 @@ fn revert_layers<D: std::borrow::Borrow<Declaration>>(list: &mut Vec<(u8, u32, D
             properties.push(d.property);
         }
     }
-    let origin = |rank: u8| rank.min(RANK_AGENT_IMPORTANT - rank);
     for property in properties {
         while let Some((rank, layer, _)) = list
             .iter()
             .rfind(|(.., d)| d.borrow().property == property)
             .filter(|(.., d)| reverts(d.borrow()))
         {
-            let (from, layer) = (origin(*rank), *layer);
-            list.retain(|(rank, other, d)| {
-                d.borrow().property != property || *other != layer || origin(*rank) != from
+            let from = (*rank, *layer);
+            list.retain(|(rank, layer, d)| {
+                d.borrow().property != property || !discards(from, (*rank, *layer))
             });
         }
     }
@@ -2591,6 +2606,7 @@ impl LayerNumbers {
         #[derive(Default)]
         struct Node {
             inner: Vec<(Arc<str>, Node)>,
+            ranks: HashMap<Arc<str>, usize>,
         }
         /// Lists the layers, each after those it holds: what it declares
         /// itself wins over them.
@@ -2641,14 +2657,11 @@ impl LayerNumbers {
                 }
                 let mut node = &mut trees[at].1;
                 for name in path {
-                    let at = node
-                        .inner
-                        .iter()
-                        .position(|(known, _)| known == name)
-                        .unwrap_or_else(|| {
-                            node.inner.push((Arc::clone(name), Node::default()));
-                            node.inner.len() - 1
-                        });
+                    let next = node.inner.len();
+                    let at = *node.ranks.entry(Arc::clone(name)).or_insert(next);
+                    if at == next {
+                        node.inner.push((Arc::clone(name), Node::default()));
+                    }
                     node = &mut node.inner[at].1;
                 }
             }
@@ -3567,10 +3580,10 @@ fn style_from(
 ) -> Cascaded {
     // Propriétés personnalisées d'abord : les `var()` des autres
     // déclarations en dépendent.
-    let own_custom: Vec<(&Arc<str>, &crate::custom::Tokens, u32)> = matched
+    let own_custom: Vec<(&Arc<str>, &crate::custom::Tokens, Rung)> = matched
         .iter()
         .filter_map(|m| match &m.declaration.value {
-            Value::Custom { name, tokens } => Some((name, tokens, m.layer)),
+            Value::Custom { name, tokens } => Some((name, tokens, (m.rank, m.layer))),
             _ => None,
         })
         .collect();
@@ -3595,16 +3608,18 @@ fn style_from(
                         0,
                         &mut value,
                     );
-                    if valid {
-                        let mut parsed = Vec::new();
-                        crate::properties::parse_value(
-                            name,
-                            crate::syntax::trim(&value),
-                            declaration.important,
-                            &mut parsed,
-                        );
-                        out.extend(parsed.into_iter().map(|d| (rank, layer, d)));
+                    let mut parsed = Vec::new();
+                    let mut parse = |value: &[Token]| {
+                        let important = declaration.important;
+                        crate::properties::parse_value(name, value, important, &mut parsed);
+                        !parsed.is_empty()
+                    };
+                    // Invalid once its variables are known, the declaration
+                    // still wins over those before it: it counts as `unset`.
+                    if !valid || !parse(crate::syntax::trim(&value)) {
+                        parse(&[Token::Ident("unset".into())]);
                     }
+                    out.extend(parsed.into_iter().map(|d| (rank, layer, d)));
                 }
                 _ => out.push((rank, layer, declaration.clone())),
             }
@@ -3917,8 +3932,8 @@ mod tests {
         assert_eq!(div.border_color_of(Side::Top), dark);
         assert_eq!(div.width, Size::Px(80.0));
         // Redéfinie plus bas, la propriété vaut pour le sous-arbre ; son nom
-        // est sensible à la casse ; une référence sans valeur invalide la
-        // déclaration, pas celles d'avant.
+        // est sensible à la casse ; une déclaration dont une
+        // référence est sans valeur vaut `unset`.
         let span = style_of(&doc, &map, "span");
         assert_eq!(span.background_color, Color::rgb(255, 0, 0));
         assert_eq!(
@@ -3927,7 +3942,7 @@ mod tests {
         );
         assert_eq!(span.margin.left, Size::Px(0.0));
         let em = style_of(&doc, &map, "em");
-        assert_eq!(em.color, Color::rgb(0, 0, 255));
+        assert_eq!(em.color, dark);
         // L'ordre et `!important` valent pour une déclaration substituée ;
         // l'attribut `style` déclare et lit des propriétés.
         let p = style_of(&doc, &map, "p");
@@ -4217,6 +4232,30 @@ mod tests {
             )),
             Size::Px(1.0)
         );
+    }
+
+    #[test]
+    fn an_important_revert_layer_leaves_what_stands_between() {
+        let width = |css: &str, attributes| width_with(css, attributes);
+        // Back under the layer `a`: the rule without a layer goes too.
+        let css = "@layer z { p { width: 1px } }
+                   @layer a { p { width: 2px; width: revert-layer !important } } p { width: 3px }";
+        assert_eq!(width(css, "style='width: 4px'"), Size::Px(1.0));
+        // That of the attribute only leaves the attribute.
+        let inline = "style='width: 4px; width: revert-layer !important'";
+        assert_eq!(width("p { width: 3px }", inline), Size::Px(3.0));
+        let important = "@layer a { p { width: 2px !important } } p { width: 3px }";
+        assert_eq!(width(important, inline), Size::Px(2.0));
+        // The same for a custom property.
+        let custom = "@layer z { p { --w: 1px } } p { --w: 3px; width: var(--w) }
+                      @layer a { p { --w: revert-layer !important } }";
+        assert_eq!(width(custom, "style='--w: 4px'"), Size::Px(1.0));
+    }
+
+    #[test]
+    fn a_layer_of_countless_names_is_an_error() {
+        let css = format!("@layer a{} {{ p {{ width: 1px }} }}", ".a".repeat(300_000));
+        assert_eq!(width_with(&css, ""), Size::Auto);
     }
 
     #[test]

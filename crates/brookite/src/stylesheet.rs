@@ -7,6 +7,7 @@
 //! `@container` ne s'appliquent jamais) ; une déclaration placée après une règle
 //! imbriquée est rangée avant elle ; `&` hors de toute règle ne désigne rien.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::properties::{Declaration, parse_declarations};
@@ -408,6 +409,9 @@ fn parse_font_face(body: &[Token]) -> Option<FontFace> {
 /// Profondeur maximale d'imbrication des règles `@` (borne la récursion).
 const MAX_NESTING: usize = 16;
 
+/// Deepest layer: names after the first ones in `@layer a.b.c…` are an error.
+const MAX_LAYER_DEPTH: usize = 64;
+
 /// Analyse une feuille de style. Ne peut pas échouer : le CSS invalide est
 /// écarté règle par règle, comme le prescrit le standard.
 #[must_use]
@@ -534,6 +538,8 @@ fn supports_condition(tokens: &[Token], depth: usize) -> bool {
 struct Parsed {
     rules: Vec<Rule>,
     layers: Vec<Layer>,
+    /// Ranks in `layers` of those with the same path.
+    ranks: HashMap<Vec<Arc<str>>, Vec<usize>>,
 }
 
 /// What stands around a rule.
@@ -572,6 +578,10 @@ impl Parsed {
             path.push(Arc::from(format!(" {number}")));
         } else {
             for part in name.split(|token| *token == Token::Delim('.')) {
+                // The layers are walked by recursion.
+                if path.len() >= MAX_LAYER_DEPTH {
+                    return None;
+                }
                 let [Token::Ident(word)] = part else {
                     return None;
                 };
@@ -582,8 +592,10 @@ impl Parsed {
             path,
             media: around.media.clone(),
         };
-        let known = self.layers.iter().position(|other| *other == layer);
-        Some(known.unwrap_or_else(|| {
+        let ranks = self.ranks.entry(layer.path.clone()).or_default();
+        let known = ranks.iter().find(|at| self.layers[**at] == layer);
+        Some(known.copied().unwrap_or_else(|| {
+            ranks.push(self.layers.len());
             self.layers.push(layer);
             self.layers.len() - 1
         }))
