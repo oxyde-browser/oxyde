@@ -799,7 +799,10 @@ fn interpolate(
             }
         }
         Longhand::AspectRatio => match (from.aspect_ratio, to.aspect_ratio) {
-            (Some(a), Some(b)) => out.aspect_ratio = Some(lerp(a.ln(), b.ln(), t).exp()),
+            (Some(a), Some(b)) if from.own_ratio_first == to.own_ratio_first => {
+                out.aspect_ratio = Some(lerp(a.ln(), b.ln(), t).exp());
+                out.own_ratio_first = from.own_ratio_first;
+            }
             _ => discrete(out),
         },
         Longhand::Visibility => {
