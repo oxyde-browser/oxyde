@@ -79,6 +79,9 @@ of the version.
 
 ### Changed
 
+- A script that takes less than 15 seconds may run five times more instructions, and comparing
+  strings with `===` is about four times faster. Pages that check their visitor first, such as
+  Stack Overflow or Amazon, were cut short and stayed blank.
 - Layout is faster on pages that read their geometry while they change: a paragraph whose
   styles and text did not change is no longer shaped again at each layout, and a box nested
   in shrink-to-fit containers is no longer laid out again at each level. On a recording of

@@ -412,6 +412,8 @@ pub struct Vm {
     pub(crate) host_hooks: Option<HostHooks>,
     /// Nombre d'instructions encore autorisées ; `None` : illimité.
     budget: Option<u64>,
+    /// Instructions that can still be added to the budget, and until when.
+    extension: Option<(u64, std::time::Instant)>,
     /// Vrai une fois le budget épuisé : l'exception ne peut pas être rattrapée.
     interrupted: bool,
     /// État du générateur pseudo-aléatoire de `Math.random`.
@@ -561,6 +563,23 @@ impl RealmState {
     }
 }
 
+/// Result of an equality operator on two values that are compared as they
+/// are, without running a script nor building a string; `None` leaves the
+/// operation to [`Vm::binary`].
+fn equal_without_conversion(op: BinaryOp, a: &Value, b: &Value) -> Option<bool> {
+    let building = |value: &Value| matches!(value, Value::Concat(_) | Value::Hole);
+    match op {
+        BinaryOp::StrictEq | BinaryOp::StrictNe if !building(a) && !building(b) => {
+            Some((a == b) == (op == BinaryOp::StrictEq))
+        }
+        BinaryOp::Eq | BinaryOp::Ne => match (a, b) {
+            (Value::String(x), Value::String(y)) => Some((x == y) == (op == BinaryOp::Eq)),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Graine du générateur pseudo-aléatoire : tirée de l'horloge, jamais nulle
 /// (xorshift ne quitte pas l'état zéro).
 fn seed() -> u64 {
@@ -672,6 +691,7 @@ impl Vm {
             host: None,
             host_hooks: None,
             budget: None,
+            extension: None,
             interrupted: false,
             rng: seed(),
             removal_logs: std::collections::HashMap::new(),
@@ -699,7 +719,51 @@ impl Vm {
     /// qu'il ne peut pas rattraper. `None` : pas de limite.
     pub fn set_budget(&mut self, instructions: Option<u64>) {
         self.budget = instructions;
+        self.extension = None;
         self.interrupted = false;
+    }
+
+    /// Lets the current budget grow by `instructions` at most once it is
+    /// spent, as long as less than `time` has passed since this call. An
+    /// instruction can cost a thousand times another, so a count alone
+    /// bounds neither the time nor the memory that a script takes.
+    pub fn allow_extension(&mut self, instructions: u64, time: std::time::Duration) {
+        self.extension = std::time::Instant::now()
+            .checked_add(time)
+            .map(|end| (instructions, end));
+    }
+
+    /// Adds a part of the extension to a spent budget. The clock is read
+    /// here only.
+    fn extend_budget(&mut self) -> bool {
+        /// Instructions added at a time.
+        const PART: u64 = 20_000_000;
+        let (Some(budget), Some((left, end))) = (&mut self.budget, &mut self.extension) else {
+            return false;
+        };
+        if self.interrupted || *left == 0 || std::time::Instant::now() >= *end {
+            return false;
+        }
+        let part = PART.min(*left);
+        *left -= part;
+        *budget += part;
+        true
+    }
+
+    /// Takes `steps` from the budget; `false` when it does not hold them.
+    fn spend(&mut self, mut steps: u64) -> bool {
+        while let Some(budget) = &mut self.budget {
+            if *budget >= steps {
+                *budget -= steps;
+                return true;
+            }
+            steps -= *budget;
+            *budget = 0;
+            if !self.extend_budget() {
+                return false;
+            }
+        }
+        true
     }
 
     /// Erreur d'accès à une liaison de module avant son initialisation.
@@ -713,9 +777,7 @@ impl Vm {
     /// Impute `steps` pas de travail natif (recherche d'expression
     /// rationnelle…) au budget d'instructions du script.
     pub(crate) fn charge(&mut self, steps: u64) {
-        if let Some(budget) = &mut self.budget {
-            *budget = budget.saturating_sub(steps);
-        }
+        self.spend(steps);
     }
 
     /// Impute `steps` pas à une boucle native et l'arrête si le budget est
@@ -725,16 +787,11 @@ impl Vm {
     /// # Errors
     /// `RangeError` que le script ne peut pas rattraper, comme pour le bytecode.
     pub(crate) fn tick(&mut self, steps: u64) -> JsResult<()> {
-        let Some(budget) = &mut self.budget else {
+        if self.spend(steps) {
             return Ok(());
-        };
-        if *budget < steps {
-            *budget = 0;
-            self.interrupted = true;
-            return Err(self.error("RangeError", "script interrupted: execution time exceeded"));
         }
-        *budget -= steps;
-        Ok(())
+        self.interrupted = true;
+        Err(self.error("RangeError", "script interrupted: execution time exceeded"))
     }
 
     /// Vrai si le dernier script a été interrompu pour dépassement du budget.
@@ -2444,7 +2501,16 @@ impl Vm {
                         break;
                     };
                     let (Value::Number(x), Value::Number(y)) = (a, b) else {
-                        break;
+                        let Some(equal) = equal_without_conversion(op, a, b) else {
+                            break;
+                        };
+                        let Some(target) = stack.get_mut(slot(dst)) else {
+                            break;
+                        };
+                        *target = Value::Bool(equal);
+                        pc += 1;
+                        done += 1;
+                        continue;
                     };
                     let (x, y) = (*x, *y);
                     let value = match op {
@@ -2837,15 +2903,7 @@ impl Vm {
             if self.heap.should_collect() && self.native_depth == 0 {
                 self.collect_garbage();
             }
-            if let Some(budget) = &mut self.budget {
-                if *budget == 0 {
-                    self.interrupted = true;
-                    return Err(
-                        self.error("RangeError", "script interrupted: execution time exceeded")
-                    );
-                }
-                *budget -= 1;
-            }
+            self.tick(1)?;
             let Some(frame) = self.frames.last_mut() else {
                 return Ok(Some(Value::Undefined));
             };

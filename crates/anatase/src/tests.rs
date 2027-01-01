@@ -12,6 +12,33 @@ fn eval(source: &str) -> String {
 }
 
 #[test]
+fn equality_of_values_that_need_no_conversion() {
+    let source = "
+        var built = 'a'; built += 'b';
+        var table = [undefined, null, true, false, 0, NaN, '', 'ab', 'cd', 10n, built];
+        var out = '';
+        for (const x of table) {
+            for (const y of table) out += x === y ? 1 : x !== y ? 0 : '?';
+            out += ' ';
+        }
+        out";
+    assert_eq!(
+        eval(source),
+        "10000000000 01000000000 00100000000 00010000000 00001000000 00000000000 \
+         00000010000 00000001001 00000000100 00000000010 00000001001 "
+    );
+    // `==` still converts when the types differ.
+    assert_eq!(
+        eval("['1' == 1, '' == 0, 'a' == 'a', 'a' != 'b', null == undefined, '1' == '01'].join()"),
+        "true,true,true,true,true,false"
+    );
+    assert_eq!(
+        eval("var o = {}, s = Symbol(); [o === o, o === {}, s === s, s === Symbol()].join()"),
+        "true,false,true,false"
+    );
+}
+
+#[test]
 fn arithmetic_and_strings() {
     assert_eq!(eval("1 + 2 * 3"), "7");
     assert_eq!(eval("'a' + 1 + 2"), "a12");
@@ -2506,6 +2533,34 @@ fn nested_parentheses_that_are_not_parameters_are_read_once() {
         eval("var r = ''; (async () => { r += (x = (y = (() => 3)()) => y, x()) })(); r"),
         "3"
     );
+}
+
+#[test]
+fn a_spent_budget_is_extended_for_a_while() {
+    use std::time::Duration;
+    let long = "var n = 0; for (var i = 0; i < 100000; i++) n++; n";
+    let run = |vm: &mut Vm, source: &str, extension: u64, time: Duration| {
+        vm.set_budget(Some(1_000));
+        vm.allow_extension(extension, time);
+        let result = vm.eval(source);
+        (result.ok(), vm.was_interrupted())
+    };
+    let mut vm = Vm::new();
+    let minute = Duration::from_secs(60);
+    let done = (Some(Value::Number(100_000.0)), false);
+    assert_eq!(run(&mut vm, long, 10_000_000, minute), done);
+    // Too few instructions, or no time left.
+    assert_eq!(run(&mut vm, long, 10_000, minute), (None, true));
+    assert_eq!(run(&mut vm, long, 10_000_000, Duration::ZERO), (None, true));
+    // Native loops draw on it too, and nothing revives a stopped script.
+    let native = "[].indexOf.call({ length: 200000 }, 1)";
+    let absent = (Some(Value::Number(-1.0)), false);
+    assert_eq!(run(&mut vm, native, 10_000_000, minute), absent);
+    assert_eq!(run(&mut vm, native, 10_000, minute), (None, true));
+    assert!(vm.eval("for (;;) {}").is_err());
+    // A new budget does not inherit the extension.
+    vm.set_budget(Some(1_000));
+    assert!(vm.eval(long).is_err());
 }
 
 #[test]

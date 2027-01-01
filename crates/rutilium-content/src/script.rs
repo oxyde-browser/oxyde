@@ -67,6 +67,13 @@ const CLASS_COMPUTED: u32 = 9;
 /// minuteur) avant interruption : un script emballé ne fige pas l'onglet.
 /// Réglable par [`ScriptEngine::set_task_budget`].
 const TASK_BUDGET: u64 = 200_000_000;
+/// Instructions that a task may run beyond [`TASK_BUDGET`] while it has
+/// taken less than [`TASK_TIME`]. Pages that check their visitor before
+/// showing anything compute that much in one task (650 million on Stack
+/// Overflow); cutting them short leaves a blank page.
+const TASK_EXTENSION: u64 = 800_000_000;
+/// Time after which a task gets no more than [`TASK_BUDGET`].
+const TASK_TIME: Duration = Duration::from_secs(15);
 /// Nombre maximal de minuteurs exécutés par appel de [`ScriptEngine::run_timers`].
 const MAX_TIMERS_PER_TICK: usize = 500;
 /// Nombre maximal de minuteurs en attente.
@@ -3237,6 +3244,8 @@ pub(crate) struct ScriptEngine {
     vm: Vm,
     /// Instructions accordées à chaque tâche.
     task_budget: u64,
+    /// Instructions beyond the budget for a task that is not too long.
+    task_extension: u64,
 }
 
 impl std::fmt::Debug for ScriptEngine {
@@ -3261,6 +3270,7 @@ impl ScriptEngine {
         Self {
             vm,
             task_budget: TASK_BUDGET,
+            task_extension: TASK_EXTENSION,
         }
     }
 
@@ -3405,13 +3415,15 @@ impl ScriptEngine {
         }
     }
 
-    /// Change le nombre d'instructions accordées à chaque tâche.
+    /// Change le nombre d'instructions accordées à chaque tâche, which
+    /// then depends on no clock.
     pub(crate) fn set_task_budget(&mut self, budget: u64) {
         self.task_budget = budget;
+        self.task_extension = 0;
     }
 
     fn run<T: Send>(&mut self, doc: &mut Document, task: impl FnOnce(&mut Vm) -> T + Send) -> T {
-        let budget = self.task_budget;
+        let (budget, extension) = (self.task_budget, self.task_extension);
         let vm = &mut self.vm;
         // Une tâche commence dans le royaume de la page.
         vm.set_realm(0);
@@ -3441,6 +3453,7 @@ impl ScriptEngine {
             install_accessors(vm);
         }
         vm.set_budget(Some(budget));
+        vm.allow_extension(extension, TASK_TIME);
         let result = anatase::with_large_stack(|| {
             let result = task(vm);
             // Fin de la tâche : point de contrôle des micro-tâches.
