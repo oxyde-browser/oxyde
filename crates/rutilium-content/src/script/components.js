@@ -1088,14 +1088,17 @@
     insert(node);
     for (const child of children) place(child, (c) => node.appendChild(c));
   }
+  const { selectNodeContents, createContextualFragment } = Range.prototype;
   // Écrit `text` à la suite du script `script`, comme le ferait l'analyseur.
   function writeAfterScript(doc, script, text) {
     if (cursor === null || cursor.script !== script) {
       cursor = { script, last: script, body: null };
     }
     const holder = rawCreateElement.call(doc, "div");
-    holder.innerHTML = text;
-    for (const node of Array.from(holder.childNodes)) {
+    // The scripts written run, unlike those that `innerHTML` reads.
+    const range = new Range();
+    selectNodeContents.call(range, holder);
+    for (const node of Array.from(createContextualFragment.call(range, text).childNodes)) {
       // Dans `<head>`, seules les métadonnées restent ; le reste ouvre le corps.
       const metadata = node.nodeType === 8 || (node.nodeType === 3 && node.data.trim() === "")
         || (node.nodeType === 1 && METADATA.has(node.localName));
@@ -1326,6 +1329,8 @@
     && element.hasAttribute("href");
   function sheetOf(element) {
     if (!element.isConnected || element.hasAttribute("data-rutilium-adopted")) return null;
+    // What a template holds stays under it until a script reads `content`.
+    if (element.closest("template") !== null) return null;
     const link = element.localName === "link";
     if (link && !isSheetLink(element)) return null;
     const source = link ? element.getAttribute("href") : element.textContent;

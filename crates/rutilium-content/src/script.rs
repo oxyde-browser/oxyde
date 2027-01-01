@@ -1486,11 +1486,21 @@ fn set_node_property(vm: &mut Vm, data: u64, key: &str, value: &Value) -> Option
     match key {
         "textContent" | "innerText" => doc.set_text_content(node, &text),
         "nodeValue" | "data" => doc.set_node_value(node, &text),
-        "innerHTML" if !is_document => set_inner_html(doc, node, &text),
+        "innerHTML" if !is_document => {
+            set_inner_html(doc, node, &text);
+            let read: Vec<NodeId> = doc.children(node).collect();
+            scripts::note_read(h, &read);
+        }
         "outerHTML" if !is_document => {
+            let parent = doc.node(node).parent;
+            let before: std::collections::HashSet<NodeId> =
+                parent.into_iter().flat_map(|p| doc.children(p)).collect();
             if let Err(error) = set_outer_html(doc, node, &text) {
                 return Some(dom_result(vm, Err(error)));
             }
+            let mut read: Vec<NodeId> = parent.map_or(Vec::new(), |p| doc.children(p).collect());
+            read.retain(|child| !before.contains(child));
+            scripts::note_read(h, &read);
         }
         "className" => doc.set_attr(node, "class", &text),
         // `element.style = "…"` écrit l'attribut `style` (PutForwards=cssText).

@@ -26,9 +26,27 @@ use super::{MAX_PENDING_FETCHES, NEXT_FETCH_ID, PendingFetch, host};
 /// borne un script qui s'insère lui-même sans fin.
 const MAX_CHAINED: usize = 1_000;
 
+/// Scripts of the page, without those that a template holds: they only run
+/// once out of it.
 fn script_elements(doc: &Document) -> impl Iterator<Item = NodeId> + '_ {
-    doc.descendants(doc.root())
+    scripts_in(doc, doc.root()).filter(|node| !crate::is_inert(doc, *node))
+}
+
+/// Scripts among `top` and its descendants.
+fn scripts_in(doc: &Document, top: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    std::iter::once(top)
+        .chain(doc.descendants(top))
         .filter(|node| doc.element(*node).is_some_and(|e| e.is_html("script")))
+}
+
+/// Notes the scripts of `nodes`, just read by `innerHTML` or the like, as
+/// started: they never run, wherever the page moves them.
+pub(super) fn note_read(h: &mut super::DomHost, nodes: &[NodeId]) {
+    if let Some(started) = h.scripts_started.as_mut() {
+        for node in nodes {
+            started.extend(scripts_in(&h.doc, *node).map(|script| script.index()));
+        }
+    }
 }
 
 /// Texte d'un script : celui de ses enfants directs, sans celui des
@@ -177,7 +195,7 @@ pub(super) fn run_inserted(vm: &mut Vm, nodes: &[NodeId]) {
                 None => continue,
             }
         };
-        if !started.insert(node.index()) {
+        if crate::is_inert(&h.doc, *node) || !started.insert(node.index()) {
             continue;
         }
         // Pas de point de contrôle des micro-tâches : un script est en cours.
