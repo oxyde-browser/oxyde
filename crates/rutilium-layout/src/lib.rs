@@ -3060,12 +3060,12 @@ mod tests {
             "<style>body{margin:0;width:180px} i{display:inline-block;width:10px;height:10px}
                table{border-spacing:0} td{padding:0}
                #in{display:inline-block;width:stretch;padding:0 7px}</style>
-             <table id=cell><tr><td style='width:stretch'><i></i></table>
+             <table id=cell><tr><td style='width:stretch'><i></i><td><i></i></table>
              <div id=out style='display:inline-block'><div id=in><i></i></div></div>",
             800.0,
         );
         // The keyword counts as `auto` on a cell.
-        assert_eq!(rect(&doc, &tree, "cell").w, 10.0);
+        assert_eq!(rect(&doc, &tree, "cell").w, 20.0);
         // The box around takes the width of the content, which then fills it.
         assert_eq!(rect(&doc, &tree, "out").w, 24.0);
         assert_eq!(rect(&doc, &tree, "in").w, 24.0);
