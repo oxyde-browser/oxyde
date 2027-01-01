@@ -17,7 +17,7 @@ use crate::background::{BackgroundStyle, BoxShadow};
 use crate::grid::{GridAreas, GridLine, TrackList, TrackSize};
 use crate::invalidation::{Dependencies, Stale, stale_elements};
 use crate::properties::{ContentItem, Declaration, Longhand, Side, Value, parse_declarations};
-use crate::selector::PseudoElement;
+use crate::selector::{PseudoElement, Selector};
 use crate::stylesheet::{Stylesheet, Viewport, parse_stylesheet};
 use crate::svg::{SvgLineCap, SvgLineJoin, SvgStyle};
 use crate::syntax::tokenize;
@@ -2213,7 +2213,7 @@ type Matched<'a> = (u8, u32, u32, &'a Declaration);
 ///
 /// Sans index, chaque élément essaie chaque règle : des milliers de règles
 /// par des milliers d'éléments, à chaque calcul des styles.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 struct RuleIndex {
     ids: HashMap<Box<str>, Vec<usize>>,
     classes: HashMap<Box<str>, Vec<usize>>,
@@ -2364,7 +2364,7 @@ fn collect_matching<'a>(
                 // Le contenu généré ne se règle pas de l'extérieur d'un arbre fantôme.
                 (Role::Host | Role::Slotted(_), Some(_)) => false,
             })
-            .map(crate::selector::Selector::specificity)
+            .map(Selector::specificity)
             .max()
         else {
             continue;
@@ -2523,37 +2523,50 @@ fn active_rules(sheet: &Stylesheet, viewport: Viewport) -> Vec<usize> {
 fn dependencies_of(sheets: &[Stylesheet], viewport: Viewport) -> Dependencies {
     let mut dependencies = Dependencies::default();
     for sheet in std::iter::once(&*UA_SHEET).chain(sheets) {
-        for at in active_rules(sheet, viewport) {
-            for selector in &sheet.rules[at].selectors {
-                dependencies.add(selector);
-            }
-        }
+        add_dependencies(&mut dependencies, sheet, &active_rules(sheet, viewport));
     }
     dependencies
 }
 
+/// Adds what the rules of `sheet` of ranks `active` look at.
+fn add_dependencies(dependencies: &mut Dependencies, sheet: &Stylesheet, active: &[usize]) {
+    for rule in active.iter().filter_map(|at| sheet.rules.get(*at)) {
+        for selector in &rule.selectors {
+            dependencies.add(selector);
+        }
+    }
+}
+
+/// Files the active rules of `sheet`, and apart those of generated content.
+fn index_sheet(sheet: &Stylesheet, viewport: Viewport) -> (RuleIndex, RuleIndex) {
+    let active = active_rules(sheet, viewport);
+    let generated: Vec<usize> = active
+        .iter()
+        .copied()
+        .filter(|at| {
+            sheet.rules[*at]
+                .selectors
+                .iter()
+                .any(|selector| selector.pseudo_element().is_some())
+        })
+        .collect();
+    (
+        RuleIndex::new(&sheet.rules, &active),
+        RuleIndex::new(&sheet.rules, &generated),
+    )
+}
+
 impl Prepared {
     fn new(sheets: &[Stylesheet], viewport: Viewport) -> Self {
-        let index = |sheet: &Stylesheet| {
-            let active = active_rules(sheet, viewport);
-            let generated: Vec<usize> = active
-                .iter()
-                .copied()
-                .filter(|at| {
-                    sheet.rules[*at]
-                        .selectors
-                        .iter()
-                        .any(|selector| selector.pseudo_element().is_some())
-                })
-                .collect();
-            (
-                RuleIndex::new(&sheet.rules, &active),
-                RuleIndex::new(&sheet.rules, &generated),
-            )
-        };
-        let (agent, agent_generated) = index(&UA_SHEET);
-        let (author, author_generated): (Vec<RuleIndex>, Vec<RuleIndex>) =
-            sheets.iter().map(index).unzip();
+        let indexes = sheets.iter().map(|sheet| index_sheet(sheet, viewport));
+        Self::with_indexes(indexes.unzip(), viewport)
+    }
+
+    fn with_indexes(
+        (author, author_generated): (Vec<RuleIndex>, Vec<RuleIndex>),
+        viewport: Viewport,
+    ) -> Self {
+        let (agent, agent_generated) = index_sheet(&UA_SHEET, viewport);
         // Sans règle de pseudo-élément, rien à chercher pour chaque élément.
         let generates = !agent_generated.all.is_empty()
             || author_generated.iter().any(|index| !index.all.is_empty());
@@ -2590,6 +2603,140 @@ struct Kept {
     /// page that lives long has many more indexes than elements, and each
     /// computation goes through all of them.
     entries: Vec<Option<Box<Entry>>>,
+}
+
+/// The sheets that one computation has and the other has not, by the tree
+/// they stand in.
+#[derive(Default)]
+struct ChangedSheets {
+    by_scope: HashMap<Option<NodeId>, Vec<(Stylesheet, RuleIndex)>>,
+}
+
+impl ChangedSheets {
+    fn push(&mut self, sheet: &Stylesheet, index: RuleIndex) {
+        if !index.all.is_empty() {
+            self.by_scope
+                .entry(sheet.scope)
+                .or_default()
+                .push((sheet.clone(), index));
+        }
+    }
+
+    /// True if a rule of one of these sheets concerns the element at
+    /// `place`, or its generated content.
+    fn reach(&self, doc: &Document, place: &Place<'_>, candidates: &mut Vec<usize>) -> bool {
+        let node = place.node;
+        let any = |sheet: &Stylesheet, ranks: &[usize], test: &dyn Fn(&Selector) -> bool| {
+            ranks
+                .iter()
+                .filter_map(|at| sheet.rules.get(*at))
+                .any(|rule| rule.selectors.iter().any(test))
+        };
+        let of = |scope: Option<NodeId>| self.by_scope.get(&scope).into_iter().flatten();
+        for (sheet, index) in of(place.tree) {
+            index.candidates(place.element, place.top, candidates);
+            if any(sheet, candidates, &|selector| {
+                selector.matches(doc, node)
+                    || GENERATED
+                        .into_iter()
+                        .any(|which| selector.matches_pseudo(doc, node, which))
+            }) {
+                return true;
+            }
+        }
+        if place.own_shadow.is_some() {
+            for (sheet, index) in of(place.own_shadow) {
+                if any(sheet, &index.all, &|s| s.matches_host(doc, node)) {
+                    return true;
+                }
+            }
+        }
+        if let (Some(slot), Some(_)) = (place.slot, place.slot_tree) {
+            for (sheet, index) in of(place.slot_tree) {
+                if any(sheet, &index.all, &|s| s.matches_slotted(doc, node, slot)) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+}
+
+impl Kept {
+    /// Nothing computed yet with `sheets`.
+    fn new(sheets: &[Stylesheet], viewport: Viewport) -> Self {
+        Self {
+            document: 0,
+            version: 0,
+            sheets: sheets.to_vec(),
+            prepared: Prepared::new(sheets, viewport),
+            dependencies: None,
+            entries: Vec::new(),
+        }
+    }
+
+    /// Rank in `self.sheets` of the copy of each of `sheets`, if it has one;
+    /// the ranks only go up, so that the sheets which stay keep their order.
+    /// `None` if no sheet stays.
+    fn copies(&self, sheets: &[Stylesheet]) -> Option<Vec<Option<usize>>> {
+        let mut ranks: HashMap<_, Vec<usize>> = HashMap::new();
+        for (at, sheet) in self.sheets.iter().enumerate() {
+            ranks
+                .entry((Arc::as_ptr(&sheet.rules), sheet.scope))
+                .or_default()
+                .push(at);
+        }
+        let mut next = 0;
+        let copies: Vec<Option<usize>> = sheets
+            .iter()
+            .map(|sheet| {
+                let ranks = ranks.get(&(Arc::as_ptr(&sheet.rules), sheet.scope))?;
+                let at = *ranks.get(ranks.partition_point(|at| *at < next))?;
+                self.sheets.get(at).filter(|old| old.is_copy_of(sheet))?;
+                next = at + 1;
+                Some(at)
+            })
+            .collect();
+        copies.iter().any(Option::is_some).then_some(copies)
+    }
+
+    /// Takes `sheets` in the place of those it has, `copies` being what
+    /// [`Self::copies`] says of them, and gives those that come and go. The
+    /// order of the rules that stay does not change: an element that none of
+    /// the others reaches has the same rules as before.
+    fn change_sheets(&mut self, sheets: &[Stylesheet], copies: &[Option<usize>]) -> ChangedSheets {
+        let viewport = self.prepared.viewport;
+        let mut changed = ChangedSheets::default();
+        let mut old: Vec<Option<(RuleIndex, RuleIndex)>> =
+            std::mem::take(&mut self.prepared.author)
+                .into_iter()
+                .zip(std::mem::take(&mut self.prepared.author_generated))
+                .map(Some)
+                .collect();
+        let mut indexes = (Vec::new(), Vec::new());
+        for (sheet, copy) in sheets.iter().zip(copies) {
+            let kept = copy.and_then(|at| old.get_mut(at)?.take());
+            let (index, generated) = kept.unwrap_or_else(|| {
+                let both = index_sheet(sheet, viewport);
+                changed.push(sheet, both.0.clone());
+                if let Some(dependencies) = &mut self.dependencies {
+                    add_dependencies(dependencies, sheet, &both.0.all);
+                }
+                both
+            });
+            indexes.0.push(index);
+            indexes.1.push(generated);
+        }
+        for (sheet, index) in self.sheets.iter().zip(old) {
+            if let Some((index, _)) = index {
+                changed.push(sheet, index);
+                self.dependencies = None;
+            }
+        }
+        self.prepared = Prepared::with_indexes(indexes, viewport);
+        self.sheets = sheets.to_vec();
+        changed
+    }
 }
 
 /// The style of an element, and what it was computed from.
@@ -2669,24 +2816,31 @@ pub fn compute_styles_cached(
     animation: Option<(&mut Animator, f64)>,
     cache: &mut StyleCache,
 ) -> StyleMap {
-    let kept = cache.kept.take().filter(|kept| {
-        kept.prepared.viewport == viewport
-            && kept.sheets.len() == author_sheets.len()
+    let kept = cache
+        .kept
+        .take()
+        .filter(|kept| kept.prepared.viewport == viewport);
+    let same = kept.as_ref().is_some_and(|kept| {
+        kept.sheets.len() == author_sheets.len()
             && kept
                 .sheets
                 .iter()
                 .zip(author_sheets)
                 .all(|(a, b)| a.is_copy_of(b))
     });
-    let mut kept = kept.unwrap_or_else(|| Kept {
-        document: 0,
-        version: 0,
-        sheets: author_sheets.to_vec(),
-        prepared: Prepared::new(author_sheets, viewport),
-        dependencies: None,
-        entries: Vec::new(),
-    });
-    let stale = if kept.document == doc.identity() {
+    // `None`: the same sheets. Otherwise, where each one was.
+    let (mut kept, copies) = match kept {
+        Some(kept) if same => (kept, None),
+        Some(kept) => match kept.copies(author_sheets) {
+            Some(copies) => (kept, Some(copies)),
+            None => (Kept::new(author_sheets, viewport), None),
+        },
+        None => (Kept::new(author_sheets, viewport), None),
+    };
+    // What the document changed is read with the sheets of the last
+    // computation: an element that a sheet since removed no longer reaches
+    // is then told by that change.
+    let mut stale = if kept.document == doc.identity() {
         let entries = &kept.entries;
         let known = |node: NodeId| entries.get(node.index()).is_some_and(Option::is_some);
         let dependencies = kept
@@ -2696,6 +2850,20 @@ pub fn compute_styles_cached(
     } else {
         None
     };
+    if let Some(copies) = copies {
+        let changed = kept.change_sheets(author_sheets, &copies);
+        if let Some(stale) = &mut stale {
+            let mut candidates = Vec::new();
+            for node in styled_nodes(doc) {
+                if !stale.contains(node)
+                    && let Some(place) = Place::of(doc, node)
+                    && changed.reach(doc, &place, &mut candidates)
+                {
+                    stale.insert(node);
+                }
+            }
+        }
+    }
     let mut reuse = Reuse {
         old: std::mem::take(&mut kept.entries),
         stale,
@@ -2789,6 +2957,46 @@ struct Place<'a> {
     slot_tree: Option<NodeId>,
 }
 
+/// The nodes that can have a style, each after the one it inherits from.
+fn styled_nodes(doc: &Document) -> Vec<NodeId> {
+    // Avec des arbres fantômes, c'est l'arbre aplati qui hérite et qui
+    // s'affiche ; sans eux, c'est l'arbre du document.
+    if doc.has_shadow_roots() {
+        doc.flat_descendants(doc.root())
+    } else {
+        doc.descendants(doc.root()).collect()
+    }
+}
+
+impl<'a> Place<'a> {
+    /// Place of the element `node`; `None` if the node is not one.
+    fn of(doc: &'a Document, node: NodeId) -> Option<Self> {
+        // Arbre de l'élément, arbre fantôme qu'il porte, emplacement où il
+        // est distribué : chacun dit quelles feuilles le concernent.
+        let (tree, own_shadow, slot) = if doc.has_shadow_roots() {
+            (
+                doc.containing_shadow_root(node),
+                doc.shadow_root(node),
+                doc.assigned_slot(node),
+            )
+        } else {
+            (None, None, None)
+        };
+        Some(Self {
+            node,
+            element: doc.element(node)?,
+            top: doc
+                .node(node)
+                .parent
+                .is_none_or(|p| doc.element(p).is_none()),
+            tree,
+            own_shadow,
+            slot,
+            slot_tree: slot.and_then(|slot| doc.containing_shadow_root(slot)),
+        })
+    }
+}
+
 fn cascade(
     doc: &Document,
     author_sheets: &[Stylesheet],
@@ -2805,48 +3013,20 @@ fn cascade(
     let mut root_font_size = initial.font_size;
     let mut candidates = Vec::new();
 
-    // Avec des arbres fantômes, c'est l'arbre aplati qui hérite et qui
-    // s'affiche ; sans eux, c'est l'arbre du document.
     let flat = doc.has_shadow_roots();
-    let nodes: Vec<NodeId> = if flat {
-        doc.flat_descendants(doc.root())
-    } else {
-        doc.descendants(doc.root()).collect()
-    };
-    for node in nodes {
-        let Some(el) = doc.element(node) else {
+    for node in styled_nodes(doc) {
+        let Some(place) = Place::of(doc, node) else {
             continue;
         };
+        let Place {
+            own_shadow, slot, ..
+        } = place;
         let parent_node = if flat {
             doc.flat_parent(node)
         } else {
             doc.node(node).parent
         };
         let parent_style = parent_node.and_then(|p| map.get(p)).cloned();
-        let top = doc
-            .node(node)
-            .parent
-            .is_none_or(|p| doc.element(p).is_none());
-        // Arbre de l'élément, arbre fantôme qu'il porte, emplacement où il
-        // est distribué : chacun dit quelles feuilles le concernent.
-        let (tree, own_shadow, slot) = if flat {
-            (
-                doc.containing_shadow_root(node),
-                doc.shadow_root(node),
-                doc.assigned_slot(node),
-            )
-        } else {
-            (None, None, None)
-        };
-        let place = Place {
-            node,
-            element: el,
-            top,
-            tree,
-            own_shadow,
-            slot,
-            slot_tree: slot.and_then(|slot| doc.containing_shadow_root(slot)),
-        };
         let is_root = parent_style.is_none();
         let parent = parent_style.as_deref().unwrap_or(&initial);
 

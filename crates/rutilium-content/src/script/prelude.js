@@ -2358,11 +2358,17 @@
   let polling = false;
   function poll() {
     polling = false;
-    for (const observer of Array.from(watching)) {
-      try {
-        observer[CHECK]();
-      } catch (error) {
-        reportError(error);
+    // Every observer measures before any callback runs, as the standard
+    // says: the changes a callback makes would otherwise have the page laid
+    // out again for each of the observers that follow.
+    const observers = Array.from(watching);
+    for (const step of [CHECK, DELIVER]) {
+      for (const observer of observers) {
+        try {
+          observer[step]();
+        } catch (error) {
+          reportError(error);
+        }
       }
     }
     schedule();
@@ -2374,6 +2380,34 @@
     }
   }
   const CHECK = Symbol("relevé");
+  const DELIVER = Symbol("deliver");
+  // Interface whose instances hold the members of `init` named `names`.
+  function entryInterface(name, names) {
+    const values = new WeakMap();
+    const Entry = { [name]: class {
+      constructor(init) { values.set(this, init); }
+    } }[name];
+    for (const member of names) {
+      const get = function () {
+        const init = values.get(this);
+        if (init === undefined) throw new TypeError(`${name}.${member}: illegal invocation`);
+        return init[member];
+      };
+      define(Entry.prototype, member, { get, enumerable: true, configurable: true });
+    }
+    tag(Entry, name);
+    expose(name, Entry);
+    return Entry;
+  }
+  // `IntersectionObserver` is replaced by scripts where the prototype of its
+  // entries lacks `intersectionRatio`.
+  const IntersectionObserverEntry = entryInterface("IntersectionObserverEntry", [
+    "time", "rootBounds", "boundingClientRect", "intersectionRect", "isIntersecting",
+    "intersectionRatio", "target",
+  ]);
+  const ResizeObserverEntry = entryInterface("ResizeObserverEntry", [
+    "target", "contentRect", "borderBoxSize", "contentBoxSize", "devicePixelContentBoxSize",
+  ]);
   const rectOf = (x, y, width, height) => new DOMRectReadOnly(x, y, width, height);
   function margins(text) {
     const parts = String(text ?? "0px").trim().split(/\s+/).filter(Boolean);
@@ -2390,6 +2424,7 @@
     #margins;
     #thresholds;
     #targets = new Map();
+    #entries = [];
     constructor(callback, options = {}) {
       if (typeof callback !== "function") throw new TypeError("IntersectionObserver: a function is expected");
       this.#callback = callback;
@@ -2417,9 +2452,14 @@
     }
     disconnect() {
       this.#targets.clear();
+      this.#entries = [];
       watching.delete(this);
     }
-    takeRecords() { return []; }
+    takeRecords() {
+      const entries = this.#entries;
+      this.#entries = [];
+      return entries;
+    }
     [CHECK]() {
       const root = this.#root instanceof Element ? this.#root.getBoundingClientRect()
         : { left: 0, top: 0, right: global.innerWidth, bottom: global.innerHeight };
@@ -2430,7 +2470,6 @@
         left: root.left - grow(left, width), top: root.top - grow(top, height),
         right: root.right + grow(right, width), bottom: root.bottom + grow(bottom, height),
       };
-      const entries = [];
       for (const [target, previous] of this.#targets) {
         const box = target.getBoundingClientRect();
         // Une boîte toute nulle : l'élément n'est pas dessiné.
@@ -2444,7 +2483,7 @@
         const rank = isIntersecting ? this.#thresholds.filter((value) => value <= ratio).length : -1;
         if (rank === previous) continue;
         this.#targets.set(target, rank);
-        entries.push({
+        this.#entries.push(new IntersectionObserverEntry({
           time: performance.now(),
           target,
           rootBounds: rectOf(bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top),
@@ -2452,18 +2491,22 @@
           intersectionRect: isIntersecting ? rectOf(x0, y0, x1 - x0, y1 - y0) : rectOf(0, 0, 0, 0),
           isIntersecting,
           intersectionRatio: ratio,
-        });
+        }));
       }
+    }
+    [DELIVER]() {
+      const entries = this.#entries;
+      this.#entries = [];
       if (entries.length > 0) this.#callback.call(this, entries, this);
     }
   }
   tag(IntersectionObserver, "IntersectionObserver");
   expose("IntersectionObserver", IntersectionObserver);
-  expose("IntersectionObserverEntry", class IntersectionObserverEntry {});
 
   class ResizeObserver {
     #callback;
     #targets = new Map();
+    #entries = [];
     constructor(callback) {
       if (typeof callback !== "function") throw new TypeError("ResizeObserver: a function is expected");
       this.#callback = callback;
@@ -2480,10 +2523,10 @@
     }
     disconnect() {
       this.#targets.clear();
+      this.#entries = [];
       watching.delete(this);
     }
     [CHECK]() {
-      const entries = [];
       for (const [target, previous] of this.#targets) {
         const box = target.getBoundingClientRect();
         const size = box.width + "x" + box.height;
@@ -2491,20 +2534,23 @@
         this.#targets.set(target, size);
         // LIMITE : la boîte de contenu est prise égale à la boîte de bordure.
         const sizes = [{ inlineSize: box.width, blockSize: box.height }];
-        entries.push({
+        this.#entries.push(new ResizeObserverEntry({
           target,
           contentRect: rectOf(0, 0, box.width, box.height),
           borderBoxSize: sizes,
           contentBoxSize: sizes,
           devicePixelContentBoxSize: sizes,
-        });
+        }));
       }
+    }
+    [DELIVER]() {
+      const entries = this.#entries;
+      this.#entries = [];
       if (entries.length > 0) this.#callback.call(this, entries, this);
     }
   }
   tag(ResizeObserver, "ResizeObserver");
   expose("ResizeObserver", ResizeObserver);
-  expose("ResizeObserverEntry", class ResizeObserverEntry {});
 
   // LIMITE : aucune mesure n'est publiée ; l'observateur ne reçoit rien.
   class PerformanceObserver {

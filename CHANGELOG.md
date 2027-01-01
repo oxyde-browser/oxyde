@@ -87,6 +87,14 @@ of the version.
   styles and text did not change is no longer shaped again at each layout, and a box nested
   in shrink-to-fit containers is no longer laid out again at each level. On a recording of
   the GitHub home page, the 48 layouts of the load take 7.3 s instead of 18.9 s.
+- Pages that add style sheets while they load, as web components do, are faster: a sheet that
+  comes or goes only has the styles of the elements it reaches computed again, and a page that
+  has generated content is no longer copied whole at each layout. On a recording of the
+  Outlook page of microsoft.com, which ends with 443 sheets, the load takes 49 s instead of 56 s.
+- `IntersectionObserver` and `ResizeObserver` measure all their targets before any callback
+  runs, `takeRecords()` returns the entries that wait, and the entries are instances of
+  `IntersectionObserverEntry` and `ResizeObserverEntry`: pages that look for them no longer
+  load a slower replacement of their own.
 - The project is now called Rutilium. The executable becomes `rutilium`, the `User-Agent`
   header announces `Rutilium/0.1`, the logging variable becomes `RUTILIUM_JOURNAL` and the
   release archive `rutilium-<version>-windows-x86_64`. The JavaScript engine is called
