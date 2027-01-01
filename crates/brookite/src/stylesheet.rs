@@ -3,13 +3,14 @@
 //! Les règles imbriquées (CSS Nesting) sont aplaties à l'analyse : chaque
 //! règle garde un sélecteur complet, où `&` vaut `:is(sélecteur parent)`.
 //!
-//! LIMITES CONNUES : `@import` et `@container` sont ignorés (les règles d'un
-//! `@container` ne s'appliquent jamais) ; une déclaration placée après une règle
-//! imbriquée est rangée avant elle ; `&` hors de toute règle ne désigne rien.
+//! LIMITES CONNUES : `@import` est ignoré ; une déclaration placée après une
+//! règle imbriquée est rangée avant elle ; `&` hors de toute règle ne désigne
+//! rien.
 
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use crate::container::{ContainerRule, parse_container_rule};
 use crate::properties::{Declaration, parse_declarations};
 use crate::selector::{Selector, parse_selector_list};
 use crate::syntax::{Token, matching_close, split_top_level, tokenize, trim};
@@ -194,6 +195,8 @@ pub struct Rule {
     pub declarations: Vec<Declaration>,
     /// Conditions `@media` englobantes (toutes doivent correspondre).
     pub media: Vec<MediaList>,
+    /// The `@container` rules around it: each has to hold.
+    pub(crate) containers: Vec<Arc<ContainerRule>>,
     /// Cascade layer the rule stands in: a rank in [`Stylesheet::layers`].
     pub(crate) layer: Option<usize>,
 }
@@ -232,6 +235,8 @@ pub struct Stylesheet {
     /// that opens a `[…]` block or an `attr()` function, wherever it stands.
     /// An attribute absent from every sheet cannot change a style.
     pub attributes: Vec<String>,
+    /// The sheet may declare a container (`container-type`).
+    pub has_containers: bool,
 }
 
 impl Stylesheet {
@@ -306,7 +311,7 @@ fn collect_keyframes(tokens: &[Token], out: &mut Vec<crate::animation::Keyframes
                 let prelude = tokens.get(i + 1..end).unwrap_or(&[]);
                 out.extend(crate::animation::parse_keyframes(prelude, body));
             }
-            "media" | "layer" | "supports" if depth < MAX_NESTING => {
+            "media" | "layer" | "supports" | "container" if depth < MAX_NESTING => {
                 collect_keyframes(body, out, depth + 1);
             }
             _ => {}
@@ -333,7 +338,7 @@ fn collect_font_faces(tokens: &[Token], out: &mut Vec<FontFace>, depth: usize) {
         let body = tokens.get(end + 1..close).unwrap_or(&[]);
         match name.as_str() {
             "font-face" => out.extend(parse_font_face(body)),
-            "media" | "layer" | "supports" if depth < MAX_NESTING => {
+            "media" | "layer" | "supports" | "container" if depth < MAX_NESTING => {
                 collect_font_faces(body, out, depth + 1);
             }
             _ => {}
@@ -432,6 +437,11 @@ pub fn parse_stylesheet(source: &str) -> Stylesheet {
     let mut keyframes = Vec::new();
     collect_keyframes(&tokens, &mut keyframes, 0);
     sheet.keyframes = Arc::new(keyframes);
+    sheet.has_containers = tokens.iter().any(|token| {
+        matches!(token, Token::Ident(name)
+            if name.eq_ignore_ascii_case("container")
+                || name.eq_ignore_ascii_case("container-type"))
+    });
     for (at, token) in tokens.iter().enumerate() {
         if !matches!(token, Token::OpenBracket)
             && !matches!(token, Token::Function(name) if name.eq_ignore_ascii_case("attr"))
@@ -552,10 +562,20 @@ struct Parsed {
 #[derive(Clone, Default)]
 struct Around {
     media: Vec<MediaList>,
+    containers: Vec<Arc<ContainerRule>>,
     layer: Option<usize>,
 }
 
 impl Around {
+    /// The same, inside a `@container` rule of that condition.
+    fn within_container(&self, condition: &[Token]) -> Self {
+        let mut inner = self.clone();
+        inner
+            .containers
+            .push(Arc::new(parse_container_rule(condition)));
+        inner
+    }
+
     /// The same, inside a `@media` rule of that condition.
     fn within(&self, condition: &[Token]) -> Self {
         let mut inner = self.clone();
@@ -633,6 +653,9 @@ fn parse_rules(tokens: &[Token], around: &Around, out: &mut Parsed, depth: usize
                 if depth < MAX_NESTING {
                     match name.as_str() {
                         "media" => parse_rules(body, &around.within(prelude), out, depth + 1),
+                        "container" => {
+                            parse_rules(body, &around.within_container(prelude), out, depth + 1);
+                        }
                         "layer" => {
                             if let Some(layer) = out.layer(prelude, around) {
                                 let mut inner = around.clone();
@@ -709,6 +732,7 @@ fn parse_style_rule(
             selectors,
             declarations,
             media: around.media.clone(),
+            containers: around.containers.clone(),
             layer: around.layer,
         });
     }
@@ -724,6 +748,10 @@ fn parse_style_rule(
                 match name.as_str() {
                     "media" => {
                         let narrowed = around.within(condition);
+                        parse_style_rule(selector, inner, &narrowed, out, depth + 1);
+                    }
+                    "container" => {
+                        let narrowed = around.within_container(condition);
                         parse_style_rule(selector, inner, &narrowed, out, depth + 1);
                     }
                     "layer" => {

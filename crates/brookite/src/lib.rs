@@ -21,6 +21,7 @@
 pub mod animation;
 pub mod background;
 mod color;
+mod container;
 pub mod custom;
 pub mod grid;
 mod invalidation;
@@ -43,16 +44,17 @@ pub use background::{
     BackgroundStyle, BgBox, BgImage, BgLayer, BgPosition, BgRepeat, BgSize, BoxShadow, ColorStop,
     Gradient, GradientShape, LineDirection, RadialExtent,
 };
+pub use container::{ContainerSizes, ContainerType};
 pub use custom::CustomProperties;
 pub use grid::{Breadth, GridAreas, GridLine, Repeat, TrackEntry, TrackList, TrackSize};
 pub use properties::{ContentItem, Corner, Side};
 pub use selector::PseudoElement;
 pub use style::{
     Alignment, BorderStyle, Clear, ComputedStyle, Corners, Display, Edges, FlexDirection, FlexWrap,
-    Float, LineHeight, ListStyle, Overflow, OverflowWrap, Overscroll, Position, Size, SizeKeyword,
-    StyleCache, StyleMap, TextAlign, TextTransform, VerticalAlign, Visibility, WhiteSpace,
-    WordBreak, collect_style_elements, compute_styles, compute_styles_at, compute_styles_cached,
-    is_style_element, ua_attributes,
+    Float, LineHeight, ListStyle, Overflow, OverflowWrap, Overscroll, PLACEHOLDER_COLOR, Position,
+    Size, SizeKeyword, StyleCache, StyleMap, TextAlign, TextTransform, VerticalAlign, Visibility,
+    WhiteSpace, WordBreak, collect_style_elements, compute_styles, compute_styles_at,
+    compute_styles_cached, is_style_element, ua_attributes,
 };
 pub use stylesheet::{
     FontFace, Layer, MediaList, Stylesheet, Viewport, media_attribute, parse_stylesheet,

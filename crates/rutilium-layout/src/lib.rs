@@ -141,6 +141,8 @@ pub struct TextFragment {
     pub decorations: Vec<BoxFragment>,
     /// Lines cut short, if any.
     pub cuts: Cuts,
+    /// The hint of an empty field: it does not move the baseline.
+    pub hint: bool,
 }
 
 /// Résultat de la mise en page d'un nœud.
@@ -1095,6 +1097,7 @@ fn is_block_display(display: Display) -> bool {
 /// Ordonnée de la ligne de base de la dernière ligne de texte de `fragments`.
 fn last_baseline(fragments: &[Fragment]) -> Option<f32> {
     fragments.iter().rev().find_map(|f| match f {
+        Fragment::Text(t) if t.hint => None,
         Fragment::Text(t) => match t.cuts.shown {
             Some(shown) => {
                 let line = t.layout.get(shown.checked_sub(1)?)?;
@@ -1576,6 +1579,7 @@ impl Engine<'_> {
         if shrink && self.shrink_depth < MAX_SHRINK_DEPTH {
             // Grille : la somme de ses colonnes sans contrainte.
             let wanted = match self.grids.get(&node).filter(|_| style.grid_container) {
+                _ if style.contains_width() => 0.0,
                 Some(tracks) if keyword == SizeKeyword::MinContent => {
                     tracks.min_content.unwrap_or(tracks.max_content)
                 }
@@ -1625,7 +1629,12 @@ impl Engine<'_> {
         // has a `min-height`, say) places what it holds within the height it
         // ends up with.
         self.room_h = None;
-        let limited = content_h.min(most).max(least);
+        let held = if style.contains_height() {
+            0.0
+        } else {
+            content_h
+        };
+        let limited = held.min(most).max(least);
         if aligns_children && definite_h.is_none() && (limited - content_h).abs() > 0.01 {
             self.out_of_flow.truncate(out_of_flow_start);
             self.floats.truncate(floats_start);
@@ -1648,6 +1657,9 @@ impl Engine<'_> {
                 content_h = content_h.max(bottom - content_y);
             }
             self.floats = outer;
+        }
+        if style.contains_height() {
+            content_h = 0.0;
         }
         let specified_h = definite_h.or_else(|| ratio_h(content_w)).or_else(|| {
             intrinsic.map(|(iw, ih)| {
@@ -1741,7 +1753,7 @@ impl Engine<'_> {
         if self
             .doc
             .element(node)
-            .is_some_and(|e| e.is_html("input") || e.is_html("select"))
+            .is_some_and(|e| e.is_html("input") || e.is_html("select") || e.is_html("textarea"))
         {
             let content = Rect {
                 x: border_box.x + bw.left + pad.left,
@@ -1898,6 +1910,9 @@ impl Engine<'_> {
     /// les enfants sont `children` : la plus large des boîtes empilées, ou
     /// la somme des éléments d'une rangée flexible.
     fn max_content_of(&self, style: &ComputedStyle, children: &[Fragment], available: f32) -> f32 {
+        if style.contains_width() {
+            return 0.0;
+        }
         if style.flex_container && style.flex_direction.is_row() {
             let in_flow = children
                 .iter()
@@ -2133,6 +2148,7 @@ impl Engine<'_> {
                     .filter(|_| b.style.display == Display::Table)
                     .and_then(|n| self.table_sizes.get(&n));
                 let inner = match (grid, table) {
+                    _ if b.style.contains_width() => 0.0,
                     (Some(tracks), _) => tracks.max_content,
                     (None, Some((_, max))) => *max,
                     (None, None) => self.max_content_of(&b.style, &b.children, available),
@@ -2472,6 +2488,7 @@ impl Engine<'_> {
             boxes: Vec::new(),
             decorations: Vec::new(),
             cuts: Cuts::default(),
+            hint: false,
         })))
     }
 
@@ -2844,6 +2861,7 @@ impl Engine<'_> {
             boxes,
             decorations,
             cuts: Cuts::default(),
+            hint: false,
         }
     }
 }
@@ -3438,6 +3456,44 @@ mod tests {
         // A column stretches it, without changing what it asks for.
         assert_eq!(size("column"), (200.0, 100.0));
         assert_eq!(size("nested"), (80.0, 40.0));
+    }
+
+    #[test]
+    fn a_container_has_no_size_from_its_content() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} i{display:block;width:10px;height:30px}
+               .w{container-type:inline-size} .s{container-type:size}</style>
+             <div id=a class=w style='width:max-content;padding:5px'><i></i></div>
+             <div id=b class=s><i></i></div>
+             <div class=s style='display:flex;align-items:center;min-height:50px'><i id=c></i></div>
+             <div style='display:flex;width:100px'><div id=d class=w><i></i></div><div id=e class=s style='flex:1'><i></i></div></div>",
+            800.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.y, r.w, r.h)
+        };
+        assert_eq!(at("a"), (0.0, 10.0, 40.0));
+        assert_eq!(at("b"), (40.0, 800.0, 0.0));
+        assert_eq!(at("c"), (50.0, 10.0, 30.0));
+        assert_eq!(at("d"), (90.0, 0.0, 30.0));
+        assert_eq!(at("e"), (90.0, 100.0, 30.0));
+    }
+
+    #[test]
+    fn the_hint_of_a_field_does_not_move_the_line() {
+        let height = |field: &str| {
+            let (doc, tree) = layout(
+                &format!("<style>::placeholder{{font-size:60px}}</style><p id=line>x{field}y</p>"),
+                800.0,
+            );
+            rect(&doc, &tree, "line").h
+        };
+        assert_eq!(height("<input placeholder=hint>"), height("<input>"));
+        assert_eq!(
+            height("<textarea placeholder=hint></textarea>"),
+            height("<textarea></textarea>")
+        );
     }
 
     #[test]

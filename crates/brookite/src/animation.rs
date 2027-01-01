@@ -317,6 +317,7 @@ enum Phase {
     After,
 }
 
+#[derive(Clone)]
 struct Running {
     name: String,
     /// Instant de départ (début du délai), en millisecondes.
@@ -327,6 +328,7 @@ struct Running {
     iteration: u32,
 }
 
+#[derive(Clone)]
 struct Transition {
     property: Longhand,
     name: String,
@@ -361,6 +363,7 @@ pub struct ScriptAnimation {
 }
 
 /// Animation de script en cours.
+#[derive(Clone)]
 struct Scripted {
     id: u64,
     keyframes: Keyframes,
@@ -405,7 +408,7 @@ impl Scripted {
 /// Nombre maximal d'animations de script suivies à la fois.
 const MAX_SCRIPT_ANIMATIONS: usize = 4096;
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct ElementState {
     animations: Vec<Running>,
     transitions: Vec<Transition>,
@@ -414,7 +417,7 @@ struct ElementState {
 }
 
 /// État des animations et transitions d'un document.
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Animator {
     /// Style de base de chaque élément au calcul précédent, par index de nœud.
     previous: Vec<Option<Arc<ComputedStyle>>>,
@@ -451,6 +454,8 @@ fn all_longhands() -> Vec<Longhand> {
     let mut all = vec![
         Longhand::Color,
         Longhand::BackgroundColor,
+        Longhand::StopColor,
+        Longhand::StopOpacity,
         Longhand::FontSize,
         Longhand::FontWeight,
         Longhand::LineHeight,
@@ -670,6 +675,10 @@ fn interpolate(
         Longhand::Color => out.color = lerp_color(from.color, to.color, t),
         Longhand::BackgroundColor => {
             out.background_color = lerp_color(from.background_color, to.background_color, t);
+        }
+        Longhand::StopColor => out.stop_color = lerp_color(from.stop_color, to.stop_color, t),
+        Longhand::StopOpacity => {
+            out.stop_opacity = lerp(from.stop_opacity, to.stop_opacity, t).clamp(0.0, 1.0);
         }
         Longhand::BorderColor(side) => {
             let color = lerp_color(from.border_color_of(side), to.border_color_of(side), t);

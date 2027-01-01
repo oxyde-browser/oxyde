@@ -14,6 +14,7 @@ use rutilium_dom::{Document, ElementData, NodeId};
 
 use crate::animation::{AnimationStyle, Animator, Direction, FillMode, TransitionStyle};
 use crate::background::{BackgroundStyle, BoxShadow};
+use crate::container::{Asked, Asker, ContainerSizes, ContainerType, Questions};
 use crate::grid::{GridAreas, GridLine, TrackList, TrackSize};
 use crate::invalidation::{Dependencies, Stale, stale_elements};
 use crate::properties::{ContentItem, Declaration, Longhand, Side, Value, parse_declarations};
@@ -466,6 +467,10 @@ pub struct ComputedStyle {
     pub color: Color,
     /// `background-color`
     pub background_color: Color,
+    /// `stop-color` of a gradient stop.
+    pub stop_color: Color,
+    /// `stop-opacity` (0–1).
+    pub stop_opacity: f32,
     /// `font-size`, en pixels.
     pub font_size: f32,
     /// `font-weight` (1–1000).
@@ -550,6 +555,10 @@ pub struct ComputedStyle {
     pub overscroll_x: Overscroll,
     /// `overscroll-behavior-y`
     pub overscroll_y: Overscroll,
+    /// `container-type`
+    pub container_type: ContainerType,
+    /// `container-name`; `None` for `none`.
+    pub container_name: Option<Arc<[String]>>,
     /// `visibility`
     pub visibility: Visibility,
     /// `opacity`
@@ -699,6 +708,8 @@ impl ComputedStyle {
             display: Display::Inline,
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
+            stop_color: Color::BLACK,
+            stop_opacity: 1.0,
             font_size: 16.0,
             font_weight: 400.0,
             italic: false,
@@ -740,6 +751,8 @@ impl ComputedStyle {
             overflow_y: Overflow::Visible,
             overscroll_x: Overscroll::Auto,
             overscroll_y: Overscroll::Auto,
+            container_type: ContainerType::Normal,
+            container_name: None,
             visibility: Visibility::Visible,
             opacity: 1.0,
             flex_direction: FlexDirection::Row,
@@ -905,6 +918,28 @@ impl ComputedStyle {
         if self.box_vertical {
             self.flex_direction = FlexDirection::Column;
         }
+    }
+
+    /// True if the width of the box does not hang on what it holds
+    /// (`container-type` other than `normal`).
+    #[must_use]
+    pub fn contains_width(&self) -> bool {
+        self.container_type != ContainerType::Normal
+            && !matches!(
+                self.display,
+                Display::Inline
+                    | Display::Table
+                    | Display::TableRowGroup
+                    | Display::TableRow
+                    | Display::TableCell
+                    | Display::Contents
+            )
+    }
+
+    /// The same for its height (`container-type: size`).
+    #[must_use]
+    pub fn contains_height(&self) -> bool {
+        self.container_type == ContainerType::Size && self.contains_width()
     }
 
     /// Nom CSS de la valeur de `position`.
@@ -1081,6 +1116,7 @@ pub(crate) struct Context<'a> {
     pub(crate) parent: &'a ComputedStyle,
     pub(crate) root_font_size: f32,
     pub(crate) viewport: Viewport,
+    pub(crate) questions: &'a Questions<'a>,
 }
 
 /// Propriétés `background-*` de `style`, créées au besoin.
@@ -1132,18 +1168,22 @@ fn length_px(length: Length, font_size: f32, cx: &Context<'_>) -> Size {
         Length::Rem(v) => Size::Px(v * cx.root_font_size),
         Length::Vw(v) => Size::Px(v * cx.viewport.width / 100.0),
         Length::Vh(v) => Size::Px(v * cx.viewport.height / 100.0),
+        Length::Cqw(v) => Size::Px(v * cx.questions.unit_base().0 / 100.0),
+        Length::Cqh(v) => Size::Px(v * cx.questions.unit_base().1 / 100.0),
         Length::Percent(v) => Size::Percent(v),
         Length::Math(id) => id.compute(
             font_size,
             cx.root_font_size,
             (cx.viewport.width, cx.viewport.height),
+            &|| cx.questions.unit_base(),
         ),
         Length::Calc(l) => {
-            let px = l.px
-                + l.em * font_size
-                + l.rem * cx.root_font_size
-                + l.vw * cx.viewport.width / 100.0
-                + l.vh * cx.viewport.height / 100.0;
+            let px = l.absolute(
+                font_size,
+                cx.root_font_size,
+                (cx.viewport.width, cx.viewport.height),
+                &|| cx.questions.unit_base(),
+            );
             if !l.has_percent {
                 Size::Px(px)
             } else {
@@ -1223,6 +1263,8 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         }
         Longhand::Color => style.color = from.color,
         Longhand::BackgroundColor => style.background_color = from.background_color,
+        Longhand::StopColor => style.stop_color = from.stop_color,
+        Longhand::StopOpacity => style.stop_opacity = from.stop_opacity,
         Longhand::FontSize => style.font_size = from.font_size,
         Longhand::FontWeight => style.font_weight = from.font_weight,
         Longhand::FontStyle => style.italic = from.italic,
@@ -1367,6 +1409,8 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         Longhand::OverflowY => style.overflow_y = from.overflow_y,
         Longhand::OverscrollX => style.overscroll_x = from.overscroll_x,
         Longhand::OverscrollY => style.overscroll_y = from.overscroll_y,
+        Longhand::ContainerType => style.container_type = from.container_type,
+        Longhand::ContainerName => style.container_name.clone_from(&from.container_name),
         Longhand::Visibility => style.visibility = from.visibility,
         Longhand::Opacity => style.opacity = from.opacity,
         Longhand::FlexDirection => style.flex_direction = from.flex_direction,
@@ -1515,6 +1559,16 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             Value::CurrentColor => style.background_color = style.color,
             _ => {}
         },
+        Longhand::StopColor => match &decl.value {
+            Value::Color(c) => style.stop_color = *c,
+            Value::CurrentColor => style.stop_color = style.color,
+            _ => {}
+        },
+        Longhand::StopOpacity => {
+            if let Value::Number(n) = &decl.value {
+                style.stop_opacity = *n;
+            }
+        }
         Longhand::FontSize => {
             if let Some(px) = font_size_px(&decl.value, cx) {
                 style.font_size = px.max(0.0);
@@ -1997,6 +2051,18 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 }
             }
         }
+        Longhand::ContainerType => {
+            style.container_type = match ident {
+                "inline-size" => ContainerType::InlineSize,
+                "size" => ContainerType::Size,
+                _ => ContainerType::Normal,
+            };
+        }
+        Longhand::ContainerName => {
+            if let Value::Names(names) = &decl.value {
+                style.container_name = (!names.is_empty()).then(|| Arc::from(names.as_slice()));
+            }
+        }
         Longhand::OverscrollX | Longhand::OverscrollY => {
             let overscroll = match ident {
                 "contain" => Overscroll::Contain,
@@ -2184,7 +2250,7 @@ pub fn ua_attributes() -> &'static [String] {
 }
 
 /// Attributs de présentation SVG repris tels quels comme déclarations.
-const SVG_PRESENTATION: [&str; 18] = [
+const SVG_PRESENTATION: [&str; 20] = [
     "font-family",
     "font-weight",
     "font-style",
@@ -2193,6 +2259,8 @@ const SVG_PRESENTATION: [&str; 18] = [
     "stroke-width",
     "fill-opacity",
     "stroke-opacity",
+    "stop-color",
+    "stop-opacity",
     "fill-rule",
     "stroke-linecap",
     "stroke-linejoin",
@@ -2621,12 +2689,14 @@ const RANK_AUTHOR_IMPORTANT: u8 = 3;
 const RANK_INNER_IMPORTANT: u8 = 4;
 const RANK_AGENT_IMPORTANT: u8 = 5;
 
+#[expect(clippy::too_many_arguments, reason = "the state of one cascade")]
 fn collect_matching<'a>(
     doc: &Document,
     node: NodeId,
     (rules, layers): (&'a [crate::stylesheet::Rule], &[u32]),
     candidates: &[usize],
     (role, pseudo): (Role, Option<PseudoElement>),
+    questions: &Questions<'_>,
     order: &mut u32,
     out: &mut Vec<Matched<'a>>,
 ) {
@@ -2647,6 +2717,9 @@ fn collect_matching<'a>(
         else {
             continue;
         };
+        if !questions.hold(&rule.containers) {
+            continue;
+        }
         let layer = rule
             .layer
             .and_then(|at| layers.get(at).copied())
@@ -2694,10 +2767,13 @@ impl StyleMap {
         self.pseudo.get(&(id.index(), which))
     }
 
-    /// Vrai si au moins un pseudo-élément a un contenu.
+    /// Vrai si au moins un pseudo-élément a un contenu : `::before` ou
+    /// `::after`.
     #[must_use]
     pub fn has_pseudo(&self) -> bool {
-        !self.pseudo.is_empty()
+        self.pseudo
+            .keys()
+            .any(|(_, which)| *which != PseudoElement::Placeholder)
     }
 
     /// Calls `f` with the index of each node whose style is not the one it
@@ -2741,7 +2817,12 @@ impl StyleMap {
         }
         Self {
             styles,
-            pseudo: HashMap::new(),
+            pseudo: self
+                .pseudo
+                .iter()
+                .filter(|((_, which), _)| *which == PseudoElement::Placeholder)
+                .map(|(key, style)| (*key, Arc::clone(style)))
+                .collect(),
         }
     }
 }
@@ -3000,6 +3081,73 @@ impl Prepared {
 #[derive(Debug, Default)]
 pub struct StyleCache {
     kept: Option<Kept>,
+    /// Sizes of the containers in the last layout.
+    sizes: ContainerSizes,
+    /// State of the animations before the last computation, kept while its
+    /// answers about the containers are not known to hold.
+    before: Option<Animator>,
+}
+
+impl StyleCache {
+    /// True if a style of the last computation hangs on the size of a
+    /// container, or on its properties.
+    #[must_use]
+    pub fn asks_containers(&self) -> bool {
+        self.kept.as_ref().is_some_and(|kept| kept.asks)
+    }
+
+    /// Puts `animator` back to what it was before the last computation, if the
+    /// answers of that one are not known to hold.
+    pub fn rewind(&mut self, animator: &mut Animator) {
+        if let Some(before) = self.before.take() {
+            *animator = before;
+        }
+    }
+
+    /// Takes the `sizes` that the containers have once `doc` is laid out with
+    /// the last computed `styles`. True if a style would not be the same with
+    /// them: the styles are then to compute again, and the page to lay out
+    /// again. `animator` is back to what it was before the last computation,
+    /// so that no transition starts from styles that never were.
+    pub fn containers_changed(
+        &mut self,
+        doc: &Document,
+        styles: &StyleMap,
+        sizes: ContainerSizes,
+        animator: Option<&mut Animator>,
+    ) -> bool {
+        if self.sizes == sizes {
+            self.before = None;
+            return false;
+        }
+        self.sizes = sizes;
+        let Some(kept) = self.kept.as_ref().filter(|kept| kept.asks) else {
+            return false;
+        };
+        let changed = kept.entries.iter().enumerate().any(|(index, entry)| {
+            let (Some(entry), Some(node)) = (entry, doc.id_from_index(index)) else {
+                return false;
+            };
+            let holds = |asked: &Asked, generated: bool| {
+                asked.is_empty()
+                    || asked.still_holds(&Asker {
+                        doc,
+                        styles,
+                        sizes: &self.sizes,
+                        viewport: kept.prepared.viewport,
+                        root_font_size: entry.root_font_size,
+                        node,
+                        generated,
+                    })
+            };
+            !holds(&entry.asked, false) || !holds(&entry.asked_generated, true)
+        });
+        if let Some(animator) = animator.filter(|_| changed) {
+            self.rewind(animator);
+        }
+        self.before = None;
+        changed
+    }
 }
 
 #[derive(Debug)]
@@ -3012,6 +3160,8 @@ struct Kept {
     /// What the active rules look at; read when these sheets are used a
     /// second time, which sheets that a script keeps changing never are.
     dependencies: Option<Dependencies>,
+    /// One of `entries` has asked something about its containers.
+    asks: bool,
     /// By node index; only the elements in the tree have one. Boxed: a
     /// page that lives long has many more indexes than elements, and each
     /// computation goes through all of them.
@@ -3084,6 +3234,7 @@ impl Kept {
             sheets: sheets.to_vec(),
             prepared: Prepared::new(sheets, viewport),
             dependencies: None,
+            asks: false,
             entries: Vec::new(),
         }
     }
@@ -3166,7 +3317,7 @@ struct Entry {
     /// Style of the element, animations included.
     output: Arc<ComputedStyle>,
     /// `::before` and `::after`, when they have a content.
-    generated: [Option<Arc<ComputedStyle>>; 2],
+    generated: [Option<Arc<ComputedStyle>>; 3],
     /// False if no rule reaches `::before` nor `::after`.
     has_generated_rules: bool,
     /// A declaration names a value of the parent (`inherit`): the style
@@ -3180,6 +3331,10 @@ struct Entry {
     slot: Option<NodeId>,
     /// Font size of the root element that `rem` stood for.
     root_font_size: f32,
+    /// What its rules asked about its containers, and those of its generated
+    /// content.
+    asked: Asked,
+    asked_generated: Asked,
 }
 
 /// How the style of a parent differs from the last computation.
@@ -3202,7 +3357,14 @@ pub fn compute_styles(
     viewport: Viewport,
 ) -> StyleMap {
     let prepared = Prepared::new(author_sheets, viewport);
-    cascade(doc, author_sheets, &prepared, None, None)
+    cascade(
+        doc,
+        author_sheets,
+        &prepared,
+        &ContainerSizes::new(),
+        None,
+        None,
+    )
 }
 
 /// Comme [`compute_styles`], animations et transitions comprises : le style
@@ -3218,7 +3380,14 @@ pub fn compute_styles_at(
 ) -> StyleMap {
     let prepared = Prepared::new(author_sheets, viewport);
     animator.begin(doc.len());
-    let map = cascade(doc, author_sheets, &prepared, Some((animator, now)), None);
+    let map = cascade(
+        doc,
+        author_sheets,
+        &prepared,
+        &ContainerSizes::new(),
+        Some((animator, now)),
+        None,
+    );
     animator.end();
     map
 }
@@ -3285,25 +3454,40 @@ pub fn compute_styles_cached(
     let mut reuse = Reuse {
         old: std::mem::take(&mut kept.entries),
         stale,
+        asks: false,
         new: vec![None; doc.len()],
         differences: vec![Difference::Inherited; doc.len()],
     };
+    cache.before = None;
     let map = match animation {
         Some((animator, now)) => {
+            cache.before = author_sheets
+                .iter()
+                .any(|sheet| sheet.has_containers)
+                .then(|| animator.clone());
             animator.begin(doc.len());
             let map = cascade(
                 doc,
                 author_sheets,
                 &kept.prepared,
+                &cache.sizes,
                 Some((&mut *animator, now)),
                 Some(&mut reuse),
             );
             animator.end();
             map
         }
-        None => cascade(doc, author_sheets, &kept.prepared, None, Some(&mut reuse)),
+        None => cascade(
+            doc,
+            author_sheets,
+            &kept.prepared,
+            &cache.sizes,
+            None,
+            Some(&mut reuse),
+        ),
     };
     kept.entries = reuse.new;
+    kept.asks = reuse.asks;
     kept.document = doc.identity();
     kept.version = doc.version();
     cache.kept = Some(kept);
@@ -3316,6 +3500,8 @@ struct Reuse {
     old: Vec<Option<Box<Entry>>>,
     /// Elements whose rules are to look up again; `None`: all of them.
     stale: Option<Stale>,
+    /// A style asked something about its containers.
+    asks: bool,
     new: Vec<Option<Box<Entry>>>,
     /// By node index, for the elements already seen.
     differences: Vec<Difference>,
@@ -3354,6 +3540,7 @@ impl Reuse {
         if let Some(slot) = self.differences.get_mut(node.index()) {
             *slot = difference;
         }
+        self.asks |= !entry.asked.is_empty() || !entry.asked_generated.is_empty();
         if let Some(slot) = self.new.get_mut(node.index()) {
             *slot = Some(Box::new(entry));
         }
@@ -3419,6 +3606,7 @@ fn cascade(
     doc: &Document,
     author_sheets: &[Stylesheet],
     prepared: &Prepared,
+    sizes: &ContainerSizes,
     mut animation: Option<(&mut Animator, f64)>,
     mut reuse: Option<&mut Reuse>,
 ) -> StyleMap {
@@ -3448,6 +3636,16 @@ fn cascade(
         let is_root = parent_style.is_none();
         let parent = parent_style.as_deref().unwrap_or(&initial);
 
+        let asker = Asker {
+            doc,
+            styles: &map,
+            sizes,
+            viewport,
+            root_font_size,
+            node,
+            generated: false,
+        };
+
         // What the last computation found for this element: `old` even if
         // its rules may differ, `same_rules` if they do not.
         let old_output = reuse
@@ -3460,7 +3658,8 @@ fn cascade(
             // shows (`.a ::slotted(*)`).
             .filter(|r| slot.is_none_or(|slot| r.stale.as_ref().is_some_and(|s| !s.contains(slot))))
             .and_then(|r| r.same_rules(node))
-            .filter(|entry| entry.own_shadow == own_shadow && entry.slot == slot);
+            .filter(|entry| entry.own_shadow == own_shadow && entry.slot == slot)
+            .filter(|entry| entry.asked.is_empty() || entry.asked.still_holds(&asker));
         let difference = match (&reuse, parent_node) {
             (Some(reuse), Some(parent)) if !is_root => reuse
                 .differences
@@ -3480,6 +3679,7 @@ fn cascade(
                     Difference::Inherited => false,
                 }
         });
+        let questions = Questions::new(asker);
         let (base, important, reads_parent) = if let Some(entry) = same_base {
             if is_root {
                 root_font_size = entry.base.font_size;
@@ -3498,6 +3698,7 @@ fn cascade(
                 parent,
                 is_root,
                 &mut root_font_size,
+                &questions,
                 &mut candidates,
             );
             let base = Arc::new(cascaded.style);
@@ -3511,6 +3712,7 @@ fn cascade(
             parent,
             root_font_size,
             viewport,
+            questions: &questions,
         };
         // Le style d'un élément sans `animation` ni `transition` n'a pas
         // d'entrée dans ces listes : les mots-clés seuls n'en créent pas.
@@ -3529,27 +3731,52 @@ fn cascade(
             Some((_, old)) => Reuse::settle(Some(old), style),
             None => style,
         };
+        // The style kept is still that of the last answers.
+        let mut asked = questions.finish();
+        if let Some(entry) = same_base {
+            asked.join(&entry.asked);
+        }
+        if let Some(slot) = map.styles.get_mut(node.index()) {
+            *slot = Some(Arc::clone(&style));
+        }
+        let asker = Asker {
+            doc,
+            styles: &map,
+            sizes,
+            viewport,
+            root_font_size,
+            node,
+            generated: true,
+        };
         // Contenu généré : le style de `::before` et de `::after`, s'ils ont
         // un contenu. Ils héritent de l'élément.
         let kept_generated = same_rules.as_ref().filter(|entry| {
             !entry.has_generated_rules
                 || (Arc::ptr_eq(&entry.output, &style)
-                    && entry.root_font_size.to_bits() == root_font_size.to_bits())
+                    && entry.root_font_size.to_bits() == root_font_size.to_bits()
+                    && (entry.asked_generated.is_empty()
+                        || entry.asked_generated.still_holds(&asker)))
         });
+        let mut asked_generated = Asked::default();
         let (generated, has_generated_rules) = if let Some(entry) = kept_generated {
+            asked_generated.clone_from(&entry.asked_generated);
             (entry.generated.clone(), entry.has_generated_rules)
         } else if prepared.generates {
-            generated_styles(
+            let questions = Questions::new(asker);
+            let (generated, reached) = generated_styles(
                 doc,
                 author_sheets,
                 prepared,
                 &place,
                 &style,
                 root_font_size,
+                &questions,
                 &mut candidates,
-            )
+            );
+            asked_generated = questions.finish();
+            (generated, reached || !asked_generated.is_empty())
         } else {
-            ([None, None], false)
+            ([None, None, None], false)
         };
         for (which, generated) in GENERATED.into_iter().zip(&generated) {
             if let Some(generated) = generated {
@@ -3569,18 +3796,28 @@ fn cascade(
                 own_shadow,
                 slot,
                 root_font_size,
+                asked,
+                asked_generated,
             };
             reuse.store(node, old_output.as_ref().map(|(_, output)| output), entry);
-        }
-        if let Some(slot) = map.styles.get_mut(node.index()) {
-            *slot = Some(style);
         }
     }
     map
 }
 
-/// Pseudo-elements that can have a content.
-const GENERATED: [PseudoElement; 2] = [PseudoElement::Before, PseudoElement::After];
+/// Pseudo-elements that can have a style.
+const GENERATED: [PseudoElement; 3] = [
+    PseudoElement::Before,
+    PseudoElement::After,
+    PseudoElement::Placeholder,
+];
+
+/// Colour of the hint of a field, unless the page gives it another.
+pub const PLACEHOLDER_COLOR: Color = Color::rgb(0x75, 0x75, 0x75);
+
+/// What the user agent says of `::placeholder`.
+static PLACEHOLDER: LazyLock<Vec<Declaration>> =
+    LazyLock::new(|| parse_declarations(&tokenize("color: #757575")));
 
 /// Style of the element at `place`, child of an element of style `parent`,
 /// animations left out.
@@ -3593,6 +3830,7 @@ fn element_style(
     parent: &ComputedStyle,
     is_root: bool,
     root_font_size: &mut f32,
+    questions: &Questions<'_>,
     candidates: &mut Vec<usize>,
 ) -> Cascaded {
     let Place {
@@ -3611,6 +3849,7 @@ fn element_style(
         (&UA_SHEET.rules, &[]),
         candidates,
         (Role::Agent, None),
+        questions,
         &mut order,
         &mut matched,
     );
@@ -3661,6 +3900,7 @@ fn element_style(
             (&sheet.rules, prepared.layers.of(rank)),
             candidates,
             (role, None),
+            questions,
             &mut order,
             &mut matched,
         );
@@ -3695,12 +3935,20 @@ fn element_style(
         });
     }
     sort_cascade(&mut matched);
-    style_from(&matched, parent, root_font_size, is_root, prepared.viewport)
+    style_from(
+        &matched,
+        parent,
+        root_font_size,
+        is_root,
+        prepared.viewport,
+        questions,
+    )
 }
 
 /// Styles of the `::before` and `::after` of the element at `place`, of
-/// style `style`, when they have a content; and whether any rule reaches
-/// them.
+/// style `style`, when they have a content, and of its `::placeholder` when
+/// it is a field that a rule reaches; and whether any rule reaches them.
+#[expect(clippy::too_many_arguments, reason = "the state of one cascade")]
 fn generated_styles(
     doc: &Document,
     author_sheets: &[Stylesheet],
@@ -3708,8 +3956,9 @@ fn generated_styles(
     place: &Place<'_>,
     style: &ComputedStyle,
     root_font_size: f32,
+    questions: &Questions<'_>,
     candidates: &mut Vec<usize>,
-) -> ([Option<Arc<ComputedStyle>>; 2], bool) {
+) -> ([Option<Arc<ComputedStyle>>; 3], bool) {
     let Place {
         node,
         element: el,
@@ -3717,9 +3966,13 @@ fn generated_styles(
         tree,
         ..
     } = *place;
-    let mut out = [None, None];
+    let mut out = [None, None, None];
     let mut reached = false;
     for (which, slot) in GENERATED.into_iter().zip(&mut out) {
+        let hint = which == PseudoElement::Placeholder;
+        if hint && !el.is_html("input") && !el.is_html("textarea") {
+            continue;
+        }
         let mut matched: Vec<Matched<'_>> = Vec::new();
         let mut order = 0u32;
         prepared.agent_generated.candidates(el, top, candidates);
@@ -3729,6 +3982,7 @@ fn generated_styles(
             (&UA_SHEET.rules, &[]),
             candidates,
             (Role::Agent, Some(which)),
+            questions,
             &mut order,
             &mut matched,
         );
@@ -3744,6 +3998,7 @@ fn generated_styles(
                 (&sheet.rules, prepared.layers.of(rank)),
                 candidates,
                 (Role::Member, Some(which)),
+                questions,
                 &mut order,
                 &mut matched,
             );
@@ -3752,10 +4007,27 @@ fn generated_styles(
             continue;
         }
         reached = true;
+        if hint {
+            matched.extend(PLACEHOLDER.iter().map(|declaration| Matched {
+                rank: 0,
+                layer: UNLAYERED,
+                specificity: 0,
+                order: 0,
+                declaration,
+            }));
+        }
         sort_cascade(&mut matched);
         let mut size = root_font_size;
-        let generated = style_from(&matched, style, &mut size, false, prepared.viewport).style;
-        if generated.content.is_some() {
+        let generated = style_from(
+            &matched,
+            style,
+            &mut size,
+            false,
+            prepared.viewport,
+            questions,
+        )
+        .style;
+        if hint || generated.content.is_some() {
             *slot = Some(Arc::new(generated));
         }
     }
@@ -3781,6 +4053,7 @@ fn style_from(
     root_font_size: &mut f32,
     is_root: bool,
     viewport: Viewport,
+    questions: &Questions<'_>,
 ) -> Cascaded {
     // Propriétés personnalisées d'abord : les `var()` des autres
     // déclarations en dépendent.
@@ -3852,6 +4125,7 @@ fn style_from(
         parent,
         root_font_size: *root_font_size,
         viewport,
+        questions,
     };
     // La taille de police d'abord : les unités `em` des autres propriétés en dépendent.
     for (_, d) in list.iter().filter(|m| m.1.property == Longhand::FontSize) {
@@ -3864,6 +4138,7 @@ fn style_from(
         parent,
         root_font_size: *root_font_size,
         viewport,
+        questions,
     };
     // La couleur ensuite : `currentcolor` des autres propriétés en dépend.
     for (_, d) in list.iter().filter(|m| m.1.property == Longhand::Color) {
@@ -4167,6 +4442,29 @@ mod tests {
                 .map(|t| crate::custom::serialize(t)),
             Some("calc(2 * 4px)".to_owned())
         );
+    }
+
+    #[test]
+    fn the_hint_of_a_field_has_its_own_style() {
+        let (doc, map) = styled(
+            "<style>.a::placeholder { opacity: 0 } .b::-webkit-input-placeholder { color: inherit }
+               ::placeholder { font-size: 20px }</style>
+             <input class=a style='color:red'><textarea class=b style='color:red'></textarea><p>",
+        );
+        let hint = |tag: &str| {
+            let node = doc
+                .descendants(doc.root())
+                .find(|n| doc.element(*n).is_some_and(|e| e.name == tag))
+                .expect(tag);
+            map.pseudo(node, PseudoElement::Placeholder).cloned()
+        };
+        let a = hint("input").expect("a field");
+        assert_eq!((a.color, a.opacity), (PLACEHOLDER_COLOR, 0.0));
+        assert_eq!(a.font_size, 20.0);
+        let b = hint("textarea").expect("a field");
+        assert_eq!(b.color, Color::rgb(255, 0, 0));
+        assert!(hint("p").is_none());
+        assert!(!map.has_pseudo(), "nothing to generate");
     }
 
     #[test]

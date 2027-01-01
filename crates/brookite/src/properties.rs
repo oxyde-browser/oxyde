@@ -83,6 +83,8 @@ pub enum Longhand {
     OverflowY,
     OverscrollX,
     OverscrollY,
+    ContainerType,
+    ContainerName,
     Visibility,
     Opacity,
     FlexDirection,
@@ -167,6 +169,10 @@ pub enum Longhand {
     StrokeWidth,
     FillOpacity,
     StrokeOpacity,
+    /// `stop-color`
+    StopColor,
+    /// `stop-opacity`
+    StopOpacity,
     FillRule,
     StrokeLinecap,
     StrokeLinejoin,
@@ -403,6 +409,45 @@ fn keyword(tokens: &[Token], allowed: &[&str]) -> Option<Value> {
         .then_some(Value::Ident(word))
 }
 
+/// `container-type`; of `scroll-state`, only the size that may go with it is
+/// kept.
+fn container_type(tokens: &[Token]) -> Option<Value> {
+    let words: Vec<String> = components(tokens)
+        .into_iter()
+        .map(ident_of)
+        .collect::<Option<_>>()?;
+    let words: Vec<&str> = words.iter().map(String::as_str).collect();
+    let kind = match words.as_slice() {
+        ["scroll-state"] => "normal",
+        [kind] | ["scroll-state", kind] | [kind, "scroll-state"] => kind,
+        _ => return None,
+    };
+    let known = kind == "inline-size" || kind == "size" || (kind == "normal" && words.len() == 1);
+    (known || words == ["scroll-state"]).then(|| Value::Ident(kind.to_owned()))
+}
+
+/// `container-name`: an empty list for `none`.
+fn container_names(tokens: &[Token]) -> Option<Value> {
+    let names: Vec<String> = components(tokens)
+        .into_iter()
+        .map(|token| match token {
+            Token::Ident(name) => Some(name.clone()),
+            _ => None,
+        })
+        .collect::<Option<_>>()?;
+    if let [only] = names.as_slice()
+        && only.eq_ignore_ascii_case("none")
+    {
+        return Some(Value::Names(Vec::new()));
+    }
+    let reserved = |name: &String| {
+        ["none", "and", "or", "not", "default"]
+            .iter()
+            .any(|word| name.eq_ignore_ascii_case(word))
+    };
+    (!names.is_empty() && !names.iter().any(reserved)).then_some(Value::Names(names))
+}
+
 fn non_negative(length: Length) -> Option<Length> {
     let v = match length {
         Length::Px(v)
@@ -410,7 +455,9 @@ fn non_negative(length: Length) -> Option<Length> {
         | Length::Rem(v)
         | Length::Percent(v)
         | Length::Vw(v)
-        | Length::Vh(v) => v,
+        | Length::Vh(v)
+        | Length::Cqw(v)
+        | Length::Cqh(v) => v,
         // Le signe d'une somme d'unités mêlées dépend du contexte.
         Length::Calc(_) | Length::Math(_) => return Some(length),
     };
@@ -1585,6 +1632,8 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
         "stroke-dashoffset" => single(Longhand::StrokeDashoffset, one().and_then(user_length)),
         "fill-opacity" => single(Longhand::FillOpacity, one().and_then(alpha_value)),
         "stroke-opacity" => single(Longhand::StrokeOpacity, one().and_then(alpha_value)),
+        "stop-color" => single(Longhand::StopColor, color_value(tokens)),
+        "stop-opacity" => single(Longhand::StopOpacity, one().and_then(alpha_value)),
         "fill-rule" => single(Longhand::FillRule, keyword(tokens, &["nonzero", "evenodd"])),
         "stroke-linecap" => single(
             Longhand::StrokeLinecap,
@@ -1740,6 +1789,23 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                 ]),
                 _ => None,
             }
+        }
+        "container-type" => single(Longhand::ContainerType, container_type(tokens)),
+        "container-name" => single(Longhand::ContainerName, container_names(tokens)),
+        "container" => {
+            let (name, kind) = if let Some(wide) = wide {
+                (wide.clone(), wide)
+            } else {
+                match split_top_level(tokens, &Token::Delim('/')).as_slice() {
+                    [name] => (container_names(name)?, Value::Ident("normal".into())),
+                    [name, kind] => (container_names(name)?, container_type(trim(kind))?),
+                    _ => return None,
+                }
+            };
+            Some(vec![
+                (Longhand::ContainerName, name),
+                (Longhand::ContainerType, kind),
+            ])
         }
         "overscroll-behavior-x" => single(Longhand::OverscrollX, keyword(tokens, OVERSCROLLS)),
         "overscroll-behavior-y" => single(Longhand::OverscrollY, keyword(tokens, OVERSCROLLS)),
