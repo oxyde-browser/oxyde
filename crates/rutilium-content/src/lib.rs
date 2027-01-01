@@ -6794,6 +6794,12 @@ mod tests {
                  '<b>gras</b> et <i>fin</i><script>window.ran = (window.ran || 0) + 1;<\\/script>');
                const before = [made instanceof DocumentFragment, made.childNodes.length,
                  made.ownerDocument === document, String(window.ran)];
+               const inert = document.implementation.createHTMLDocument('');
+               const away = inert.createRange();
+               away.selectNodeContents(inert.body);
+               const apart = away.createContextualFragment('<img><script>window.ran = 9;<\\/script>');
+               before.push(apart.ownerDocument === inert, apart.firstChild.ownerDocument === inert);
+               inert.body.appendChild(apart);
                document.body.appendChild(made);
                let refused = '';
                try { range.createContextualFragment(); } catch (e) { refused = e.name; }
@@ -6804,7 +6810,7 @@ mod tests {
         p.run_scripts();
         let seen = body_text(&p);
         assert!(
-            seen.contains("true 4 true undefined 1 gras TypeError"),
+            seen.contains("true 4 true undefined true true 1 gras TypeError"),
             "{seen}"
         );
     }

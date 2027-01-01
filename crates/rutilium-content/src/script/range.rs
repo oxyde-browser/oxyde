@@ -250,7 +250,7 @@ pub(super) fn clone_contents(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsRe
 /// LIMITATION: the markup is read as the content of a `<body>`, whatever
 /// element the range starts in, as for `innerHTML`.
 pub(super) fn create_contextual_fragment(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
-    range_of(vm, this)?;
+    let (_, range) = range_of(vm, this)?;
     if args.is_empty() {
         return Err(vm.error(
             "TypeError",
@@ -264,6 +264,10 @@ pub(super) fn create_contextual_fragment(vm: &mut Vm, this: &Value, args: &[Valu
         if let Some(body) = body {
             doc.replace_children_with_copies(fragment, &source, body);
         }
+        // The nodes belong to the document of the range: one that a script
+        // made to hold markup stays apart from the page.
+        let document = doc.owner(range.start.0);
+        doc.adopt_node(document, fragment)?;
         Ok(fragment)
     })?;
     Ok(wrap(vm, fragment))
