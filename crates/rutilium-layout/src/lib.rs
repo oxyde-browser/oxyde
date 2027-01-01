@@ -137,6 +137,8 @@ pub struct TextFragment {
     /// document order (an element before those it contains). They carry no
     /// children; they are painted under the text.
     pub decorations: Vec<BoxFragment>,
+    /// The hint of an empty field: it does not move the baseline.
+    pub hint: bool,
 }
 
 /// Résultat de la mise en page d'un nœud.
@@ -1088,6 +1090,7 @@ fn is_block_display(display: Display) -> bool {
 /// Ordonnée de la ligne de base de la dernière ligne de texte de `fragments`.
 fn last_baseline(fragments: &[Fragment]) -> Option<f32> {
     fragments.iter().rev().find_map(|f| match f {
+        Fragment::Text(t) if t.hint => None,
         Fragment::Text(t) => t.layout.last_baseline().map(|b| t.y + b),
         Fragment::Box(b) => last_baseline(&b.children),
     })
@@ -1728,7 +1731,7 @@ impl Engine<'_> {
         if self
             .doc
             .element(node)
-            .is_some_and(|e| e.is_html("input") || e.is_html("select"))
+            .is_some_and(|e| e.is_html("input") || e.is_html("select") || e.is_html("textarea"))
         {
             let content = Rect {
                 x: border_box.x + bw.left + pad.left,
@@ -2432,6 +2435,7 @@ impl Engine<'_> {
             preserves_space: false,
             boxes: Vec::new(),
             decorations: Vec::new(),
+            hint: false,
         })))
     }
 
@@ -2803,6 +2807,7 @@ impl Engine<'_> {
             preserves_space: !style.white_space.collapses(),
             boxes,
             decorations,
+            hint: false,
         }
     }
 }
@@ -3397,6 +3402,22 @@ mod tests {
         // A column stretches it, without changing what it asks for.
         assert_eq!(size("column"), (200.0, 100.0));
         assert_eq!(size("nested"), (80.0, 40.0));
+    }
+
+    #[test]
+    fn the_hint_of_a_field_does_not_move_the_line() {
+        let height = |field: &str| {
+            let (doc, tree) = layout(
+                &format!("<style>::placeholder{{font-size:60px}}</style><p id=line>x{field}y</p>"),
+                800.0,
+            );
+            rect(&doc, &tree, "line").h
+        };
+        assert_eq!(height("<input placeholder=hint>"), height("<input>"));
+        assert_eq!(
+            height("<textarea placeholder=hint></textarea>"),
+            height("<textarea></textarea>")
+        );
     }
 
     #[test]
