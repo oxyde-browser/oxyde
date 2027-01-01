@@ -107,6 +107,8 @@ of the version.
 
 ### Fixed
 
+- Modules written in their address (`data:text/javascript,…`) load, and
+  `Range.createContextualFragment` exists: Reddit uses both.
 - Frames: the document of an `<iframe>` is drawn with the rules its scripts add through the
   CSSOM (`insertRule`, as CSS-in-JS libraries do) and with its shadow trees, and a `<link>`
   of its receives `load` or `error`, so that a sheet put on once loaded applies.

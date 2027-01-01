@@ -533,6 +533,7 @@ pub(crate) static INTERFACES: &[InterfaceDescriptor] = &[
             OperationDescriptor { name: "comparePoint", length: 2, is_static: false },
             OperationDescriptor { name: "intersectsNode", length: 1, is_static: false },
             OperationDescriptor { name: "toString", length: 0, is_static: false },
+            OperationDescriptor { name: "createContextualFragment", length: 1, is_static: false },
         ],
     },
     InterfaceDescriptor {
