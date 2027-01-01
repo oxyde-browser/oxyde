@@ -1613,7 +1613,12 @@ impl Engine<'_> {
         // has a `min-height`, say) places what it holds within the height it
         // ends up with.
         self.room_h = None;
-        let limited = content_h.min(most).max(least);
+        let held = if style.contains_height() {
+            0.0
+        } else {
+            content_h
+        };
+        let limited = held.min(most).max(least);
         if aligns_children && definite_h.is_none() && (limited - content_h).abs() > 0.01 {
             self.out_of_flow.truncate(out_of_flow_start);
             self.floats.truncate(floats_start);
@@ -3405,6 +3410,28 @@ mod tests {
         // A column stretches it, without changing what it asks for.
         assert_eq!(size("column"), (200.0, 100.0));
         assert_eq!(size("nested"), (80.0, 40.0));
+    }
+
+    #[test]
+    fn a_container_has_no_size_from_its_content() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} i{display:block;width:10px;height:30px}
+               .w{container-type:inline-size} .s{container-type:size}</style>
+             <div id=a class=w style='width:max-content;padding:5px'><i></i></div>
+             <div id=b class=s><i></i></div>
+             <div class=s style='display:flex;align-items:center;min-height:50px'><i id=c></i></div>
+             <div style='display:flex;width:100px'><div id=d class=w><i></i></div><div id=e class=s style='flex:1'><i></i></div></div>",
+            800.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.y, r.w, r.h)
+        };
+        assert_eq!(at("a"), (0.0, 10.0, 40.0));
+        assert_eq!(at("b"), (40.0, 800.0, 0.0));
+        assert_eq!(at("c"), (50.0, 10.0, 30.0));
+        assert_eq!(at("d"), (90.0, 0.0, 30.0));
+        assert_eq!(at("e"), (90.0, 100.0, 30.0));
     }
 
     #[test]
