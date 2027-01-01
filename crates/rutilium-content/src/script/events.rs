@@ -908,6 +908,15 @@ fn invoke(vm: &mut Vm, event: ObjId, item: Target, kind: &str, phase: f64, captu
 /// Distribue `event` sur `target` (DOM Standard §2.9). Renvoie `true` si
 /// l'événement a été annulé par `preventDefault()`.
 fn fire(vm: &mut Vm, target: Target, event: ObjId) -> bool {
+    // The listeners may drop every other path to it between two of them.
+    vm.add_root(Value::Object(event));
+    let canceled = propagate(vm, target, event);
+    vm.remove_root(&Value::Object(event));
+    canceled
+}
+
+/// What [`fire`] does, `event` being kept in memory.
+fn propagate(vm: &mut Vm, target: Target, event: ObjId) -> bool {
     let kind = match vm.slot(event, TYPE) {
         Some(Value::String(kind)) => kind.to_string(),
         _ => String::new(),
