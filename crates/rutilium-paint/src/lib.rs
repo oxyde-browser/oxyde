@@ -1167,9 +1167,15 @@ fn paint_fragment(
 
 /// Vrai si la boîte se peint dans la couche des boîtes positionnées du
 /// contexte d'empilement qui la contient, et non à sa place dans le flux :
-/// une boîte positionnée, ou transformée.
+/// une boîte positionnée, ou transformée, or a flex or grid item that has a
+/// `z-index`.
 fn hoistable(fragment: &Fragment) -> bool {
-    matches!(fragment, Fragment::Box(b) if b.style.is_positioned() || transformed(b))
+    matches!(fragment, Fragment::Box(b) if stacks(b))
+}
+
+/// See [`hoistable`].
+fn stacks(b: &BoxFragment) -> bool {
+    b.style.is_positioned() || b.style.is_stacked_item() || transformed(b)
 }
 
 /// Vrai si la boîte porte une transformation, même sans effet (`transform`,
@@ -1383,7 +1389,7 @@ fn paint_box(
     // tout son contenu : les boîtes positionnées d'indice négatif, puis le
     // contenu dans le flux, puis les autres boîtes positionnées, où
     // qu'elles soient dans l'arbre ; à indice égal, l'ordre du document.
-    let orders = list.depth == 0 || style.is_positioned() || transformed(b) || style.opacity < 1.0;
+    let orders = list.depth == 0 || stacks(b) || style.opacity < 1.0;
     list.depth += 1;
     let mut hoisted = Vec::new();
     if orders {
@@ -2192,6 +2198,36 @@ mod tests {
             .filter(|item| matches!(item, DisplayItem::PopClip))
             .count();
         assert_eq!(pushes, pops);
+    }
+
+    #[test]
+    fn flex_and_grid_items_stack_by_z_index_without_being_positioned() {
+        for display in ["flex", "grid"] {
+            let list = paint_html(&format!(
+                "<style>body{{margin:0}} div{{width:10px; height:10px}}
+                   #row{{display:{display}}} #item{{z-index:5; background:#010101}}
+                   #below{{z-index:-1; background:#020202}}
+                   #flow{{margin-top:-10px; background:#030303}}
+                   #block{{z-index:9; background:#040404}}
+                   #over{{position:relative; background:#050505}}
+                 </style>
+                 <div id=row><div id=item></div><div id=below></div></div>
+                 <div id=flow></div><div id=block></div><div id=over></div>"
+            ));
+            let order: Vec<u8> = list
+                .items
+                .iter()
+                .skip(1)
+                .filter_map(|item| match item {
+                    DisplayItem::Rect { color, .. } if color.r == color.g && color.r < 10 => {
+                        Some(color.r)
+                    }
+                    _ => None,
+                })
+                .collect();
+            // `z-index` says nothing of a block outside a flex or grid container.
+            assert_eq!(order, [2, 3, 4, 5, 1], "{display}");
+        }
     }
 
     #[test]
