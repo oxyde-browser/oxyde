@@ -218,6 +218,8 @@ struct DomHost {
     geometry: Option<geometry::Geometry>,
     /// Boxes kept from one of those layouts to the next.
     layout_cache: rutilium_layout::LayoutCache,
+    /// Selectors read from the texts that scripts gave (see [`selectors`]).
+    selectors: HashMap<String, std::sync::Arc<Vec<Selector>>>,
     /// Polices et tampons de texte de ces mises en page.
     text: Option<rutilium_text::TextContext>,
     /// Prototype des objets rendus par `getComputedStyle`.
@@ -738,10 +740,30 @@ fn set_outer_html(
     }
 }
 
-fn selectors(vm: &mut Vm, source: &Value) -> JsResult<Vec<Selector>> {
+/// Most texts of selectors kept, and the longest one. A script asks the
+/// same few of every element (`matches()`, `closest()`).
+const KEPT_SELECTORS: usize = 512;
+const LONGEST_KEPT_SELECTOR: usize = 2048;
+
+fn selectors(vm: &mut Vm, source: &Value) -> JsResult<std::sync::Arc<Vec<Selector>>> {
     let text = vm.to_string(source)?;
+    if let Some(list) = host(vm).and_then(|h| h.selectors.get(&*text)) {
+        return Ok(std::sync::Arc::clone(list));
+    }
     match parse_selector_list(&tokenize(&text)) {
-        Some(list) => Ok(list),
+        Some(list) => {
+            let list = std::sync::Arc::new(list);
+            if text.len() <= LONGEST_KEPT_SELECTOR
+                && let Some(h) = host(vm)
+            {
+                if h.selectors.len() >= KEPT_SELECTORS {
+                    h.selectors.clear();
+                }
+                h.selectors
+                    .insert(text.to_string(), std::sync::Arc::clone(&list));
+            }
+            Ok(list)
+        }
         None => Err(dom_exception(
             vm,
             "SyntaxError",
@@ -2940,6 +2962,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             layout_env: None,
             geometry: None,
             layout_cache: rutilium_layout::LayoutCache::default(),
+            selectors: HashMap::new(),
             text: None,
             computed_proto: None,
             cookies: String::new(),
