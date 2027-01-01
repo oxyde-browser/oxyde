@@ -540,6 +540,8 @@ pub struct ComputedStyle {
     pub clear: Clear,
     /// `z-index` ; `None` : `auto`.
     pub z_index: Option<i32>,
+    /// Whether the parent lays this box out as a flex or grid item.
+    pub is_item: bool,
     /// `overflow-x`
     pub overflow_x: Overflow,
     /// `overflow-y`
@@ -721,6 +723,7 @@ impl ComputedStyle {
             float: Float::None,
             clear: Clear::None,
             z_index: None,
+            is_item: false,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
             overscroll_x: Overscroll::Auto,
@@ -782,6 +785,14 @@ impl ComputedStyle {
     #[must_use]
     pub fn is_positioned(&self) -> bool {
         self.position != Position::Static
+    }
+
+    /// Whether the box takes its place among the positioned boxes of its
+    /// stacking context without being one: a flex or grid item with a
+    /// `z-index` (Flexbox §5.4, Grid §17).
+    #[must_use]
+    pub fn is_stacked_item(&self) -> bool {
+        self.is_item && self.z_index.is_some()
     }
 
     /// Produit des fonctions de `transform`, sans égard pour
@@ -866,6 +877,11 @@ impl ComputedStyle {
     #[must_use]
     pub fn inherit_from(parent: &Self) -> Self {
         Self {
+            is_item: if parent.display == Display::Contents {
+                parent.is_item
+            } else {
+                parent.flex_container || parent.grid_container
+            },
             color: parent.color,
             font_size: parent.font_size,
             font_weight: parent.font_weight,

@@ -130,6 +130,8 @@ of the version.
   its padding and borders, as it was specified.
 - A script or a form in a frame navigates that frame instead of the whole tab, unless it
   targets `_top` or `_parent`: a hidden sign-in frame no longer replaces the page.
+- The items of a flex or grid container stack by their `z-index` without being positioned:
+  the dark header and the search field of Amazon are back.
 - Windows: every tab could show "This tab crashed" on machines where the desktop is refused
   to the sandboxed renderer process. The process now starts with a wider access, which it
   gives up before any content. When a renderer process stops by itself, its exit code is
