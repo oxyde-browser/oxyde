@@ -18,7 +18,7 @@ use crate::container::{Asked, Asker, ContainerSizes, ContainerType, Questions};
 use crate::grid::{GridAreas, GridLine, TrackList, TrackSize};
 use crate::invalidation::{Dependencies, Stale, stale_elements};
 use crate::properties::{ContentItem, Declaration, Longhand, Side, Value, parse_declarations};
-use crate::selector::{PseudoElement, Selector};
+use crate::selector::{Names, PseudoElement, Selector};
 use crate::stylesheet::{Layer, Stylesheet, Viewport, parse_stylesheet};
 use crate::svg::{SvgLineCap, SvgLineJoin, SvgStyle};
 use crate::syntax::{Token, tokenize};
@@ -2630,7 +2630,7 @@ const RANK_AGENT_IMPORTANT: u8 = 5;
 #[expect(clippy::too_many_arguments, reason = "the state of one cascade")]
 fn collect_matching<'a>(
     doc: &Document,
-    node: NodeId,
+    place: &Place<'_>,
     (rules, layers): (&'a [crate::stylesheet::Rule], &[u32]),
     candidates: &[usize],
     (role, pseudo): (Role, Option<PseudoElement>),
@@ -2638,10 +2638,14 @@ fn collect_matching<'a>(
     order: &mut u32,
     out: &mut Vec<Matched<'a>>,
 ) {
+    let node = place.node;
     for rule in candidates.iter().filter_map(|i| rules.get(*i)) {
         let Some(spec) = rule
             .selectors
             .iter()
+            .filter(|s| {
+                !matches!(role, Role::Agent | Role::Member) || s.can_match_under(&place.above)
+            })
             .filter(|s| match (role, pseudo) {
                 (Role::Agent | Role::Member, None) => s.matches(doc, node),
                 (Role::Agent | Role::Member, Some(which)) => s.matches_pseudo(doc, node, which),
@@ -3498,6 +3502,41 @@ struct Place<'a> {
     own_shadow: Option<NodeId>,
     slot: Option<NodeId>,
     slot_tree: Option<NodeId>,
+    /// Names of the ancestors of the element in its tree; any of them as
+    /// long as they were not looked up.
+    above: Names,
+}
+
+/// The names of the ancestors of the elements (see [`Names`]), found as
+/// they are asked for.
+#[derive(Default)]
+struct Above {
+    /// Names of a node and of its ancestors, by node.
+    known: HashMap<NodeId, Names>,
+}
+
+impl Above {
+    /// Names of the ancestors of `node` in its tree.
+    fn of(&mut self, doc: &Document, node: NodeId) -> Names {
+        let mut names = Names::NONE;
+        let mut path = Vec::new();
+        let mut next = doc.node(node).parent;
+        while let Some(at) = next {
+            if let Some(known) = self.known.get(&at) {
+                names = *known;
+                break;
+            }
+            path.push(at);
+            next = doc.node(at).parent;
+        }
+        for at in path.into_iter().rev() {
+            if let Some(el) = doc.element(at) {
+                names.add(el);
+            }
+            self.known.insert(at, names);
+        }
+        names
+    }
 }
 
 /// The nodes that can have a style, each after the one it inherits from.
@@ -3536,6 +3575,7 @@ impl<'a> Place<'a> {
             own_shadow,
             slot,
             slot_tree: slot.and_then(|slot| doc.containing_shadow_root(slot)),
+            above: Names::ANY,
         })
     }
 }
@@ -3556,10 +3596,11 @@ fn cascade(
     };
     let mut root_font_size = initial.font_size;
     let mut candidates = Vec::new();
+    let mut above = Above::default();
 
     let flat = doc.has_shadow_roots();
     for node in styled_nodes(doc) {
-        let Some(place) = Place::of(doc, node) else {
+        let Some(mut place) = Place::of(doc, node) else {
             continue;
         };
         let Place {
@@ -3628,6 +3669,7 @@ fn cascade(
                 entry.reads_parent,
             )
         } else {
+            place.above = above.of(doc, node);
             let cascaded = element_style(
                 doc,
                 author_sheets,
@@ -3700,6 +3742,7 @@ fn cascade(
             asked_generated.clone_from(&entry.asked_generated);
             (entry.generated.clone(), entry.has_generated_rules)
         } else if prepared.generates {
+            place.above = above.of(doc, node);
             let questions = Questions::new(asker);
             let (generated, reached) = generated_styles(
                 doc,
@@ -3783,7 +3826,7 @@ fn element_style(
     prepared.agent.candidates(el, top, candidates);
     collect_matching(
         doc,
-        node,
+        place,
         (&UA_SHEET.rules, &[]),
         candidates,
         (Role::Agent, None),
@@ -3834,7 +3877,7 @@ fn element_style(
         }
         collect_matching(
             doc,
-            node,
+            place,
             (&sheet.rules, prepared.layers.of(rank)),
             candidates,
             (role, None),
@@ -3898,7 +3941,6 @@ fn generated_styles(
     candidates: &mut Vec<usize>,
 ) -> ([Option<Arc<ComputedStyle>>; 3], bool) {
     let Place {
-        node,
         element: el,
         top,
         tree,
@@ -3916,7 +3958,7 @@ fn generated_styles(
         prepared.agent_generated.candidates(el, top, candidates);
         collect_matching(
             doc,
-            node,
+            place,
             (&UA_SHEET.rules, &[]),
             candidates,
             (Role::Agent, Some(which)),
@@ -3932,7 +3974,7 @@ fn generated_styles(
             index.candidates(el, top, candidates);
             collect_matching(
                 doc,
-                node,
+                place,
                 (&sheet.rules, prepared.layers.of(rank)),
                 candidates,
                 (Role::Member, Some(which)),
