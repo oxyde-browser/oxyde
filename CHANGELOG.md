@@ -118,6 +118,9 @@ of the version.
 - Security: an external script or a module that a frame loads runs in the window of the
   frame. It ran in that of the page, even for a frame of another origin.
 - `iframe.sandbox = "…"` sets the attribute; it was ignored.
+- Scripts with parentheses nested many levels deep, common in minified code, are read in a time
+  that follows their size. It doubled at each level: Reddit loads one that never finished, and
+  the page stayed blank.
 - Modules written in their address (`data:text/javascript,…`) load, and
   `Range.createContextualFragment` exists: Reddit uses both.
 - A menu, a toolbar or a button keeps room for its content: the smallest width of a flex row

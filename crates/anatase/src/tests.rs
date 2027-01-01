@@ -2482,6 +2482,33 @@ fn runaway_scripts_are_interrupted() {
 }
 
 #[test]
+fn nested_parentheses_that_are_not_parameters_are_read_once() {
+    // Each level reads as parameters up to the member access, then again as
+    // an expression: 2^60 readings when nothing is remembered.
+    let nest = |open: &str, close: &str| {
+        let depth = 60;
+        format!(
+            "var a = 0, o = {{ p: 1 }}; var async = (x, y) => y; {}7{}",
+            open.repeat(depth),
+            close.repeat(depth)
+        )
+    };
+    assert_eq!(eval(&nest("(a = ", ", o.p)")), "1");
+    assert_eq!(eval(&nest("async(a = ", ", o.p)")), "1");
+    assert_eq!(eval(&nest("(a = () => { ", " }, o.p)")), "1");
+    // A failure in one context says nothing of another: `await` is a name
+    // in the parameters of the first attempt and an operator afterwards.
+    assert_eq!(
+        eval("var await = 2, o = { p: 1 }; (a = (b = await) => b, o.p), a()"),
+        "2"
+    );
+    assert_eq!(
+        eval("var r = ''; (async () => { r += (x = (y = (() => 3)()) => y, x()) })(); r"),
+        "3"
+    );
+}
+
+#[test]
 fn native_calls_nest_deeper_than_the_fixed_bound_on_a_script_thread() {
     // 1 000 levels of script → native → script: fine on the large stack.
     let source = "function g(n) { return n === 0 ? 0 : [n].map(() => g(n - 1))[0] + 1; } g(1000)";

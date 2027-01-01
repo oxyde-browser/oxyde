@@ -163,8 +163,10 @@ struct Parser {
     /// Position du premier `{ a = 1 }` (ou `__proto__` en double) qui n'est
     /// valide que si l'objet se révèle être un motif d'affectation.
     cover_init: Option<usize>,
-    /// Positions des `(` dont la lecture en fonction fléchée a échoué.
-    arrow_misses: std::collections::HashSet<usize>,
+    /// Positions of the `(` and `async` that were read in vain as the start
+    /// of an arrow function, with what the attempt depended on (see
+    /// [`Parser::arrow_context`]); `None` where nothing could change it.
+    arrow_misses: std::collections::HashSet<(usize, Option<u16>)>,
     /// Début du jeton qui suit la dernière parenthèse fermante d'un
     /// littéral objet ou tableau entre parenthèses : `({}) = 1` n'est pas
     /// un motif d'affectation.
@@ -383,6 +385,34 @@ impl Parser {
             labels: std::mem::take(&mut self.labels),
             cover_init: self.cover_init.take(),
         }
+    }
+
+    /// What decides, besides the text, whether parameters can be read here:
+    /// `await` is a name in a place and an operator in another.
+    fn arrow_context(&self) -> u16 {
+        [
+            self.no_in,
+            self.in_async,
+            self.in_generator,
+            self.strict,
+            self.in_function,
+            self.super_property,
+            self.super_call,
+            self.in_field_init,
+            self.in_static_block,
+            self.no_return,
+            self.in_params,
+        ]
+        .iter()
+        .fold(0, |bits, flag| bits << 1 | u16::from(*flag))
+    }
+
+    /// Whether the token at `start` is known not to open an arrow function.
+    fn is_arrow_miss(&self, start: usize) -> bool {
+        self.arrow_misses.contains(&(start, None))
+            || self
+                .arrow_misses
+                .contains(&(start, Some(self.arrow_context())))
     }
 
     fn restore_state(&mut self, state: FnState) {
@@ -2376,8 +2406,12 @@ impl Parser {
         if self.peek()?.newline_before {
             return Ok(None);
         }
-        let saved = (self.lexer.clone(), self.tok.clone(), self.cover_init);
         let start = self.tok.start;
+        if self.is_arrow_miss(start) {
+            return Ok(None);
+        }
+        let context = self.arrow_context();
+        let saved = (self.lexer.clone(), self.tok.clone(), self.cover_init);
         self.advance()?;
         let outer_eval = std::mem::replace(&mut self.saw_eval, false);
         // Les paramètres d'une flèche async se lisent comme son corps :
@@ -2394,6 +2428,7 @@ impl Parser {
                 arrow.map(Some)
             }
             _ => {
+                self.arrow_misses.insert((start, Some(context)));
                 (self.lexer, self.tok, self.cover_init) = saved;
                 self.saw_eval = outer_eval;
                 Ok(None)
@@ -2426,11 +2461,15 @@ impl Parser {
     /// Une tentative ratée est retenue : la valeur par défaut d'un paramètre
     /// peut contenir d'autres parenthèses, et chaque niveau serait sinon lu
     /// deux fois (`e=(e=(e=(…` double le travail à chaque parenthèse).
+    /// That holds for an attempt that met an error too, as long as the
+    /// context is the same: `(a=(b=(c=1,d.e),f.g),h.i)`, common in minified
+    /// scripts, fails at each level.
     fn try_arrow(&mut self) -> PResult<Option<Expr>> {
         let start = self.tok.start;
-        if self.arrow_misses.contains(&start) {
+        if self.is_arrow_miss(start) {
             return Ok(None);
         }
+        let context = self.arrow_context();
         let saved = (self.lexer.clone(), self.tok.clone(), self.cover_init);
         // Un `eval(…)` lu dans les paramètres ou le corps est celui de la
         // fonction fléchée, pas de la fonction qui l'entoure.
@@ -2449,9 +2488,11 @@ impl Parser {
             other => {
                 // Des paramètres bien formés que `=>` ne suit pas : ce ne
                 // sera jamais une fonction fléchée, quel que soit le contexte.
-                if matches!(other, Ok(None)) {
-                    self.arrow_misses.insert(start);
-                }
+                let context = match other {
+                    Ok(_) => None,
+                    Err(_) => Some(context),
+                };
+                self.arrow_misses.insert((start, context));
                 (self.lexer, self.tok, self.cover_init) = saved;
                 self.saw_eval = outer_eval;
                 Ok(None)
