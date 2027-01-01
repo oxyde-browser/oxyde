@@ -4,7 +4,9 @@
 //! search in the page still see; the fragment says where the painting of
 //! each one stops, and carries the ellipsis that comes next.
 //!
-//! LIMITS: lines are cut at their right edge, whatever their direction.
+//! LIMITS: lines are cut at their right edge, whatever their direction. A box
+//! that the user can scroll keeps its lines whole: the painting does not know
+//! how far it is scrolled, and the end of the lines would never show.
 
 use std::sync::Arc;
 
@@ -94,7 +96,9 @@ impl Engine<'_> {
             }
             clamp.left = left.saturating_sub(count);
         }
-        let ends = style.ellipsis && style.overflow_x != Overflow::Visible;
+        let ends = style.ellipsis
+            && matches!(style.overflow_x, Overflow::Hidden | Overflow::Clip)
+            && !self.is_edited(parent);
         if !ends && fragment.cuts.shown.is_none() && last.is_none() {
             return height;
         }
@@ -160,6 +164,19 @@ impl Engine<'_> {
             });
         }
         height
+    }
+
+    /// True if the user is writing in `node`: its whole text shows.
+    fn is_edited(&self, node: NodeId) -> bool {
+        let Some(focus) = self.doc.focus() else {
+            return false;
+        };
+        let editable = self.doc.element(focus).is_some_and(|element| {
+            element.is_html("textarea") || element.has_attr("contenteditable")
+        });
+        editable
+            && std::iter::successors(Some(node), |node| self.doc.flat_parent(*node))
+                .any(|node| node == focus)
     }
 
     /// The ellipsis, in the style of the block that it ends the lines of.

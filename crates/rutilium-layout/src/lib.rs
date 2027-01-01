@@ -2684,7 +2684,6 @@ impl Engine<'_> {
                 builder.push_text($mark.encode_utf8(&mut [0; 4]));
                 builder.pop_style_span();
                 source.push($mark);
-                hidden = true;
             }};
         }
         let root_wraps = style.white_space.wraps();
@@ -2708,6 +2707,7 @@ impl Engine<'_> {
                     }
                     if before > 0.0 {
                         spacer!(before, wraps, SPACER_START);
+                        hidden = true;
                     }
                     closing.push((after, style.white_space.collapses(), wraps));
                 }
@@ -2716,6 +2716,7 @@ impl Engine<'_> {
                         && after > 0.0
                     {
                         spacer!(after, wraps);
+                        hidden = true;
                     }
                     brushes.pop();
                     key.push('\u{3}');
@@ -2746,6 +2747,7 @@ impl Engine<'_> {
                     builder.push_text(text);
                     if indent > 0.0 && style.text_indent_each_line && text == "\u{2028}" {
                         spacer!(indent, root_wraps);
+                        hidden = true;
                     }
                 }
                 InlineItem::Anchor(index) => {
