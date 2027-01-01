@@ -943,7 +943,9 @@ impl ComputedStyle {
     /// percentage, it counts as `auto` where the containing block depends on
     /// its content.
     pub(crate) fn resolve_stretch(&mut self) {
-        if self.stretched == 0 {
+        // A table cell has its size from the table: there the keyword counts as
+        // `auto`, which the size already is.
+        if self.stretched == 0 || self.display == Display::TableCell {
             return;
         }
         let widths = self.border_widths();

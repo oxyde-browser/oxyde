@@ -1829,7 +1829,7 @@ impl Engine<'_> {
                 // room of its content only.
                 for inline in &t.boxes {
                     if let Fragment::Box(b) = inline
-                        && matches!(b.style.width, Size::Percent(_))
+                        && matches!(b.style.width, Size::Percent(_) | Size::Calc { .. })
                     {
                         let margins = px(b.style.margin.left, available)
                             + px(b.style.margin.right, available);
@@ -1850,7 +1850,9 @@ impl Engine<'_> {
                 // width, the box asks for its intrinsic width. Against a
                 // width that was known (a container sized by its height
                 // and `aspect-ratio`, say), the percentage stands.
-                if let (Some((w, _)), Size::Percent(_)) = (intrinsic, b.style.width) {
+                if let (Some((w, _)), Size::Percent(_) | Size::Calc { .. }) =
+                    (intrinsic, b.style.width)
+                {
                     return bounded_width(&b.style, w, extras).min(b.border_box.w) + margins;
                 }
                 if let Some(width) = flex::specified_width(b) {
@@ -3050,6 +3052,23 @@ mod tests {
         assert!(text.x >= 0.0, "the text stays in the row: {text:?}");
         assert!(col.w < 100.0, "as wide as its content: {col:?}");
         assert!(col.x + col.w <= 400.0, "inside the row: {col:?}");
+    }
+
+    #[test]
+    fn a_stretched_width_does_not_widen_what_shrinks_to_fit() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;width:180px} i{display:inline-block;width:10px;height:10px}
+               table{border-spacing:0} td{padding:0}
+               #in{display:inline-block;width:stretch;padding:0 7px}</style>
+             <table id=cell><tr><td style='width:stretch'><i></i></table>
+             <div id=out style='display:inline-block'><div id=in><i></i></div></div>",
+            800.0,
+        );
+        // The keyword counts as `auto` on a cell.
+        assert_eq!(rect(&doc, &tree, "cell").w, 10.0);
+        // The box around takes the width of the content, which then fills it.
+        assert_eq!(rect(&doc, &tree, "out").w, 24.0);
+        assert_eq!(rect(&doc, &tree, "in").w, 24.0);
     }
 
     #[test]
