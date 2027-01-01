@@ -451,6 +451,8 @@ fn all_longhands() -> Vec<Longhand> {
     let mut all = vec![
         Longhand::Color,
         Longhand::BackgroundColor,
+        Longhand::StopColor,
+        Longhand::StopOpacity,
         Longhand::FontSize,
         Longhand::FontWeight,
         Longhand::LineHeight,
@@ -670,6 +672,10 @@ fn interpolate(
         Longhand::Color => out.color = lerp_color(from.color, to.color, t),
         Longhand::BackgroundColor => {
             out.background_color = lerp_color(from.background_color, to.background_color, t);
+        }
+        Longhand::StopColor => out.stop_color = lerp_color(from.stop_color, to.stop_color, t),
+        Longhand::StopOpacity => {
+            out.stop_opacity = lerp(from.stop_opacity, to.stop_opacity, t).clamp(0.0, 1.0);
         }
         Longhand::BorderColor(side) => {
             let color = lerp_color(from.border_color_of(side), to.border_color_of(side), t);

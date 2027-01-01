@@ -24,6 +24,8 @@ of the version.
   `max-height` and `min-height` change the width along with the height, `aspect-ratio` applies to
   `<iframe>`, `<video>` and `<canvas>`, and an image in `width: 100%` no longer makes a grid column a
   million pixels wide.
+- `stop-color` and `stop-opacity` of SVG gradients follow the style sheets, `var()` and the colour
+  of the gradient. The background of the GitHub home page is light instead of black.
 - Cascade layers: `@layer` blocks and statements are sorted by the order in which the sheets first
   name them, whatever the specificity of their rules, and `revert-layer` goes back to the layer
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
