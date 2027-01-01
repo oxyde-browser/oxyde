@@ -107,8 +107,9 @@ impl Client {
                     .await
                     .map_err(|_| NetError::Timeout)??;
                 match step {
-                    // Un flux garde sa connexion jusqu'au bout.
-                    HeadStep::Final(head, body, _) => break (head, body),
+                    // A stream keeps its connection to the end, but not its
+                    // turn: it may last as long as the page.
+                    HeadStep::Final(head, body, _, _) => break (head, body),
                     HeadStep::Redirect(next, status) => {
                         hops += 1;
                         if hops > MAX_REDIRECTS {

@@ -21,6 +21,7 @@ use std::time::Duration;
 
 mod cache;
 pub mod cookies;
+mod gate;
 mod revocation;
 pub mod stream;
 pub mod suffixes;
@@ -277,6 +278,8 @@ pub struct Client {
     /// Connexions HTTP/1.1 au repos, par hôte : la suivante vers le même
     /// hôte en reprend une au lieu d'en ouvrir une autre.
     idle: std::sync::Mutex<std::collections::HashMap<Http1Key, Vec<Idle>>>,
+    /// Connections being opened or in use, by host.
+    gates: gate::Gates,
 }
 
 /// Extrémité d'émission d'une connexion HTTP/1.1 : une requête à la fois.
@@ -346,6 +349,7 @@ impl Client {
             connections: std::sync::Mutex::new(std::collections::HashMap::new()),
             cache: std::sync::Mutex::new(cache::Cache::default()),
             idle: std::sync::Mutex::new(std::collections::HashMap::new()),
+            gates: gate::Gates::default(),
         })
     }
 
@@ -595,9 +599,9 @@ impl Client {
 
     /// Envoie `request` et lit sa réponse en entier.
     async fn send_once(&self, request: &HttpRequest) -> Result<Step, NetError> {
-        let (head, mut stream, reusable) = match self.send_head(request).await? {
+        let (head, mut stream, reusable, slot) = match self.send_head(request).await? {
             HeadStep::Redirect(next, status) => return Ok(Step::Redirect(next, status)),
-            HeadStep::Final(head, stream, reusable) => (head, stream, reusable),
+            HeadStep::Final(head, stream, reusable, slot) => (head, stream, reusable, slot),
         };
         let mut body = Vec::new();
         while let Some(frame) = stream.frame().await {
@@ -612,6 +616,8 @@ impl Client {
         if let Some((key, sender)) = reusable {
             self.park(key, sender);
         }
+        // The next request in line finds the connection parked.
+        drop(slot);
         let body = match &head.encoding {
             Some(encoding) if !body.is_empty() => decode_body(body, encoding)?,
             _ => body,
@@ -623,6 +629,32 @@ impl Client {
             headers: head.headers,
             body,
         }))
+    }
+
+    /// Sends `request` over the HTTP/2 connection already open to `key`, if
+    /// there is one. `None` if there is none left.
+    async fn over_http2(
+        &self,
+        key: &(String, u16),
+        request: &HttpRequest,
+        build: impl Fn() -> Result<Request<Full<Bytes>>, NetError>,
+    ) -> Result<Option<hyper::Response<hyper::body::Incoming>>, NetError> {
+        let Some(mut sender) = self.pooled(key) else {
+            return Ok(None);
+        };
+        match sender.send_request(build()?).await {
+            Ok(answer) => Ok(Some(answer)),
+            Err(error) => {
+                self.forget(key);
+                // The connection closed in the meantime: a request without
+                // side effects starts again on a new one.
+                if matches!(request.method.as_str(), "GET" | "HEAD") {
+                    Ok(None)
+                } else {
+                    Err(error.into())
+                }
+            }
+        }
     }
 
     /// Envoie `request` et rend l'en-tête de la réponse, son corps restant
@@ -743,23 +775,33 @@ impl Client {
         let key = (host.clone(), port);
         let h2_target = format!("https://{authority}{path}");
         let mut response = None;
-        if secure && let Some(mut sender) = self.pooled(&key) {
-            match sender.send_request(build(&h2_target, false)?).await {
-                Ok(answer) => response = Some(answer),
-                Err(error) => {
-                    self.forget(&key);
-                    // La connexion s'est fermée entre-temps : une requête
-                    // sans effet de bord repart sur une connexion neuve.
-                    if !matches!(request.method.as_str(), "GET" | "HEAD") {
-                        return Err(error.into());
-                    }
-                }
+        if secure {
+            response = self
+                .over_http2(&key, request, || build(&h2_target, false))
+                .await?;
+        }
+        // Without one, the host may be unknown: a single request finds out
+        // which protocol it speaks, the others wait to share its connection.
+        let http1_key: Http1Key = (host.clone(), port, secure);
+        let gate = self.gates.of(&http1_key);
+        let mut first = None;
+        if secure && response.is_none() {
+            first = gate.first().await;
+            if self.pooled(&key).is_some() {
+                // Found out while waiting: the next in line may go too.
+                first = None;
             }
+            response = self
+                .over_http2(&key, request, || build(&h2_target, false))
+                .await?;
+        }
+        let mut slot = None;
+        if response.is_none() {
+            slot = gate.slot().await;
         }
         // À défaut, une connexion HTTP/1.1 au repos vers cet hôte. Seules
         // les requêtes sans effet de bord en reprennent une : si le serveur
         // l'a fermée entre-temps, elles repartent sans risque sur une neuve.
-        let http1_key: Http1Key = (host.clone(), port, secure);
         let mut reusable: Option<Http1Sender> = None;
         if response.is_none()
             && matches!(request.method.as_str(), "GET" | "HEAD")
@@ -802,15 +844,19 @@ impl Client {
                             source: std::io::Error::new(std::io::ErrorKind::InvalidData, error),
                         })?;
                     let http2 = tls.get_ref().1.alpn_protocol() == Some(b"h2");
+                    gate.speaks(http2);
                     let io = TokioIo::new(tls);
                     if http2 {
                         let (mut sender, connection) =
                             hyper::client::conn::http2::handshake(TokioExecutor::new(), io).await?;
                         tokio::spawn(connection);
                         self.keep(key, sender.clone());
+                        drop(first);
+                        slot = None;
                         // HTTP/2 exige une cible absolue (schéma et autorité).
                         sender.send_request(build(&h2_target, false)?).await?
                     } else {
+                        drop(first);
                         let (mut sender, connection) =
                             hyper::client::conn::http1::handshake(io).await?;
                         tokio::spawn(connection);
@@ -906,6 +952,7 @@ impl Client {
             },
             response.into_body(),
             reusable,
+            slot,
         ))
     }
 }
@@ -922,7 +969,12 @@ struct Head {
 enum HeadStep {
     /// Réponse finale : son en-tête, son corps à lire et, en HTTP/1.1, la
     /// connexion à remettre au repos une fois le corps lu en entier.
-    Final(Head, hyper::body::Incoming, Option<(Http1Key, Http1Sender)>),
+    Final(
+        Head,
+        hyper::body::Incoming,
+        Option<(Http1Key, Http1Sender)>,
+        gate::Slot,
+    ),
     /// Adresse suivante et code d'état de la redirection.
     Redirect(Url, StatusCode),
 }
@@ -1057,6 +1109,26 @@ mod tests {
         };
         assert_eq!(client.send(&post).expect("réponse").status, 200);
         assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
+    }
+
+    #[test]
+    fn a_host_gets_six_connections_at_a_time() {
+        let (port, accepted) = serve_keep_alive(|_| {
+            std::thread::sleep(Duration::from_millis(5));
+            "HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_owned()
+        });
+        let client = Client::new().expect("client");
+        std::thread::scope(|scope| {
+            for index in 0..40 {
+                let client = &client;
+                scope.spawn(move || {
+                    let url = Url::parse(&format!("http://127.0.0.1:{port}/{index}")).expect("url");
+                    assert_eq!(client.get(&url).expect("answer").body, b"ok");
+                });
+            }
+        });
+        let opened = accepted.load(std::sync::atomic::Ordering::SeqCst);
+        assert!((1..=6).contains(&opened), "{opened} connections");
     }
 
     #[test]
