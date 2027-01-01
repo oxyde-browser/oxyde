@@ -11173,6 +11173,39 @@ mod tests {
     }
 
     #[test]
+    fn a_script_runs_once_out_of_its_template_and_never_if_read_by_inner_html() {
+        let mut p = page(
+            "<body><script>window.R = [0, 0, 0, 0, 0]</script>
+             <template id=a><script>R[0]++</script></template>
+             <template id=b><p><script>R[1]++</script></p></template>
+             <div id=c></div><div id=d><i></i></div>
+             <script>
+               R[0] += 10;
+               document.body.append(a.content);
+               document.body.append(b.content.cloneNode(true), b.content.firstChild);
+               const script = '<script>R[2]++<' + '/script>';
+               c.innerHTML = script;
+               d.firstChild.outerHTML = script;
+               c.insertAdjacentHTML('beforeend', script);
+               const t = document.createElement('template');
+               t.innerHTML = script;
+               document.body.append(t.content);
+               t.append(Object.assign(document.createElement('script'), { text: 'R[3]++' }));
+               document.body.append(t);
+               c.append(document.createRange().createContextualFragment('<script>R[4]++<' + '/script>'));
+               document.body.setAttribute('data-out', R.join(' '));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some("11 2 0 0 1")
+        );
+    }
+
+    #[test]
     fn document_write_inserts_after_the_running_script() {
         let mut p = page(
             "<head><script>document.write('<meta name=ecrit content=oui><p id=tete>depuis la tête</p>');</script></head>
