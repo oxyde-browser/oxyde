@@ -112,6 +112,10 @@ of the version.
   the selectors that scripts give (`matches()`, `closest()`…) are read once. With the line above,
   the Outlook page of microsoft.com shows its content after about 29 s instead of 31.5 s, on a
   recording.
+- Memory: a faster allocator, `rsalloc` (a port of mimalloc in Rust), replaces that of the system.
+  On recordings, GitHub, YouTube and Reddit show their content about 10 to 20% sooner, with 15 to 36%
+  less memory at the peak. The peak of the Outlook page is higher for a moment, 2.8 GB for 2.2 to
+  2.3 GB.
 - The first pictures of a page opened with the window have its width, instead of none at all
   (GitHub showed a few icons on the background of the window for several seconds), and a window
   resized while a page loads is followed before the end of the load.

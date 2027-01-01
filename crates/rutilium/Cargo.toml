@@ -27,6 +27,7 @@ rutilium-text.workspace = true
 rutilium-ui.workspace = true
 percent-encoding = "2"
 png = "0.18"
+rsalloc = "0.2"
 url = "2"
 winit = "0.30"
 

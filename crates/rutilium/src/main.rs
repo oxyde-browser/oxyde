@@ -56,6 +56,12 @@
 //! navigateur : c'est ainsi qu'il lance les processus de rendu de ses
 //! onglets et son processus réseau.
 
+/// A page makes and drops small objects by the million, those of its
+/// scripts first: the allocator of the system took a tenth to a sixth of
+/// its loading time. This one is a port of mimalloc in Rust.
+#[global_allocator]
+static ALLOCATOR: rsalloc::RsAlloc = rsalloc::RsAlloc;
+
 mod a11y;
 mod app;
 mod browser;
