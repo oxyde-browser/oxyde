@@ -2761,9 +2761,13 @@ impl Browser {
             let Some(remote) = tab.page.remote_mut() else {
                 continue;
             };
-            for commit in remote.take_commits() {
-                commits.push((index, commit));
+            let committed = remote.take_commits();
+            // A load asked for since is waited for until its own commit.
+            if tab.loading && tab.pending_push.is_none() && remote.is_loaded() {
+                tab.loading = false;
+                redraw = true;
             }
+            commits.extend(committed.into_iter().map(|commit| (index, commit)));
             // Le processus de rendu a disparu : l'onglet le dit, les autres
             // continuent.
             let crashed = remote.is_crashed();
@@ -2867,7 +2871,11 @@ impl Browser {
         }
         tab.error = commit.error;
         tab.show_details = false;
-        tab.loading = false;
+        // Its first pictures come while it loads: `tick` sees the end.
+        tab.loading = tab
+            .page
+            .remote_mut()
+            .is_some_and(|remote| !remote.is_loaded());
         tab.asleep = false;
         tab.refresh_labels();
         if let Some(bar) = &self.find

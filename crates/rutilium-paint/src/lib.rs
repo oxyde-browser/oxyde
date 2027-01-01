@@ -406,6 +406,21 @@ pub struct DisplayList {
 }
 
 impl DisplayList {
+    /// True if there is something to read or look at: a text, an image or
+    /// a drawing, and not only coloured boxes.
+    #[must_use]
+    pub fn has_content(&self) -> bool {
+        self.items.iter().any(|item| {
+            matches!(
+                item,
+                DisplayItem::Glyphs(_)
+                    | DisplayItem::Image { .. }
+                    | DisplayItem::Path { .. }
+                    | DisplayItem::Pattern { .. }
+            )
+        })
+    }
+
     /// Ajoute un rectangle plein (ignoré s'il est transparent ou vide).
     pub fn rect(&mut self, rect: Rect, color: Color, radius: impl Into<Radii>) {
         if color.a > 0 && rect.w > 0.0 && rect.h > 0.0 {

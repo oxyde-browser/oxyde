@@ -624,11 +624,12 @@ fn remote_page(
                 // The picture of this document may have come with its
                 // commit, before this loop looked at either.
                 painted = remote.is_shown();
-                if committed_at.is_none() {
-                    committed_at = Some(Instant::now());
-                    // The wait counts from the commit at the earliest.
-                    fetched_at = Instant::now();
-                }
+            }
+            // Pictures of a page that still loads come before this one.
+            if committed && remote.is_complete() && committed_at.is_none() {
+                committed_at = Some(Instant::now());
+                // The wait counts from the commit at the earliest.
+                fetched_at = Instant::now();
             }
         }
         // A navigation asked by a script (`location.href = …`, a form it
@@ -655,7 +656,7 @@ fn remote_page(
         let settled = committed_at.is_some() && fetched_at.elapsed() >= SETTLE;
         let rested = resume.is_none_or(|at| Instant::now() >= at);
         let quiet = (timed_out && settled) || restless;
-        if committed && painted && quiet && rested {
+        if committed_at.is_some() && painted && quiet && rested {
             // The gestures asked for are played one by one on the stable
             // page; a navigation they start is followed above.
             if let Some(gesture) = inputs.next() {
