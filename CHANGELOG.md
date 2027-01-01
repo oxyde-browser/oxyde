@@ -45,6 +45,11 @@ of the version.
 - `text-overflow: ellipsis` and `-webkit-line-clamp`: a title too long for its box, or for the
   lines it is given, ends with “…” instead of being sliced or taking all the room it wants.
   `display: -webkit-box` is understood.
+- Text, blocks and positioned boxes placed directly in a `display: table`, a row or a row group: they
+  share an anonymous cell, instead of being one column each (blocks) or missing (text and
+  positioned boxes).
+- Percentage heights in the cells of a table, when the cell or the table has a height of its own.
+  What a table is higher than its rows goes to the rows that do not set a height.
 - `stop-color` and `stop-opacity` of SVG gradients follow the style sheets, `var()` and the colour
   of the gradient. The background of the GitHub home page is light instead of black.
 - Inner shadows (`box-shadow: inset …`), which many sites use to outline their buttons and fields.
@@ -109,6 +114,12 @@ of the version.
 
 ### Changed
 
+- Scripts run faster: reading a global variable, a getter or a method of an array or of a string,
+  calling a built-in function, `try`, `push`, `apply` and `Array.from` on a list of the page. On the
+  recording of the Outlook page of microsoft.com, the content shows about 3 s sooner.
+- The memory of scripts is freed while a script runs under a built-in function, such as a promise or
+  `forEach`, and no longer only after it, and each object takes 152 bytes instead of 272. On the
+  recording of the Outlook page of microsoft.com, the browser peaks at 1.4 GB instead of 2.4 GB.
 - Styles are computed faster: a rule that waits for an ancestor that is not there is put aside at
   once, and the elements that did not change are left alone. On recordings, the Outlook page of
   microsoft.com shows its content after about 25 s instead of 29 s, and GitHub after 3.2 s instead
@@ -176,6 +187,8 @@ of the version.
 
 ### Fixed
 
+- An event of the browser could be freed from memory while its listeners ran, if the page had
+  replaced `window.event`: the next listener received another object.
 - Style sheets and images inside a `<template>` no longer count for the page.
 - A box with an endless corner radius (`3.4e38px`, `calc(infinity * 1px)`) is a pill again
   and not a square: the buttons of Proton. `vmin`, `vmax` and their variants are understood,

@@ -24,6 +24,34 @@ pub(crate) fn char_at(s: &str, index: usize) -> Option<String> {
     Some(String::from_utf16_lossy(&[unit]))
 }
 
+/// What [`Vm::find`] finds under a name.
+pub(crate) enum Found {
+    Value(Value),
+    /// A getter, not called yet.
+    Getter(ObjId),
+}
+
+/// Decimal digits of a whole number from 0 to 2^53, written at the end of
+/// `digits`: what an index looks like as a name, without allocating.
+fn index_digits(index: f64, digits: &mut [u8; 20]) -> &str {
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "whole and positive, as the callers check"
+    )]
+    let mut rest = index as u64;
+    let mut start = digits.len();
+    for (at, digit) in digits.iter_mut().enumerate().rev() {
+        *digit = b'0' + u8::try_from(rest % 10).unwrap_or(0);
+        start = at;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(digits.get(start..).unwrap_or_default()).unwrap_or_default()
+}
+
 impl Vm {
     /// Lit la propriété `key` de `target`.
     ///
@@ -178,26 +206,34 @@ impl Vm {
     /// Lit `key` sur l'objet `id` et sa chaîne de prototypes ; `receiver` est
     /// le `this` passé aux accesseurs.
     pub(crate) fn get_with_receiver(&mut self, id: ObjId, key: &str, receiver: &Value) -> JsResult {
+        match self.find(id, key, receiver)? {
+            Found::Value(value) => Ok(value),
+            Found::Getter(getter) => self.call(&Value::Object(getter), receiver, &[]),
+        }
+    }
+
+    /// Looks `key` up like [`Vm::get_with_receiver`], but leaves it to the
+    /// caller to call the getter found, if that is what it is.
+    pub(crate) fn find(&mut self, id: ObjId, key: &str, receiver: &Value) -> JsResult<Found> {
         let mut current = Some(id);
         // Borne : une chaîne de prototypes cyclique ne peut pas être construite
         // (voir `set_prototype`), mais on reste défensif.
         for _ in 0..10_000 {
             let Some(obj) = current else { break };
             if self.is_proxy(obj) {
-                return self.proxy_get(obj, &PropertyKey::String(Arc::from(key)), receiver);
+                return self
+                    .proxy_get(obj, &PropertyKey::String(Arc::from(key)), receiver)
+                    .map(Found::Value);
             }
             if let Some(result) = self.exotic_get(obj, key) {
-                return result;
+                return result.map(Found::Value);
             }
             self.touch_deferred(obj, Some(key))?;
             let object = self.heap.get(obj);
             match object.props.get(key).map(|p| &p.slot) {
-                Some(Slot::Data(value)) => return Ok(value.clone()),
+                Some(Slot::Data(value)) => return Ok(Found::Value(value.clone())),
                 Some(Slot::Accessor { get, .. }) => {
-                    return match *get {
-                        Some(getter) => self.call(&Value::Object(getter), receiver, &[]),
-                        None => Ok(Value::Undefined),
-                    };
+                    return Ok(get.map_or(Found::Value(Value::Undefined), Found::Getter));
                 }
                 None => current = object.proto,
             }
@@ -207,16 +243,16 @@ impl Vm {
         if let Some(hooks) = self.host_hooks {
             if id == self.global {
                 if let Some(value) = (hooks.global)(self, key) {
-                    return Ok(value);
+                    return Ok(Found::Value(value));
                 }
             } else if let Kind::Host { class, data } = &self.heap.get(id).kind {
                 let (class, data) = (*class, *data);
                 if let Some(value) = (hooks.missing)(self, class, data, key) {
-                    return Ok(value);
+                    return Ok(Found::Value(value));
                 }
             }
         }
-        Ok(Value::Undefined)
+        Ok(Found::Value(Value::Undefined))
     }
 
     /// Lit `target[key]`.
@@ -644,20 +680,9 @@ impl Vm {
         {
             return true;
         }
-        // Aucune propriété ajoutée aux prototypes ne ressemble à un index :
-        // le cas de loin le plus courant, décidé sans rien allouer.
-        let indexed = |object: &Object| {
-            object
-                .props
-                .keys()
-                .any(|key| key.as_bytes().first().is_some_and(u8::is_ascii_digit))
-        };
-        if !indexed(array_proto) && !indexed(object_proto) {
-            return false;
-        }
-        let key = crate::value::number_to_string(index);
-        array_proto.props.get(key.as_str()).is_some()
-            || object_proto.props.get(key.as_str()).is_some()
+        let mut digits = [0; 20];
+        let key = index_digits(index, &mut digits);
+        array_proto.props.contains_key(key) || object_proto.props.contains_key(key)
     }
 
     pub(crate) fn put_element(
@@ -973,6 +998,17 @@ impl Vm {
             next,
             done: false,
         }))
+    }
+
+    /// True if `method`, the `Symbol.iterator` of an object of the host, is the
+    /// original one of arrays, and `next` too: going through its elements by
+    /// index then gives the same as its iterator.
+    pub(crate) fn iterates_by_index(&self, source: &Value, method: &Value) -> bool {
+        matches!(source, Value::Object(id) if matches!(self.heap.get(*id).kind, Kind::Host { .. }))
+            && self
+                .iteration_intrinsics
+                .is_some_and(|(values, _)| method.as_object() == Some(values))
+            && self.iterator_next_intact()
     }
 
     /// Vrai si `next` des itérateurs internes est la fonction d'origine.

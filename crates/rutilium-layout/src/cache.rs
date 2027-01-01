@@ -314,7 +314,7 @@ impl LayoutCache {
 #[cfg(test)]
 thread_local! {
     /// Boxes laid out and not taken from the cache.
-    static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Elements whose boxes are already forgotten, with those around them.

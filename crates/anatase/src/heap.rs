@@ -20,6 +20,47 @@ use indexmap::IndexMap;
 /// la table hors de portée d'une attaque par collisions.
 pub(crate) type PropertyMap<K> = IndexMap<K, Property, foldhash::fast::RandomState>;
 
+/// Properties whose key is a symbol. Most objects have none: the table is
+/// created with the first one, and an object without any stays small.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct SymbolMap(Option<Box<PropertyMap<Symbol>>>);
+
+impl SymbolMap {
+    pub(crate) fn get(&self, key: &Symbol) -> Option<&Property> {
+        self.0.as_ref()?.get(key)
+    }
+
+    pub(crate) fn get_mut(&mut self, key: &Symbol) -> Option<&mut Property> {
+        self.0.as_mut()?.get_mut(key)
+    }
+
+    pub(crate) fn contains_key(&self, key: &Symbol) -> bool {
+        self.get(key).is_some()
+    }
+
+    pub(crate) fn insert(&mut self, key: Symbol, property: Property) -> Option<Property> {
+        self.0.get_or_insert_default().insert(key, property)
+    }
+
+    /// Removes `key`; the others keep their order.
+    pub(crate) fn shift_remove(&mut self, key: &Symbol) -> Option<Property> {
+        self.0.as_mut()?.shift_remove(key)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.0.as_ref().map_or(0, |map| map.len())
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Properties in the order of their creation.
+    pub(crate) fn iter(&self) -> impl Iterator<Item = (&Symbol, &Property)> {
+        self.0.iter().flat_map(|map| map.iter())
+    }
+}
+
 use crate::bytecode::{FunctionProto, Reg};
 use crate::value::{JsStr, ObjId, PropertyKey, Symbol, Value};
 use crate::vm::{NativeDataFn, NativeFn, Resume};
@@ -119,9 +160,19 @@ impl MapKey {
 #[derive(Clone, Debug)]
 pub(crate) struct Closure {
     pub(crate) proto: Arc<FunctionProto>,
-    pub(crate) upvalues: Vec<UpId>,
+    pub(crate) upvalues: Box<[UpId]>,
     /// `this` lexical d'une fonction fléchée.
     pub(crate) bound_this: Option<Value>,
+    /// Portée de premier niveau où la fonction résout ses noms libres :
+    /// celle de son module, ou `None` pour l'objet global.
+    pub(crate) scope: Option<ObjId>,
+    /// `None` for most functions: see [`Closure::links`].
+    links: Option<Box<Links>>,
+}
+
+/// What only methods, classes and the arrow functions written in them need.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Links {
     /// `new.target` lexical d'une fonction fléchée.
     pub(crate) new_target: Value,
     /// Cellule du `this` d'un constructeur de classe dérivée, partagée par
@@ -137,9 +188,46 @@ pub(crate) struct Closure {
     pub(crate) parent: Option<ObjId>,
     /// Fonction d'initialisation des champs d'instance de la classe.
     pub(crate) fields: Option<ObjId>,
-    /// Portée de premier niveau où la fonction résout ses noms libres :
-    /// celle de son module, ou `None` pour l'objet global.
-    pub(crate) scope: Option<ObjId>,
+}
+
+impl Links {
+    pub(crate) const NONE: Self = Self {
+        new_target: Value::Undefined,
+        this_cell: None,
+        ctor: None,
+        home: None,
+        parent: None,
+        fields: None,
+    };
+}
+
+/// The links of a function that has none.
+static NO_LINKS: Links = Links::NONE;
+
+impl Closure {
+    pub(crate) fn new(
+        proto: Arc<FunctionProto>,
+        upvalues: Vec<UpId>,
+        bound_this: Option<Value>,
+        scope: Option<ObjId>,
+        links: Links,
+    ) -> Self {
+        Self {
+            proto,
+            upvalues: upvalues.into_boxed_slice(),
+            bound_this,
+            scope,
+            links: (links != Links::NONE).then(|| Box::new(links)),
+        }
+    }
+
+    pub(crate) fn links(&self) -> &Links {
+        self.links.as_deref().unwrap_or(&NO_LINKS)
+    }
+
+    pub(crate) fn links_mut(&mut self) -> &mut Links {
+        self.links.get_or_insert_with(|| Box::new(Links::NONE))
+    }
 }
 
 /// État d'un itérateur interne (`for…in`, `for…of`).
@@ -778,6 +866,8 @@ pub(crate) struct TypedArrayData {
 }
 
 /// Nature d'un objet (emplacements internes).
+///
+/// Every object has room for the largest variant: the large ones are boxed.
 #[derive(Clone, Debug)]
 pub(crate) enum Kind {
     Ordinary,
@@ -823,8 +913,8 @@ pub(crate) enum Kind {
     Namespace,
     /// Objet enveloppe de `Boolean`, `Number` ou `String`.
     Primitive(Value),
-    Map(IndexMap<MapKey, (Value, Value)>),
-    Set(IndexMap<MapKey, Value>),
+    Map(Box<IndexMap<MapKey, (Value, Value)>>),
+    Set(Box<IndexMap<MapKey, Value>>),
     Iterator(IterState),
     /// Objet de l'hôte (nœud du DOM…) : classe et donnée opaques pour le moteur.
     Host {
@@ -840,8 +930,8 @@ pub(crate) enum Kind {
     /// fois le lien rompu.
     Arguments(Vec<Option<UpId>>),
     /// `WeakMap` et `WeakSet` (références fortes, voir `builtins::weak`).
-    WeakMap(IndexMap<MapKey, (Value, Value)>),
-    WeakSet(IndexMap<MapKey, Value>),
+    WeakMap(Box<IndexMap<MapKey, (Value, Value)>>),
+    WeakSet(Box<IndexMap<MapKey, Value>>),
     /// `WeakRef` : sa cible.
     WeakRef(Value),
     FinalizationRegistry(Box<Registry>),
@@ -950,7 +1040,7 @@ pub(crate) struct Object {
     pub(crate) proto: Option<ObjId>,
     pub(crate) props: PropertyMap<JsStr>,
     /// Propriétés dont la clé est un symbole (vide pour la plupart des objets).
-    pub(crate) symbols: PropertyMap<Symbol>,
+    pub(crate) symbols: SymbolMap,
     pub(crate) kind: Kind,
     pub(crate) extensible: bool,
     /// Propriétés virtuelles d'une fonction (`name`, `length`) supprimées ;
@@ -974,7 +1064,7 @@ impl Object {
         Self {
             proto,
             props: PropertyMap::default(),
-            symbols: PropertyMap::default(),
+            symbols: SymbolMap::default(),
             kind,
             extensible: true,
             deleted_virtual: 0,
@@ -1044,6 +1134,28 @@ pub(crate) struct Heap {
     /// suite, sans réemployer d'emplacement libre, pour que tous les royaumes
     /// rangent leurs intrinsèques dans le même ordre.
     pub(crate) append_only: bool,
+    /// What was created since the oldest nested run began, oldest first
+    /// (see [`Heap::enter_run`]).
+    young: Young,
+}
+
+/// Slots filled during nested runs of the interpreter, in the order they
+/// were.
+#[derive(Debug, Default)]
+struct Young {
+    objects: Vec<u32>,
+    upvalues: Vec<u32>,
+    /// Nested runs in progress; nothing is listed when there is none.
+    runs: usize,
+    /// Where the innermost of them begins in the two lists.
+    start: RunStart,
+}
+
+/// Place of the start of a nested run in the lists of [`Young`].
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct RunStart {
+    objects: usize,
+    upvalues: usize,
 }
 
 impl Heap {
@@ -1061,6 +1173,7 @@ impl Heap {
             collections: 0,
             realm: 0,
             append_only: false,
+            young: Young::default(),
             has_undetectable: false,
         }
     }
@@ -1089,10 +1202,16 @@ impl Heap {
             && let Some(slot) = self.objects.get_mut(index as usize)
         {
             *slot = Some(object);
+            if self.young.runs > 0 {
+                self.young.objects.push(index);
+            }
             return ObjId(index);
         }
         let index = u32::try_from(self.objects.len()).unwrap_or(u32::MAX);
         self.objects.push(Some(object));
+        if self.young.runs > 0 {
+            self.young.objects.push(index);
+        }
         ObjId(index)
     }
 
@@ -1151,10 +1270,16 @@ impl Heap {
             && let Some(slot) = self.upvalues.get_mut(index as usize)
         {
             *slot = Some(upvalue);
+            if self.young.runs > 0 {
+                self.young.upvalues.push(index);
+            }
             return UpId(index);
         }
         let index = u32::try_from(self.upvalues.len()).unwrap_or(u32::MAX);
         self.upvalues.push(Some(upvalue));
+        if self.young.runs > 0 {
+            self.young.upvalues.push(index);
+        }
         UpId(index)
     }
 
@@ -1173,13 +1298,95 @@ impl Heap {
         self.allocated_since_gc >= self.threshold
     }
 
+    /// Notes that a nested run of the interpreter begins: a native function
+    /// has called a script. Gives what [`Heap::leave_run`] takes back.
+    ///
+    /// Native functions hold objects that no root leads to. One that waits
+    /// for a script to return cannot hold an object created since the call:
+    /// those, and those alone, can be freed during the run. Everything older
+    /// counts as in use.
+    pub(crate) fn enter_run(&mut self) -> RunStart {
+        self.young.runs += 1;
+        let start = RunStart {
+            objects: self.young.objects.len(),
+            upvalues: self.young.upvalues.len(),
+        };
+        std::mem::replace(&mut self.young.start, start)
+    }
+
+    /// Notes that the innermost nested run ends. What it created may now be
+    /// held by the function that asked for it: it belongs to the run around.
+    pub(crate) fn leave_run(&mut self, around: RunStart) {
+        self.young.start = around;
+        self.young.runs = self.young.runs.saturating_sub(1);
+        if self.young.runs == 0 {
+            self.young = Young::default();
+        }
+    }
+
+    /// True if the innermost nested run has created enough objects for a
+    /// collection limited to them.
+    pub(crate) fn should_collect_young(&self) -> bool {
+        self.young
+            .objects
+            .len()
+            .saturating_sub(self.young.start.objects)
+            >= self.threshold
+    }
+
+    /// Everything that the innermost nested run did not create.
+    fn older(&self) -> (Vec<ObjId>, Vec<UpId>) {
+        /// Filled slots of `slots`, those of `young` left out.
+        fn others<T>(slots: &[Option<T>], young: &[u32]) -> Vec<u32> {
+            let mut old: Vec<bool> = slots.iter().map(Option::is_some).collect();
+            for index in young {
+                if let Some(flag) = old.get_mut(*index as usize) {
+                    *flag = false;
+                }
+            }
+            (0..)
+                .zip(old)
+                .filter_map(|(i, old)| old.then_some(i))
+                .collect()
+        }
+        let Young {
+            objects,
+            upvalues,
+            start,
+            ..
+        } = &self.young;
+        let objects = objects.get(start.objects..).unwrap_or_default();
+        let upvalues = upvalues.get(start.upvalues..).unwrap_or_default();
+        (
+            others(&self.objects, objects)
+                .into_iter()
+                .map(ObjId)
+                .collect(),
+            others(&self.upvalues, upvalues)
+                .into_iter()
+                .map(UpId)
+                .collect(),
+        )
+    }
+
     /// Marque tout ce qui est atteignable depuis `roots` (valeurs) et
     /// `upvalue_roots` (cellules encore ouvertes), puis libère le reste.
-    pub(crate) fn collect(&mut self, roots: impl Iterator<Item = Value>, upvalue_roots: &[UpId]) {
+    /// With `young_only`, only what the innermost nested run created is
+    /// freed (see [`Heap::enter_run`]).
+    pub(crate) fn collect(
+        &mut self,
+        roots: impl Iterator<Item = Value>,
+        upvalue_roots: &[UpId],
+        young_only: bool,
+    ) {
         let mut marked = vec![false; self.objects.len()];
         let mut marked_upvalues = vec![false; self.upvalues.len()];
-        let mut pending: Vec<ObjId> = Vec::new();
-        let mut pending_upvalues: Vec<UpId> = upvalue_roots.to_vec();
+        let (mut pending, mut pending_upvalues) = if young_only {
+            self.older()
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        pending_upvalues.extend_from_slice(upvalue_roots);
         let push = |value: &Value, pending: &mut Vec<ObjId>| {
             if let Value::Object(id) = value {
                 pending.push(*id);
@@ -1212,7 +1419,11 @@ impl Heap {
                 continue;
             };
             pending.extend(object.proto);
-            for property in object.props.values().chain(object.symbols.values()) {
+            for property in object
+                .props
+                .values()
+                .chain(object.symbols.iter().map(|(_, property)| property))
+            {
                 match &property.slot {
                     Slot::Data(value) => push(value, &mut pending),
                     Slot::Accessor { get, set } => {
@@ -1236,16 +1447,17 @@ impl Heap {
                 Kind::DataView { buffer, .. } => pending.push(*buffer),
                 Kind::Array(items) => items.iter().for_each(|v| push(v, &mut pending)),
                 Kind::Closure(closure) => {
+                    let links = closure.links();
                     pending_upvalues.extend(&closure.upvalues);
                     if let Some(this) = &closure.bound_this {
                         push(this, &mut pending);
                     }
-                    push(&closure.new_target, &mut pending);
-                    pending_upvalues.extend(closure.this_cell);
-                    pending.extend(closure.ctor);
-                    pending.extend(closure.home);
-                    pending.extend(closure.parent);
-                    pending.extend(closure.fields);
+                    push(&links.new_target, &mut pending);
+                    pending_upvalues.extend(links.this_cell);
+                    pending.extend(links.ctor);
+                    pending.extend(links.home);
+                    pending.extend(links.parent);
+                    pending.extend(links.fields);
                     pending.extend(closure.scope);
                 }
                 Kind::Bound { target, this, args } => {
@@ -1383,6 +1595,12 @@ impl Heap {
                     .push(u32::try_from(index).unwrap_or(u32::MAX));
             }
         }
+        // A freed slot is listed again when it is filled again.
+        let Young {
+            objects, upvalues, ..
+        } = &mut self.young;
+        objects.retain(|i| matches!(self.objects.get(*i as usize), Some(Some(_))));
+        upvalues.retain(|i| matches!(self.upvalues.get(*i as usize), Some(Some(_))));
         self.allocated_since_gc = 0;
         // Prochaine collecte quand le tas aura doublé, pour amortir le coût du marquage.
         self.threshold = (self.live_objects() * 2).max(GC_MIN_THRESHOLD);
@@ -1414,7 +1632,7 @@ mod tests {
             .props
             .insert(Arc::from("g"), Property::data(Value::Object(garbage)));
 
-        heap.collect(std::iter::once(Value::Object(root)), &[]);
+        heap.collect(std::iter::once(Value::Object(root)), &[], false);
         assert_eq!(heap.live_objects(), 2);
         assert_eq!(heap.collections, 1);
         assert!(heap.get(root).props.contains_key("c"));
@@ -1431,17 +1649,24 @@ mod tests {
         let captured = ordinary(&mut heap);
         let up = heap.alloc_upvalue(Upvalue::Closed(Value::Object(captured)));
         let dead_up = heap.alloc_upvalue(Upvalue::Closed(Value::Null));
-        heap.collect(std::iter::empty(), &[up]);
+        heap.collect(std::iter::empty(), &[up], false);
         assert_eq!(heap.live_objects(), 1);
         assert!(heap.upvalue(up).is_some());
         assert!(heap.upvalue(dead_up).is_none());
+    }
+
+    /// Scripts create objects by the million: a new large variant of `Kind`
+    /// belongs in a box.
+    #[test]
+    fn objects_stay_small() {
+        assert!(size_of::<Object>() <= 152);
     }
 
     #[test]
     fn stale_ids_are_harmless() {
         let mut heap = Heap::new();
         let id = ordinary(&mut heap);
-        heap.collect(std::iter::empty(), &[]);
+        heap.collect(std::iter::empty(), &[], false);
         assert!(heap.get(id).props.is_empty());
         heap.get_mut(id)
             .props

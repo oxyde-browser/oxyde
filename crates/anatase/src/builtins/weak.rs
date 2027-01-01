@@ -105,7 +105,7 @@ fn weak_map_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let proto = proto_of(vm, "WeakMap")?;
     let map = Value::Object(
         vm.heap
-            .alloc(Object::new(proto, Kind::WeakMap(IndexMap::new()))),
+            .alloc(Object::new(proto, Kind::WeakMap(Box::default()))),
     );
     fill(vm, &map, &arg(args, 0), "set", true)?;
     Ok(map)
@@ -190,7 +190,7 @@ fn weak_set_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let proto = proto_of(vm, "WeakSet")?;
     let set = Value::Object(
         vm.heap
-            .alloc(Object::new(proto, Kind::WeakSet(IndexMap::new()))),
+            .alloc(Object::new(proto, Kind::WeakSet(Box::default()))),
     );
     fill(vm, &set, &arg(args, 0), "add", false)?;
     Ok(set)
