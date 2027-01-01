@@ -53,8 +53,9 @@ pub struct TextContext {
     pub fonts: FontContext,
     /// Tampons de mise en page.
     pub layouts: LayoutContext<TextBrush>,
-    /// Polices de pages déjà enregistrées : (famille, clé).
-    web_fonts: std::collections::HashSet<(String, String)>,
+    /// Polices de pages déjà vues, (famille, clé) : vrai si elles sont
+    /// enregistrées, faux si elles sont inutilisables.
+    web_fonts: std::collections::HashMap<(String, String), bool>,
     /// Shaped paragraphs kept from one layout of the document to the next.
     pub shaped: ShapedCache,
     fonts_version: u64,
@@ -151,7 +152,7 @@ impl TextContext {
         Self {
             fonts,
             layouts: LayoutContext::new(),
-            web_fonts: std::collections::HashSet::new(),
+            web_fonts: std::collections::HashMap::new(),
             shaped: ShapedCache::default(),
             fonts_version: 0,
         }
@@ -167,6 +168,18 @@ impl TextContext {
     /// LIMITE CONNUE : la police reste enregistrée pour toutes les pages du
     /// processus.
     pub fn register_web_font(&mut self, family: &str, key: &str, data: &Arc<Vec<u8>>) -> bool {
+        // Asked at each layout for each font of the page: the answer comes
+        // before anything is unpacked.
+        let entry = (family.to_owned(), key.to_owned());
+        if let Some(usable) = self.web_fonts.get(&entry) {
+            return *usable;
+        }
+        let usable = self.add_web_font(family, data);
+        self.web_fonts.insert(entry, usable);
+        usable
+    }
+
+    fn add_web_font(&mut self, family: &str, data: &Arc<Vec<u8>>) -> bool {
         // Une police WOFF ou WOFF2 est d'abord remise sous forme sfnt.
         let unpacked;
         let data = if woff::is_woff(data) {
@@ -190,10 +203,6 @@ impl TextContext {
         if !sfnt {
             return false;
         }
-        let entry = (family.to_owned(), key.to_owned());
-        if self.web_fonts.contains(&entry) {
-            return true;
-        }
         let info = FontInfoOverride {
             family_name: Some(family),
             width: None,
@@ -208,7 +217,6 @@ impl TextContext {
         if added.is_empty() {
             return false;
         }
-        self.web_fonts.insert(entry);
         // A new font can change which face any text is shaped with.
         self.shaped.clear();
         self.fonts_version += 1;
@@ -280,6 +288,11 @@ mod tests {
         }
         let broken = Arc::new(b"wOF2 en miettes".to_vec());
         assert!(!cx.register_web_font("x", "x", &broken));
+        // The answer is kept: the file is not read again.
+        let version = cx.fonts_version;
+        assert!(!cx.register_web_font("x", "x", &broken));
+        assert!(cx.register_web_font("woff", "woff", &broken));
+        assert_eq!(cx.fonts_version, version);
     }
 
     #[test]
