@@ -2656,6 +2656,8 @@ impl Engine<'_> {
         // next one: only then does the collapsing need this help, and the
         // text is otherwise left whole, with its wrap opportunities.
         let mut hidden = true;
+        // True when the last thing on the line is an inline box.
+        let mut after_box = false;
         let spacer_style = |width: f32, wraps: bool, brush: Option<TextBrush>| TextStyle {
             font_size: 0.0,
             line_height: ParleyLineHeight::Absolute(0.0),
@@ -2735,6 +2737,7 @@ impl Engine<'_> {
                     };
                     if !text.is_empty() {
                         hidden = false;
+                        after_box = false;
                         after_space = text.ends_with('\u{2028}')
                             || (collapses && text.ends_with(COLLAPSIBLE));
                     }
@@ -2761,6 +2764,14 @@ impl Engine<'_> {
                     let Some(Fragment::Box(b)) = boxes.get(*index) else {
                         continue;
                     };
+                    // Two boxes side by side can be on different lines, unless
+                    // `white-space` keeps them together: a spacer without
+                    // width does.
+                    let wraps = closing.last().map_or(root_wraps, |(_, _, wraps)| *wraps);
+                    if after_box && !wraps {
+                        spacer!(0.0, false);
+                    }
+                    after_box = true;
                     after_space = false;
                     hidden = false;
                     let margin = edges_px(b.style.margin, width);
@@ -3456,6 +3467,58 @@ mod tests {
         // A column stretches it, without changing what it asks for.
         assert_eq!(size("column"), (200.0, 100.0));
         assert_eq!(size("nested"), (80.0, 40.0));
+    }
+
+    #[test]
+    fn clamped_and_overflowing_lines_end_with_an_ellipsis() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;font:10px/20px sans-serif} p{margin:0} b{display:inline-block;width:40px;height:10px}
+               .e{width:100px;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+               .c{width:100px;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2}</style>
+             <div id=fits class=e><b></b></div><div id=long class=e><b></b> <b></b> <b></b></div>
+             <div id=seen class=e style='overflow:visible'><b></b> <b></b> <b></b></div>
+             <div id=two class=c><b></b><b></b><b></b><b></b></div>
+             <div id=four class=c><b></b><b></b><b></b><b></b><b></b><b></b><b></b></div>
+             <div id=parts class=c><p>x</p><p>y</p><p>z</p></div>
+             <div id=off class=c style='display:block'>x<br>y<br>z</div>
+             <div id=flex class=c style='-webkit-line-clamp:none'><p>x</p><p>y</p><p>z</p></div>",
+            800.0,
+        );
+        fn texts<'a>(b: &'a BoxFragment, out: &mut Vec<&'a TextFragment>) {
+            for child in b.children.iter() {
+                match child {
+                    Fragment::Box(b) => texts(b, out),
+                    Fragment::Text(t) => out.push(t),
+                }
+            }
+        }
+        // Height of the box, lines with an ellipsis, and boxes left out, for
+        // each text it holds.
+        let of = |id: &str| {
+            let b = find(&doc, tree.root.as_ref().expect("root"), id).expect("box");
+            let mut all = Vec::new();
+            texts(b, &mut all);
+            let cuts: Vec<_> = all
+                .iter()
+                .map(|t| {
+                    let lines: Vec<usize> = t.cuts.lines.iter().map(|cut| cut.line).collect();
+                    (lines, t.cuts.boxes.clone())
+                })
+                .collect();
+            (b.border_box.h, cuts)
+        };
+        let whole = || (vec![], vec![]);
+        assert_eq!(of("fits"), (20.0, vec![whole()]));
+        assert_eq!(of("long"), (20.0, vec![(vec![0], vec![2])]));
+        assert_eq!(of("seen"), (20.0, vec![whole()]));
+        assert_eq!(of("two"), (40.0, vec![whole()]));
+        assert_eq!(of("four"), (40.0, vec![(vec![1], vec![4, 5, 6])]));
+        assert_eq!(
+            of("parts"),
+            (40.0, vec![whole(), (vec![0], vec![]), whole()])
+        );
+        assert_eq!(of("off").0, 60.0);
+        assert_eq!(of("flex").0, 60.0);
     }
 
     #[test]

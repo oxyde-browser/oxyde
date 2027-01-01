@@ -915,9 +915,15 @@ impl ComputedStyle {
                 Display::Flex
             };
         }
-        if self.box_vertical {
-            self.flex_direction = FlexDirection::Column;
-        }
+        // The properties of the flex containers of today are not for it.
+        self.flex_direction = if self.box_vertical {
+            FlexDirection::Column
+        } else {
+            FlexDirection::Row
+        };
+        self.flex_wrap = FlexWrap::NoWrap;
+        self.align_items = Alignment::Normal;
+        self.justify_content = Alignment::Normal;
     }
 
     /// True if the width of the box does not hang on what it holds
