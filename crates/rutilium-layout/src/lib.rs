@@ -457,7 +457,9 @@ pub fn paint_order<'a>(children: &'a [Fragment], order: &[u32]) -> Vec<&'a Fragm
     // Une boîte transformée s'empile comme une boîte positionnée.
     let layer = |fragment: &Fragment| match fragment {
         Fragment::Box(b)
-            if b.style.is_positioned() || b.style.is_stacked_item() || b.style.holds_out_of_flow() =>
+            if b.style.is_positioned()
+                || b.style.is_stacked_item()
+                || b.style.holds_out_of_flow() =>
         {
             Some((b.style.z_index.unwrap_or(0), b.rank(order)))
         }

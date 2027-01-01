@@ -714,7 +714,11 @@ fn lerp_filter(a: Option<&Filters>, b: Option<&Filters>, t: f32) -> Option<Optio
             _ => return None,
         })
     };
-    a.iter().zip(&b).map(between).collect::<Option<Arc<Filters>>>().map(Some)
+    a.iter()
+        .zip(&b)
+        .map(between)
+        .collect::<Option<Arc<Filters>>>()
+        .map(Some)
 }
 
 /// Écrit dans `out` la valeur de `property` interpolée entre `from` et `to`
@@ -893,12 +897,10 @@ fn interpolate(
         Longhand::Transform => {
             out.transform = lerp_transform(from.transform.as_deref(), to.transform.as_deref(), t);
         }
-        Longhand::Filter => {
-            match lerp_filter(from.filter.as_deref(), to.filter.as_deref(), t) {
-                Some(filter) => out.filter = filter,
-                None => discrete(out),
-            }
-        }
+        Longhand::Filter => match lerp_filter(from.filter.as_deref(), to.filter.as_deref(), t) {
+            Some(filter) => out.filter = filter,
+            None => discrete(out),
+        },
         Longhand::Translate => out.translate = lerp_single(from.translate, to.translate, t),
         Longhand::Rotate => out.rotate = lerp_single(from.rotate, to.rotate, t),
         Longhand::Scale => out.scale = lerp_single(from.scale, to.scale, t),

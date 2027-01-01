@@ -13,6 +13,7 @@
 
 mod background;
 mod corners;
+mod filter;
 pub mod wire;
 
 pub use background::GradientFill;
@@ -1230,7 +1231,10 @@ fn hoistable(fragment: &Fragment) -> bool {
 
 /// See [`hoistable`].
 fn stacks(b: &BoxFragment) -> bool {
-    b.style.is_positioned() || b.style.is_stacked_item() || transformed(b)
+    b.style.is_positioned()
+        || b.style.is_stacked_item()
+        || transformed(b)
+        || b.style.filter.is_some()
 }
 
 /// Vrai si la boîte porte une transformation, même sans effet (`transform`,
@@ -1385,7 +1389,9 @@ fn paint_box(
             .push(DisplayItem::PushTransform { matrix: matrix.0 });
     }
     let masked = background::has_mask(style);
-    let translucent = style.opacity < 1.0 || masked;
+    let filters = style.filter.as_deref().unwrap_or_default();
+    let alpha = style.opacity * filter::opacity(filters);
+    let translucent = alpha < 1.0 || masked;
     if translucent {
         // Le calque couvre largement la boîte : son contenu peut en déborder.
         let margin = 100_000.0;
@@ -1396,9 +1402,10 @@ fn paint_box(
                 w: b.border_box.w + 2.0 * margin,
                 h: b.border_box.h + 2.0 * margin,
             },
-            alpha: style.opacity,
+            alpha,
         });
     }
+    let filtered = list.items.len();
     if style.visibility == Visibility::Visible {
         paint_decorations(list, b, images, frames);
     }
@@ -1513,6 +1520,11 @@ fn paint_box(
     }
     if masked {
         background::paint_mask(list, b);
+    }
+    if !filters.is_empty() {
+        let mut group = list.items.split_off(filtered);
+        filter::apply(filters, style.color, &mut group);
+        list.items.append(&mut group);
     }
     if translucent {
         list.items.push(DisplayItem::PopClip);
