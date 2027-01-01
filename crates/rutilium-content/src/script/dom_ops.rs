@@ -241,6 +241,7 @@ pub(super) fn insert_adjacent_html(vm: &mut Vm, this: &Value, args: &[Value]) ->
         .into_iter()
         .map(|child| h.doc.import(&fragment, child))
         .collect();
+    super::scripts::note_read(h, &nodes);
     insert_adjacent(vm, element, &position, &nodes)?;
     Ok(Value::Undefined)
 }
