@@ -4183,7 +4183,10 @@ impl Page {
                 .get(&node)
                 .and_then(|slot| Some(slot.image.clone()?.with_density(slot.density)))
                 .or_else(|| canvases.get(&node).cloned())
-                .or_else(|| svgs.get(&node).map(|(_, image)| image.clone()))
+                .or_else(|| {
+                    svgs.get(&node)
+                        .map(|(_, image)| image.clone().for_its_box())
+                })
         };
         self.list = rutilium_paint::paint_with(
             &tree,
@@ -9038,7 +9041,7 @@ mod tests {
         use rutilium_paint::DisplayItem;
         let mut text = TextContext::new();
         let mut p = page(
-            "<body style='margin:0;color:rgb(0,128,0)'>             <svg id=a viewBox='0 0 10 5' style='display:block;width:100px'>               <title>pas de texte</title><rect width='5' height='5' fill='currentColor'/>\n               <text y='4' font-size='1'>ni ici</text></svg>             <svg id=b width='30' height='20' style='display:block'><circle r='5'/></svg>",
+            "<body style='margin:0;color:rgb(0,128,0)'>             <svg id=a viewBox='0 0 10 5' style='display:block;width:100px'>               <title>pas de texte</title><rect width='5' height='5' fill='currentColor'/>\n               <text y='4' font-size='1'>ni ici</text></svg>             <svg id=b width='30' height='20' style='display:block;object-fit:none;object-position:9px 9px'><circle r='5'/></svg>",
         );
         p.update(&mut text, VIEWPORT);
         let images: Vec<(f32, f32, f32, f32, u32, u32)> = p

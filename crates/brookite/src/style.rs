@@ -478,6 +478,10 @@ pub struct ComputedStyle {
     pub color: Color,
     /// `background-color`
     pub background_color: Color,
+    /// `stop-color` of a gradient stop.
+    pub stop_color: Color,
+    /// `stop-opacity` (0–1).
+    pub stop_opacity: f32,
     /// `font-size`, en pixels.
     pub font_size: f32,
     /// `font-weight` (1–1000).
@@ -707,6 +711,8 @@ impl ComputedStyle {
             display: Display::Inline,
             color: Color::BLACK,
             background_color: Color::TRANSPARENT,
+            stop_color: Color::BLACK,
+            stop_opacity: 1.0,
             font_size: 16.0,
             font_weight: 400.0,
             italic: false,
@@ -1199,6 +1205,8 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         }
         Longhand::Color => style.color = from.color,
         Longhand::BackgroundColor => style.background_color = from.background_color,
+        Longhand::StopColor => style.stop_color = from.stop_color,
+        Longhand::StopOpacity => style.stop_opacity = from.stop_opacity,
         Longhand::FontSize => style.font_size = from.font_size,
         Longhand::FontWeight => style.font_weight = from.font_weight,
         Longhand::FontStyle => style.italic = from.italic,
@@ -1488,6 +1496,16 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             Value::CurrentColor => style.background_color = style.color,
             _ => {}
         },
+        Longhand::StopColor => match &decl.value {
+            Value::Color(c) => style.stop_color = *c,
+            Value::CurrentColor => style.stop_color = style.color,
+            _ => {}
+        },
+        Longhand::StopOpacity => {
+            if let Value::Number(n) = &decl.value {
+                style.stop_opacity = *n;
+            }
+        }
         Longhand::FontSize => {
             if let Some(px) = font_size_px(&decl.value, cx) {
                 style.font_size = px.max(0.0);
@@ -2161,7 +2179,7 @@ pub fn ua_attributes() -> &'static [String] {
 }
 
 /// Attributs de présentation SVG repris tels quels comme déclarations.
-const SVG_PRESENTATION: [&str; 18] = [
+const SVG_PRESENTATION: [&str; 20] = [
     "font-family",
     "font-weight",
     "font-style",
@@ -2170,6 +2188,8 @@ const SVG_PRESENTATION: [&str; 18] = [
     "stroke-width",
     "fill-opacity",
     "stroke-opacity",
+    "stop-color",
+    "stop-opacity",
     "fill-rule",
     "stroke-linecap",
     "stroke-linejoin",
@@ -2671,10 +2691,13 @@ impl StyleMap {
         self.pseudo.get(&(id.index(), which))
     }
 
-    /// Vrai si au moins un pseudo-élément a un contenu.
+    /// Vrai si au moins un pseudo-élément a un contenu : `::before` ou
+    /// `::after`.
     #[must_use]
     pub fn has_pseudo(&self) -> bool {
-        !self.pseudo.is_empty()
+        self.pseudo
+            .keys()
+            .any(|(_, which)| *which != PseudoElement::Placeholder)
     }
 
     /// Calls `f` with the index of each node whose style is not the one it
@@ -2718,7 +2741,12 @@ impl StyleMap {
         }
         Self {
             styles,
-            pseudo: HashMap::new(),
+            pseudo: self
+                .pseudo
+                .iter()
+                .filter(|((_, which), _)| *which == PseudoElement::Placeholder)
+                .map(|(key, style)| (*key, Arc::clone(style)))
+                .collect(),
         }
     }
 }
@@ -3143,7 +3171,7 @@ struct Entry {
     /// Style of the element, animations included.
     output: Arc<ComputedStyle>,
     /// `::before` and `::after`, when they have a content.
-    generated: [Option<Arc<ComputedStyle>>; 2],
+    generated: [Option<Arc<ComputedStyle>>; 3],
     /// False if no rule reaches `::before` nor `::after`.
     has_generated_rules: bool,
     /// A declaration names a value of the parent (`inherit`): the style
@@ -3526,7 +3554,7 @@ fn cascade(
                 &mut candidates,
             )
         } else {
-            ([None, None], false)
+            ([None, None, None], false)
         };
         for (which, generated) in GENERATED.into_iter().zip(&generated) {
             if let Some(generated) = generated {
@@ -3556,8 +3584,19 @@ fn cascade(
     map
 }
 
-/// Pseudo-elements that can have a content.
-const GENERATED: [PseudoElement; 2] = [PseudoElement::Before, PseudoElement::After];
+/// Pseudo-elements that can have a style.
+const GENERATED: [PseudoElement; 3] = [
+    PseudoElement::Before,
+    PseudoElement::After,
+    PseudoElement::Placeholder,
+];
+
+/// Colour of the hint of a field, unless the page gives it another.
+pub const PLACEHOLDER_COLOR: Color = Color::rgb(0x75, 0x75, 0x75);
+
+/// What the user agent says of `::placeholder`.
+static PLACEHOLDER: LazyLock<Vec<Declaration>> =
+    LazyLock::new(|| parse_declarations(&tokenize("color: #757575")));
 
 /// Style of the element at `place`, child of an element of style `parent`,
 /// animations left out.
@@ -3676,8 +3715,8 @@ fn element_style(
 }
 
 /// Styles of the `::before` and `::after` of the element at `place`, of
-/// style `style`, when they have a content; and whether any rule reaches
-/// them.
+/// style `style`, when they have a content, and of its `::placeholder` when
+/// it is a field that a rule reaches; and whether any rule reaches them.
 fn generated_styles(
     doc: &Document,
     author_sheets: &[Stylesheet],
@@ -3686,7 +3725,7 @@ fn generated_styles(
     style: &ComputedStyle,
     root_font_size: f32,
     candidates: &mut Vec<usize>,
-) -> ([Option<Arc<ComputedStyle>>; 2], bool) {
+) -> ([Option<Arc<ComputedStyle>>; 3], bool) {
     let Place {
         node,
         element: el,
@@ -3694,9 +3733,13 @@ fn generated_styles(
         tree,
         ..
     } = *place;
-    let mut out = [None, None];
+    let mut out = [None, None, None];
     let mut reached = false;
     for (which, slot) in GENERATED.into_iter().zip(&mut out) {
+        let hint = which == PseudoElement::Placeholder;
+        if hint && !el.is_html("input") && !el.is_html("textarea") {
+            continue;
+        }
         let mut matched: Vec<Matched<'_>> = Vec::new();
         let mut order = 0u32;
         prepared.agent_generated.candidates(el, top, candidates);
@@ -3729,10 +3772,19 @@ fn generated_styles(
             continue;
         }
         reached = true;
+        if hint {
+            matched.extend(PLACEHOLDER.iter().map(|declaration| Matched {
+                rank: 0,
+                layer: UNLAYERED,
+                specificity: 0,
+                order: 0,
+                declaration,
+            }));
+        }
         sort_cascade(&mut matched);
         let mut size = root_font_size;
         let generated = style_from(&matched, style, &mut size, false, prepared.viewport).style;
-        if generated.content.is_some() {
+        if hint || generated.content.is_some() {
             *slot = Some(Arc::new(generated));
         }
     }
@@ -4143,6 +4195,29 @@ mod tests {
                 .map(|t| crate::custom::serialize(t)),
             Some("calc(2 * 4px)".to_owned())
         );
+    }
+
+    #[test]
+    fn the_hint_of_a_field_has_its_own_style() {
+        let (doc, map) = styled(
+            "<style>.a::placeholder { opacity: 0 } .b::-webkit-input-placeholder { color: inherit }
+               ::placeholder { font-size: 20px }</style>
+             <input class=a style='color:red'><textarea class=b style='color:red'></textarea><p>",
+        );
+        let hint = |tag: &str| {
+            let node = doc
+                .descendants(doc.root())
+                .find(|n| doc.element(*n).is_some_and(|e| e.name == tag))
+                .expect(tag);
+            map.pseudo(node, PseudoElement::Placeholder).cloned()
+        };
+        let a = hint("input").expect("a field");
+        assert_eq!((a.color, a.opacity), (PLACEHOLDER_COLOR, 0.0));
+        assert_eq!(a.font_size, 20.0);
+        let b = hint("textarea").expect("a field");
+        assert_eq!(b.color, Color::rgb(255, 0, 0));
+        assert!(hint("p").is_none());
+        assert!(!map.has_pseudo(), "nothing to generate");
     }
 
     #[test]

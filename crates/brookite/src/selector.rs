@@ -169,6 +169,8 @@ pub enum PseudoElement {
     Before,
     /// `::after`
     After,
+    /// `::placeholder`: the hint of an empty field.
+    Placeholder,
 }
 
 /// Pseudo-élément nommé `name` (en minuscules), s'il est géré.
@@ -176,6 +178,7 @@ fn pseudo_element(name: &str) -> Option<PseudoElement> {
     match name {
         "before" => Some(PseudoElement::Before),
         "after" => Some(PseudoElement::After),
+        "placeholder" | "-webkit-input-placeholder" => Some(PseudoElement::Placeholder),
         _ => None,
     }
 }

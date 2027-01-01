@@ -261,11 +261,18 @@ impl Image {
         Self(self.0, density)
     }
 
-    /// Width and height in CSS pixels.
+    /// The same image, drawn for its box: `object-fit` and `object-position`
+    /// do not apply to it.
+    #[must_use]
+    pub fn for_its_box(self) -> Self {
+        self.with_density(0.0)
+    }
+
+    /// Width and height in CSS pixels; `None` if it was drawn for its box.
     #[must_use]
     #[expect(clippy::cast_precision_loss, reason = "sides of at most 16,384 pixels")]
-    pub fn natural_size(&self) -> (f32, f32) {
-        (self.0.width as f32 / self.1, self.0.height as f32 / self.1)
+    pub fn natural_size(&self) -> Option<(f32, f32)> {
+        (self.1 > 0.0).then(|| (self.0.width as f32 / self.1, self.0.height as f32 / self.1))
     }
 
     /// Largeur en pixels.
@@ -1652,7 +1659,9 @@ fn paint_decorations(
         let rect = content_rect(b);
         if rect.w > 0.0 && rect.h > 0.0 {
             // `border-radius` découpe aussi le contenu d'un élément remplacé.
-            let place = background::fitted(b, rect, image.natural_size());
+            let place = image
+                .natural_size()
+                .map_or(rect, |natural| background::fitted(b, rect, natural));
             let overflows = place.x < rect.x
                 || place.y < rect.y
                 || place.x + place.w > rect.x + rect.w
@@ -1816,7 +1825,7 @@ mod tests {
             let mut text = rutilium_text::TextContext::new();
             let tree =
                 rutilium_layout::layout_document(&doc, &styles, &mut text, viewport, &|node| {
-                    img(node).then(|| image.natural_size())
+                    image.natural_size().filter(|_| img(node))
                 });
             let list = paint(
                 &tree,
