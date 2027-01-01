@@ -1391,7 +1391,8 @@ nothing has been linked or run on a real machine of these systems):
 
 Rustine is a small Linux system whose first program is written in Rust, for a 32-bit ARM
 phone with 1 GB of memory and a screen 720 pixels wide. It has no
-graphics driver so far: programs write their pixels to `/dev/fb0`. What works there will work on any larger phone.
+graphics driver so far: programs write their pixels to `/dev/fb0`. What
+runs within these limits leaves room on a more powerful phone.
 
 Starting state, tried on 1 January 2027: with the system font lookup of `parley` turned off,
 the engine (`rutilium-content`, `sagenite`, `rutilium-ui`, `rutilium-storage`) compiles for
