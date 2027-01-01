@@ -2536,6 +2536,34 @@ fn nested_parentheses_that_are_not_parameters_are_read_once() {
 }
 
 #[test]
+fn a_spent_budget_is_extended_for_a_while() {
+    use std::time::Duration;
+    let long = "var n = 0; for (var i = 0; i < 100000; i++) n++; n";
+    let run = |vm: &mut Vm, source: &str, extension: u64, time: Duration| {
+        vm.set_budget(Some(1_000));
+        vm.allow_extension(extension, time);
+        let result = vm.eval(source);
+        (result.ok(), vm.was_interrupted())
+    };
+    let mut vm = Vm::new();
+    let minute = Duration::from_secs(60);
+    let done = (Some(Value::Number(100_000.0)), false);
+    assert_eq!(run(&mut vm, long, 10_000_000, minute), done);
+    // Too few instructions, or no time left.
+    assert_eq!(run(&mut vm, long, 10_000, minute), (None, true));
+    assert_eq!(run(&mut vm, long, 10_000_000, Duration::ZERO), (None, true));
+    // Native loops draw on it too, and nothing revives a stopped script.
+    let native = "[].indexOf.call({ length: 200000 }, 1)";
+    let absent = (Some(Value::Number(-1.0)), false);
+    assert_eq!(run(&mut vm, native, 10_000_000, minute), absent);
+    assert_eq!(run(&mut vm, native, 10_000, minute), (None, true));
+    assert!(vm.eval("for (;;) {}").is_err());
+    // A new budget does not inherit the extension.
+    vm.set_budget(Some(1_000));
+    assert!(vm.eval(long).is_err());
+}
+
+#[test]
 fn native_calls_nest_deeper_than_the_fixed_bound_on_a_script_thread() {
     // 1 000 levels of script → native → script: fine on the large stack.
     let source = "function g(n) { return n === 0 ? 0 : [n].map(() => g(n - 1))[0] + 1; } g(1000)";
