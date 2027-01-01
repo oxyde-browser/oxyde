@@ -54,9 +54,11 @@ pub enum Change {
         /// The nodes removed.
         removed: Vec<NodeId>,
     },
-    /// The focus, the selection of a field or the state of an element
-    /// ([`crate::STATE_MODAL`]…) changed, or a shadow tree was attached.
-    State,
+    /// The element `0` received or lost the focus, or its selection or its
+    /// state ([`crate::STATE_MODAL`]…) changed.
+    State(NodeId),
+    /// A shadow tree was attached to the element `0`.
+    Shadow(NodeId),
 }
 
 /// The changes of a document, oldest first.

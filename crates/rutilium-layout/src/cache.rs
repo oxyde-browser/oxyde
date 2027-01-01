@@ -78,6 +78,8 @@ struct Known {
     version: u64,
     viewport: (u32, u32),
     fonts: u64,
+    /// Whether the document had shadow trees.
+    flat: bool,
     styles: StyleMap,
     /// Sizes of the images and other replaced elements.
     sizes: HashMap<NodeId, (f32, f32)>,
@@ -182,6 +184,7 @@ impl LayoutCache {
             version: doc.version(),
             viewport: window,
             fonts,
+            flat: doc.has_shadow_roots(),
             styles: styles.clone(),
             sizes,
         });
@@ -232,8 +235,17 @@ impl LayoutCache {
                         }
                     }
                 }
-                // Focus, state of a control, new shadow tree.
-                Change::State => return None,
+                // The caret, the list of a control.
+                Change::State(node) => marked.mark(self, doc, *node),
+                // With its first shadow tree, a document is read otherwise.
+                Change::Shadow(_) if !known.flat => return None,
+                Change::Shadow(host) => {
+                    marked.mark(self, doc, *host);
+                    for child in doc.children(*host) {
+                        marked.mark(self, doc, child);
+                    }
+                    slots = true;
+                }
             }
         }
         styles.each_difference(&known.styles, |node, which| {
