@@ -419,7 +419,7 @@ impl Stale {
         self.nodes.get(node.index()).copied().unwrap_or(true)
     }
 
-    fn insert(&mut self, node: NodeId) {
+    pub(crate) fn insert(&mut self, node: NodeId) {
         if let Some(slot) = self.nodes.get_mut(node.index()) {
             *slot = true;
         }

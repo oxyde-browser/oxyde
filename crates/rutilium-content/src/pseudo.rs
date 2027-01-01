@@ -101,7 +101,7 @@ fn materialize(
     if wanted.is_empty() {
         return None;
     }
-    let mut copy = doc.clone();
+    let mut copy = doc.displayed_copy();
     // Nodes outside the tree fill the room up to the first index.
     for _ in copy.len()..cache.generated_base(doc.len()) {
         copy.create_comment("");

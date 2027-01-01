@@ -458,3 +458,94 @@ fn a_change_of_the_media_of_a_sheet_is_seen() {
         assert_same(&doc, &cached, &fresh, media);
     }
 }
+
+/// A sheet comes, goes, or is replaced: what the others give is kept, and
+/// the result is still the one of a computation from scratch.
+#[test]
+fn cached_styles_follow_the_sheets() {
+    for seed in 1..=300u64 {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut doc = rutilium_html::parse_document(
+            "<!doctype html><body><div class=a><p class=b>t</p><p slot=1>u</p></div>\
+             <div><span class=c></span></div><p>v</p>",
+        );
+        let hosts: Vec<NodeId> = doc
+            .descendants(doc.root())
+            .filter(|n| doc.element(*n).is_some_and(|e| e.is_html("div")))
+            .collect();
+        let mut nodes: Vec<NodeId> = doc
+            .descendants(doc.root())
+            .filter(|n| doc.element(*n).is_some_and(|e| !e.is_html("html")))
+            .collect();
+        let mut scopes = vec![None];
+        let mut sheets = vec![some_rules(SHEET, &mut random)];
+        let mut cache = StyleCache::default();
+        for step in 0..60 {
+            let mut done = format!("seed {seed} step {step}:");
+            if step == 5 || step == 30 {
+                let host = hosts[usize::from(step == 30)];
+                let root = doc.attach_shadow(host, true).expect("in the test page");
+                for (tag, class) in [("div", "b"), ("slot", "b"), ("p", "c"), ("slot", "a")] {
+                    let node = doc.create_element(tag, Namespace::Html, Vec::new());
+                    doc.set_attr(node, "class", class);
+                    doc.append_child(root, node);
+                    nodes.push(node);
+                }
+                scopes.push(Some(root));
+                done += " new shadow tree";
+            }
+            for _ in 0..random.below(3) {
+                done += " ";
+                done += &mutate(&mut doc, &mut nodes, &mut random);
+            }
+            for _ in 0..random.below(3) {
+                let at = random.below(sheets.len() + 1);
+                let scope = scopes[random.below(scopes.len())];
+                let rules = if scope.is_some() { INNER } else { SHEET };
+                match random.below(6) {
+                    0..=2 => {
+                        let sheet = some_rules(rules, &mut random);
+                        sheets.insert(at, Stylesheet { scope, ..sheet });
+                        done += &format!(" sheet {at} in");
+                    }
+                    3 if at < sheets.len() => {
+                        sheets.remove(at);
+                        done += &format!(" sheet {at} out");
+                    }
+                    4 if at < sheets.len() => {
+                        // The same rules a second time.
+                        sheets.push(sheets[at].clone());
+                        done += &format!(" sheet {at} again");
+                    }
+                    5 if at < sheets.len() => {
+                        sheets.swap(0, at);
+                        done += &format!(" sheet {at} first");
+                    }
+                    _ => {}
+                }
+            }
+            let fresh = compute_styles(&doc, &sheets, VIEWPORT);
+            let cached = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache);
+            assert_same(&doc, &cached, &fresh, &done);
+        }
+    }
+}
+
+#[test]
+fn a_new_sheet_only_counts_for_what_it_reaches() {
+    let doc = rutilium_html::parse_document("<!doctype html><body><p>t</p><p class=k>u</p>");
+    let found: Vec<NodeId> = doc
+        .descendants(doc.root())
+        .filter(|n| doc.element(*n).is_some_and(|e| e.is_html("p")))
+        .collect();
+    let mut sheets = vec![parse_stylesheet("p { margin: 1px }")];
+    let mut cache = StyleCache::default();
+    let start = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache);
+    sheets.push(parse_stylesheet(".k { color: blue }"));
+    let after = compute_styles_cached(&doc, &sheets, VIEWPORT, None, &mut cache);
+    assert_eq!(style_ptr(&start, found[0]), style_ptr(&after, found[0]));
+    assert_eq!(
+        after.get(found[1]).expect("in the test page").color,
+        crate::Color::rgb(0, 0, 255)
+    );
+}

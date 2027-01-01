@@ -830,27 +830,80 @@ impl Document {
             .element(node)
             .and_then(|e| e.attr("slot"))
             .unwrap_or("");
+        self.first_slot(root, wanted)
+    }
+
+    /// First slot called `name` in the shadow tree of root `root`.
+    fn first_slot(&self, root: NodeId, name: &str) -> Option<NodeId> {
         self.descendants(root).find(|n| {
             self.element(*n)
-                .is_some_and(|e| e.is_html("slot") && e.attr("name").unwrap_or("") == wanted)
+                .is_some_and(|e| e.is_html("slot") && e.attr("name").unwrap_or("") == name)
         })
+    }
+
+    /// A copy of the document to lay out: the nodes keep their indexes, but
+    /// those that stand in no displayed tree are left empty, and nothing is
+    /// kept of what only scripts see (ranges, observers, custom elements).
+    /// A page that lives long has many more of those nodes than others.
+    #[must_use]
+    pub fn displayed_copy(&self) -> Self {
+        let mut nodes: Vec<Node> = self
+            .nodes
+            .iter()
+            .map(|node| Node {
+                data: NodeData::Comment(String::new()),
+                ..*node
+            })
+            .collect();
+        let trees = std::iter::once(self.root()).chain(self.shadow_hosts.keys().copied());
+        for root in trees {
+            for node in std::iter::once(root).chain(self.descendants(root)) {
+                if let Some(copy) = nodes.get_mut(node.index()) {
+                    copy.data = self.node(node).data.clone();
+                }
+            }
+        }
+        Self {
+            nodes,
+            quirks_mode: self.quirks_mode,
+            namespaces: self.namespaces.clone(),
+            xml_documents: self.xml_documents.clone(),
+            focus: self.focus,
+            caret: self.caret,
+            anchor: self.anchor,
+            shadow_roots: self.shadow_roots.clone(),
+            shadow_hosts: self.shadow_hosts.clone(),
+            states: self.states.clone(),
+            version: self.version,
+            changes: self.changes.clone(),
+            ..Self::new()
+        }
     }
 
     /// Nœuds distribués dans l'emplacement `slot`, dans l'ordre des enfants
     /// de l'hôte ; vide si `slot` n'est pas un `<slot>` d'un arbre fantôme.
     #[must_use]
     pub fn assigned_nodes(&self, slot: NodeId) -> Vec<NodeId> {
-        let is_slot = self.element(slot).is_some_and(|e| e.is_html("slot"));
-        let Some(host) = self
-            .containing_shadow_root(slot)
-            .filter(|_| is_slot)
-            .and_then(|root| self.shadow_host(root))
-        else {
+        let Some(element) = self.element(slot).filter(|e| e.is_html("slot")) else {
             return Vec::new();
         };
-        self.children(host)
-            .filter(|n| self.assigned_slot(*n) == Some(slot))
-            .collect()
+        let Some(root) = self.containing_shadow_root(slot) else {
+            return Vec::new();
+        };
+        let Some(host) = self.shadow_host(root) else {
+            return Vec::new();
+        };
+        let name = element.attr("name").unwrap_or("");
+        let asks = |n: &NodeId| match self.element(*n) {
+            Some(e) => e.attr("slot").unwrap_or("") == name,
+            None => self.text(*n).is_some() && name.is_empty(),
+        };
+        let assigned: Vec<NodeId> = self.children(host).filter(asks).collect();
+        // Of several slots of that name, the first one takes them all.
+        if assigned.is_empty() || self.first_slot(root, name) != Some(slot) {
+            return Vec::new();
+        }
+        assigned
     }
 
     /// Enfants de `node` dans l'arbre aplati, celui que l'on affiche : ceux
@@ -1623,6 +1676,47 @@ mod tests {
         assert_eq!(doc.descendants(root).collect::<Vec<_>>(), vec![a, b, c, d]);
         assert_eq!(doc.descendants(a).collect::<Vec<_>>(), vec![b, c]);
         assert_eq!(doc.ancestors(c).collect::<Vec<_>>(), vec![b, a, root]);
+    }
+
+    #[test]
+    fn the_first_slot_of_a_name_takes_its_nodes() {
+        let mut doc = Document::new();
+        let root = doc.root();
+        let host = el(&mut doc, "div");
+        doc.append_child(root, host);
+        let shadow = doc.attach_shadow(host, true).expect("a host");
+        let slots: Vec<NodeId> = ["", "n", "n", "none"]
+            .into_iter()
+            .map(|name| {
+                let slot = el(&mut doc, "slot");
+                doc.set_attr(slot, "name", name);
+                doc.append_child(shadow, slot);
+                slot
+            })
+            .collect();
+        let text = doc.create_text("t");
+        let (plain, named) = (el(&mut doc, "p"), el(&mut doc, "p"));
+        doc.set_attr(named, "slot", "n");
+        let comment = doc.create_comment("c");
+        for child in [named, text, comment, plain] {
+            doc.append_child(host, child);
+        }
+        let assigned = |at: usize| doc.assigned_nodes(slots[at]);
+        assert_eq!(assigned(0), vec![text, plain]);
+        assert_eq!(assigned(1), vec![named]);
+        assert!(assigned(2).is_empty() && assigned(3).is_empty());
+        assert!(doc.assigned_nodes(plain).is_empty());
+        assert_eq!(doc.assigned_slot(comment), None);
+
+        // The copy to lay out has the same displayed tree, and nothing of
+        // what stands out of it.
+        let aside = doc.create_text("aside");
+        let copy = doc.displayed_copy();
+        assert_eq!(copy.len(), doc.len());
+        assert_eq!(copy.flat_descendants(root), doc.flat_descendants(root));
+        assert_eq!(copy.text(text), Some("t"));
+        assert_eq!(copy.element(named), doc.element(named));
+        assert_eq!(copy.text(aside), None);
     }
 
     #[test]
