@@ -9,7 +9,7 @@
 //! LIMITS: in quirks mode, the margins that the browser gives to the first
 //! paragraph of a page or of a cell count like any other.
 
-use brookite::{Clear, ComputedStyle, Display, Float, Size};
+use brookite::{Clear, ComputedStyle, Display, Float};
 use rutilium_dom::NodeId;
 
 use crate::{Engine, MAX_DEPTH, Width, edges_px, px, resolve_height, without_box};
@@ -57,9 +57,36 @@ pub(crate) struct Open {
 pub(crate) struct Above {
     /// Its top margin, and those of its content that touch it.
     pub(crate) margins: Margins,
+    /// The same without its bottom margin, if it is one of them.
+    pub(crate) top: Margins,
     /// True if the box takes no height: its bottom margin is then one of
     /// them, as are all those of its content.
     pub(crate) through: bool,
+    /// Width of the floats among its first children, where it is known.
+    floats: f32,
+}
+
+/// Where the margins above a box start: the height at which nothing keeps
+/// them apart any more, and those met so far.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Strut {
+    pub(crate) from: f32,
+    pub(crate) margins: Margins,
+}
+
+impl Strut {
+    /// The same with other margins.
+    pub(crate) fn with(self, margins: Margins) -> Self {
+        Self {
+            from: self.from,
+            margins: self.margins.with(margins),
+        }
+    }
+
+    /// Where the margins end.
+    pub(crate) fn end(self) -> f32 {
+        self.from + self.margins.sum()
+    }
 }
 
 /// [`Above`], with the width and height it was worked out for.
@@ -73,7 +100,7 @@ impl Engine<'_> {
         node: NodeId,
         style: &ComputedStyle,
         mode: Width,
-        cb_h: Option<f32>,
+        (cb_w, cb_h): (f32, Option<f32>),
     ) -> Open {
         let flows = matches!(
             style.display,
@@ -90,47 +117,58 @@ impl Engine<'_> {
             return Open::default();
         }
         let bw = style.border_widths();
-        let none = |size: Size| !matches!(size, Size::Px(v) | Size::Percent(v) if v != 0.0);
-        let top = bw.top == 0.0 && none(style.padding.top);
-        let bottom = bw.bottom == 0.0 && none(style.padding.bottom);
+        let pad = edges_px(style.padding, cb_w);
+        let top = bw.top == 0.0 && pad.top == 0.0;
+        let bottom = bw.bottom == 0.0 && pad.bottom == 0.0;
         let height = resolve_height(style.height, cb_h);
         let free = style.aspect_ratio.is_none()
             && resolve_height(style.min_height, cb_h).is_none_or(|least| least <= 0.0);
+        let none = height.is_none_or(|height| height <= 0.0)
+            || resolve_height(style.max_height, cb_h).is_some_and(|most| most <= 0.0);
         Open {
             top,
             bottom: bottom && height.is_none() && style.aspect_ratio.is_none(),
-            flat: top && bottom && free && height.is_none_or(|height| height <= 0.0),
+            flat: top && bottom && free && none,
         }
     }
 
     /// Margins above the block `node`, of style `style`, in a parent of
-    /// content width `width` and height `height`.
+    /// content width `width` and height `height`, after the margins `strut`.
     pub(crate) fn margins_above(
         &mut self,
         node: NodeId,
         style: &ComputedStyle,
-        width: f32,
-        height: Option<f32>,
+        (width, height): (f32, Option<f32>),
+        strut: Strut,
         depth: usize,
     ) -> Above {
         let space = (width.to_bits(), height.map(f32::to_bits));
-        if let Some((known, above)) = self.tops.get(&node)
+        // Floats hold down what has `clear`, from one place and not another.
+        let keep = self.floats.is_empty();
+        if keep
+            && let Some((known, above)) = self.tops.get(&node)
             && *known == space
         {
             return *above;
         }
-        let open = self.open_edges(node, style, Width::Stretch, height);
+        let open = self.open_edges(node, style, Width::Stretch, (width, height));
+        let own = Margins::default().and(px(style.margin.top, width));
         let mut above = Above {
-            margins: Margins::default().and(px(style.margin.top, width)),
+            margins: own,
+            top: own,
             through: open.flat,
+            floats: 0.0,
         };
         if open.top && depth < MAX_DEPTH {
-            self.margins_of_first(node, style, (width, height), depth, &mut above);
+            self.margins_of_first(node, style, (width, height), strut, depth, &mut above);
         }
+        above.top = above.margins;
         if above.through {
             above.margins = above.margins.and(px(style.margin.bottom, width));
         }
-        self.tops.insert(node, (space, above));
+        if keep {
+            self.tops.insert(node, (space, above));
+        }
         above
     }
 
@@ -140,6 +178,7 @@ impl Engine<'_> {
         node: NodeId,
         style: &ComputedStyle,
         (width, height): (f32, Option<f32>),
+        strut: Strut,
         depth: usize,
         above: &mut Above,
     ) {
@@ -166,6 +205,7 @@ impl Engine<'_> {
             };
             if child_style.float != Float::None {
                 floating = true;
+                above.floats += child_style.width.resolve(inner).unwrap_or(0.0);
                 continue;
             }
             if !self.is_block_level(child, depth) || floating && child_style.clear != Clear::None {
@@ -175,7 +215,25 @@ impl Engine<'_> {
             if child_style.display == Display::Inline {
                 without_box(&mut child_style);
             }
-            let first = self.margins_above(child, &child_style, inner, inner_h, depth + 1);
+            let size = (inner, inner_h);
+            let strut = strut.with(above.margins);
+            let first = self.margins_above(child, &child_style, size, strut, depth + 1);
+            if self
+                .float_clearance(child_style.clear)
+                .is_some_and(|clear| clear > strut.with(first.top).end())
+            {
+                above.through = false;
+                return;
+            }
+            let beside = |width: f32| width + above.floats <= inner + 0.01;
+            if above.floats > 0.0
+                && self.avoids_floats(child, &child_style)
+                && !child_style.width.resolve(inner).is_none_or(beside)
+            {
+                above.through = false;
+                return;
+            }
+            above.floats += first.floats;
             above.margins = above.margins.with(first.margins);
             if !first.through {
                 above.through = false;

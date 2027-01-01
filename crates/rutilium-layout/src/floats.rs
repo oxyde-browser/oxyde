@@ -32,6 +32,21 @@ pub(crate) struct FloatBox {
 }
 
 impl Engine<'_> {
+    /// Whether what goes out of the box of `node` is clipped or scrolled.
+    /// The `overflow` of `<body>` is that of the window, unless the root
+    /// element has one.
+    fn hides_overflow(&self, node: NodeId, style: &ComputedStyle) -> bool {
+        let hides = |style: &ComputedStyle| {
+            style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible
+        };
+        let body = || {
+            let root = self.doc.node(node).parent?;
+            (self.doc.element(node)?.is_html("body") && self.doc.element(root)?.is_html("html"))
+                .then(|| self.style(root))?
+        };
+        hides(style) && body().is_none_or(|root| hides(root))
+    }
+
     /// Vrai si la boîte établit un contexte de formatage de blocs : ses
     /// flottants ne débordent pas d'elle et ceux de l'extérieur ne
     /// l'atteignent pas.
@@ -42,8 +57,8 @@ impl Engine<'_> {
             || style.flex_container
             || style.grid_container
             || style.flow_root
-            || style.overflow_x != Overflow::Visible
-            || style.overflow_y != Overflow::Visible
+            || style.align_content != brookite::Alignment::Normal
+            || self.hides_overflow(node, style)
             || style.contains_width()
             || matches!(
                 style.display,
@@ -66,8 +81,7 @@ impl Engine<'_> {
         style.flex_container
             || style.grid_container
             || style.display == Display::Table
-            || style.overflow_x != Overflow::Visible
-            || style.overflow_y != Overflow::Visible
+            || self.hides_overflow(node, style)
             || style.contains_width()
             || self.intrinsic_size(node, style).is_some()
     }

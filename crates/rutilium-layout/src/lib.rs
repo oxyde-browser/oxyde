@@ -47,7 +47,7 @@ use rutilium_text::parley::{
 };
 use rutilium_text::{TextBrush, TextContext, TextLayout, css_font_family};
 
-use margins::Margins;
+use margins::{Margins, Strut};
 
 /// Profondeur maximale de l'arbre mis en page. Au-delà, les descendants sont
 /// ignorés : la récursion (donc la pile) reste bornée même face à un document
@@ -340,6 +340,7 @@ pub fn layout_document_cached(
         room_h: None,
         awaits_height: false,
         open: margins::Open::default(),
+        strut: margins::Strut::default(),
         escaping: margins::Margins::default(),
         tops: std::collections::HashMap::new(),
         grids: std::collections::HashMap::new(),
@@ -1096,6 +1097,8 @@ struct Engine<'a> {
     /// Edges of the box being laid out that the margins of its children go
     /// through, for [`Engine::layout_children`].
     open: margins::Open,
+    /// Margins above the box being laid out, with it.
+    strut: margins::Strut,
     /// Margins that go through the bottom of the last box laid out.
     escaping: margins::Margins,
     /// Margins above the boxes already looked at.
@@ -1595,8 +1598,9 @@ impl Engine<'_> {
             .establishes_bfc(node, style, mode)
             .then(|| std::mem::take(&mut self.floats));
         let floats_start = self.floats.len();
-        let open = self.open_edges(node, style, mode, cb_h);
+        let open = self.open_edges(node, style, mode, (cb_w, cb_h));
         self.room_h = room_h;
+        let strut = self.strut;
         self.open = open;
         let (mut children, mut content_h) = self.layout_children(
             node,
@@ -1646,6 +1650,7 @@ impl Engine<'_> {
                 self.floats.truncate(floats_start);
                 self.room_h = room_h;
                 self.open = open;
+                self.strut = strut;
                 (children, content_h) = self.layout_children(
                     node,
                     style,
@@ -2219,6 +2224,7 @@ impl Engine<'_> {
     ) -> (Vec<Fragment>, f32) {
         let mut fragments = Vec::new();
         let open = std::mem::take(&mut self.open);
+        let entering = self.strut;
         if depth > MAX_DEPTH {
             return (fragments, 0.0);
         }
@@ -2250,6 +2256,9 @@ impl Engine<'_> {
         // from the top of the box: they are above it, already counted.
         let mut leading = open.top;
         let mut floating = false;
+        // True while the margins at the end are those of an empty box that
+        // `clear` brought down: they do not go through the bottom.
+        let mut held = false;
         let mut run: Vec<NodeId> = Vec::new();
         for child in children {
             // Une boîte hors flux ne prend pas de place : elle attend son bloc
@@ -2288,7 +2297,7 @@ impl Engine<'_> {
                 run.push(child);
                 continue;
             }
-            leading &= !self.flush_inline(
+            if self.flush_inline(
                 &mut run,
                 style,
                 node,
@@ -2298,7 +2307,9 @@ impl Engine<'_> {
                 (width, height),
                 depth,
                 &mut fragments,
-            );
+            ) {
+                (leading, held) = (false, false);
+            }
             let Some(mut child_style) = self.style(child).cloned() else {
                 continue;
             };
@@ -2308,40 +2319,56 @@ impl Engine<'_> {
             }
             let margin_bottom = px(child_style.margin.bottom, width);
             // Fusion des marges entre frères adjacents.
-            let above = self.margins_above(child, &child_style, width, height, depth);
+            let strut = if leading {
+                entering
+            } else {
+                Strut {
+                    from: cursor,
+                    margins: pending_margin,
+                }
+            };
+            let above = self.margins_above(child, &child_style, (width, height), strut, depth);
             // A box moved down by `clear` is not against what is above it.
             leading &= !(floating && child_style.clear != brookite::Clear::None);
-            let gap = if leading {
-                pending_margin
-            } else {
-                pending_margin.with(above.margins)
-            };
-            let mut top = cursor + gap.sum();
+            // `clear` : la boîte passe sous les flottants désignés. Its top
+            // margin then counts for nothing.
+            let under = self.float_clearance(child_style.clear);
+            let clear = under.filter(|clear| *clear > strut.with(above.top).end());
+            leading &= clear.is_none();
+            let mut gap = pending_margin.with(above.margins);
             let (mut band_x, mut band_w) = (x, width);
-            // Vrai si `clear` a fait descendre la boîte : elle a alors un
-            // dégagement, et ses marges ne fusionnent plus à travers elle.
-            let mut cleared = false;
-            if !self.floats.is_empty() {
-                // `clear` : la boîte passe sous les flottants désignés.
-                if let Some(clear) = self.float_clearance(child_style.clear)
-                    && clear > cursor
-                {
-                    top = top.max(clear);
-                    cleared = true;
-                }
+            let avoids = !self.floats.is_empty() && self.avoids_floats(child, &child_style);
+            let needed = match child_style.width {
+                Size::Px(w) => w,
+                _ => 0.0,
+            };
+            if leading {
+                // One that does not fit beside the floats goes under them,
+                // and its margin does not move the box it is in.
+                gap = pending_margin;
+                leading =
+                    !avoids || self.float_fit(cursor, 1.0, needed, x, width).0 - cursor < 0.01;
+            }
+            let mut top = clear.unwrap_or(cursor + gap.sum());
+            if avoids {
                 // Une boîte qui établit son propre contexte se range à côté
                 // des flottants, ou dessous si elle n'y tient pas.
-                if self.avoids_floats(child, &child_style) {
-                    let needed = match child_style.width {
-                        Size::Px(w) => w,
-                        _ => 0.0,
-                    };
-                    let (fit_top, left, right) = self.float_fit(top, 1.0, needed, x, width);
-                    top = fit_top;
-                    band_x = left;
-                    band_w = (right - left).max(0.0);
-                }
+                let (fit_top, left, right) = self.float_fit(top, 1.0, needed, x, width);
+                top = fit_top;
+                band_x = left;
+                band_w = (right - left).max(0.0);
             }
+            self.strut = match clear {
+                _ if leading => strut.with(above.margins),
+                Some(clear) => Strut {
+                    from: clear - above.top.sum(),
+                    margins: above.top,
+                },
+                None => Strut {
+                    from: cursor,
+                    margins: gap,
+                },
+            };
             let space = Space {
                 cb_w: band_w,
                 cb_x: band_x,
@@ -2355,16 +2382,21 @@ impl Engine<'_> {
             let waiting = self.out_of_flow.len();
             let fragment = self.layout_box(child, &child_style, space, depth);
             let escaping = std::mem::take(&mut self.escaping);
-            if above.through && fragment.border_box.h == 0.0 && !cleared {
+            if above.through && fragment.border_box.h == 0.0 {
                 // Bloc vide de hauteur nulle : ses marges haute et basse se
                 // rejoignent et fusionnent avec celles de ses voisins. Un
                 // bloc vide descendu par `clear` compte, lui : c'est ainsi
                 // qu'un conteneur englobe ses flottants (« clearfix »).
+                held |= under.is_some_and(|under| under > cursor);
+                if let Some(clear) = clear {
+                    cursor = clear - above.top.sum();
+                    gap = above.margins;
+                }
                 pending_margin = gap;
             } else {
                 cursor = fragment.border_box.y + fragment.border_box.h;
                 pending_margin = escaping.and(margin_bottom);
-                leading = false;
+                (leading, held) = (false, false);
             }
             let mut fragment = Fragment::Box(fragment);
             // Positionnement relatif : la boîte est décalée après coup, sans
@@ -2384,7 +2416,7 @@ impl Engine<'_> {
             }
             fragments.push(fragment);
         }
-        self.flush_inline(
+        if self.flush_inline(
             &mut run,
             style,
             node,
@@ -2394,8 +2426,10 @@ impl Engine<'_> {
             (width, height),
             depth,
             &mut fragments,
-        );
-        if open.bottom {
+        ) {
+            held = false;
+        }
+        if open.bottom && !held {
             self.escaping = pending_margin;
         } else {
             cursor += pending_margin.sum();
@@ -3329,6 +3363,31 @@ mod tests {
         assert_eq!(tall, (root.0 + 52.0 + 16.0, 50.0), "through the empty box");
         assert_eq!(at("last"), (tall.0 + 53.0, 0.0));
         assert_eq!(at("negative"), (tall.0 + 53.0 - 10.0, 20.0));
+    }
+
+    #[test]
+    fn clear_keeps_margins_apart() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} section{overflow:hidden;width:100px} .f{float:left;width:20px}\
+             .c{clear:left} .h{height:10px}</style>\
+             <section id=a><div class=f style='height:1px'></div><div class=c></div>\
+             <div style='margin-top:99px'></div></section>\
+             <section><div class=f style='height:70px'></div><div id=b>\
+             <div id=b1 class='c h' style='margin-top:25px'></div></div></section>\
+             <section><div class=f style='height:30px'></div><div id=c>\
+             <div id=c1 class='c h' style='margin-top:45px'></div></div></section>\
+             <section><div id=d><div class=f style='width:100px;height:50px'></div>\
+             <div id=d1 class=h style='margin-top:60px;overflow:hidden;width:90px'></div></div></section>",
+            800.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.y, r.h)
+        };
+        assert_eq!(at("a"), (0.0, 100.0), "the last margin stays inside");
+        assert_eq!((at("b"), at("b1")), ((100.0, 80.0), (170.0, 10.0)));
+        assert_eq!((at("c"), at("c1")), ((225.0, 10.0), (225.0, 10.0)));
+        assert_eq!((at("d"), at("d1")), ((235.0, 60.0), (285.0, 10.0)));
     }
 
     #[test]
