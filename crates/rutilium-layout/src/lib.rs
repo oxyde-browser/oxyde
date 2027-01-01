@@ -2660,6 +2660,12 @@ impl Engine<'_> {
         // by the last text, of which there is none at the start: a spacer
         // without width tells it that `white-space` has changed.
         let mut breaks = true;
+        // Out-of-flow elements alone make no line: nothing is put beside them.
+        let has_line = items.iter().any(|item| match item {
+            InlineItem::Box(_) => true,
+            InlineItem::Text(text) => !text.trim_start_matches(COLLAPSIBLE).is_empty(),
+            _ => false,
+        });
         let spacer_style = |width: f32, wraps: bool, brush: Option<TextBrush>| TextStyle {
             font_size: 0.0,
             line_height: ParleyLineHeight::Absolute(0.0),
@@ -2757,7 +2763,7 @@ impl Engine<'_> {
                 }
                 InlineItem::Anchor(index) => {
                     let wraps = closing.last().map_or(root_wraps, |(_, _, wraps)| *wraps);
-                    if breaks != wraps {
+                    if breaks != wraps && has_line {
                         spacer!(0.0, wraps, SPACER_START);
                         hidden = true;
                     }
@@ -3480,6 +3486,30 @@ mod tests {
         // A column stretches it, without changing what it asks for.
         assert_eq!(size("column"), (200.0, 100.0));
         assert_eq!(size("nested"), (80.0, 40.0));
+    }
+
+    #[test]
+    fn an_out_of_flow_element_alone_makes_no_line_under_nowrap() {
+        for content in [
+            "<a>x</a>",
+            " <a>x</a> ",
+            "<span><a>x</a></span>",
+            "<a>x</a><a>y</a>",
+        ] {
+            for mode in ["normal", "nowrap", "pre"] {
+                if mode == "pre" && content.starts_with(' ') {
+                    continue;
+                }
+                let (doc, tree) = layout(
+                    &format!(
+                        "<style>a{{position:absolute}}</style>\
+                         <div id=d style='white-space:{mode}'>{content}</div>"
+                    ),
+                    300.0,
+                );
+                assert_eq!(rect(&doc, &tree, "d").h, 0.0, "{mode}: {content}");
+            }
+        }
     }
 
     #[test]
