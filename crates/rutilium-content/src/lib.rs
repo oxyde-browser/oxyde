@@ -4181,7 +4181,7 @@ impl Page {
         let image_of = |node: NodeId| {
             images
                 .get(&node)
-                .and_then(|slot| slot.image.clone())
+                .and_then(|slot| Some(slot.image.clone()?.with_density(slot.density)))
                 .or_else(|| canvases.get(&node).cloned())
                 .or_else(|| svgs.get(&node).map(|(_, image)| image.clone()))
         };
@@ -4501,7 +4501,10 @@ impl Page {
         };
         let frame_tree =
             rutilium_layout::layout_document(&copy, &styles, text, viewport, &intrinsic);
-        let image_of = |node: NodeId| shown.get(&node).map(|(image, _)| image.clone());
+        let image_of = |node: NodeId| {
+            let (image, density) = shown.get(&node)?;
+            Some(image.clone().with_density(*density))
+        };
         // The background images of the frame that are loaded; one the
         // styles name at this size only is asked for from now on.
         let mut backgrounds = rutilium_paint::BackgroundImages::new();

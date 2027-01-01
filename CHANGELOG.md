@@ -12,6 +12,8 @@ of the version.
 
 ### Added
 
+- `object-fit` and `object-position`: a photo or a logo whose box has another shape is cropped or
+  fitted instead of being stretched.
 - Logical shorthands and sizes: `margin-inline`, `margin-block`, `padding-inline`,
   `padding-block`, `inset-inline`, `inset-block` and their `inset-*-start`/`-end` longhands,
   `border-inline`, `border-block` with their `-width`, `-style` and `-color` forms, and

@@ -13,7 +13,7 @@ use std::sync::{Arc, LazyLock};
 use rutilium_dom::{Document, ElementData, NodeId};
 
 use crate::animation::{AnimationStyle, Animator, Direction, FillMode, TransitionStyle};
-use crate::background::{BackgroundStyle, BoxShadow};
+use crate::background::{BackgroundStyle, BgPosition, BoxShadow};
 use crate::grid::{GridAreas, GridLine, TrackList, TrackSize};
 use crate::invalidation::{Dependencies, Stale, stale_elements};
 use crate::properties::{ContentItem, Declaration, Longhand, Side, Value, parse_declarations};
@@ -181,6 +181,18 @@ pub enum Overscroll {
     Auto,
     Contain,
     None,
+}
+
+/// Computed value of `object-fit`: how an image fills its box.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[allow(missing_docs, reason = "the variants are named after the CSS value")]
+pub enum ObjectFit {
+    #[default]
+    Fill,
+    Contain,
+    Cover,
+    None,
+    ScaleDown,
 }
 
 /// Valeur calculée de `visibility`.
@@ -550,6 +562,10 @@ pub struct ComputedStyle {
     pub overscroll_x: Overscroll,
     /// `overscroll-behavior-y`
     pub overscroll_y: Overscroll,
+    /// `object-fit`
+    pub object_fit: ObjectFit,
+    /// `object-position`, across then down.
+    pub object_position: (BgPosition<Size>, BgPosition<Size>),
     /// `visibility`
     pub visibility: Visibility,
     /// `opacity`
@@ -732,6 +748,8 @@ impl ComputedStyle {
             overflow_y: Overflow::Visible,
             overscroll_x: Overscroll::Auto,
             overscroll_y: Overscroll::Auto,
+            object_fit: ObjectFit::Fill,
+            object_position: (BgPosition::percent(50.0), BgPosition::percent(50.0)),
             visibility: Visibility::Visible,
             opacity: 1.0,
             flex_direction: FlexDirection::Row,
@@ -1322,6 +1340,8 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         Longhand::OverflowY => style.overflow_y = from.overflow_y,
         Longhand::OverscrollX => style.overscroll_x = from.overscroll_x,
         Longhand::OverscrollY => style.overscroll_y = from.overscroll_y,
+        Longhand::ObjectFit => style.object_fit = from.object_fit,
+        Longhand::ObjectPosition => style.object_position = from.object_position,
         Longhand::Visibility => style.visibility = from.visibility,
         Longhand::Opacity => style.opacity = from.opacity,
         Longhand::FlexDirection => style.flex_direction = from.flex_direction,
@@ -1933,6 +1953,25 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 {
                     style.order = *n as i32;
                 }
+            }
+        }
+        Longhand::ObjectFit => {
+            style.object_fit = match ident {
+                "contain" => ObjectFit::Contain,
+                "cover" => ObjectFit::Cover,
+                "none" => ObjectFit::None,
+                "scale-down" => ObjectFit::ScaleDown,
+                _ => ObjectFit::Fill,
+            };
+        }
+        Longhand::ObjectPosition => {
+            if let Value::Positions(list) = &decl.value
+                && let [(x, y)] = list.as_slice()
+            {
+                style.object_position = (
+                    x.map(|length| length_px(length, fs, cx)),
+                    y.map(|length| length_px(length, fs, cx)),
+                );
             }
         }
         Longhand::OverscrollX | Longhand::OverscrollY => {
