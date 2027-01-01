@@ -3010,7 +3010,16 @@ fn element_style(
         })
         .flatten();
     let quirks = doc.quirks_mode == rutilium_dom::QuirksMode::Quirks;
-    let hints = presentational_hints(el, table, quirks);
+    let mut hints = presentational_hints(el, table, quirks);
+    // A table takes no `-webkit-*` alignment from around it.
+    if el.name == "table"
+        && matches!(
+            parent.text_align,
+            TextAlign::WebkitLeft | TextAlign::WebkitRight | TextAlign::WebkitCenter
+        )
+    {
+        hints.extend(parse_declarations(&tokenize("text-align:initial")));
+    }
     let hint_base = order;
     for (sheet, index) in author_sheets.iter().zip(&prepared.author) {
         // Une feuille ne vaut que dans son arbre ; celle d'un arbre
@@ -3787,7 +3796,7 @@ mod tests {
             <center><table><tr><td>t</td></tr></table></center>";
         for (doctype, align, size, bold) in [
             ("", TextAlign::Start, 16.0, false),
-            ("<!doctype html>", TextAlign::WebkitCenter, 30.0, true),
+            ("<!doctype html>", TextAlign::Start, 30.0, true),
         ] {
             let (doc, map) = styled(&format!("{doctype}{page}"));
             let cell = style_of(&doc, &map, "td");
