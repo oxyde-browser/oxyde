@@ -1362,14 +1362,23 @@ impl Engine<'_> {
         };
 
         // Marges automatiques : centrage horizontal d'un bloc de largeur imposée.
+        let auto_margins = |free: f32| match (margin_left, margin_right) {
+            (None, None) => free / 2.0,
+            (None, Some(_)) => free,
+            (Some(_), None) => 0.0,
+            // Without one, the parent places the box when it asks to.
+            // `justify-self` of the box wins over it.
+            (Some(_), Some(_)) if style.justify_self != brookite::Alignment::Normal => 0.0,
+            (Some(_), Some(_)) => match style.aligned_by_parent {
+                Some(TextAlign::WebkitCenter) => free / 2.0,
+                Some(TextAlign::WebkitRight) => free,
+                _ => 0.0,
+            },
+        };
         let mut border_x = cb_x + ml;
         if mode == Width::Stretch {
             let free = (cb_w - content_w - extras_w - ml - mr).max(0.0);
-            border_x += match (margin_left, margin_right) {
-                (None, None) => free / 2.0,
-                (None, Some(_)) => free,
-                _ => 0.0,
-            };
+            border_x += auto_margins(free);
         }
 
         let mut content_x = border_x + bw.left + pad.left;
@@ -1421,13 +1430,7 @@ impl Engine<'_> {
                     // Les marges automatiques centrent la boîte une fois sa
                     // largeur connue.
                     let free = (cb_w - content_w - extras_w - ml - mr).max(0.0);
-                    border_x = cb_x
-                        + ml
-                        + match (margin_left, margin_right) {
-                            (None, None) => free / 2.0,
-                            (None, Some(_)) => free,
-                            _ => 0.0,
-                        };
+                    border_x = cb_x + ml + auto_margins(free);
                     content_x = border_x + bw.left + pad.left;
                 }
                 // La seconde passe remet en attente les mêmes boîtes hors flux
@@ -2456,9 +2459,9 @@ impl Engine<'_> {
         let alignment = match style.text_align {
             TextAlign::Start => Alignment::Start,
             TextAlign::End => Alignment::End,
-            TextAlign::Left => Alignment::Left,
-            TextAlign::Right => Alignment::Right,
-            TextAlign::Center => Alignment::Center,
+            TextAlign::Left | TextAlign::WebkitLeft => Alignment::Left,
+            TextAlign::Right | TextAlign::WebkitRight => Alignment::Right,
+            TextAlign::Center | TextAlign::WebkitCenter => Alignment::Center,
             TextAlign::Justify => Alignment::Justify,
         };
         layout.align(alignment, AlignmentOptions::default());
@@ -3747,5 +3750,27 @@ mod tests {
             })
             .expect("fil de test");
         assert!(worker.join().expect("mise en page sans débordement"));
+    }
+
+    #[test]
+    fn center_and_align_place_the_blocks_they_hold() {
+        let (doc, tree) = layout(
+            "<!doctype html><style>body{margin:0} .b{width:100px; height:10px}</style>
+             <center><div class=b id=middle></div>\
+               <div class=b style='margin-right:20px' id=margin></div>\
+               <div class=b style='margin-left:auto' id=auto></div>\
+               <div style='display:flex'><div class=b id=item></div></div></center>
+             <div align=right><div class=b id=right></div></div>
+             <div style='text-align:center'><div class=b id=css></div></div>",
+            400.0,
+        );
+        let x = |id: &str| rect(&doc, &tree, id).x;
+        assert_eq!(x("middle"), 150.0);
+        assert_eq!(x("margin"), 140.0);
+        // An automatic margin takes the room first.
+        assert_eq!(x("auto"), 300.0);
+        assert_eq!(x("item"), 0.0);
+        assert_eq!(x("right"), 300.0);
+        assert_eq!(x("css"), 0.0);
     }
 }

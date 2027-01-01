@@ -54,7 +54,7 @@ sub, sup { font-size: smaller; }
 u, ins { text-decoration: underline; }
 s, strike, del { text-decoration: line-through; }
 mark { background-color: yellow; color: black; }
-center { text-align: center; }
+center { text-align: -webkit-center; }
 nobr { white-space: nowrap; }
 
 a:link { color: #0000ee; text-decoration: underline; }
