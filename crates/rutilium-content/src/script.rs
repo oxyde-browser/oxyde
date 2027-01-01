@@ -212,6 +212,8 @@ struct DomHost {
     /// Adresse de base du document de la page (`<base href>`), et la
     /// version du document pour laquelle elle vaut.
     base_cache: Option<(u64, String)>,
+    /// Elements that the page can read by their name on a document.
+    named: NamedElements,
     /// De quoi mettre le document en page à la demande d'un script.
     layout_env: Option<crate::LayoutEnv>,
     /// Géométrie de la dernière mise en page demandée par un script.
@@ -1722,6 +1724,80 @@ fn form_named(doc: &Document, form: NodeId, key: &str) -> Option<NodeId> {
         })
 }
 
+/// Elements that `window.name` and `document.name` find in one document, by
+/// name: the first in the order of the tree.
+///
+/// Scripts often read a property that neither object has, and the answer then
+/// takes a walk of the whole page. The list is made at the second question
+/// about the same state of the document: a script that asks once between two
+/// changes does not pay for it.
+#[derive(Default)]
+struct NamedElements {
+    /// Document and version of the last question.
+    asked: Option<(NodeId, u64)>,
+    /// True if the two lists hold for `asked`.
+    ready: bool,
+    window: HashMap<String, NodeId>,
+    document: HashMap<String, NodeId>,
+}
+
+/// Which object is asked for a named element.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NamedOn {
+    Window,
+    Document,
+}
+
+/// Names under which `on` gives the element `e`.
+fn names_on(e: &rutilium_dom::ElementData, on: NamedOn) -> [Option<&str>; 2] {
+    let is = |tags: &[&str]| tags.iter().any(|tag| e.is_html(tag));
+    let (id, name) = (e.id(), e.attr("name"));
+    match on {
+        NamedOn::Window => [id, name.filter(|_| is(&["embed", "form", "img", "object"]))],
+        NamedOn::Document => [
+            id.filter(|_| is(&["object"]) || (name.is_some() && is(&["img"]))),
+            name.filter(|_| is(&["embed", "form", "iframe", "img", "object"])),
+        ],
+    }
+}
+
+/// First element of `root` that `on` gives for `name`.
+fn named_element(h: &mut DomHost, root: NodeId, on: NamedOn, name: &str) -> Option<NodeId> {
+    let (doc, named) = (&h.doc, &mut h.named);
+    let state = Some((root, doc.version()));
+    if named.asked != state {
+        named.asked = state;
+        named.ready = false;
+        return doc.descendants(root).find(|node| {
+            doc.element(*node)
+                .is_some_and(|e| names_on(e, on).contains(&Some(name)))
+        });
+    }
+    if !named.ready {
+        named.window.clear();
+        named.document.clear();
+        for node in doc.descendants(root) {
+            let Some(e) = doc.element(node) else { continue };
+            for (on, list) in [
+                (NamedOn::Window, &mut named.window),
+                (NamedOn::Document, &mut named.document),
+            ] {
+                for name in names_on(e, on).into_iter().flatten() {
+                    if !list.contains_key(name) {
+                        list.insert(name.to_owned(), node);
+                    }
+                }
+            }
+        }
+        named.ready = true;
+    }
+    let list = match on {
+        NamedOn::Window => &named.window,
+        NamedOn::Document => &named.document,
+    };
+    list.get(name).copied()
+}
+
 /// Accès nommé sur `window` (HTML Standard §7.2.2.3) : une variable globale
 /// inconnue désigne l'élément du document qui porte cet identifiant, ou
 /// l'élément `embed`, `form`, `img` ou `object` qui porte ce nom.
@@ -1730,16 +1806,7 @@ fn named_global(vm: &mut Vm, name: &str) -> Option<Value> {
         return None;
     }
     let h = host(vm)?;
-    let doc = &h.doc;
-    let found = doc.descendants(h.document).find(|n| {
-        doc.element(*n).is_some_and(|e| {
-            e.id() == Some(name)
-                || (e.attr("name") == Some(name)
-                    && ["embed", "form", "img", "object"]
-                        .iter()
-                        .any(|tag| e.is_html(tag)))
-        })
-    })?;
+    let found = named_element(h, h.document, NamedOn::Window, name)?;
     Some(wrap(vm, found))
 }
 
@@ -1858,17 +1925,7 @@ fn host_missing(vm: &mut Vm, class: u32, data: u64, key: &str) -> Option<Value> 
     if !doc.is_document(node) {
         return None;
     }
-    let found = doc.descendants(node).find(|n| {
-        doc.element(*n).is_some_and(|e| {
-            let named = e.attr("name") == Some(key)
-                && ["embed", "form", "iframe", "img", "object"]
-                    .iter()
-                    .any(|tag| e.is_html(tag));
-            named
-                || (e.id() == Some(key)
-                    && (e.is_html("object") || (e.is_html("img") && e.has_attr("name"))))
-        })
-    })?;
+    let found = named_element(h, node, NamedOn::Document, key)?;
     Some(wrap(vm, found))
 }
 
@@ -2969,6 +3026,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             workers: 0,
             blob_urls: HashMap::new(),
             base_cache: None,
+            named: NamedElements::default(),
             layout_env: None,
             geometry: None,
             layout_cache: rutilium_layout::LayoutCache::default(),
