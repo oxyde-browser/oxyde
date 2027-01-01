@@ -1542,8 +1542,8 @@ impl Compiler {
             let current = self.funcs.len() - 1;
             let already = self.funcs[current]
                 .scopes
-                .last()
-                .is_some_and(|s| s.bindings.iter().any(|b| b.name == name));
+                .last_mut()
+                .is_some_and(|scope| scope.find_mut(&name).is_some());
             if !already {
                 let reg = self.declare(&name, BindKind::Var, true)?;
                 self.emit(Op::LoadUndefined { dst: reg });

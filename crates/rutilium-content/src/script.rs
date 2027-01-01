@@ -3054,7 +3054,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
 
     // Prélude : `URL`, `Headers`, `AbortController`… écrits en JavaScript. Il
     // s'appuie sur les objets installés ci-dessus.
-    let prelude = vm.eval_script(include_str!("script/prelude.js"))?;
+    let prelude = vm.eval_shared_script(include_str!("script/prelude.js"))?;
     let helpers = [
         Value::Object(vm.new_function("parseUrl", 2, parse_url)),
         Value::Object(vm.new_function("changeUrl", 3, change_url)),
@@ -3089,19 +3089,19 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     let rejection = vm.get(&hooks, "rejection")?;
     vm.set_rejection_handler(rejection);
     // `Intl` : mise en forme des nombres et des dates selon la langue.
-    vm.eval_script(include_str!("script/intl.js"))?;
+    vm.eval_shared_script(include_str!("script/intl.js"))?;
     // Flux : `ReadableStream`, `WritableStream`, `TransformStream`.
-    vm.eval_script(include_str!("script/streams.js"))?;
+    vm.eval_shared_script(include_str!("script/streams.js"))?;
     // IndexedDB, kept in memory.
-    let factory = vm.eval_script(include_str!("script/indexeddb.js"))?;
+    let factory = vm.eval_shared_script(include_str!("script/indexeddb.js"))?;
     let task = Value::Object(vm.new_function("task", 0, task_serial));
     vm.call(&factory, &Value::Undefined, &[task])?;
     // Observables : `Observable`, `Subscriber`, `EventTarget.when()`.
-    let observable = vm.eval_script(include_str!("script/observable.js"))?;
+    let observable = vm.eval_shared_script(include_str!("script/observable.js"))?;
     let abort = vm.get(&hooks, "abort")?;
     vm.call(&observable, &Value::Undefined, &[abort])?;
     // API Web Animations : `Element.animate()`, `Animation`, `KeyframeEffect`.
-    let factory = vm.eval_script(include_str!("script/animations.js"))?;
+    let factory = vm.eval_shared_script(include_str!("script/animations.js"))?;
     let helpers = [
         Value::Object(vm.new_function("animate", 8, animations::animate)),
         Value::Object(vm.new_function("animationControl", 3, animations::control)),
@@ -3109,7 +3109,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     let finished = vm.call(&factory, &Value::Undefined, &helpers)?;
     vm.set(&hooks, "animationFinished", finished)?;
     // Interfaces des éléments HTML et formulaires.
-    let elements = vm.eval_script(include_str!("script/elements.js"))?;
+    let elements = vm.eval_shared_script(include_str!("script/elements.js"))?;
     let helpers = [
         Value::Object(vm.new_function("registerInterface", 2, register_interface)),
         Value::Object(vm.new_function("parseUrl", 2, parse_url)),
@@ -3125,7 +3125,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         h.activation = Some(activation);
     }
     // `CSS`, `document.fonts`, `FontFace`.
-    let cssom = vm.eval_script(include_str!("script/cssom.js"))?;
+    let cssom = vm.eval_shared_script(include_str!("script/cssom.js"))?;
     let helpers = [Value::Object(vm.new_function(
         "cssSupports",
         2,
@@ -3133,7 +3133,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     ))];
     vm.call(&cssom, &Value::Undefined, &helpers)?;
     // Éléments personnalisés, `DOMParser`, contenu des gabarits.
-    let components = vm.eval_script(include_str!("script/components.js"))?;
+    let components = vm.eval_shared_script(include_str!("script/components.js"))?;
     let helpers = [
         Value::Object(vm.new_function("parseHtmlDocument", 1, documents::parse_html_document)),
         Value::Object(vm.new_function("attachShadowRoot", 2, dom_ops::shadow_attach)),
@@ -3158,7 +3158,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     let global = vm.global();
     vm.set_slot(global, ACCESSORS, accessors);
     // Parcours de l'arbre et sélection.
-    let traversal = vm.eval_script(include_str!("script/traversal.js"))?;
+    let traversal = vm.eval_shared_script(include_str!("script/traversal.js"))?;
     let helpers = [
         Value::Object(vm.new_function("iterNew", 1, traversal::iter_new)),
         Value::Object(vm.new_function("iterGet", 1, traversal::iter_get)),
@@ -3168,7 +3168,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     let original_fetch = vm.get(&window, "fetch")?;
     // `Blob`, `Request`, `Response` et le `fetch` du standard, bâti sur
     // celui du moteur.
-    let factory = vm.eval_script(include_str!("script/fetch.js"))?;
+    let factory = vm.eval_shared_script(include_str!("script/fetch.js"))?;
     let helpers = [
         original_fetch,
         Value::Object(vm.new_function("blobUrlPut", 3, workers::blob_url_put)),
@@ -3179,12 +3179,12 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     // `XMLHttpRequest`, écrit en JavaScript : le script rend une fabrique
     // qui reçoit le `fetch` du moteur ; une page qui remplace
     // `window.fetch` ne change pas son comportement.
-    let factory = vm.eval_script(include_str!("script/xhr.js"))?;
+    let factory = vm.eval_shared_script(include_str!("script/xhr.js"))?;
     let xhr = vm.call(&factory, &Value::Undefined, std::slice::from_ref(&fetch))?;
     vm.define_hidden(global, "XMLHttpRequest", xhr);
     vm.define_hidden(global, "fetch", fetch);
     // `crypto.subtle`.
-    let subtle = vm.eval_script(include_str!("script/subtle.js"))?;
+    let subtle = vm.eval_shared_script(include_str!("script/subtle.js"))?;
     let helpers = [
         Value::Object(vm.new_function("cryptoDigest", 2, crypto::digest)),
         Value::Object(vm.new_function("cryptoHmac", 3, crypto::hmac)),
@@ -3195,7 +3195,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     ];
     vm.call(&subtle, &Value::Undefined, &helpers)?;
     // `WebSocket`.
-    let websocket = vm.eval_script(include_str!("script/websocket.js"))?;
+    let websocket = vm.eval_shared_script(include_str!("script/websocket.js"))?;
     let helpers = [
         Value::Object(vm.new_function("socketOpen", 3, sockets::socket_open)),
         Value::Object(vm.new_function("socketSend", 3, sockets::socket_send)),
@@ -3203,14 +3203,14 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     ];
     vm.call(&websocket, &Value::Undefined, &helpers)?;
     // `EventSource`, par le même canal.
-    let event_source = vm.eval_script(include_str!("script/eventsource.js"))?;
+    let event_source = vm.eval_shared_script(include_str!("script/eventsource.js"))?;
     let helpers = [
         Value::Object(vm.new_function("socketOpen", 3, sockets::socket_open)),
         Value::Object(vm.new_function("socketClose", 3, sockets::socket_close)),
     ];
     vm.call(&event_source, &Value::Undefined, &helpers)?;
     // Canevas 2D.
-    let canvas_script = vm.eval_script(include_str!("script/canvas.js"))?;
+    let canvas_script = vm.eval_shared_script(include_str!("script/canvas.js"))?;
     let helpers = [
         Value::Object(vm.new_function("canvasId", 1, canvas::id_of)),
         Value::Object(vm.new_function("canvasResize", 3, canvas::resize)),
@@ -3229,7 +3229,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     ];
     vm.call(&canvas_script, &Value::Undefined, &helpers)?;
     // `Worker` : son script se lit par le `fetch` du standard.
-    let workers = vm.eval_script(include_str!("script/workers.js"))?;
+    let workers = vm.eval_shared_script(include_str!("script/workers.js"))?;
     let create = Value::Object(vm.new_function("createWorker", 4, workers::create_worker));
     vm.call(&workers, &Value::Undefined, &[create])?;
     Ok(())
