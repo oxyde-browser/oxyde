@@ -61,7 +61,7 @@ pub(super) fn create_worker(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsRes
             h.document = document;
             h.sandbox = sandbox;
         }
-        let setup = vm.eval_script(include_str!("worker_scope.js"))?;
+        let setup = vm.eval_shared_script(include_str!("worker_scope.js"))?;
         let run = Value::Object(vm.new_function("runScript", 1, run_script));
         let read = Value::Object(vm.new_function("readScript", 1, read_script));
         vm.call(

@@ -961,6 +961,21 @@ enum ScriptSlot {
     },
 }
 
+impl ScriptSlot {
+    /// The text of a classic script, once received.
+    fn classic(&self) -> Option<&str> {
+        match self {
+            Self::Inline(source)
+            | Self::External {
+                source: Some(source),
+                module: false,
+                ..
+            } => Some(source),
+            _ => None,
+        }
+    }
+}
+
 /// Layout of the document of a frame, as last painted.
 #[derive(Debug)]
 struct FrameView {
@@ -2696,11 +2711,17 @@ impl Page {
     #[must_use]
     pub fn pending_modules(&self) -> Vec<Url> {
         let mut pending: Vec<Url> = Vec::new();
-        let known = self.module_entries().into_iter().chain(
-            self.modules
-                .iter()
-                .filter_map(|(url, source)| Some((url.clone(), source.as_deref()?))),
-        );
+        let known: Vec<(Url, &str)> = self
+            .module_entries()
+            .into_iter()
+            .chain(
+                self.modules
+                    .iter()
+                    .filter_map(|(url, source)| Some((url.clone(), source.as_deref()?))),
+            )
+            .collect();
+        let sources: Vec<&str> = known.iter().map(|(_, source)| *source).collect();
+        anatase::prepare_modules(&sources);
         for (referrer, source) in known {
             // Un module invalide n'importe rien : son erreur sera signalée à l'exécution.
             for specifier in anatase::module_requests(source).unwrap_or_default() {
@@ -2751,6 +2772,9 @@ impl Page {
         let modules = std::mem::take(&mut self.modules);
         let scripts = std::mem::take(&mut self.scripts);
         let script_nodes = std::mem::take(&mut self.script_nodes);
+        // The scripts are compiled while the engine starts and the first run.
+        let classic: Vec<&str> = scripts.iter().filter_map(ScriptSlot::classic).collect();
+        anatase::prepare_scripts(&classic);
         let mut engine = self.new_engine();
         engine.set_import_map(std::sync::Arc::clone(&self.import_map));
         // Les cadres relevés à l'analyse sont chargés ici, pas à la demande.
@@ -2775,14 +2799,8 @@ impl Page {
         engine.set_layout_env(self.layout_env());
         engine.set_ready_state(&mut self.doc, "loading");
         for (index, slot) in scripts.iter().enumerate() {
-            let source = match slot {
-                ScriptSlot::Inline(source)
-                | ScriptSlot::External {
-                    source: Some(source),
-                    module: false,
-                    ..
-                } => source,
-                _ => continue,
+            let Some(source) = slot.classic() else {
+                continue;
             };
             engine.eval_element(&mut self.doc, script_nodes.get(index).copied(), source);
             engine = self.show_progress(engine, progress);
