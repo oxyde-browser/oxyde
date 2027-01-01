@@ -1119,6 +1119,7 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
             )
         }
         "aspect-ratio" => match style.aspect_ratio {
+            Some(ratio) if style.own_ratio_first => format!("auto {ratio} / 1"),
             Some(ratio) => format!("{ratio} / 1"),
             None => "auto".to_owned(),
         },

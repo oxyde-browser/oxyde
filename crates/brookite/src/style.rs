@@ -626,6 +626,8 @@ pub struct ComputedStyle {
     pub(crate) stretched: u8,
     /// `aspect-ratio` : largeur rapportée à la hauteur ; `None` : `auto`.
     pub aspect_ratio: Option<f32>,
+    /// True for `aspect-ratio: auto <ratio>`: an image keeps its own ratio.
+    pub own_ratio_first: bool,
     /// `transform` ; `None` : `none`.
     pub transform: Option<Arc<[TransformFunction<Size>]>>,
     /// `translate` ; `None` : `none`.
@@ -767,6 +769,7 @@ impl ComputedStyle {
             width_keyword: SizeKeyword::None,
             stretched: 0,
             aspect_ratio: None,
+            own_ratio_first: false,
             transform: None,
             translate: None,
             rotate: None,
@@ -1211,7 +1214,10 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
             style.copy_stretch(from, property);
             style.width_keyword = from.width_keyword;
         }
-        Longhand::AspectRatio => style.aspect_ratio = from.aspect_ratio,
+        Longhand::AspectRatio => {
+            style.aspect_ratio = from.aspect_ratio;
+            style.own_ratio_first = from.own_ratio_first;
+        }
         Longhand::Transform => style.transform = from.transform.clone(),
         Longhand::Translate => style.translate = from.translate,
         Longhand::TransformBox => style.transform_box = from.transform_box,
@@ -1862,8 +1868,11 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
         Longhand::AspectRatio => {
             style.aspect_ratio = match &decl.value {
                 Value::Number(ratio) if *ratio > 0.0 => Some(*ratio),
+                // `auto <ratio>`.
+                Value::Numbers(ratio) => ratio.first().copied(),
                 _ => None,
             };
+            style.own_ratio_first = matches!(decl.value, Value::Numbers(_));
         }
         Longhand::Height => {
             style.height = size_of(&decl.value, fs, cx);
@@ -2211,7 +2220,7 @@ fn presentational_hints(
                 && w > 0.0
                 && h > 0.0
             {
-                push("aspect-ratio", &format!("{w} / {h}"));
+                push("aspect-ratio", &format!("auto {w} / {h}"));
             }
         }
         if el.name == "svg" {
@@ -2242,8 +2251,7 @@ fn presentational_hints(
                 push("color", v);
             }
         }
-        "img" | "table" | "td" | "th" | "canvas" | "video" | "iframe" | "hr" | "col"
-        | "colgroup" => {
+        "img" | "table" | "td" | "th" | "video" | "iframe" | "hr" | "col" | "colgroup" => {
             if let Some(v) = el.attr("width") {
                 push("width", &dimension(v));
             }
