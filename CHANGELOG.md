@@ -24,6 +24,10 @@ of the version.
   opacity and the font the page gives it. A field whose label stands in for the hint, like the
   e-mail field of the GitHub home page, no longer shows one over the other. An empty `<textarea>`
   shows its hint.
+- Sizes of images, videos, frames and icons: a percentage `height` counts inside a line of text,
+  `max-height` and `min-height` change the width along with the height, `aspect-ratio` applies to
+  `<iframe>`, `<video>` and `<canvas>`, and an image in `width: 100%` no longer makes a grid column a
+  million pixels wide.
 - Cascade layers: `@layer` blocks and statements are sorted by the order in which the sheets first
   name them, whatever the specificity of their rules, and `revert-layer` goes back to the layer
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
@@ -100,6 +104,10 @@ of the version.
   The modules and scripts of a page are compiled on several threads, and modules asked at the
   same time are downloaded together. On recordings, GitHub shows its content after 6.5 s instead
   of 8.9 s, and the Outlook page of microsoft.com after 36.5 s instead of 42.3 s.
+- Styles: an element added to a page whose sheets use `:has()`, a focus that moves or a new shadow
+  tree no longer have the whole page looked up again, only what these rules can reach. On
+  recordings, GitHub shows its content after 3.7 s instead of 6.5 s, and the Outlook page of
+  microsoft.com after about 32.5 s instead of 36.5 s.
 - A page appears before its scripts have run: as soon as its style sheets are there and it has
   something to read, then from time to time while the scripts run. On recordings, the first
   picture comes after 0.6 s instead of 35 s for the Outlook page of microsoft.com, and 0.5 s

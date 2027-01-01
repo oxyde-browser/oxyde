@@ -61,6 +61,9 @@ const MAX_DEPTH: usize = 512;
 /// lesquelles on refait une passe ; borne le coût à 2^8 passes au pire.
 const MAX_SHRINK_DEPTH: usize = 8;
 
+/// Width given to a box to measure its content without a limit.
+const UNLIMITED: f32 = 1.0e6;
+
 /// Rectangle en pixels CSS.
 #[derive(Clone, Copy, Debug, PartialEq, Default)]
 pub struct Rect {
@@ -1095,6 +1098,63 @@ fn bounded_width(style: &ComputedStyle, inner: f32, extras: f32) -> f32 {
     width
 }
 
+/// Ratio of the border box of a replaced element that has one: with
+/// `box-sizing: border-box`, `aspect-ratio` is about that box.
+fn outer_ratio(style: &ComputedStyle) -> Option<f32> {
+    style
+        .aspect_ratio
+        .filter(|_| style.border_box && !style.own_ratio_first)
+}
+
+/// Width of the content of a replaced element of automatic width that keeps
+/// its ratio: its `natural` one, or the one that its height and the limits of
+/// its height give through the ratio (CSS 2 §10.4). `cb_w` and `cb_h` are the
+/// sizes that percentages refer to, if known, and `fixed_h` the height that
+/// the parent sets; `extras` holds the paddings and borders of each axis.
+fn replaced_width(
+    style: &ComputedStyle,
+    (iw, ih): (f32, f32),
+    (cb_w, cb_h, fixed_h): (Option<f32>, Option<f32>, Option<f32>),
+    (extras_w, extras_h): (f32, f32),
+) -> f32 {
+    if iw <= 0.0 || ih <= 0.0 {
+        return iw;
+    }
+    let inner = |size: f32, extras: f32| {
+        if style.border_box {
+            (size - extras).max(0.0)
+        } else {
+            size
+        }
+    };
+    let content_h = |size| resolve_height(size, cb_h).map(|h| inner(h, extras_h));
+    let content_w = |size| resolve_height(size, cb_w).map(|w| inner(w, extras_w));
+    let by_height = |h: f32| match outer_ratio(style) {
+        Some(ratio) => ((h + extras_h) * ratio - extras_w).max(0.0),
+        None => iw * h / ih,
+    };
+    let least = content_h(style.min_height).unwrap_or(0.0);
+    let most = content_h(style.max_height)
+        .unwrap_or(f32::INFINITY)
+        .max(least);
+    if let Some(h) = fixed_h.or_else(|| content_h(style.height)) {
+        return by_height(h.clamp(least, most));
+    }
+    let height = match outer_ratio(style) {
+        Some(ratio) => ((iw + extras_w) / ratio - extras_h).max(0.0),
+        None => ih,
+    };
+    // The limits of the height hold the width too, unless a limit of the
+    // width says otherwise.
+    if height > most {
+        by_height(most).max(content_w(style.min_width).unwrap_or(0.0).min(iw))
+    } else if height < least {
+        by_height(least).min(content_w(style.max_width).unwrap_or(f32::INFINITY).max(iw))
+    } else {
+        iw
+    }
+}
+
 /// Marge résultant de la fusion de deux marges adjacentes (CSS 2 §8.3.1) :
 /// la plus grande de deux marges positives, la plus négative de deux marges
 /// négatives, leur somme si elles sont de signes contraires.
@@ -1277,7 +1337,10 @@ impl Engine<'_> {
                 outer
             }
         };
-        let dimensions = self.intrinsic_dimensions(node, style);
+        // Room for the content; none when the width is not limited yet.
+        let room = (cb_w - ml - mr - extras_w).max(0.0);
+        let dimensions =
+            self.intrinsic_dimensions(node, style, Some(room).filter(|w| *w < UNLIMITED / 2.0));
         let intrinsic = dimensions.map(|(w, h, _)| (w, h));
         // Une image garde ses proportions ; un champ de formulaire, non.
         let keeps_ratio = dimensions.is_some_and(|(_, _, ratio)| ratio);
@@ -1289,10 +1352,12 @@ impl Engine<'_> {
             .map(to_content_w)
             .or_else(|| {
                 // Élément remplacé : largeur intrinsèque, ou déduite de la hauteur imposée.
-                let (iw, ih) = intrinsic?;
-                Some(match style.height {
-                    Size::Px(h) if ih > 0.0 && keeps_ratio => iw * h / ih,
-                    _ => iw,
+                let natural = intrinsic?;
+                Some(if keeps_ratio {
+                    let given = (Some(cb_w), cb_h, fixed_h);
+                    replaced_width(style, natural, given, (extras_w, extras_h))
+                } else {
+                    natural.0
                 })
             })
             .or_else(|| {
@@ -1362,7 +1427,11 @@ impl Engine<'_> {
                 let unbounded =
                     matches!(keyword, SizeKeyword::MinContent | SizeKeyword::MaxContent)
                         && self.shrink_depth < MAX_SHRINK_DEPTH;
-                if unbounded { 1.0e6 } else { clamp_w(available) }
+                if unbounded {
+                    UNLIMITED
+                } else {
+                    clamp_w(available)
+                }
             }
         };
 
@@ -1474,7 +1543,10 @@ impl Engine<'_> {
         let specified_h = definite_h.or_else(|| ratio_h(content_w)).or_else(|| {
             intrinsic.map(|(iw, ih)| {
                 if iw > 0.0 && keeps_ratio {
-                    ih * content_w / iw
+                    match outer_ratio(style) {
+                        Some(ratio) => ((content_w + extras_w) / ratio - extras_h).max(0.0),
+                        None => ih * content_w / iw,
+                    }
                 } else {
                     ih
                 }
@@ -1635,7 +1707,13 @@ impl Engine<'_> {
                 .map_or(0.0, |v| content(v, extras_w));
             w.min(max).max(min).max(0.0)
         };
-        let has_intrinsic = (self.intrinsic)(item.node).is_some();
+        // A replaced element keeps its size; a form control stretches.
+        let has_intrinsic = self.doc.element(item.node).is_some_and(|el| {
+            let control = ["input", "select", "textarea"];
+            el.name == "svg"
+                || (self.intrinsic_size(item.node, style).is_some()
+                    && !control.iter().any(|name| el.is_html(name)))
+        });
         // Largeur : imposée, étirée entre `left` et `right`, ou ajustée au contenu.
         let (mode, available) = match (style.width.resolve(cb.w), left, right) {
             (Some(w), _, _) => (Width::Fixed(clamp_w(content(w, extras_w))), cb.w),
@@ -1754,20 +1832,20 @@ impl Engine<'_> {
     /// Taille intrinsèque de `node` : celle de son image, ou la taille par
     /// défaut d'un champ de formulaire.
     fn intrinsic_size(&self, node: NodeId, style: &ComputedStyle) -> Option<(f32, f32)> {
-        self.intrinsic_dimensions(node, style)
+        self.intrinsic_dimensions(node, style, None)
             .map(|(w, h, _)| (w, h))
     }
 
     /// Comme [`Engine::intrinsic_size`], avec un troisième terme : vrai si
     /// l'élément garde ses proportions quand une seule dimension est imposée.
+    /// `available` is the width that an element with a ratio but no size of
+    /// its own fills (`<iframe>` with `aspect-ratio`).
     fn intrinsic_dimensions(
         &self,
         node: NodeId,
         style: &ComputedStyle,
+        available: Option<f32>,
     ) -> Option<(f32, f32, bool)> {
-        if let Some((w, h)) = (self.intrinsic)(node) {
-            return Some((w, h, true));
-        }
         let element = self.doc.element(node)?;
         // `<canvas>` : ses attributs `width` et `height`, 300 × 150 à défaut.
         let attribute = |name: &str, default: f32| {
@@ -1777,17 +1855,99 @@ impl Engine<'_> {
                 .filter(|v| *v >= 0.0)
                 .unwrap_or(default)
         };
-        if element.is_html("canvas") {
-            return Some((attribute("width", 300.0), attribute("height", 150.0), true));
-        }
-        if element.is_html("iframe") || element.is_html("video") {
-            return Some((attribute("width", 300.0), attribute("height", 150.0), false));
+        // Width, height, and whether the element has a ratio. Without one,
+        // the size is the one it takes for want of a better one.
+        let own = if let Some((w, h)) = (self.intrinsic)(node) {
+            let missing = |name: &str| element.attr(name).is_none_or(|value| value.contains('%'));
+            let ratio = element.name != "svg"
+                || !missing("viewBox")
+                || !(missing("width") || missing("height"));
+            Some((w, h, ratio))
+        } else if element.is_html("canvas") {
+            Some((attribute("width", 300.0), attribute("height", 150.0), true))
+        } else if element.is_html("iframe") || element.is_html("video") {
+            // Their attributes are presentational hints.
+            Some((300.0, 150.0, false))
+        } else if element.name == "svg"
+            && let (Some(room), Some(ratio)) = (available, style.aspect_ratio)
+        {
+            // A `viewBox` or `aspect-ratio` alone: a ratio without a size.
+            Some((room, room / ratio, true))
+        } else {
+            None
+        };
+        if let Some((w, h, keeps)) = own {
+            // `aspect-ratio` takes the place of the ratio of the element.
+            return Some(match style.aspect_ratio {
+                Some(ratio) if !(keeps && style.own_ratio_first) => {
+                    // A ratio without a size: the element fills the room.
+                    let w = if keeps { w } else { available.unwrap_or(w) };
+                    (w, w / ratio, true)
+                }
+                _ => (w, h, keeps),
+            });
         }
         if !element.is_html("input") && !element.is_html("select") && !element.is_html("textarea") {
             return None;
         }
         self.control_size(node, element, style)
             .map(|(w, h)| (w, h, false))
+    }
+
+    /// Whether the replaced element `node` has a ratio (a `viewBox`,
+    /// `aspect-ratio`) but no size: it takes the width it is given.
+    pub(crate) fn has_only_a_ratio(&self, node: NodeId, style: &ComputedStyle) -> bool {
+        style.width == Size::Auto
+            && style.aspect_ratio.is_some()
+            && self.doc.element(node).is_some_and(|el| {
+                el.is_html("iframe")
+                    || el.is_html("video")
+                    || (el.name == "svg" && (self.intrinsic)(node).is_none())
+            })
+    }
+
+    /// Border-box width that the replaced element or form control `b` has by
+    /// itself, whatever it was given; `None` for another box, or for a width
+    /// set in pixels.
+    fn natural_width(&self, b: &BoxFragment) -> Option<f32> {
+        if matches!(b.style.width, Size::Px(_)) {
+            return None;
+        }
+        let (w, h, keeps) = self.intrinsic_dimensions(b.node?, &b.style, None)?;
+        let automatic = b.style.width == Size::Auto;
+        // A percentage height that was known has done its work.
+        if automatic
+            && !matches!(b.style.height, Size::Auto | Size::Px(_))
+            && b.border_box.w < UNLIMITED / 2.0
+        {
+            return Some(b.border_box.w);
+        }
+        let pad = edges_px(b.style.padding, 0.0);
+        let bw = b.style.border_widths();
+        let extras = (
+            pad.left + pad.right + bw.left + bw.right,
+            pad.top + pad.bottom + bw.top + bw.bottom,
+        );
+        let natural = if keeps {
+            replaced_width(&b.style, (w, h), (None, None, None), extras)
+        } else {
+            w
+        };
+        let natural = bounded_width(&b.style, natural, extras.0);
+        // The box may be wider, stretched by what is around it. Narrower, a
+        // percentage was known: that of a container sized by its height, say.
+        Some(if automatic {
+            natural
+        } else {
+            natural.min(b.border_box.w)
+        })
+    }
+
+    /// Whether the width of `b` is that of its container for want of a size:
+    /// it asks for no room by itself.
+    fn fills_the_room(&self, b: &BoxFragment) -> bool {
+        !matches!(b.style.height, Size::Px(_))
+            && b.node.is_some_and(|n| self.has_only_a_ratio(n, &b.style))
     }
 
     /// Taille par défaut d'un champ de formulaire.
@@ -1829,7 +1989,9 @@ impl Engine<'_> {
                 // room of its content only.
                 for inline in &t.boxes {
                     if let Fragment::Box(b) = inline
-                        && matches!(b.style.width, Size::Percent(_) | Size::Calc { .. })
+                        && (matches!(b.style.width, Size::Percent(_) | Size::Calc { .. })
+                            || !matches!(b.style.min_width, Size::Auto | Size::Px(_))
+                            || self.fills_the_room(b))
                     {
                         let margins = px(b.style.margin.left, available)
                             + px(b.style.margin.right, available);
@@ -1844,21 +2006,16 @@ impl Engine<'_> {
                 let pad = edges_px(b.style.padding, available);
                 let bw = b.style.border_widths();
                 let extras = pad.left + pad.right + bw.left + bw.right;
-                let intrinsic = b.node.and_then(|n| self.intrinsic_size(n, &b.style));
-                // Une largeur en pourcentage ne dit rien de la place que
-                // le contenu demande : measured against an unbounded
-                // width, the box asks for its intrinsic width. Against a
-                // width that was known (a container sized by its height
-                // and `aspect-ratio`, say), the percentage stands.
-                if let (Some((w, _)), Size::Percent(_) | Size::Calc { .. }) =
-                    (intrinsic, b.style.width)
-                {
-                    return bounded_width(&b.style, w, extras).min(b.border_box.w) + margins;
+                if self.fills_the_room(b) {
+                    return bounded_width(&b.style, 0.0, extras) + margins;
+                }
+                if let Some(width) = self.natural_width(b) {
+                    return width + margins;
                 }
                 if let Some(width) = flex::specified_width(b) {
                     return width + margins;
                 }
-                if matches!(b.style.width, Size::Px(_)) || intrinsic.is_some() {
+                if matches!(b.style.width, Size::Px(_)) {
                     return b.border_box.w + margins;
                 }
                 let grid = b
@@ -1968,7 +2125,7 @@ impl Engine<'_> {
                 x,
                 &mut cursor,
                 &mut pending_margin,
-                width,
+                (width, height),
                 depth,
                 &mut fragments,
             );
@@ -2050,7 +2207,7 @@ impl Engine<'_> {
             x,
             &mut cursor,
             &mut pending_margin,
-            width,
+            (width, height),
             depth,
             &mut fragments,
         );
@@ -2068,7 +2225,7 @@ impl Engine<'_> {
         x: f32,
         cursor: &mut f32,
         pending_margin: &mut f32,
-        width: f32,
+        (width, height): (f32, Option<f32>),
         depth: usize,
         fragments: &mut Vec<Fragment>,
     ) {
@@ -2118,7 +2275,16 @@ impl Engine<'_> {
         } else {
             0.0
         };
-        let fragment = self.layout_inline(&nodes, style, parent, x, *cursor, width, indent, depth);
+        let fragment = self.layout_inline(
+            &nodes,
+            style,
+            parent,
+            x,
+            *cursor,
+            (width, height),
+            indent,
+            depth,
+        );
         *cursor += fragment.layout.height();
         fragments.push(Fragment::Text(Box::new(fragment)));
     }
@@ -2174,7 +2340,7 @@ impl Engine<'_> {
     fn collect_inline(
         &mut self,
         node: NodeId,
-        available: f32,
+        (available, height): (f32, Option<f32>),
         items: &mut Vec<InlineItem>,
         boxes: &mut Vec<Fragment>,
         depth: usize,
@@ -2250,7 +2416,7 @@ impl Engine<'_> {
                 cb_x: 0.0,
                 y: 0.0,
                 mode: Width::ShrinkToFit,
-                cb_h: None,
+                cb_h: height,
                 fixed_h: None,
             };
             let fragment = self.layout_box(node, &style, space, depth);
@@ -2266,13 +2432,15 @@ impl Engine<'_> {
         let mut children = Vec::new();
         self.flow_children(node, &mut children, depth);
         for child in children {
-            self.collect_inline(child, available, items, boxes, depth + 1);
+            self.collect_inline(child, (available, height), items, boxes, depth + 1);
         }
         items.push(InlineItem::End);
     }
 
     /// Contexte de mise en forme en ligne : construit le texte stylé, coupe
     /// les lignes à `width` et place les boîtes en ligne-bloc.
+    /// `height` is the height of the containing block, when it is set: the
+    /// percentages of these boxes refer to it.
     #[expect(clippy::too_many_arguments, reason = "espace de contraintes explicite")]
     fn layout_inline(
         &mut self,
@@ -2281,7 +2449,7 @@ impl Engine<'_> {
         parent: NodeId,
         x: f32,
         y: f32,
-        width: f32,
+        (width, height): (f32, Option<f32>),
         indent: f32,
         depth: usize,
     ) -> TextFragment {
@@ -2289,7 +2457,7 @@ impl Engine<'_> {
         let mut boxes = Vec::new();
         self.inline_origin = (x, y);
         for node in nodes {
-            self.collect_inline(*node, width, &mut items, &mut boxes, depth);
+            self.collect_inline(*node, (width, height), &mut items, &mut boxes, depth);
         }
 
         // Les chaînes de familles doivent survivre au constructeur Parley.
@@ -3069,6 +3237,65 @@ mod tests {
         // The box around takes the width of the content, which then fills it.
         assert_eq!(rect(&doc, &tree, "out").w, 24.0);
         assert_eq!(rect(&doc, &tree, "in").w, 24.0);
+    }
+
+    #[test]
+    fn inline_boxes_take_a_percentage_of_a_set_height() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;line-height:0} #set{height:50px} i{display:inline-block;width:10px}
+               .full{height:100%} .half{min-height:50%} .max{height:40px;max-height:20%}</style>
+             <div id=set><i id=a class=full></i><span><i id=b class=half></i></span>
+               <i id=c class=max></i><button id=d class=full></button></div>
+             <div><i id=free class=full></i></div>",
+            800.0,
+        );
+        let height = |id: &str| rect(&doc, &tree, id).h;
+        assert_eq!(height("a"), 50.0);
+        assert_eq!(height("b"), 25.0);
+        assert_eq!(height("c"), 10.0);
+        assert_eq!(height("d"), 50.0);
+        // No height is set around: the percentage counts as `auto`.
+        assert_eq!(height("free"), 0.0);
+    }
+
+    #[test]
+    fn replaced_elements_keep_their_ratio_within_their_limits() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;width:200px} canvas,iframe{display:block}
+               .row{display:flex;height:50px} .grid{display:grid}</style>
+             <canvas id=max width=80 height=40 style='max-height:20px'></canvas>
+             <canvas id=both width=80 height=40 style='max-width:60px;min-height:50px'></canvas>
+             <canvas id=ratio width=80 height=40 style='aspect-ratio:4'></canvas>
+             <canvas id=own width=80 height=40 style='aspect-ratio:auto 4'></canvas>
+             <iframe id=frame style='aspect-ratio:4'></iframe>
+             <div class=row><canvas id=row width=80 height=40></canvas></div>
+             <div class=grid><canvas id=grid width=80 height=40 style='width:100%'></canvas></div>
+             <div style='display:flex;width:60px'>
+               <canvas id=shrunk width=80 height=40 style='max-width:100%'></canvas></div>
+             <div style='display:flex;flex-direction:column'>
+               <canvas id=column width=80 height=40></canvas></div>
+             <div style='display:flex'><div style='display:flex;flex-direction:column'>
+               <canvas id=nested width=80 height=40 style='min-width:50%'></canvas></div></div>",
+            800.0,
+        );
+        let size = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.w, r.h)
+        };
+        assert_eq!(size("max"), (40.0, 20.0));
+        // Limits that disagree: each holds its own side.
+        assert_eq!(size("both"), (60.0, 50.0));
+        assert_eq!(size("ratio"), (80.0, 20.0));
+        assert_eq!(size("own"), (80.0, 40.0));
+        // No size of its own: it fills the width.
+        assert_eq!(size("frame"), (200.0, 50.0));
+        // Stretched by its row, it widens.
+        assert_eq!(size("row"), (100.0, 50.0));
+        assert_eq!(size("grid"), (200.0, 100.0));
+        assert_eq!(size("shrunk"), (60.0, 30.0));
+        // A column stretches it, without changing what it asks for.
+        assert_eq!(size("column"), (200.0, 100.0));
+        assert_eq!(size("nested"), (80.0, 40.0));
     }
 
     #[test]

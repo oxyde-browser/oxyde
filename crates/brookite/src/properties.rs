@@ -490,7 +490,7 @@ const NONE_SIZES: &[&str] = &[
 
 /// `aspect-ratio` : `auto`, un rapport `<largeur> / <hauteur>`, ou les deux.
 /// Le rapport est rendu sous forme d'un nombre ; un rapport dégénéré vaut
-/// `auto`.
+/// `auto`. Next to `auto`, the ratio is a list of one number.
 fn aspect_ratio(tokens: &[Token]) -> Option<Value> {
     let mut numbers = Vec::new();
     let mut auto = false;
@@ -503,10 +503,17 @@ fn aspect_ratio(tokens: &[Token]) -> Option<Value> {
         }
     }
     let auto_value = || Value::Ident("auto".to_owned());
+    let value = |ratio: f32| {
+        if auto {
+            Value::Numbers(vec![ratio])
+        } else {
+            Value::Number(ratio)
+        }
+    };
     match numbers.as_slice() {
         [] if auto => Some(auto_value()),
-        [width] if *width > 0.0 => Some(Value::Number(*width)),
-        [width, height] if *width > 0.0 && *height > 0.0 => Some(Value::Number(width / height)),
+        [width] if *width > 0.0 => Some(value(*width)),
+        [width, height] if *width > 0.0 && *height > 0.0 => Some(value(width / height)),
         [_] | [_, _] => Some(auto_value()),
         _ => None,
     }

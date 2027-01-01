@@ -1177,7 +1177,7 @@ impl Engine<'_> {
                 item.parent,
                 0.0,
                 0.0,
-                width,
+                (width, None),
                 crate::first_line_indent(&item.style, width),
                 depth,
             );
@@ -1198,8 +1198,31 @@ impl Engine<'_> {
         self.out_of_flow.truncate(waiting);
         let max = fragment.border_box.w;
         // Une largeur en pourcentage ne se résout qu'une fois la piste connue.
-        if matches!(style.width, Size::Px(_)) || self.intrinsic_size(node, &style).is_some() {
-            return (max, max);
+        if matches!(style.width, Size::Px(_)) {
+            let width = crate::flex::specified_width(&fragment).unwrap_or(max);
+            return (width, width);
+        }
+        if self.intrinsic_size(node, &style).is_some() {
+            let relative = |size: Size| !matches!(size, Size::Auto | Size::Px(_));
+            let compressed = self.compressed_width(&fragment);
+            if compressed.is_none() && !relative(style.min_width) {
+                return (max, max);
+            }
+            // It shrinks with its track, which its natural size widens.
+            let mut natural = (*style).clone();
+            if relative(natural.width) {
+                natural.width = Size::Auto;
+            }
+            if relative(natural.max_width) {
+                natural.max_width = Size::Auto;
+            }
+            if relative(natural.min_width) {
+                natural.min_width = Size::Auto;
+            }
+            let natural = self.layout_box(node, &Arc::new(natural), space, depth);
+            self.out_of_flow.truncate(waiting);
+            let max = natural.border_box.w;
+            return (compressed.map_or(max, |min| min.min(max)), max);
         }
         // `aspect-ratio` gives the width, whatever the content, as soon as
         // the height is known.
@@ -1246,7 +1269,7 @@ impl Engine<'_> {
                 item.parent,
                 0.0,
                 0.0,
-                area_w,
+                (area_w, None),
                 crate::first_line_indent(&style, area_w),
                 depth,
             );
@@ -1278,7 +1301,8 @@ impl Engine<'_> {
             Alignment::Normal => container.align_items,
             own => own,
         };
-        let replaced = self.intrinsic_size(node, &style).is_some();
+        let replaced =
+            self.intrinsic_size(node, &style).is_some() || self.has_only_a_ratio(node, &style);
         let stretch_w = matches!(justify, Alignment::Normal | Alignment::Stretch)
             && style.width == Size::Auto
             && !replaced

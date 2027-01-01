@@ -35,6 +35,11 @@ struct Item {
     /// Marge intérieure et bordure sur l'axe principal et sur l'axe transversal.
     main_extras: f32,
     cross_extras: f32,
+    /// Height of the line, where the item takes it and it is known before the
+    /// layout.
+    stretched_height: Option<f32>,
+    /// Whether the item takes the width of its column.
+    stretched_width: bool,
     /// Taille de base, taille hypothétique et bornes, en boîte de bordure,
     /// sur l'axe principal.
     base: f32,
@@ -120,6 +125,22 @@ impl Engine<'_> {
         let mut items = self.flex_items(style, parent, children, x, y, depth);
         items.sort_by_key(|item| item.style.order);
         for item in &mut items {
+            // On the only line of a row whose height is set, a stretched
+            // item has its height from the start.
+            let alignment = match item.style.align_self {
+                Alignment::Normal => style.align_items,
+                own => own,
+            };
+            item.stretched_height = height.filter(|_| {
+                row && style.flex_wrap == FlexWrap::NoWrap
+                    && matches!(alignment, Alignment::Normal | Alignment::Stretch)
+                    && item.style.height == Size::Auto
+            });
+            // So has one of a column its width.
+            item.stretched_width = !row
+                && style.flex_wrap == FlexWrap::NoWrap
+                && matches!(alignment, Alignment::Normal | Alignment::Stretch)
+                && item.style.width == Size::Auto;
             self.flex_base_size(item, row, width, height, depth);
         }
 
@@ -440,6 +461,8 @@ impl Engine<'_> {
             auto_margin: [false; 4],
             main_extras: 0.0,
             cross_extras: 0.0,
+            stretched_height: None,
+            stretched_width: false,
             base: 0.0,
             hypothetical: 0.0,
             min: 0.0,
@@ -552,23 +575,23 @@ impl Engine<'_> {
             },
             Overflow::Visible | Overflow::Clip
         );
-        item.min = match resolve_main(min_size) {
-            Some(min) => outer(min),
-            None if scrollable => extras,
-            None => {
-                let content = min_content;
-                match resolve_main(main_size) {
-                    Some(size) => content.min(outer(size)),
-                    None => content,
-                }
-            }
-        };
         let max_size = if row {
             style.max_width
         } else {
             style.max_height
         };
         item.max = resolve_main(max_size).map_or(f32::INFINITY, outer);
+        item.min = match resolve_main(min_size) {
+            Some(min) => outer(min),
+            None if scrollable => extras,
+            None => {
+                let content = min_content.min(item.max);
+                match resolve_main(main_size) {
+                    Some(size) => content.min(outer(size)),
+                    None => content,
+                }
+            }
+        };
         item.hypothetical = item.base.min(item.max).max(item.min);
     }
 
@@ -591,7 +614,7 @@ impl Engine<'_> {
                 item.parent,
                 0.0,
                 0.0,
-                width,
+                (width, None),
                 crate::first_line_indent(&item.style, width),
                 depth,
             );
@@ -627,7 +650,53 @@ impl Engine<'_> {
         } else {
             space
         };
-        let fragment = self.layout_box(node, &style, space, depth);
+        let space = if row && self.has_only_a_ratio(node, &style) {
+            // Nothing but a ratio: the room of the container.
+            Space {
+                cb_w: width,
+                ..space
+            }
+        } else {
+            space
+        };
+        // The height gives the width of what has a ratio.
+        let fixed_h = item
+            .stretched_height
+            .filter(|_| {
+                !(item.auto_margin[0] || item.auto_margin[2])
+                    && (style.aspect_ratio.is_some()
+                        || self
+                            .intrinsic_dimensions(node, &style, None)
+                            .is_some_and(|(_, _, ratio)| ratio))
+            })
+            .map(|h| (h - item.cross_margins(row) - item.cross_extras).max(0.0));
+        // The width gives the height of an image.
+        let mode = if item.stretched_width
+            && !(item.auto_margin[1] || item.auto_margin[3])
+            && self.intrinsic_size(node, &style).is_some()
+        {
+            let outer = (width - item.cross_margins(row)).max(0.0);
+            let outer = self.flex_clamp_cross(item, row, outer, width, height);
+            Width::Fixed((outer - item.cross_extras).max(0.0))
+        } else {
+            space.mode
+        };
+        let space = Space {
+            fixed_h,
+            mode,
+            ..space
+        };
+        // The base size of an image leaves its own limits out: they only hold
+        // the size that it ends up with.
+        let limited = style.min_width != Size::Auto || style.max_width != Size::Auto;
+        let measured = if row && limited && self.intrinsic_size(node, &style).is_some() {
+            let mut free = (*style).clone();
+            (free.min_width, free.max_width) = (Size::Auto, Size::Auto);
+            Arc::new(free)
+        } else {
+            Arc::clone(&style)
+        };
+        let fragment = self.layout_box(node, &measured, space, depth);
         // Mesure seulement : les boîtes hors flux seront revues à la passe finale.
         self.out_of_flow.truncate(waiting);
         if !row {
@@ -642,7 +711,7 @@ impl Engine<'_> {
             // A control sized by its container shrinks with it; an image keeps
             // its natural width as its content size.
             let keeps_ratio = self
-                .intrinsic_dimensions(node, &style)
+                .intrinsic_dimensions(node, &style, None)
                 .is_some_and(|(_, _, ratio)| ratio);
             self.compressed_width(&fragment)
                 .filter(|_| !keeps_ratio)
@@ -650,7 +719,13 @@ impl Engine<'_> {
         } else {
             inner_min + item.main_extras
         };
-        (fragment.border_box.w, min.min(fragment.border_box.w))
+        // A width that the height gives does not hold back the content.
+        let cap = if space.fixed_h.is_some() && self.intrinsic_size(node, &style).is_none() {
+            f32::INFINITY
+        } else {
+            fragment.border_box.w
+        };
+        (fragment.border_box.w, min.min(cap))
     }
 
     /// Met en page `item` à sa taille principale, et à la taille transversale
@@ -682,7 +757,7 @@ impl Engine<'_> {
                 item.parent,
                 0.0,
                 0.0,
-                w,
+                (w, None),
                 crate::first_line_indent(&style, w),
                 depth,
             );
@@ -781,7 +856,7 @@ impl Engine<'_> {
     /// its width or its maximum width depends on its container: it shrinks
     /// with it, so percentages count against zero (CSS Sizing 3 §5.2.2).
     /// `None` for any other box.
-    fn compressed_width(&self, b: &BoxFragment) -> Option<f32> {
+    pub(crate) fn compressed_width(&self, b: &BoxFragment) -> Option<f32> {
         let relative = |size: Size| !matches!(size, Size::Auto | Size::Px(_));
         if !relative(b.style.width) && !relative(b.style.max_width)
             || b.node
@@ -889,10 +964,10 @@ impl Engine<'_> {
                 if let Some(width) = specified_width(b) {
                     return width + margins;
                 }
-                if matches!(b.style.width, Size::Px(_))
-                    || b.node
-                        .is_some_and(|n| self.intrinsic_size(n, &b.style).is_some())
-                {
+                if let Some(width) = self.natural_width(b) {
+                    return width + margins;
+                }
+                if matches!(b.style.width, Size::Px(_)) {
                     return b.border_box.w + margins;
                 }
                 let pad = edges_px(b.style.padding, 0.0);
