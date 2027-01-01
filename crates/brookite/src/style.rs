@@ -616,6 +616,14 @@ pub struct ComputedStyle {
     pub row_gap: Size,
     /// `column-gap` (`Auto` : `normal`)
     pub column_gap: Size,
+    /// `text-overflow: ellipsis`
+    pub ellipsis: bool,
+    /// `-webkit-line-clamp` (`None`: `none`)
+    pub line_clamp: Option<u32>,
+    /// `-webkit-box-orient: vertical`
+    pub box_vertical: bool,
+    /// True if `display` is `-webkit-box` or `-webkit-inline-box`.
+    pub legacy_box: bool,
     /// Vrai si `display` vaut `flex` ou `inline-flex` : le contenu suit la
     /// mise en page flexible, que la boîte soit de niveau bloc ou en ligne.
     pub flex_container: bool,
@@ -790,6 +798,10 @@ impl ComputedStyle {
             order: 0,
             row_gap: Size::Auto,
             column_gap: Size::Auto,
+            ellipsis: false,
+            line_clamp: None,
+            box_vertical: false,
+            legacy_box: false,
             flex_container: false,
             grid_container: false,
             grid_template_columns: Arc::clone(&NO_TRACKS),
@@ -908,6 +920,41 @@ impl ComputedStyle {
     #[must_use]
     pub fn is_out_of_flow(&self) -> bool {
         matches!(self.position, Position::Absolute | Position::Fixed)
+    }
+
+    /// Number of lines that the box shows, if `-webkit-line-clamp` applies:
+    /// only to a vertical `-webkit-box`.
+    #[must_use]
+    pub fn clamped_lines(&self) -> Option<usize> {
+        self.line_clamp
+            .filter(|_| self.legacy_box && self.box_vertical)
+            .and_then(|lines| usize::try_from(lines).ok())
+    }
+
+    /// A `-webkit-box` is a block if it clamps its lines, else it is laid
+    /// out as a flex container.
+    fn resolve_legacy_box(&mut self) {
+        if !self.legacy_box {
+            return;
+        }
+        let clamps = self.clamped_lines().is_some();
+        self.flex_container = !clamps;
+        if self.display != Display::InlineBlock {
+            self.display = if clamps {
+                Display::Block
+            } else {
+                Display::Flex
+            };
+        }
+        // The properties of the flex containers of today are not for it.
+        self.flex_direction = if self.box_vertical {
+            FlexDirection::Column
+        } else {
+            FlexDirection::Row
+        };
+        self.flex_wrap = FlexWrap::NoWrap;
+        self.align_items = Alignment::Normal;
+        self.justify_content = Alignment::Normal;
     }
 
     /// True if the width of the box does not hang on what it holds
@@ -1247,6 +1294,7 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         }
         Longhand::Display => {
             style.display = from.display;
+            style.legacy_box = from.legacy_box;
             style.flex_container = from.flex_container;
             style.grid_container = from.grid_container;
         }
@@ -1390,6 +1438,9 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         Longhand::Inset(s) => style.inset.set(s, from.inset.get(s)),
         Longhand::Float => style.float = from.float,
         Longhand::Clear => style.clear = from.clear,
+        Longhand::TextOverflow => style.ellipsis = from.ellipsis,
+        Longhand::LineClamp => style.line_clamp = from.line_clamp,
+        Longhand::BoxOrient => style.box_vertical = from.box_vertical,
         Longhand::ZIndex => style.z_index = from.z_index,
         Longhand::OverflowX => style.overflow_x = from.overflow_x,
         Longhand::OverflowY => style.overflow_y = from.overflow_y,
@@ -1510,17 +1561,19 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
     };
     match property {
         Longhand::Display => {
-            style.flex_container = matches!(ident, "flex" | "inline-flex");
+            // Without a clamp, the legacy box is close to a flex container:
+            // `finish_legacy_box` settles it once all is known.
+            style.legacy_box = matches!(ident, "-webkit-box" | "-webkit-inline-box");
+            style.flex_container = style.legacy_box || matches!(ident, "flex" | "inline-flex");
             style.grid_container = matches!(ident, "grid" | "inline-grid");
             style.display = match ident {
                 "none" => Display::None,
                 "block" | "flow-root" => Display::Block,
                 "inline" => Display::Inline,
-                "inline-block" | "inline-flex" | "inline-grid" | "inline-table" => {
-                    Display::InlineBlock
-                }
+                "inline-block" | "inline-flex" | "inline-grid" | "inline-table"
+                | "-webkit-inline-box" => Display::InlineBlock,
                 "list-item" => Display::ListItem,
-                "flex" => Display::Flex,
+                "flex" | "-webkit-box" => Display::Flex,
                 "grid" => Display::Grid,
                 "table" => Display::Table,
                 "table-row-group" | "table-header-group" | "table-footer-group" => {
@@ -2006,6 +2059,21 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 "both" => Clear::Both,
                 _ => Clear::None,
             };
+        }
+        Longhand::TextOverflow => style.ellipsis = ident == "ellipsis",
+        Longhand::LineClamp => {
+            style.line_clamp = match &decl.value {
+                #[expect(
+                    clippy::cast_possible_truncation,
+                    clippy::cast_sign_loss,
+                    reason = "a positive integer, checked when parsed"
+                )]
+                Value::Number(n) => Some(*n as u32),
+                _ => None,
+            };
+        }
+        Longhand::BoxOrient => {
+            style.box_vertical = matches!(ident, "vertical" | "block-axis");
         }
         Longhand::ZIndex => {
             style.z_index = match &decl.value {
@@ -4253,6 +4321,7 @@ fn style_from(
         apply(&mut style, d, &cx);
     }
     style.resolve_stretch();
+    style.resolve_legacy_box();
     let important = list
         .iter()
         .filter(|(rank, _)| *rank >= RANK_AUTHOR_IMPORTANT)
