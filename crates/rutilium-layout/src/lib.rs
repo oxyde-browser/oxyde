@@ -200,6 +200,9 @@ pub struct GridTracks {
     pub rows: Vec<f32>,
     /// Largeur de contenu de la grille : ses colonnes sans contrainte.
     pub max_content: f32,
+    /// Width of the columns when nothing lets them grow past their minimum;
+    /// `None` when their number depends on the width.
+    pub min_content: Option<f32>,
 }
 
 /// Page mise en page.
@@ -444,7 +447,9 @@ fn document_order(doc: &Document, styles: &StyleMap) -> Vec<u32> {
 pub fn paint_order<'a>(children: &'a [Fragment], order: &[u32]) -> Vec<&'a Fragment> {
     // Une boîte transformée s'empile comme une boîte positionnée.
     let layer = |fragment: &Fragment| match fragment {
-        Fragment::Box(b) if b.style.is_positioned() || b.style.is_transformed() => {
+        Fragment::Box(b)
+            if b.style.is_positioned() || b.style.is_stacked_item() || b.style.is_transformed() =>
+        {
             Some((b.style.z_index.unwrap_or(0), b.rank(order)))
         }
         _ => None,
@@ -1362,14 +1367,23 @@ impl Engine<'_> {
         };
 
         // Marges automatiques : centrage horizontal d'un bloc de largeur imposée.
+        let auto_margins = |free: f32| match (margin_left, margin_right) {
+            (None, None) => free / 2.0,
+            (None, Some(_)) => free,
+            (Some(_), None) => 0.0,
+            // Without one, the parent places the box when it asks to.
+            // `justify-self` of the box wins over it.
+            (Some(_), Some(_)) if style.justify_self != brookite::Alignment::Normal => 0.0,
+            (Some(_), Some(_)) => match style.aligned_by_parent {
+                Some(TextAlign::WebkitCenter) => free / 2.0,
+                Some(TextAlign::WebkitRight) => free,
+                _ => 0.0,
+            },
+        };
         let mut border_x = cb_x + ml;
         if mode == Width::Stretch {
             let free = (cb_w - content_w - extras_w - ml - mr).max(0.0);
-            border_x += match (margin_left, margin_right) {
-                (None, None) => free / 2.0,
-                (None, Some(_)) => free,
-                _ => 0.0,
-            };
+            border_x += auto_margins(free);
         }
 
         let mut content_x = border_x + bw.left + pad.left;
@@ -1406,28 +1420,31 @@ impl Engine<'_> {
         if shrink && self.shrink_depth < MAX_SHRINK_DEPTH {
             // Grille : la somme de ses colonnes sans contrainte.
             let wanted = match self.grids.get(&node).filter(|_| style.grid_container) {
+                Some(tracks) if keyword == SizeKeyword::MinContent => {
+                    tracks.min_content.unwrap_or(tracks.max_content)
+                }
                 Some(tracks) => tracks.max_content,
-                None if keyword == SizeKeyword::MinContent => children
-                    .iter()
-                    .map(|c| self.min_content(c))
-                    .fold(0.0_f32, f32::max),
+                None if keyword == SizeKeyword::MinContent => {
+                    self.min_content_of(Some(node), style, &children)
+                }
                 None => self.max_content_of(style, &children, content_w),
             };
-            let fitted = clamp_w(wanted.ceil().min(content_w));
-            if fitted < content_w - 0.5 {
+            let mut fitted = wanted.ceil().min(content_w);
+            // Content that cannot get narrower overflows the room available
+            // along with its box (CSS 2 §10.3.5: the preferred minimum width).
+            if wanted > content_w {
+                let narrowest = self.min_content_of(Some(node), style, &children);
+                fitted = fitted.max(narrowest.min(wanted).ceil());
+            }
+            let fitted = clamp_w(fitted);
+            if (fitted - content_w).abs() > 0.5 {
                 self.shrink_depth += 1;
                 content_w = fitted;
                 if mode == Width::Stretch {
                     // Les marges automatiques centrent la boîte une fois sa
                     // largeur connue.
                     let free = (cb_w - content_w - extras_w - ml - mr).max(0.0);
-                    border_x = cb_x
-                        + ml
-                        + match (margin_left, margin_right) {
-                            (None, None) => free / 2.0,
-                            (None, Some(_)) => free,
-                            _ => 0.0,
-                        };
+                    border_x = cb_x + ml + auto_margins(free);
                     content_x = border_x + bw.left + pad.left;
                 }
                 // La seconde passe remet en attente les mêmes boîtes hors flux
@@ -2456,9 +2473,9 @@ impl Engine<'_> {
         let alignment = match style.text_align {
             TextAlign::Start => Alignment::Start,
             TextAlign::End => Alignment::End,
-            TextAlign::Left => Alignment::Left,
-            TextAlign::Right => Alignment::Right,
-            TextAlign::Center => Alignment::Center,
+            TextAlign::Left | TextAlign::WebkitLeft => Alignment::Left,
+            TextAlign::Right | TextAlign::WebkitRight => Alignment::Right,
+            TextAlign::Center | TextAlign::WebkitCenter => Alignment::Center,
             TextAlign::Justify => Alignment::Justify,
         };
         layout.align(alignment, AlignmentOptions::default());
@@ -2613,6 +2630,103 @@ mod tests {
                 h: 20.0
             }
         );
+    }
+
+    #[test]
+    fn percentages_count_as_their_content_until_the_tracks_are_sized() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} b{display:inline-block; width:60px} p,i{display:block; margin:0}</style>
+             <section style='float:left;display:grid'><i style='width:100%'><b></b></i></section>
+             <nav style='clear:both;display:grid;width:min-content'><p><b></b> <b></b></p></nav>
+             <div style='width:10px'><aside style='float:left;display:grid;grid-template-columns:50%'>\
+               <p><b></b></p></aside></div>",
+            800.0,
+        );
+        let width = |tag: &str| rect(&doc, &tree, tag).w;
+        // The item in percent, a grid as narrow as it can be, a column in
+        // percent of a width that depends on it.
+        assert_eq!(width("section"), 60.0);
+        assert_eq!(width("nav"), 60.0);
+        assert_eq!(width("aside"), 60.0);
+    }
+
+    #[test]
+    fn a_ratio_and_a_height_give_an_empty_grid_item_its_width() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} i{height:100px}</style>
+             <nav style='display:grid;width:min-content;grid-auto-flow:column;height:100px'>\
+               <i style='aspect-ratio:1/2'></i>\
+               <i style='aspect-ratio:1/1;max-width:25px'></i>\
+               <i style='aspect-ratio:.1/1;min-width:25px'></i></nav>",
+            800.0,
+        );
+        assert_eq!(rect(&doc, &tree, "nav").w, 100.0);
+    }
+
+    #[test]
+    fn a_flexible_grid_in_a_shrink_to_fit_box_takes_its_widest_content() {
+        // `minmax(0, 1fr)` lets the column shrink to nothing: the width that
+        // the grid asks for is its content on one line, not its longest word.
+        let (doc, tree) = layout(
+            "<body style='margin:0'><div style='float:left'>
+               <section style='display:grid;grid-template-columns:minmax(0,1fr)'>
+                 <p style='margin:0'><b style='display:inline-block;width:60px'></b><b style='display:inline-block;width:60px'></b></p>
+               </section></div>
+             <div style='float:left;width:0;clear:both'><nav style='display:inline-grid;grid-template-columns:minmax(0,1fr)'>
+                 <i style='display:block;width:60px'></i></nav></div>",
+ 800.0,
+        );
+        let wide = rect(&doc, &tree, "section").w;
+        assert!(wide >= 120.0, "{wide}");
+        // And its smallest width is that of its columns, even none.
+        let narrow = rect(&doc, &tree, "nav").w;
+        assert!(narrow.abs() < 0.1, "{narrow}");
+    }
+
+    #[test]
+    fn flex_rows_and_grids_keep_room_for_all_their_items() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} i{display:block; height:10px}
+               .outer{display:flex; width:100px} .wide{flex:none; width:90px; height:10px}
+               .row{display:flex; gap:5px} .box{display:inline-block; padding:0 3px}
+             </style>
+             <div class=outer><div id=row><div class=row>\
+               <p><i style='width:30px'></i></p><p><i style='width:40px'></i></p></div></div>\
+               <div class=wide></div></div>
+             <div class=outer><div id=wrap><div class=row style='flex-wrap:wrap'>\
+               <p><i style='width:30px'></i></p><p><i style='width:40px'></i></p></div></div>\
+               <div class=wide></div></div>
+             <div class=outer><div id=grid>\
+               <div style='display:grid; grid-template-columns:auto auto'>\
+               <p><i style='width:30px'></i></p><p><i style='width:40px'></i></p></div></div>\
+               <div class=wide></div></div>
+             <div style='width:20px'><a class=box id=narrow><i style='width:50px'></i></a></div>",
+            400.0,
+        );
+        let width = |id: &str| rect(&doc, &tree, id).w;
+        // A single line holds both items and the gap.
+        assert_eq!(width("row"), 75.0);
+        // One that wraps can put each item on its own line.
+        assert_eq!(width("wrap"), 40.0);
+        assert_eq!(width("grid"), 70.0);
+        // A box sized by its content never gets narrower than it.
+        assert_eq!(width("narrow"), 56.0);
+    }
+
+    #[test]
+    fn a_menu_button_shrinks_to_its_longest_word() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0}</style>
+             <div style='display:flex; width:200px'>\
+               <div id=item><a id=button style='display:inline-flex; padding:0 5px'>\
+               <span>mm mm mm mm mm mm mm mm mm mm mm mm</span></a></div>\
+               <div style='flex:none; width:190px'></div></div>
+             <span id=word style='display:inline-block'>mm</span>",
+            400.0,
+        );
+        let width = |id: &str| rect(&doc, &tree, id).w;
+        assert_eq!(width("button"), width("item"));
+        assert!((width("item") - width("word") - 10.0).abs() <= 1.0);
     }
 
     #[test]
@@ -3747,5 +3861,27 @@ mod tests {
             })
             .expect("fil de test");
         assert!(worker.join().expect("mise en page sans débordement"));
+    }
+
+    #[test]
+    fn center_and_align_place_the_blocks_they_hold() {
+        let (doc, tree) = layout(
+            "<!doctype html><style>body{margin:0} .b{width:100px; height:10px}</style>
+             <center><div class=b id=middle></div>\
+               <div class=b style='margin-right:20px' id=margin></div>\
+               <div class=b style='margin-left:auto' id=auto></div>\
+               <div style='display:flex'><div class=b id=item></div></div></center>
+             <div align=right><div class=b id=right></div></div>
+             <div style='text-align:center'><div class=b id=css></div></div>",
+            400.0,
+        );
+        let x = |id: &str| rect(&doc, &tree, id).x;
+        assert_eq!(x("middle"), 150.0);
+        assert_eq!(x("margin"), 140.0);
+        // An automatic margin takes the room first.
+        assert_eq!(x("auto"), 300.0);
+        assert_eq!(x("item"), 0.0);
+        assert_eq!(x("right"), 300.0);
+        assert_eq!(x("css"), 0.0);
     }
 }

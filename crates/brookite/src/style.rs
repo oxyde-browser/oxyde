@@ -335,6 +335,11 @@ pub enum TextAlign {
     Right,
     Center,
     Justify,
+    /// `-webkit-left`, `-webkit-right` and `-webkit-center`: they also place
+    /// block-level children, as `<center>` and `align` do.
+    WebkitLeft,
+    WebkitRight,
+    WebkitCenter,
 }
 
 /// Valeur calculée de `text-transform`.
@@ -473,6 +478,9 @@ pub struct ComputedStyle {
     pub line_height: LineHeight,
     /// `text-align`
     pub text_align: TextAlign,
+    /// Where the parent places this box when it is narrower than its
+    /// container: the `-webkit-*` value of the parent's `text-align`.
+    pub aligned_by_parent: Option<TextAlign>,
     /// `white-space`
     pub white_space: WhiteSpace,
     /// `text-transform`
@@ -532,6 +540,8 @@ pub struct ComputedStyle {
     pub clear: Clear,
     /// `z-index` ; `None` : `auto`.
     pub z_index: Option<i32>,
+    /// Whether the parent lays this box out as a flex or grid item.
+    pub is_item: bool,
     /// `overflow-x`
     pub overflow_x: Overflow,
     /// `overflow-y`
@@ -683,6 +693,7 @@ impl ComputedStyle {
             font_family: Arc::clone(&SERIF),
             line_height: LineHeight::Normal,
             text_align: TextAlign::Start,
+            aligned_by_parent: None,
             white_space: WhiteSpace::Normal,
             text_transform: TextTransform::None,
             letter_spacing: 0.0,
@@ -712,6 +723,7 @@ impl ComputedStyle {
             float: Float::None,
             clear: Clear::None,
             z_index: None,
+            is_item: false,
             overflow_x: Overflow::Visible,
             overflow_y: Overflow::Visible,
             overscroll_x: Overscroll::Auto,
@@ -773,6 +785,14 @@ impl ComputedStyle {
     #[must_use]
     pub fn is_positioned(&self) -> bool {
         self.position != Position::Static
+    }
+
+    /// Whether the box takes its place among the positioned boxes of its
+    /// stacking context without being one: a flex or grid item with a
+    /// `z-index` (Flexbox §5.4, Grid §17).
+    #[must_use]
+    pub fn is_stacked_item(&self) -> bool {
+        self.is_item && self.z_index.is_some()
     }
 
     /// Produit des fonctions de `transform`, sans égard pour
@@ -857,6 +877,11 @@ impl ComputedStyle {
     #[must_use]
     pub fn inherit_from(parent: &Self) -> Self {
         Self {
+            is_item: if parent.display == Display::Contents {
+                parent.is_item
+            } else {
+                parent.flex_container || parent.grid_container
+            },
             color: parent.color,
             font_size: parent.font_size,
             font_weight: parent.font_weight,
@@ -864,6 +889,14 @@ impl ComputedStyle {
             font_family: Arc::clone(&parent.font_family),
             line_height: parent.line_height,
             text_align: parent.text_align,
+            aligned_by_parent: match parent.text_align {
+                TextAlign::WebkitLeft | TextAlign::WebkitRight | TextAlign::WebkitCenter
+                    if !parent.flex_container && !parent.grid_container =>
+                {
+                    Some(parent.text_align)
+                }
+                _ => None,
+            },
             white_space: parent.white_space,
             text_transform: parent.text_transform,
             letter_spacing: parent.letter_spacing,
@@ -1370,7 +1403,10 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             style.text_align = match ident {
                 "left" => TextAlign::Left,
                 "right" => TextAlign::Right,
-                "center" | "-webkit-center" => TextAlign::Center,
+                "center" => TextAlign::Center,
+                "-webkit-left" => TextAlign::WebkitLeft,
+                "-webkit-right" => TextAlign::WebkitRight,
+                "-webkit-center" => TextAlign::WebkitCenter,
                 "justify" => TextAlign::Justify,
                 "end" => TextAlign::End,
                 _ => TextAlign::Start,
@@ -1979,7 +2015,11 @@ const SVG_PRESENTATION: [&str; 18] = [
 ///
 /// `table` : le tableau auquel appartient une cellule, dont dépend sa marge
 /// intérieure (`cellpadding`).
-fn presentational_hints(el: &ElementData, table: Option<&ElementData>) -> Vec<Declaration> {
+fn presentational_hints(
+    el: &ElementData,
+    table: Option<&ElementData>,
+    quirks: bool,
+) -> Vec<Declaration> {
     let mut css = String::new();
     let mut push = |property: &str, value: &str| {
         // Les valeurs passent par l'analyseur CSS : rien d'invalide n'est accepté.
@@ -2090,6 +2130,19 @@ fn presentational_hints(el: &ElementData, table: Option<&ElementData>) -> Vec<De
         }
         _ => {}
     }
+    if el.name == "table" && quirks {
+        // Quirks mode: a table takes none of this from around it (HTML §15.3.8).
+        for property in [
+            "font-weight",
+            "font-style",
+            "font-size",
+            "line-height",
+            "white-space",
+            "text-align",
+        ] {
+            push(property, "initial");
+        }
+    }
     if el.name == "table" {
         if let Some(v) = el.attr("cellspacing") {
             push("border-spacing", &dimension(v));
@@ -2133,7 +2186,14 @@ fn presentational_hints(el: &ElementData, table: Option<&ElementData>) -> Vec<De
         "p" | "div" | "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "td" | "th"
     ) && let Some(v) = el.attr("align")
     {
-        push("text-align", &v.to_ascii_lowercase());
+        let v = v.trim().to_ascii_lowercase();
+        // On these, `align` also places the blocks they hold (HTML §15.3.3).
+        let blocks = matches!(el.name.as_str(), "div" | "td" | "th");
+        match v.as_str() {
+            "left" | "right" | "center" if blocks => push("text-align", &format!("-webkit-{v}")),
+            "middle" if blocks => push("text-align", "-webkit-center"),
+            _ => push("text-align", &v),
+        }
     }
     if css.is_empty() {
         Vec::new()
@@ -2965,7 +3025,17 @@ fn element_style(
                 .find(|a| a.name == "table")
         })
         .flatten();
-    let hints = presentational_hints(el, table);
+    let quirks = doc.quirks_mode == rutilium_dom::QuirksMode::Quirks;
+    let mut hints = presentational_hints(el, table, quirks);
+    // A table takes no `-webkit-*` alignment from around it.
+    if el.name == "table"
+        && matches!(
+            parent.text_align,
+            TextAlign::WebkitLeft | TextAlign::WebkitRight | TextAlign::WebkitCenter
+        )
+    {
+        hints.extend(parse_declarations(&tokenize("text-align:initial")));
+    }
     let hint_base = order;
     for (sheet, index) in author_sheets.iter().zip(&prepared.author) {
         // Une feuille ne vaut que dans son arbre ; celle d'un arbre
@@ -3734,5 +3804,25 @@ mod tests {
         // pas de style.
         assert_eq!(style(named).display, Display::Contents);
         assert!(map.get(forgotten).is_none());
+    }
+
+    #[test]
+    fn a_table_resets_its_text_in_quirks_mode_only() {
+        let page = "<style>center { font-size: 30px; font-weight: bold }</style>\
+            <center><table><tr><td>t</td></tr></table></center>";
+        for (doctype, align, size, bold) in [
+            ("", TextAlign::Start, 16.0, false),
+            ("<!doctype html>", TextAlign::Start, 30.0, true),
+        ] {
+            let (doc, map) = styled(&format!("{doctype}{page}"));
+            let cell = style_of(&doc, &map, "td");
+            assert_eq!(cell.text_align, align);
+            assert!((cell.font_size - size).abs() < 0.01);
+            assert_eq!(cell.font_weight > 500.0, bold);
+            assert_eq!(
+                style_of(&doc, &map, "table").aligned_by_parent,
+                Some(TextAlign::WebkitCenter)
+            );
+        }
     }
 }

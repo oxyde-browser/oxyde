@@ -89,7 +89,7 @@ pub(super) fn prepare(vm: &mut Vm, specifier: &str, referrer: &str, ready: &Valu
         return false;
     };
     // Déjà fourni, ou hors de portée du réseau : le chargeur tranchera.
-    if h.modules.contains_key(url.as_str()) || !matches!(url.scheme(), "http" | "https") {
+    if h.modules.contains_key(url.as_str()) || !matches!(url.scheme(), "http" | "https" | "data") {
         return false;
     }
     let state = ModuleLoad {
@@ -166,7 +166,7 @@ pub(super) fn loaded(
                 // Les modules qu'il importe statiquement sont demandés à leur tour.
                 for specifier in anatase::module_requests(&text).unwrap_or_default() {
                     if let Some(dependency) = h.import_map.resolve(url, &specifier)
-                        && matches!(dependency.scheme(), "http" | "https")
+                        && matches!(dependency.scheme(), "http" | "https" | "data")
                         && !h.modules.contains_key(dependency.as_str())
                     {
                         wanted.push(dependency);

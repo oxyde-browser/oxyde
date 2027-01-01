@@ -650,9 +650,7 @@ fn size_tracks(
             // Taille non imposée : la plus grande part qu'exige une piste,
             // ou le contenu d'un élément qui couvre une piste flexible
             // (§12.7.1) : son contenu, moins ses pistes fixes, divisé par la
-            // somme de ses facteurs. Le contenu minimal est pris, la norme
-            // veut le maximal : la largeur de contenu minimale d'une grille
-            // se lit sur ce même calcul.
+            // somme de ses facteurs.
             None => {
                 let by_track = flexible
                     .iter()
@@ -684,7 +682,7 @@ fn size_tracks(
                             reason = "nombre de pistes petit devant 2^24"
                         )]
                         let inner_gaps = gap * range.len().saturating_sub(1) as f32;
-                        Some((contribution.min - fixed - inner_gaps).max(0.0) / factors.max(1.0))
+                        Some((contribution.max - fixed - inner_gaps).max(0.0) / factors.max(1.0))
                     })
                     .fold(0.0_f32, f32::max);
                 by_track.max(by_item)
@@ -913,6 +911,32 @@ impl Engine<'_> {
             .iter()
             .sum::<f32>()
             + column_gap * column_sizes.len().saturating_sub(1) as f32;
+        // Its narrowest width: the same columns with no room to grow. As many
+        // automatic repetitions as the width allows say nothing of it.
+        let repeats = |entry: &TrackEntry<Size>| matches!(entry, TrackEntry::Repeat(r, _) if !matches!(r, Repeat::Count(_)));
+        let min_content = if style.grid_template_columns.entries.iter().any(repeats) {
+            None
+        } else {
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "number of tracks well under 2^24"
+            )]
+            let gaps = column_gap * column_sizes.len().saturating_sub(1) as f32;
+            // A percentage of a width not known yet counts as `auto`.
+            let indefinite = |breadth: Breadth<Size>| match breadth {
+                Breadth::Length(Size::Percent(_) | Size::Calc { .. }) => Breadth::Auto,
+                other => other,
+            };
+            let sizes: Vec<TrackSize<Size>> = column_sizes
+                .iter()
+                .map(|size| TrackSize {
+                    min: indefinite(size.min),
+                    max: indefinite(size.max),
+                })
+                .collect();
+            let columns = size_tracks(&sizes, &contributions, Some(0.0), column_gap, false);
+            Some(columns.iter().sum::<f32>() + gaps)
+        };
         let column_widths = size_tracks(
             &column_sizes,
             &contributions,
@@ -1057,6 +1081,7 @@ impl Engine<'_> {
                 columns: column_widths,
                 rows: row_heights.clone(),
                 max_content,
+                min_content,
             },
         );
         #[expect(
@@ -1176,15 +1201,27 @@ impl Engine<'_> {
         if matches!(style.width, Size::Px(_)) || self.intrinsic_size(node, &style).is_some() {
             return (max, max);
         }
+        // `aspect-ratio` gives the width, whatever the content, as soon as
+        // the height is known.
+        if style.width == Size::Auto
+            && style.aspect_ratio.is_some()
+            && crate::resolve_height(style.height, height).is_some()
+        {
+            return (max, max);
+        }
         let pad = edges_px(style.padding, width);
         let bw = style.border_widths();
         let extras = pad.left + pad.right + bw.left + bw.right;
-        let inner = fragment
-            .children
-            .iter()
-            .map(|c| self.min_content(c))
-            .fold(0.0_f32, f32::max);
+        let inner = self.min_content_of(Some(node), &style, &fragment.children);
         let min = crate::bounded_width(&style, inner, extras);
+        // A percentage of a track not sized yet counts as `auto`.
+        let max = if matches!(style.width, Size::Percent(_) | Size::Calc { .. }) {
+            let margins =
+                [style.margin.left, style.margin.right].map(|m| m.resolve(1.0e6).unwrap_or(0.0));
+            self.max_content(&Fragment::Box(fragment), 1.0e6) - margins[0] - margins[1]
+        } else {
+            max
+        };
         (min.min(max), max)
     }
 

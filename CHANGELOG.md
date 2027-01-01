@@ -115,6 +115,11 @@ of the version.
 - Security: an external script or a module that a frame loads runs in the window of the
   frame. It ran in that of the page, even for a frame of another origin.
 - `iframe.sandbox = "…"` sets the attribute; it was ignored.
+- Modules written in their address (`data:text/javascript,…`) load, and
+  `Range.createContextualFragment` exists: Reddit uses both.
+- A menu, a toolbar or a button keeps room for its content: the smallest width of a flex row
+  is the sum of its items and not its widest one, that of a grid the sum of its columns, and
+  a form control sized in percent shrinks with its item.
 - Frames: the document of an `<iframe>` is drawn with the rules its scripts add through the
   CSSOM (`insertRule`, as CSS-in-JS libraries do) and with its shadow trees, and a `<link>`
   of its receives `load` or `error`, so that a sheet put on once loaded applies.
@@ -123,6 +128,9 @@ of the version.
 - The icons of YouTube's side menu show. `document.all` exists, with the behaviour that the
   standard gives it: a page that compares a missing value with it no longer takes every
   missing value for a suspicious one.
+- `<center>` and the `align` attribute place the blocks they hold, and a table of a page
+  without a doctype no longer inherits the text alignment and font around it: Hacker News
+  reads as it should. `document.compatMode` tells such a page apart.
 - A button centres its content in both directions, and the width and height given to it
   include its borders. Form controls no longer take the letter case, the spacing or the line
   height of the page around them.
@@ -130,6 +138,8 @@ of the version.
   its padding and borders, as it was specified.
 - A script or a form in a frame navigates that frame instead of the whole tab, unless it
   targets `_top` or `_parent`: a hidden sign-in frame no longer replaces the page.
+- The items of a flex or grid container stack by their `z-index` without being positioned:
+  the dark header and the search field of Amazon are back.
 - Windows: every tab could show "This tab crashed" on machines where the desktop is refused
   to the sandboxed renderer process. The process now starts with a wider access, which it
   gives up before any content. When a renderer process stops by itself, its exit code is

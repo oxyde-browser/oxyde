@@ -1106,6 +1106,8 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                     "justify",
                     "start",
                     "end",
+                    "-webkit-left",
+                    "-webkit-right",
                     "-webkit-center",
                 ],
             ),
