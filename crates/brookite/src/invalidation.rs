@@ -22,16 +22,129 @@ use crate::selector::{Combinator, Compound, Pseudo, Selector, SubjectKey};
 
 /// Where the subject of a selector can be, seen from an element that one
 /// of its compounds looks at. Each scope holds the ones before it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Scope {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Scope<'a> {
     /// The element itself.
     Element,
     /// The element and its descendants.
     Descendants,
     /// The descendants of its parent: its siblings and their descendants.
     Siblings,
-    /// Anywhere (`:has()` looks down and forward).
+    /// The elements that hold it, as `:has()` looks down: those that
+    /// `holder` describes, or what is inside them when `inside` is true.
+    Held { holder: Holder<'a>, inside: bool },
+    /// Anywhere (`:has()` also looks forward).
     Document,
+}
+
+impl Scope<'_> {
+    /// The scope that holds both.
+    fn max(self, other: Self) -> Self {
+        let rank = |scope: Self| match scope {
+            Self::Element => 0,
+            Self::Descendants => 1,
+            Self::Siblings => 2,
+            Self::Held { .. } => 3,
+            Self::Document => 4,
+        };
+        match (rank(self), rank(other)) {
+            (0, _) => other,
+            (_, 0) => self,
+            // Around the elements that hold it, there can be anything.
+            (3, _) | (_, 3) if self != other => Self::Document,
+            (a, b) if a < b => other,
+            _ => self,
+        }
+    }
+}
+
+/// A condition on an element that carries `:has()`, met before as well as
+/// after the change: only the rest of its compound is read here, and what
+/// changes on the element itself is told apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Holder<'a> {
+    Any,
+    Id(&'a str),
+    Class(&'a str),
+    Tag(&'a str),
+}
+
+impl<'a> Holder<'a> {
+    fn of(compound: &'a Compound) -> Self {
+        if let Some(id) = &compound.id {
+            Self::Id(id)
+        } else if let Some(class) = compound.classes.first() {
+            Self::Class(class)
+        } else if let Some(tag) = &compound.tag {
+            Self::Tag(tag)
+        } else {
+            Self::Any
+        }
+    }
+}
+
+/// Subjects that are, or are inside, an element that holds the one looked
+/// at, by what that holder must be.
+#[derive(Clone, Debug, Default)]
+struct Held {
+    any: Inside,
+    ids: HashMap<Box<str>, Inside>,
+    classes: HashMap<Box<str>, Inside>,
+    tags: HashMap<Box<str>, Inside>,
+}
+
+/// Subjects that are the holder, and subjects inside it.
+#[derive(Clone, Debug, Default)]
+struct Inside {
+    holder: KeySet,
+    inside: KeySet,
+}
+
+impl Held {
+    fn insert(&mut self, holder: Holder<'_>, inside: bool, subject: &Subject<'_>, now: bool) {
+        let (map, name) = match holder {
+            Holder::Any => (None, ""),
+            Holder::Id(name) => (Some(&mut self.ids), name),
+            Holder::Class(name) => (Some(&mut self.classes), name),
+            Holder::Tag(name) => (Some(&mut self.tags), name),
+        };
+        let keys = match map {
+            None => &mut self.any,
+            Some(map) => map.entry(name.into()).or_default(),
+        };
+        if inside {
+            keys.inside.insert(subject, now);
+        } else {
+            keys.holder.insert(subject, now);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.any.holder.is_empty()
+            && self.any.inside.is_empty()
+            && self.ids.is_empty()
+            && self.classes.is_empty()
+            && self.tags.is_empty()
+    }
+
+    /// Calls `f` with the subjects that `holder` may concern.
+    fn each<'a>(&'a self, holder: &ElementData, mut f: impl FnMut(&'a Inside)) {
+        f(&self.any);
+        let mut named = |map: &'a HashMap<Box<str>, Inside>, name: &str| {
+            map.get(name).into_iter().for_each(&mut f);
+        };
+        if let Some(id) = holder.id() {
+            named(&self.ids, id);
+        }
+        if !self.classes.is_empty() {
+            holder
+                .classes()
+                .for_each(|class| named(&self.classes, class));
+        }
+        if !self.tags.is_empty() {
+            named(&self.tags, &holder.name.to_ascii_lowercase());
+        }
+    }
 }
 
 /// What the subject of a selector must be.
@@ -125,12 +238,17 @@ struct Dependents {
     element: KeySet,
     descendants: KeySet,
     siblings: KeySet,
+    held: Held,
     document: KeySet,
 }
 
 impl Dependents {
-    fn add(&mut self, scope: Scope, subject: &Subject<'_>, now: bool) {
+    fn add(&mut self, scope: Scope<'_>, subject: &Subject<'_>, now: bool) {
         match scope {
+            Scope::Held { holder, inside } => {
+                self.held.insert(holder, inside, subject, now);
+                return;
+            }
             Scope::Element => &mut self.element,
             Scope::Descendants => &mut self.descendants,
             Scope::Siblings => &mut self.siblings,
@@ -140,24 +258,40 @@ impl Dependents {
     }
 }
 
+/// Who looks for some element in a tree.
+#[derive(Clone, Debug, Default)]
+struct Seekers {
+    held: Held,
+    document: KeySet,
+}
+
+impl Seekers {
+    fn add(&mut self, scope: Scope<'_>, subject: &Subject<'_>) {
+        match scope {
+            Scope::Held { holder, inside } => self.held.insert(holder, inside, subject, true),
+            _ => self.document.insert(subject, true),
+        }
+    }
+}
+
 /// The subjects that depend on finding some element in a tree, by a key of
 /// that element.
 #[derive(Clone, Debug, Default)]
 struct Sought {
-    any: KeySet,
-    ids: HashMap<Box<str>, KeySet>,
-    classes: HashMap<Box<str>, KeySet>,
-    tags: HashMap<Box<str>, KeySet>,
-    attrs: HashMap<Box<str>, KeySet>,
+    any: Seekers,
+    ids: HashMap<Box<str>, Seekers>,
+    classes: HashMap<Box<str>, Seekers>,
+    tags: HashMap<Box<str>, Seekers>,
+    attrs: HashMap<Box<str>, Seekers>,
 }
 
 impl Sought {
     /// `subject` depends on finding what `selector` selects.
-    fn add(&mut self, selector: &Selector, subject: &Subject<'_>) {
+    fn add(&mut self, selector: &Selector, scope: Scope<'_>, subject: &Subject<'_>) {
         selector.each_subject_key(&mut |key| {
             let (map, name) = match key {
                 SubjectKey::Any | SubjectKey::Root => {
-                    self.any.insert(subject, true);
+                    self.any.add(scope, subject);
                     return;
                 }
                 SubjectKey::Id(name) => (&mut self.ids, name),
@@ -166,17 +300,17 @@ impl Sought {
                 SubjectKey::Attr(name) => (&mut self.attrs, name),
             };
             if !map.contains_key(name) {
-                map.insert(name.into(), KeySet::default());
+                map.insert(name.into(), Seekers::default());
             }
             if let Some(keys) = map.get_mut(name) {
-                keys.insert(subject, true);
+                keys.add(scope, subject);
             }
         });
     }
 
     /// Calls `f` with the subjects that may have been looking for `element`.
-    fn seekers<'a>(&'a self, element: &ElementData, mut f: impl FnMut(&'a KeySet)) {
-        let lower = |map: &'a HashMap<Box<str>, KeySet>, name: &str| {
+    fn seekers<'a>(&'a self, element: &ElementData, mut f: impl FnMut(&'a Seekers)) {
+        let lower = |map: &'a HashMap<Box<str>, Seekers>, name: &str| {
             if map.is_empty() {
                 None
             } else if name.bytes().any(|b| b.is_ascii_uppercase()) {
@@ -230,10 +364,13 @@ pub(crate) struct Dependencies {
     /// or the removal of such an element may answer them.
     sought: Sought,
     /// Selectors that look at the focus or the state of an element.
-    state: KeySet,
+    state: Dependents,
     /// Selectors whose answer hangs on too much to tell (`:invalid` on a
     /// form): any change at all.
     any: KeySet,
+    /// The selector being read is an argument of `:host()`: its subject
+    /// holds nothing of the tree of the rule.
+    hosted: bool,
 }
 
 impl Dependencies {
@@ -265,7 +402,19 @@ impl Dependencies {
 
     /// `scope`: where `subject`, whose style is at stake, can be, seen from the
     /// subject of `selector` (another one when `selector` is an argument).
-    fn selector(&mut self, selector: &Selector, scope: Scope, subject: &Subject<'_>) {
+    fn selector(&mut self, selector: &Selector, scope: Scope<'_>, subject: &Subject<'_>) {
+        self.selector_on(selector, scope, subject, Holder::Any);
+    }
+
+    /// `outer`: what is also known of the subject of `selector`, which is
+    /// an argument of `:is()` or the like.
+    fn selector_on(
+        &mut self,
+        selector: &Selector,
+        scope: Scope<'_>,
+        subject: &Subject<'_>,
+        outer: Holder<'_>,
+    ) {
         let mut scope = scope;
         let slotted;
         let mut subject = subject;
@@ -285,7 +434,7 @@ impl Dependencies {
             }
             scope = Scope::Document;
         }
-        self.compound(selector.subject(), scope, subject);
+        self.compound(selector.subject(), scope, subject, outer);
         for (combinator, compound) in selector.ancestors() {
             match combinator {
                 Combinator::Descendant | Combinator::Child => {
@@ -297,17 +446,23 @@ impl Dependencies {
                     scope = scope.max(Scope::Siblings);
                 }
             }
-            self.compound(compound, scope, subject);
+            self.compound(compound, scope, subject, Holder::Any);
         }
     }
 
-    fn attr(&mut self, name: &str, scope: Scope, subject: &Subject<'_>) {
+    fn attr(&mut self, name: &str, scope: Scope<'_>, subject: &Subject<'_>) {
         // `ns:name` is looked for by its local name.
         let local = name.rsplit(':').next().unwrap_or(name);
         add_named(&mut self.attrs, local, scope, subject);
     }
 
-    fn compound(&mut self, compound: &Compound, scope: Scope, subject: &Subject<'_>) {
+    fn compound(
+        &mut self,
+        compound: &Compound,
+        scope: Scope<'_>,
+        subject: &Subject<'_>,
+        outer: Holder<'_>,
+    ) {
         if let Some(id) = &compound.id {
             add_named(&mut self.ids, id, scope, subject);
         }
@@ -317,12 +472,22 @@ impl Dependencies {
         for attr in &compound.attrs {
             self.attr(&attr.name, scope, subject);
         }
+        let holder = match Holder::of(compound) {
+            Holder::Any => outer,
+            holder => holder,
+        };
         for pseudo in &compound.pseudos {
-            self.pseudo(pseudo, scope, subject);
+            self.pseudo(pseudo, scope, subject, holder);
         }
     }
 
-    fn pseudo(&mut self, pseudo: &Pseudo, scope: Scope, subject: &Subject<'_>) {
+    fn pseudo(
+        &mut self,
+        pseudo: &Pseudo,
+        scope: Scope<'_>,
+        subject: &Subject<'_>,
+        holder: Holder<'_>,
+    ) {
         // The state also comes from an ancestor of the element.
         let inherited = scope.max(Scope::Descendants);
         match pseudo {
@@ -340,8 +505,17 @@ impl Dependencies {
             | Pseudo::NthOfType(..)
             | Pseudo::NthLastOfType(..) => self.position.add(scope, subject, true),
             Pseudo::Link => self.attr("href", scope, subject),
-            Pseudo::Focus | Pseudo::FocusWithin | Pseudo::Modal | Pseudo::PopoverOpen => {
-                self.state.insert(subject, true);
+            Pseudo::Focus | Pseudo::Modal | Pseudo::PopoverOpen => {
+                self.state.add(scope, subject, true);
+            }
+            Pseudo::FocusWithin => {
+                // The element that has the focus, or one that holds it.
+                self.state.add(scope, subject, true);
+                let holds = match inside_of(scope).filter(|_| !self.hosted) {
+                    Some(inside) => Scope::Held { holder, inside },
+                    None => Scope::Document,
+                };
+                self.state.add(holds, subject, true);
             }
             Pseudo::Checked => {
                 self.attr("checked", scope, subject);
@@ -368,33 +542,75 @@ impl Dependencies {
             Pseudo::Lang(_) => self.attr("lang", inherited, subject),
             Pseudo::Dir(_) => self.attr("dir", inherited, subject),
             Pseudo::Has(list) => {
+                let inside = inside_of(scope);
                 for (combinator, selector) in list {
-                    if matches!(
-                        combinator,
-                        Combinator::NextSibling | Combinator::SubsequentSibling
-                    ) {
-                        // What stands between the two can come and go.
-                        self.position.add(Scope::Document, subject, true);
-                    }
-                    self.sought.add(selector, subject);
-                    self.selector(selector, Scope::Document, subject);
+                    let down = match combinator {
+                        Combinator::Descendant | Combinator::Child => true,
+                        Combinator::NextSibling | Combinator::SubsequentSibling => {
+                            // What stands between the two can come and go.
+                            self.position.add(Scope::Document, subject, true);
+                            false
+                        }
+                    };
+                    let scope = match inside {
+                        Some(inside) if down && !self.hosted && is_simple(selector) => {
+                            Scope::Held { holder, inside }
+                        }
+                        _ => Scope::Document,
+                    };
+                    self.sought.add(selector, scope, subject);
+                    self.selector(selector, scope, subject);
                 }
             }
             // Read with the whole selector.
             Pseudo::Slotted(_) => {}
-            Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) | Pseudo::Host(list) => {
+            Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) => {
+                for selector in list {
+                    self.selector_on(selector, scope, subject, holder);
+                }
+            }
+            Pseudo::Host(list) => {
+                let hosted = std::mem::replace(&mut self.hosted, true);
                 for selector in list {
                     self.selector(selector, scope, subject);
                 }
+                self.hosted = hosted;
             }
         }
     }
 }
 
+/// Seen from an element at `scope` of the subject, whether the subject is
+/// inside it; `None` if it can be elsewhere.
+fn inside_of(scope: Scope<'_>) -> Option<bool> {
+    match scope {
+        Scope::Element => Some(false),
+        Scope::Descendants => Some(true),
+        _ => None,
+    }
+}
+
+/// Whether `selector`, sought by `:has()`, only looks at the element it
+/// selects, its children and its place among its siblings.
+fn is_simple(selector: &Selector) -> bool {
+    selector.ancestors().is_empty()
+        && selector
+            .subject()
+            .pseudos
+            .iter()
+            .all(|pseudo| match pseudo {
+                Pseudo::Not(list) | Pseudo::Is(list) | Pseudo::Where(list) => {
+                    list.iter().all(is_simple)
+                }
+                Pseudo::Has(_) | Pseudo::Host(_) | Pseudo::Slotted(_) => false,
+                _ => true,
+            })
+}
+
 fn add_named(
     map: &mut HashMap<Box<str>, Dependents>,
     name: &str,
-    scope: Scope,
+    scope: Scope<'_>,
     subject: &Subject<'_>,
 ) {
     if scope == Scope::Element {
@@ -439,12 +655,22 @@ enum Area {
 struct Areas<'a> {
     seen: HashSet<(Area, *const KeySet)>,
     list: Vec<(Area, &'a KeySet)>,
+    seen_held: HashSet<*const Held>,
+    held: Vec<&'a Held>,
 }
 
 impl<'a> Areas<'a> {
     fn push(&mut self, area: Area, keys: &'a KeySet) {
         if !keys.is_empty() && self.seen.insert((area, std::ptr::from_ref(keys))) {
             self.list.push((area, keys));
+        }
+    }
+
+    /// The subjects `held`, seen from any element that changed. Where the
+    /// element was does not matter: see [`holders`].
+    fn hold(&mut self, held: &'a Held) {
+        if !held.is_empty() && self.seen_held.insert(std::ptr::from_ref(held)) {
+            self.held.push(held);
         }
     }
 
@@ -456,7 +682,31 @@ impl<'a> Areas<'a> {
         let parent = doc.node(node).parent.unwrap_or_else(|| doc.root());
         self.push(Area::Descendants(parent), &dependents.siblings);
         self.push(Area::Descendants(doc.root()), &dependents.document);
+        self.hold(&dependents.held);
     }
+}
+
+/// The elements that hold, or held at `version`, something that changed
+/// since: what holds now each node that changed or lost or received
+/// children. An element that holds a node no longer either lost it, or lost
+/// something that held it.
+fn holders(doc: &Document, version: u64) -> Option<Vec<NodeId>> {
+    let mut found = Vec::new();
+    let mut seen = HashSet::new();
+    for change in doc.changes_since(version)? {
+        let mut next = match change {
+            Change::Attribute { node, .. } | Change::Text(node) => Some(*node),
+            Change::Children { parent, .. } => Some(*parent),
+            Change::State(node) | Change::Shadow(node) => Some(*node),
+        };
+        while let Some(node) = next.filter(|node| seen.insert(*node)) {
+            if doc.element(node).is_some() {
+                found.push(node);
+            }
+            next = doc.node(node).parent;
+        }
+    }
+    Some(found)
 }
 
 /// Calls `f` on the nodes inside `node`, shadow trees included, until it
@@ -611,10 +861,17 @@ pub(crate) fn stale_elements(
                 areas.push(Area::Descendants(*parent), &position.descendants);
                 areas.push(Area::Descendants(*parent), &position.siblings);
                 areas.push(everywhere, &position.document);
+                areas.hold(&position.held);
             }
-            Change::State => {
+            Change::State(node) => {
                 changed = true;
-                areas.push(everywhere, &dependencies.state);
+                areas.around(doc, *node, &dependencies.state);
+            }
+            // Its own rules come from one more tree; what its children
+            // become is told by their slot.
+            Change::Shadow(host) => {
+                changed = true;
+                stale.insert(*host);
             }
         }
     }
@@ -632,13 +889,14 @@ pub(crate) fn stale_elements(
         if seen.insert(node) {
             stale.insert(node);
             if let Some(element) = doc.element(node) {
-                dependencies
-                    .sought
-                    .seekers(element, |keys| areas.push(everywhere, keys));
+                dependencies.sought.seekers(element, |seekers| {
+                    areas.push(everywhere, &seekers.document);
+                    areas.hold(&seekers.held);
+                });
             }
             // `:focus-within` sees the focus come and go with its element.
             if doc.focus() == Some(node) {
-                areas.push(everywhere, &dependencies.state);
+                areas.around(doc, node, &dependencies.state);
             }
         }
         Some(())
@@ -653,7 +911,26 @@ pub(crate) fn stale_elements(
     }
     // The classes that elements carry, looked up once if need be.
     let mut classes: Option<HashSet<&str>> = None;
-    for (area, keys) in areas.list {
+    let Areas { mut list, held, .. } = areas;
+    if !held.is_empty() {
+        for holder in holders(doc, version)? {
+            budget = budget.checked_sub(held.len())?;
+            let Some(element) = doc.element(holder) else {
+                continue;
+            };
+            for held in &held {
+                held.each(element, |keys| {
+                    if !keys.holder.is_empty() {
+                        list.push((Area::Node(holder), &keys.holder));
+                    }
+                    if !keys.inside.is_empty() {
+                        list.push((Area::Descendants(holder), &keys.inside));
+                    }
+                });
+            }
+        }
+    }
+    for (area, keys) in list {
         let under = !keys.under.is_empty() && {
             let classes = classes.get_or_insert_with(|| {
                 (0..doc.len())

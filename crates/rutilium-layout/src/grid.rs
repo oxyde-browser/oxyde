@@ -713,6 +713,16 @@ fn size_tracks(
     tracks.iter().map(|t| t.base.max(0.0)).collect()
 }
 
+/// Size of tracks with the gaps between them.
+fn total_size(sizes: &[f32], gap: f32) -> f32 {
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "nombre de pistes petit devant 2^24"
+    )]
+    let gaps = gap * sizes.len().saturating_sub(1) as f32;
+    sizes.iter().sum::<f32>() + gaps
+}
+
 /// Position de chaque piste dans le conteneur : `sizes` séparées de `gap`,
 /// l'espace libre réparti selon `alignment`.
 fn track_offsets(
@@ -721,11 +731,7 @@ fn track_offsets(
     available: Option<f32>,
     alignment: Alignment,
 ) -> Vec<f32> {
-    #[expect(
-        clippy::cast_precision_loss,
-        reason = "nombre de pistes petit devant 2^24"
-    )]
-    let used = sizes.iter().sum::<f32>() + gap * sizes.len().saturating_sub(1) as f32;
+    let used = total_size(sizes, gap);
     let free = available.map_or(0.0, |space| space - used);
     let (mut cursor, spacing) = distribute(alignment, free, sizes.len());
     let mut offsets = Vec::with_capacity(sizes.len());
@@ -997,15 +1003,28 @@ impl Engine<'_> {
         // room to share.
         let mut row_heights =
             size_tracks(&row_sizes, &contributions, height, row_gap, stretch_rows);
-        if let Some(room) = room_h.filter(|_| height.is_none())
-            && track_offsets(&row_heights, row_gap, None, Alignment::Start)
-                .last()
-                .zip(row_heights.last())
-                .is_some_and(|(offset, last)| offset + last < room)
+        let natural = total_size(&row_heights, row_gap);
+        // Percentages first count as `auto`, then refer to the height that
+        // the rows have given to the grid.
+        let relative = |breadth: Breadth<Size>| matches!(breadth, Breadth::Length(l) if !matches!(l, Size::Auto | Size::Px(_)));
+        let sized_h = if height.is_none()
+            && row_sizes
+                .iter()
+                .any(|size| relative(size.min) || relative(size.max))
         {
-            row_heights = size_tracks(&row_sizes, &contributions, room_h, row_gap, stretch_rows);
+            room_h.or(Some(natural))
+        } else {
+            room_h.filter(|room| height.is_some() || natural < *room)
+        };
+        if height.is_none() && sized_h.is_some() {
+            row_heights = size_tracks(&row_sizes, &contributions, sized_h, row_gap, stretch_rows);
         }
-        let row_offsets = track_offsets(&row_heights, row_gap, room_h, style.align_content);
+        let row_offsets = track_offsets(
+            &row_heights,
+            row_gap,
+            room_h.or(sized_h),
+            style.align_content,
+        );
 
         // Placement final : chaque élément dans sa zone, étiré ou aligné.
         let mut fragments = Vec::with_capacity(items.len());
@@ -1097,13 +1116,7 @@ impl Engine<'_> {
                 min_content,
             },
         );
-        #[expect(
-            clippy::cast_precision_loss,
-            reason = "nombre de pistes petit devant 2^24"
-        )]
-        let rows_total =
-            row_heights.iter().sum::<f32>() + row_gap * row_heights.len().saturating_sub(1) as f32;
-        (fragments, height.unwrap_or(rows_total).max(0.0))
+        (fragments, height.unwrap_or(natural).max(0.0))
     }
 
     /// Éléments de grille de `children` ; les boîtes hors flux sont mises en

@@ -3454,6 +3454,22 @@ mod tests {
     }
 
     #[test]
+    fn percentage_rows_refer_to_the_height_they_give_the_grid() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} i{height:20px}</style>
+             <div id=grid style='display:grid;grid-template-rows:50% auto'>
+               <i style='height:40px'></i><i id=second></i></div>
+             <div style='display:flex;flex-direction:column;max-height:10px;justify-content:space-around'>
+               <i id=first style='flex:none'></i></div>",
+            800.0,
+        );
+        assert_eq!(rect(&doc, &tree, "grid").h, 60.0);
+        assert_eq!(rect(&doc, &tree, "second").y, 30.0);
+        // Too high to be spread, the item starts where the container does.
+        assert_eq!(rect(&doc, &tree, "first").y, 60.0);
+    }
+
+    #[test]
     fn inline_block_shrinks_to_fit() {
         let (doc, tree) = layout(
             "<style>body{margin:0}</style>\

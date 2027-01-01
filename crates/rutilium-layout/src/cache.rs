@@ -31,8 +31,10 @@ use crate::{
 /// Most fragments kept for one node, unless the current layout made them.
 const KEPT_PER_NODE: usize = 6;
 
-/// Most fragments kept for one node in any case.
-const MAX_PER_NODE: usize = 64;
+/// Most fragments kept for one node in any case: more than the spaces a box
+/// can get in one layout, at each depth of shrink-to-fit passes. Below that,
+/// nested flex containers take twice the time at each level.
+const MAX_PER_NODE: usize = 256;
 
 /// Depth left below a box for a fragment made at another depth to be used:
 /// far from [`MAX_DEPTH`], the depth has no effect.
@@ -81,6 +83,8 @@ struct Known {
     version: u64,
     viewport: (u32, u32),
     fonts: u64,
+    /// Whether the document had shadow trees.
+    flat: bool,
     styles: StyleMap,
     /// Sizes of the images and other replaced elements.
     sizes: HashMap<NodeId, (f32, f32)>,
@@ -185,6 +189,7 @@ impl LayoutCache {
             version: doc.version(),
             viewport: window,
             fonts,
+            flat: doc.has_shadow_roots(),
             styles: styles.clone(),
             sizes,
         });
@@ -235,8 +240,17 @@ impl LayoutCache {
                         }
                     }
                 }
-                // Focus, state of a control, new shadow tree.
-                Change::State => return None,
+                // The caret, the list of a control.
+                Change::State(node) => marked.mark(self, doc, *node),
+                // With its first shadow tree, a document is read otherwise.
+                Change::Shadow(_) if !known.flat => return None,
+                Change::Shadow(host) => {
+                    marked.mark(self, doc, *host);
+                    for child in doc.children(*host) {
+                        marked.mark(self, doc, child);
+                    }
+                    slots = true;
+                }
             }
         }
         styles.each_difference(&known.styles, |node, which| {
@@ -295,6 +309,12 @@ impl LayoutCache {
         }
         list.push(kept);
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Boxes laid out and not taken from the cache.
+    static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Elements whose boxes are already forgotten, with those around them.
@@ -366,6 +386,8 @@ impl Engine<'_> {
 
         let outer_awaits = std::mem::take(&mut self.awaits_height);
 
+        #[cfg(test)]
+        LAID_OUT.with(|count| count.set(count.get() + 1));
         let fragment = self.layout_box_anew(node, style, space, depth);
 
         let awaits_height = self.awaits_height;
@@ -461,4 +483,54 @@ fn own_log(log: &mut Vec<NodeId>, start: usize) -> Vec<NodeId> {
     own.dedup();
     log.extend(own.iter().copied());
     own
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Boxes laid out for `depth` nested boxes of the styles `styles`, in
+    /// turn, around one whose height is a percentage.
+    fn work(styles: &[&str], depth: usize) -> usize {
+        let open: String = styles
+            .iter()
+            .cycle()
+            .take(depth)
+            .map(|style| format!("<div style='{style}'>"))
+            .collect();
+        let doc = rutilium_html::parse_document(&format!(
+            "{open}<i style='height:100%'>x</i><b>y</b>{}",
+            "</div>".repeat(depth)
+        ));
+        let viewport = Viewport {
+            width: 800.0,
+            height: 600.0,
+        };
+        let styles = brookite::compute_styles(&doc, &[], viewport);
+        let mut text = TextContext::new();
+        LAID_OUT.with(|count| count.set(0));
+        let _ = crate::layout_document(&doc, &styles, &mut text, viewport, &|_| None);
+        LAID_OUT.with(std::cell::Cell::get)
+    }
+
+    #[test]
+    fn nested_containers_do_not_double_the_work_at_each_level() {
+        let column = "display:flex;flex-direction:column;min-height:40%";
+        let grown = "display:flex;flex-direction:column;flex:1;min-height:5000px";
+        let cases: [&[&str]; 6] = [
+            &["display:flex"],
+            &["display:flex;min-height:50px"],
+            &["display:flex;padding:1px", column],
+            &[grown, "display:flex;min-height:50%"],
+            &["display:flex", grown, "display:grid;min-height:30px"],
+            &[
+                "display:flex;align-items:center;max-height:90px",
+                "display:block",
+            ],
+        ];
+        for styles in cases {
+            let (some, more) = (work(styles, 30), work(styles, 60));
+            assert!(more < some * 5, "{styles:?}: {some} then {more}");
+        }
+    }
 }

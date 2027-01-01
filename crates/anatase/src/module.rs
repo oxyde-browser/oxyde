@@ -22,7 +22,7 @@ use crate::heap::{Kind, Object, PromiseState, Property, Slot};
 use crate::lexer::SyntaxError;
 use crate::value::{JsStr, ObjId, PropertyKey, Value};
 use crate::vm::{JsResult, Vm};
-use crate::{EvalError, compiler, parser};
+use crate::{EvalError, parser, prepared};
 
 /// Fournit un module à la machine : reçoit le spécificateur écrit dans
 /// `import … from "spécificateur"` et l'identifiant du module qui l'importe ;
@@ -264,10 +264,10 @@ impl ModuleRecord {
 /// # Errors
 /// L'erreur de syntaxe de `source`.
 pub fn module_requests(source: &str) -> Result<Vec<String>, SyntaxError> {
-    let (_, info) = parser::parse_module(source)?;
+    let code = prepared::module(source)?;
     // Sans doublon : un même fichier peut être demandé sous deux types.
     let mut requests: Vec<String> = Vec::new();
-    for request in &info.requests {
+    for request in &code.info.requests {
         let specifier = split_request(request).0.to_owned();
         if !requests.contains(&specifier) {
             requests.push(specifier);
@@ -723,8 +723,8 @@ impl Vm {
     /// exception levée par un module).
     pub fn eval_module(&mut self, source: &str, id: &str) -> Result<(), EvalError> {
         let id: JsStr = Arc::from(id);
-        if let Err(error) = parser::parse_module(source)
-            && !self.modules.contains_key(&id)
+        if !self.modules.contains_key(&id)
+            && let Err(error) = prepared::module(source)
         {
             self.run_microtasks();
             return Err(EvalError::Syntax(error));
@@ -759,18 +759,8 @@ impl Vm {
         if self.modules.len() >= MAX_MODULES || depth > MAX_DEPTH {
             return Err(self.error("RangeError", "too many nested or loaded modules"));
         }
-        let parsed = parser::parse_module(source).and_then(|(body, info)| {
-            // Liaisons de premier niveau, créées dès le chargement : les
-            // `let`, `const` et classes en zone morte, les `var` à `undefined`.
-            let mut lexical = Vec::new();
-            compiler::lexical_names(&body, &mut lexical);
-            let mut vars = Vec::new();
-            compiler::var_names(&body, &mut vars);
-            compiler::compile_module(&body, info.has_top_level_await)
-                .map(|(functions, proto)| (functions, proto, info, lexical, vars))
-        });
-        let (functions, proto, info, lexical, vars) = match parsed {
-            Ok(parsed) => parsed,
+        let code = match prepared::take_module(source) {
+            Ok(code) => code,
             Err(error) => {
                 return Err(self.error("SyntaxError", &format!("module {id} : {}", error.message)));
             }
@@ -783,20 +773,22 @@ impl Vm {
         self.set(&meta, "url", Value::String(Arc::clone(id)))?;
         self.define_hidden(scope, "import.meta", meta);
         let props = &mut self.heap.get_mut(scope).props;
-        for name in vars {
-            props.insert(name, Property::data(Value::Undefined));
+        // Liaisons de premier niveau, créées dès le chargement : les
+        // `let`, `const` et classes en zone morte, les `var` à `undefined`.
+        for name in &code.vars {
+            props.insert(Arc::clone(name), Property::data(Value::Undefined));
         }
-        for name in lexical {
-            props.insert(name, Property::data(Value::Hole));
+        for name in &code.lexical {
+            props.insert(Arc::clone(name), Property::data(Value::Hole));
         }
-        let info = Arc::new(info);
+        let info = Arc::clone(&code.info);
         self.modules.insert(
             Arc::clone(id),
             ModuleRecord {
                 scope,
                 info: Arc::clone(&info),
-                functions: Some(functions),
-                proto: Some(proto),
+                functions: Some(Arc::clone(&code.functions)),
+                proto: Some(Arc::clone(&code.body)),
                 deps: Vec::new(),
                 state: ModuleState::Loaded,
                 namespace: None,

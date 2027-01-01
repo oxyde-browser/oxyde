@@ -1269,11 +1269,13 @@ pub(crate) fn load_showing(
         if pending.is_empty() {
             break;
         }
-        for module_url in pending {
-            let source = fetch_resource(&module_url, Some(&document), Resource::Script)
-                .ok()
-                .map(|(_, bytes)| decode(&bytes));
-            page.set_module(&module_url, source);
+        for (module_url, fetched) in
+            pending
+                .iter()
+                .zip(fetch_many(&pending, &document, Resource::Script))
+        {
+            let source = fetched.ok().map(|(_, bytes)| decode(&bytes));
+            page.set_module(module_url, source);
         }
     }
     if let Some(viewport) = viewport_hint() {
