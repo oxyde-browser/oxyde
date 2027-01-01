@@ -128,7 +128,7 @@ fn materialize(
                 let first = copy.children(host).next();
                 copy.insert_before(host, node, first);
             }
-            PseudoElement::After => copy.append_child(host, node),
+            PseudoElement::After | PseudoElement::Placeholder => copy.append_child(host, node),
         }
         added.push((node, style));
     }

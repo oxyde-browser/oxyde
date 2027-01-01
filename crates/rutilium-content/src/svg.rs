@@ -804,16 +804,6 @@ fn skia_color(color: brookite::values::Color, opacity: f32) -> Color {
     .unwrap_or(Color::TRANSPARENT)
 }
 
-/// Couleur écrite dans un attribut ; `current` pour `currentcolor`.
-fn parse_color(text: &str, current: brookite::values::Color) -> Option<brookite::values::Color> {
-    let tokens = brookite::syntax::tokenize(text.trim());
-    let (color, used) = brookite::values::parse_color(&tokens)?;
-    (used == tokens.len()).then_some(match color {
-        brookite::values::ParsedColor::Color(c) => c,
-        brookite::values::ParsedColor::CurrentColor => current,
-    })
-}
-
 /// Valeur de la propriété `name` d'un élément, lue dans son attribut
 /// `style` puis dans son attribut de présentation.
 fn declared<'a>(el: &'a ElementData, name: &str) -> Option<&'a str> {
@@ -943,12 +933,7 @@ impl Scene<'_> {
     }
 
     /// Arrêts du premier dégradé de la chaîne qui en a.
-    fn stops(
-        &self,
-        node: NodeId,
-        current: brookite::values::Color,
-        opacity: f32,
-    ) -> Vec<(f32, Color)> {
+    fn stops(&self, node: NodeId, opacity: f32) -> Vec<(f32, Color)> {
         let mut at = Some(node);
         for _ in 0..MAX_CHAIN {
             let Some(node) = at else { break };
@@ -970,13 +955,12 @@ impl Scene<'_> {
                 });
                 // Les positions ne reculent jamais.
                 last = offset.clamp(0.0, 1.0).max(last);
-                let color = declared(el, "stop-color")
-                    .and_then(|text| parse_color(text, current))
-                    .unwrap_or(brookite::values::Color::BLACK);
-                let stop_opacity = declared(el, "stop-opacity")
-                    .and_then(|text| text.trim().parse::<f32>().ok())
-                    .unwrap_or(1.0)
-                    .clamp(0.0, 1.0);
+                let (color, stop_opacity) = self
+                    .styles
+                    .get(child)
+                    .map_or((brookite::values::Color::BLACK, 1.0), |style| {
+                        (style.stop_color, style.stop_opacity)
+                    });
                 stops.push((last, skia_color(color, stop_opacity * opacity)));
             }
             if !stops.is_empty() {
@@ -999,12 +983,11 @@ impl Scene<'_> {
         bounds: Rect,
         port: Port,
         opacity: f32,
-        current: brookite::values::Color,
     ) -> Option<Shader<'static>> {
         let chain = self.gradient_chain(node);
         let first = chain.first()?;
         let attr = |name: &str| chain.iter().find_map(|el| el.attr(name));
-        let colors = self.stops(node, current, opacity);
+        let colors = self.stops(node, opacity);
         let last = colors.last()?.1;
         if colors.len() == 1 {
             return Some(Shader::SolidColor(last));
@@ -1234,7 +1217,7 @@ impl Scene<'_> {
                         matches!(el.name.as_str(), "linearGradient" | "radialGradient")
                     }) =>
                 {
-                    self.gradient(*node, bounds, port, opacity, current)
+                    self.gradient(*node, bounds, port, opacity)
                         .map(Brush::Shader)
                 }
                 Some(node) if is_svg(self.doc, *node, "pattern") => {
@@ -2010,6 +1993,25 @@ mod tests {
         // Ce qui précède une erreur est gardé.
         assert!(parse_path("M0 0L10 10 L oups").is_some());
         assert!(parse_path("L10 10").is_none());
+    }
+
+    #[test]
+    fn the_stops_of_a_gradient_follow_the_cascade() {
+        let image = decode(
+            br##"<svg xmlns="http://www.w3.org/2000/svg" width="30" height="10">
+                   <style>svg { --c: #0f0 } .s { stop-color: #00f; stop-opacity: 100% }</style>
+                   <linearGradient id="a"><stop stop-color="var(--c)"/></linearGradient>
+                   <linearGradient id="b"><stop class="s" stop-color="red" stop-opacity="0"/></linearGradient>
+                   <linearGradient id="c" color="#ff0"><stop stop-color="currentColor"/></linearGradient>
+                   <rect width="10" height="10" fill="url(#a)"/>
+                   <rect x="10" width="10" height="10" fill="url(#b)"/>
+                   <rect x="20" width="10" height="10" fill="url(#c)" color="red"/>
+                 </svg>"##,
+        )
+        .expect("image");
+        assert_eq!(pixel(&image, 5, 5), [0, 255, 0, 255]);
+        assert_eq!(pixel(&image, 15, 5), [0, 0, 255, 255]);
+        assert_eq!(pixel(&image, 25, 5), [255, 255, 0, 255]);
     }
 
     #[test]
