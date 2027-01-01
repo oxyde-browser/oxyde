@@ -2,12 +2,12 @@
 //! `HTMLTreeBuilder` / `HTMLConstructionSite` dans Blink.
 //!
 //! LIMITES CONNUES (suivies dans `conformance/`) :
-//! - `<template>` est traité comme un élément ordinaire (pas de contenu de modèle) ;
+//! - the contents of a `<template>` are its children: the caller keeps them apart ;
 //! - `<frameset>` est ignoré ;
 //! - les scripts ne sont pas exécutés (drapeau « scripting » à faux) ;
 //! - la détection du mode quirks ne connaît qu'une partie des identifiants publics.
 
-use rutilium_dom::{Attribute, Document, Namespace, NodeId, QuirksMode};
+use rutilium_dom::{Attribute, Document, ElementData, Namespace, NodeId, QuirksMode};
 
 use crate::tokenizer::{ContentState, Tag, Token, Tokenizer};
 
@@ -29,6 +29,7 @@ enum Mode {
     InCell,
     InSelect,
     InSelectInTable,
+    InTemplate,
     AfterBody,
     AfterAfterBody,
 }
@@ -356,28 +357,52 @@ const SVG_ATTRIBUTES: &[(&str, &str)] = &[
 /// Analyse un document HTML complet.
 #[must_use]
 pub fn parse_document(source: &str) -> Document {
-    let mut builder = TreeBuilder {
-        doc: Document::new(),
-        tok: Tokenizer::new(source),
-        mode: Mode::Initial,
-        original_mode: Mode::InBody,
-        open: Vec::new(),
-        formatting: Vec::new(),
-        head: None,
-        form: None,
-        foster_parenting: false,
-        skip_lf: false,
-        done: false,
-    };
-    while !builder.done {
-        let token = builder.tok.next_token();
-        builder.dispatch(token);
-        builder.tok.allow_cdata = builder
-            .open
-            .last()
-            .is_some_and(|n| builder.ns(*n) != Namespace::Html);
+    TreeBuilder::new(source).run()
+}
+
+/// Parses `source` as what an element holds (HTML Standard §13.4): the
+/// markup given to `innerHTML`, whose meaning depends on the element
+/// `context` (a `<tr>` only makes sense in a table or a template, a `<path>`
+/// in a drawing). `in_form` tells whether that element is a form or is in
+/// one, and `quirks_mode` is that of its document.
+///
+/// Returns a document and the node whose children are the result.
+#[must_use]
+pub fn parse_fragment(
+    source: &str,
+    context: &ElementData,
+    in_form: bool,
+    quirks_mode: QuirksMode,
+) -> (Document, NodeId) {
+    let mut builder = TreeBuilder::new(source);
+    builder.doc.quirks_mode = quirks_mode;
+    let html = context.ns == Namespace::Html;
+    if html {
+        builder.tok.set_content_state(match context.name.as_str() {
+            "title" | "textarea" => ContentState::Rcdata,
+            "style" | "xmp" | "iframe" | "noembed" | "noframes" => ContentState::Rawtext,
+            "script" => ContentState::ScriptData,
+            "plaintext" => ContentState::Plaintext,
+            _ => ContentState::Data,
+        });
     }
-    builder.doc
+    let element = builder
+        .doc
+        .create_element(&context.name, context.ns, context.attrs.clone());
+    builder.context = Some(element);
+    builder.form = in_form.then_some(element);
+    let root = builder
+        .doc
+        .create_element("html", Namespace::Html, Vec::new());
+    let document = builder.doc.root();
+    builder.doc.append_child(document, root);
+    builder.open.push(root);
+    if html && context.name == "template" {
+        builder.template_modes.push(Mode::InTemplate);
+    }
+    builder.reset_insertion_mode();
+    builder.tok.allow_cdata = !html;
+    (builder.run(), root)
 }
 
 struct TreeBuilder {
@@ -389,6 +414,10 @@ struct TreeBuilder {
     open: Vec<NodeId>,
     /// Liste des éléments de mise en forme actifs.
     formatting: Vec<FormatEntry>,
+    /// Insertion modes of the open templates, the innermost last.
+    template_modes: Vec<Mode>,
+    /// Element that the markup is the content of, for a fragment.
+    context: Option<NodeId>,
     head: Option<NodeId>,
     form: Option<NodeId>,
     foster_parenting: bool,
@@ -411,10 +440,52 @@ fn start_tag(name: &str) -> Tag {
 }
 
 impl TreeBuilder {
+    fn new(source: &str) -> Self {
+        Self {
+            doc: Document::new(),
+            tok: Tokenizer::new(source),
+            mode: Mode::Initial,
+            original_mode: Mode::InBody,
+            open: Vec::new(),
+            formatting: Vec::new(),
+            template_modes: Vec::new(),
+            context: None,
+            head: None,
+            form: None,
+            foster_parenting: false,
+            skip_lf: false,
+            done: false,
+        }
+    }
+
+    fn run(mut self) -> Document {
+        while !self.done {
+            let token = self.tok.next_token();
+            self.dispatch(token);
+            self.tok.allow_cdata = self
+                .adjusted_current()
+                .is_some_and(|n| self.ns(n) != Namespace::Html);
+        }
+        self.doc
+    }
+
     // ---- Accès à la pile -------------------------------------------------
 
     fn current(&self) -> NodeId {
         self.open.last().copied().unwrap_or_else(|| self.doc.root())
+    }
+
+    /// The current node, or the context of the fragment while only its root
+    /// is open.
+    fn adjusted_current(&self) -> Option<NodeId> {
+        match (self.context, self.open.as_slice()) {
+            (Some(context), [_]) => Some(context),
+            (_, open) => open.last().copied(),
+        }
+    }
+
+    fn in_template(&self) -> bool {
+        self.open.iter().any(|n| self.is(*n, "template"))
     }
 
     fn ns(&self, id: NodeId) -> Namespace {
@@ -506,10 +577,11 @@ impl TreeBuilder {
         self.pop_until_any(&[name]);
     }
 
-    /// Dépile tant que le nœud courant n'est pas dans `names` (ni `html`).
+    /// Dépile tant que le nœud courant n'est pas dans `names` (ni `template`
+    /// ou `html`).
     fn clear_stack_to(&mut self, names: &[&str]) {
         while let Some(&id) = self.open.last() {
-            if self.is_any(id, names) || self.is(id, "html") {
+            if self.is_any(id, names) || self.is_any(id, &["template", "html"]) {
                 break;
             }
             self.open.pop();
@@ -542,10 +614,17 @@ impl TreeBuilder {
     /// « Appropriate place for inserting a node » : (parent, nœud suivant).
     fn insertion_place(&self, override_target: Option<NodeId>) -> (NodeId, Option<NodeId>) {
         let target = override_target.unwrap_or_else(|| self.current());
-        if self.foster_parenting
-            && self.is_any(target, &["table", "tbody", "tfoot", "thead", "tr"])
-            && let Some(pos) = self.open.iter().rposition(|n| self.is(*n, "table"))
+        if self.foster_parenting && self.is_any(target, &["table", "tbody", "tfoot", "thead", "tr"])
         {
+            let last = |name| self.open.iter().rposition(|n| self.is(*n, name));
+            let table = last("table");
+            if let Some(template) = last("template").filter(|pos| Some(*pos) > table) {
+                return (self.open[template], None);
+            }
+            let Some(pos) = table else {
+                // A fragment: what goes before the table goes at its end.
+                return (self.open.first().copied().unwrap_or(target), None);
+            };
             let table = self.open[pos];
             return match self.doc.node(table).parent {
                 Some(parent) => (parent, Some(table)),
@@ -762,7 +841,7 @@ impl TreeBuilder {
             }
             let furthest = self.open[fe_stack_idx + 1..]
                 .iter()
-                .position(|n| self.is_any(*n, SPECIAL) || self.ns(*n) != Namespace::Html)
+                .position(|n| self.is_any(*n, SPECIAL))
                 .map(|off| fe_stack_idx + 1 + off);
             let Some(fb_stack_idx) = furthest else {
                 self.open.truncate(fe_stack_idx);
@@ -860,15 +939,25 @@ impl TreeBuilder {
     fn reset_insertion_mode(&mut self) {
         for (i, &node) in self.open.iter().enumerate().rev() {
             let last = i == 0;
+            let node = if last {
+                self.context.unwrap_or(node)
+            } else {
+                node
+            };
             let Some(e) = self.doc.element(node) else {
                 continue;
             };
-            if e.ns != Namespace::Html {
+            if e.ns != Namespace::Html && !last {
                 continue;
             }
             self.mode = match e.name.as_str() {
+                _ if e.ns != Namespace::Html => Mode::InBody,
                 "select" => {
-                    let in_table = self.open[..i].iter().any(|n| self.is(*n, "table"));
+                    let in_table = self.open[..i]
+                        .iter()
+                        .rev()
+                        .take_while(|n| !self.is(**n, "template"))
+                        .any(|n| self.is(*n, "table"));
                     if in_table {
                         Mode::InSelectInTable
                     } else {
@@ -881,6 +970,7 @@ impl TreeBuilder {
                 "caption" => Mode::InCaption,
                 "colgroup" => Mode::InColumnGroup,
                 "table" => Mode::InTable,
+                "template" => self.template_modes.last().copied().unwrap_or(Mode::InBody),
                 "head" if !last => Mode::InHead,
                 "body" => Mode::InBody,
                 "html" => {
@@ -939,9 +1029,9 @@ impl TreeBuilder {
                 return;
             }
         }
-        let html_rules = match self.open.last() {
+        let html_rules = match self.adjusted_current() {
             None => true,
-            Some(&cur) => {
+            Some(cur) => {
                 self.ns(cur) == Namespace::Html
                     || matches!(token, Token::Eof)
                     || (self.is_mathml_text_integration_point(cur)
@@ -983,6 +1073,7 @@ impl TreeBuilder {
             Mode::InRow => self.mode_in_row(token),
             Mode::InCell => self.mode_in_cell(token),
             Mode::InSelect | Mode::InSelectInTable => self.mode_in_select(token),
+            Mode::InTemplate => self.mode_in_template(token),
             Mode::AfterBody => self.mode_after_body(token),
             Mode::AfterAfterBody => self.mode_after_after_body(token),
         }
@@ -1117,6 +1208,12 @@ impl TreeBuilder {
                 }
                 "noframes" | "style" => self.parse_raw(&tag, ContentState::Rawtext),
                 "script" => self.parse_raw(&tag, ContentState::ScriptData),
+                "template" => {
+                    self.insert_element(&tag);
+                    self.formatting.push(FormatEntry::Marker);
+                    self.mode = Mode::InTemplate;
+                    self.template_modes.push(Mode::InTemplate);
+                }
                 "head" => {}
                 _ => self.in_head_else(Token::StartTag(tag)),
             },
@@ -1126,9 +1223,62 @@ impl TreeBuilder {
                     self.mode = Mode::AfterHead;
                 }
                 "body" | "html" | "br" => self.in_head_else(Token::EndTag(tag)),
+                "template" => {
+                    self.close_template();
+                }
                 _ => {}
             },
             Token::Eof => self.in_head_else(Token::Eof),
+        }
+    }
+
+    /// Closes the innermost template, whatever is still open inside; false
+    /// if there is none.
+    fn close_template(&mut self) -> bool {
+        if !self.in_template() {
+            return false;
+        }
+        self.pop_until("template");
+        self.clear_formatting_to_marker();
+        self.template_modes.pop();
+        self.reset_insertion_mode();
+        true
+    }
+
+    /// The content of a template takes the rules of the first thing it
+    /// holds: rows, cells, columns or anything else.
+    fn mode_in_template(&mut self, token: Token) {
+        match &token {
+            Token::StartTag(tag) => {
+                let mode = match tag.name.as_str() {
+                    "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script"
+                    | "style" | "template" | "title" => {
+                        self.mode_in_head(token);
+                        return;
+                    }
+                    "caption" | "colgroup" | "tbody" | "tfoot" | "thead" => Mode::InTable,
+                    "col" => Mode::InColumnGroup,
+                    "tr" => Mode::InTableBody,
+                    "td" | "th" => Mode::InRow,
+                    _ => Mode::InBody,
+                };
+                if let Some(current) = self.template_modes.last_mut() {
+                    *current = mode;
+                }
+                self.mode = mode;
+                self.process(mode, token);
+            }
+            Token::EndTag(tag) => {
+                if tag.name == "template" {
+                    self.close_template();
+                }
+            }
+            Token::Eof => {
+                // The tokenizer gives the end of the text again, for what is
+                // around the template: no call per level of nesting.
+                self.done = !self.close_template();
+            }
+            _ => self.mode_in_body(token),
         }
     }
 
@@ -1194,7 +1344,7 @@ impl TreeBuilder {
                 }
                 "frameset" | "head" => {}
                 "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script"
-                | "style" | "title" => {
+                | "style" | "template" | "title" => {
                     if let Some(head) = self.head {
                         self.open.push(head);
                         self.mode_in_head(Token::StartTag(tag));
@@ -1205,6 +1355,7 @@ impl TreeBuilder {
             },
             Token::EndTag(tag) => match tag.name.as_str() {
                 "body" | "html" | "br" => self.after_head_else(Token::EndTag(tag)),
+                "template" => self.mode_in_head(Token::EndTag(tag)),
                 _ => {}
             },
             Token::Eof => self.after_head_else(Token::Eof),
@@ -1245,6 +1396,7 @@ impl TreeBuilder {
             }
             Token::Comment(c) => self.insert_comment(&c),
             Token::Doctype { .. } => {}
+            Token::Eof if !self.template_modes.is_empty() => self.mode_in_template(Token::Eof),
             Token::Eof => self.done = true,
             Token::StartTag(tag) => self.in_body_start(tag),
             Token::EndTag(tag) => self.in_body_end(&tag),
@@ -1256,15 +1408,18 @@ impl TreeBuilder {
         let name = name.as_str();
         match name {
             "html" => {
-                if let Some(&html) = self.open.first() {
+                if let Some(&html) = self.open.first()
+                    && !self.in_template()
+                {
                     self.merge_attrs(html, &tag);
                 }
             }
             "base" | "basefont" | "bgsound" | "link" | "meta" | "noframes" | "script" | "style"
-            | "title" => self.mode_in_head(Token::StartTag(tag)),
+            | "template" | "title" => self.mode_in_head(Token::StartTag(tag)),
             "body" => {
                 if let Some(&body) = self.open.get(1)
                     && self.is(body, "body")
+                    && !self.in_template()
                 {
                     self.merge_attrs(body, &tag);
                 }
@@ -1287,9 +1442,14 @@ impl TreeBuilder {
                 self.skip_lf = true;
             }
             "form" => {
-                if self.form.is_none() {
+                // Forms in a template do not know of the one around it.
+                let in_template = !self.template_modes.is_empty();
+                if in_template || self.form.is_none() {
                     self.close_p_if_in_button_scope();
-                    self.form = Some(self.insert_element(&tag));
+                    let form = self.insert_element(&tag);
+                    if !in_template {
+                        self.form = Some(form);
+                    }
                 }
             }
             "li" | "dd" | "dt" => {
@@ -1460,6 +1620,15 @@ impl TreeBuilder {
                     self.pop_until(name);
                 }
             }
+            "template" => {
+                self.close_template();
+            }
+            "form" if !self.template_modes.is_empty() => {
+                if self.in_scope("form", Scope::Default) {
+                    self.generate_implied_end_tags(None);
+                    self.pop_until("form");
+                }
+            }
             "form" => {
                 if let Some(node) = self.form.take()
                     && self.open.contains(&node)
@@ -1555,7 +1724,7 @@ impl TreeBuilder {
                         self.process(self.mode, Token::StartTag(tag));
                     }
                 }
-                "style" | "script" => self.mode_in_head(Token::StartTag(tag)),
+                "style" | "script" | "template" => self.mode_in_head(Token::StartTag(tag)),
                 "input"
                     if tag
                         .attr("type")
@@ -1565,8 +1734,12 @@ impl TreeBuilder {
                     self.pop();
                 }
                 "form" => {
-                    if self.form.is_none() {
-                        self.form = Some(self.insert_element(&tag));
+                    let in_template = !self.template_modes.is_empty();
+                    if in_template || self.form.is_none() {
+                        let form = self.insert_element(&tag);
+                        if !in_template {
+                            self.form = Some(form);
+                        }
                         self.pop();
                     }
                 }
@@ -1655,10 +1828,16 @@ impl TreeBuilder {
     fn mode_in_column_group(&mut self, token: Token) {
         match token {
             Token::Characters(s) => {
-                let (ws, rest) = Self::split_ws(&s);
+                let (mut ws, mut rest) = Self::split_ws(&s);
                 self.insert_text(ws);
-                if !rest.is_empty() {
-                    self.in_column_group_else(Token::Characters(rest.to_owned()));
+                while !rest.is_empty() {
+                    if self.current_is("colgroup") {
+                        self.in_column_group_else(Token::Characters(rest.to_owned()));
+                        return;
+                    }
+                    // The content of a `<colgroup>` alone: only spaces stay.
+                    (ws, rest) = Self::split_ws(rest.trim_start_matches(|c| !WS.contains(&c)));
+                    self.insert_text(ws);
                 }
             }
             Token::Comment(c) => self.insert_comment(&c),
@@ -1675,6 +1854,12 @@ impl TreeBuilder {
                 }
             }
             Token::EndTag(tag) if tag.name == "col" => {}
+            Token::StartTag(tag) if tag.name == "template" => {
+                self.mode_in_head(Token::StartTag(tag));
+            }
+            Token::EndTag(tag) if tag.name == "template" => {
+                self.mode_in_head(Token::EndTag(tag));
+            }
             Token::Eof => self.mode_in_body(Token::Eof),
             other => self.in_column_group_else(other),
         }
@@ -1898,7 +2083,7 @@ impl TreeBuilder {
                         self.process(self.mode, Token::StartTag(tag));
                     }
                 }
-                "script" => self.mode_in_head(Token::StartTag(tag)),
+                "script" | "template" => self.mode_in_head(Token::StartTag(tag)),
                 _ => {}
             },
             Token::EndTag(tag) => match tag.name.as_str() {
@@ -1928,6 +2113,7 @@ impl TreeBuilder {
                 "select" => {
                     self.close_select();
                 }
+                "template" => self.mode_in_head(Token::EndTag(tag)),
                 _ => {}
             },
         }
@@ -1999,7 +2185,9 @@ impl TreeBuilder {
                     self.process(self.mode, Token::StartTag(tag));
                     return;
                 }
-                let ns = self.ns(self.current());
+                let ns = self
+                    .adjusted_current()
+                    .map_or(Namespace::Html, |node| self.ns(node));
                 let mut tag = tag;
                 if ns == Namespace::Svg
                     && let Some((_, fixed)) = SVG_TAG_CASE.iter().find(|(l, _)| *l == tag.name)
@@ -2015,6 +2203,9 @@ impl TreeBuilder {
                 if matches!(tag.name.as_str(), "br" | "p") {
                     self.pop_foreign();
                     self.process(self.mode, Token::EndTag(tag));
+                    return;
+                }
+                if self.context.is_some() && self.open.len() == 1 {
                     return;
                 }
                 for i in (0..self.open.len()).rev() {
@@ -2199,6 +2390,113 @@ mod tests {
             .expect("élément html");
         let e = doc.element(html).expect("élément");
         assert_eq!(e.attrs, vec![attr("lang", "fr"), attr("dir", "ltr")]);
+    }
+
+    #[test]
+    fn a_template_closes_whatever_is_open_inside() {
+        // Each one leaves something open: what follows is outside.
+        for inside in [
+            "<div><p>x",
+            "<b><i>x",
+            "<table><tr><td>x",
+            "<tr><td>x",
+            "<td>x",
+            "<col>",
+            "<select><option>x",
+            "<template><div>x</template><ul><li>",
+            "</div></table></body></html>x",
+        ] {
+            for (before, after) in [("", ""), ("<table>", "</table>")] {
+                let src = format!("<body>{before}<template>{inside}</template>{after}<hr>y");
+                let doc = parse_document(&src);
+                let hr = doc.find_html_element(doc.root(), "hr").expect("hr");
+                let body = doc.find_html_element(doc.root(), "body");
+                assert_eq!(doc.node(hr).parent, body, "{src}");
+                let next = doc.node(hr).next_sibling.and_then(|n| doc.text(n));
+                assert_eq!(next, Some("y"), "{src}");
+            }
+        }
+        // In the head, before it and after it.
+        let head = "<template><div></template><title>t</title>";
+        let doc = parse_document(&format!("{head}<body>"));
+        let title = doc.find_html_element(doc.root(), "title").expect("title");
+        assert_eq!(
+            doc.node(title).parent,
+            doc.find_html_element(doc.root(), "head")
+        );
+        let doc = parse_document("<head></head><template><p></template><body class=c>");
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(doc.element(body).and_then(|e| e.attr("class")), Some("c"));
+    }
+
+    #[test]
+    fn templates_nested_without_end_do_not_use_the_stack() {
+        let src = "<template>".repeat(300_000);
+        let doc = parse_document(&src);
+        assert!(doc.find_html_element(doc.root(), "body").is_some());
+        let context = ElementData {
+            name: "div".to_owned(),
+            ns: Namespace::Html,
+            prefix: None,
+            attrs: Vec::new(),
+        };
+        let (doc, root) = parse_fragment(&src, &context, false, QuirksMode::NoQuirks);
+        assert_eq!(doc.children(root).count(), 1);
+    }
+
+    #[test]
+    fn a_fragment_depends_on_the_element_it_goes_in() {
+        let parsed = |name: &str, ns: Namespace, src: &str| {
+            let context = ElementData {
+                name: name.to_owned(),
+                ns,
+                prefix: None,
+                attrs: Vec::new(),
+            };
+            let (doc, root) = parse_fragment(src, &context, false, QuirksMode::NoQuirks);
+            fn names(doc: &Document, node: NodeId) -> String {
+                doc.children(node)
+                    .map(|n| {
+                        let name = doc.element(n).map_or_else(
+                            || format!("'{}'", doc.text(n).unwrap_or("?")),
+                            |e| {
+                                let svg = if e.ns == Namespace::Svg { "svg:" } else { "" };
+                                format!("{svg}{}", e.name)
+                            },
+                        );
+                        format!("{name}({})", names(doc, n)).replace("()", "")
+                    })
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            }
+            names(&doc, root)
+        };
+        let html = |name: &str, src: &str| parsed(name, Namespace::Html, src);
+        assert_eq!(html("div", "<tr><td>a"), "'a'");
+        assert_eq!(html("template", "<tr><td>a"), "tr(td('a'))");
+        assert_eq!(html("template", "<td>a<td>b"), "td('a') td('b')");
+        assert_eq!(html("table", "<tr><td>a"), "tbody(tr(td('a')))");
+        assert_eq!(html("tbody", "<tr><td>a</table>"), "tr(td('a'))");
+        assert_eq!(html("tr", "<td>a<th>b"), "td('a') th('b')");
+        assert_eq!(html("td", "a<p>b<td>c"), "'a' p('bc')");
+        assert_eq!(
+            html("select", "<option>a<option>b"),
+            "option('a') option('b')"
+        );
+        assert_eq!(html("colgroup", "zx\nx<col> "), "'\n' col ' '");
+        assert_eq!(html("textarea", "<b>&amp;"), "'<b>&'");
+        assert_eq!(html("style", "<b>&amp;"), "'<b>&amp;'");
+        assert_eq!(
+            html("html", "<title>t</title>x"),
+            "head(title('t')) body('x')"
+        );
+        let svg = |name: &str, src: &str| parsed(name, Namespace::Svg, src);
+        assert_eq!(
+            svg("g", "<path/><clippath/></g><a>t</a>"),
+            "svg:path svg:clipPath svg:a('t')"
+        );
+        assert_eq!(svg("foreignObject", "<path>"), "path");
+        assert_eq!(svg("svg", "<circle/><div>x</div>"), "svg:circle div('x')");
     }
 
     #[test]
