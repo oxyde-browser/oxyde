@@ -7116,6 +7116,57 @@ mod tests {
     }
 
     #[test]
+    fn markup_given_by_a_script_is_read_in_its_context() {
+        let mut p = page(
+            "<p id=p></p><table><tbody id=rows></tbody></table><svg id=icon></svg>
+             <script>
+               const p = document.getElementById('p');
+               const note = (text) => { p.textContent += text + ';'; };
+               const template = document.createElement('template');
+               template.innerHTML = '<tr><td>1</td></tr>';
+               note(template.content.firstChild.localName);
+               const rows = document.getElementById('rows');
+               rows.innerHTML = '<tr><td>a</td><td>b</td></tr>';
+               note(rows.firstChild.localName + ' ' + rows.rows.length);
+               rows.firstChild.insertAdjacentHTML('afterend', '<tr><td>c</td></tr>');
+               rows.lastChild.insertAdjacentHTML('beforeend', '<th>d</th>');
+               note(rows.innerHTML);
+               rows.firstChild.outerHTML = '<tr id=new></tr>';
+               note(rows.firstChild.id);
+               const icon = document.getElementById('icon');
+               icon.innerHTML = '<path d=\"M0 0\"/><g/>';
+               note([...icon.childNodes].map((n) => n.localName + ' ' + n.namespaceURI.slice(-3)).join());
+               const range = document.createRange();
+               range.selectNodeContents(rows);
+               note(range.createContextualFragment('<tr></tr>').firstChild.localName);
+               const host = document.createElement('div');
+               host.attachShadow({ mode: 'open' }).innerHTML = '<b>x</b><tr>y';
+               note(host.shadowRoot.innerHTML);
+               document.head.insertAdjacentHTML('beforeend', '<meta name=m>');
+               note(document.head.lastChild.localName);
+             </script>",
+        );
+        p.run_scripts();
+        let console: Vec<String> = p.take_console().into_iter().map(|m| m.text).collect();
+        assert_eq!(
+            body_text(&p).split(';').collect::<Vec<_>>(),
+            [
+                "tr",
+                "tr 1",
+                "<tr><td>a</td><td>b</td></tr><tr><td>c</td><th>d</th></tr>",
+                "new",
+                "path svg,g svg",
+                "tr",
+                "<b>x</b>y",
+                "meta",
+                // The cells of the table, after the paragraph.
+                "cd",
+            ],
+            "{console:?}"
+        );
+    }
+
+    #[test]
     fn host_tasks_run_in_the_event_loop() {
         let mut p = page(
             "<body><p id='p'></p><div id='zone'></div><script>
