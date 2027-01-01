@@ -622,6 +622,8 @@ pub struct ComputedStyle {
     /// Mot-clé de `width`, quand la largeur est définie par le contenu ;
     /// [`ComputedStyle::width`] vaut alors [`Size::Auto`].
     pub width_keyword: SizeKeyword,
+    /// Sizes declared as `stretch`, one bit each (see [`stretch_bit`]).
+    pub(crate) stretched: u8,
     /// `aspect-ratio` : largeur rapportée à la hauteur ; `None` : `auto`.
     pub aspect_ratio: Option<f32>,
     /// `transform` ; `None` : `none`.
@@ -763,6 +765,7 @@ impl ComputedStyle {
             caption_bottom: false,
             vertical_align: VerticalAlign::Baseline,
             width_keyword: SizeKeyword::None,
+            stretched: 0,
             aspect_ratio: None,
             transform: None,
             translate: None,
@@ -917,6 +920,81 @@ impl ComputedStyle {
             svg: Arc::clone(&parent.svg),
             custom: parent.custom.clone(),
             ..Self::initial()
+        }
+    }
+
+    /// Notes whether the size `property` is declared as `stretch`.
+    fn set_stretch(&mut self, property: Longhand, ident: &str) {
+        let bit = stretch_bit(property);
+        if matches!(ident, "stretch" | "-webkit-fill-available") {
+            self.stretched |= bit;
+        } else {
+            self.stretched &= !bit;
+        }
+    }
+
+    fn copy_stretch(&mut self, from: &Self, property: Longhand) {
+        let bit = stretch_bit(property);
+        self.stretched = (self.stretched & !bit) | (from.stretched & bit);
+    }
+
+    /// Gives the sizes declared as `stretch` their length: that of the
+    /// containing block less what the box itself adds around its size. As a
+    /// percentage, it counts as `auto` where the containing block depends on
+    /// its content.
+    pub(crate) fn resolve_stretch(&mut self) {
+        // A table cell has its size from the table: there the keyword counts as
+        // `auto`, which the size already is.
+        if self.stretched == 0 || self.display == Display::TableCell {
+            return;
+        }
+        let widths = self.border_widths();
+        let out_of_flow = matches!(self.position, Position::Absolute | Position::Fixed);
+        // What is left of the containing block, along one axis. The
+        // percentages of the vertical margins are relative to its width:
+        // they cannot be told here.
+        let room = |sides: [Side; 2], horizontal: bool| {
+            let (mut px, mut percent) = (0.0, 100.0);
+            let mut take = |size: Size| match size {
+                Size::Px(v) => px -= v,
+                Size::Percent(p) if horizontal => percent -= p,
+                Size::Calc { px: v, percent: p } => {
+                    px -= v;
+                    if horizontal {
+                        percent -= p;
+                    }
+                }
+                _ => {}
+            };
+            for side in sides {
+                take(self.margin.get(side));
+                if out_of_flow {
+                    take(self.inset.get(side));
+                }
+                if !self.border_box {
+                    take(self.padding.get(side));
+                    take(Size::Px(widths.get(side)));
+                }
+            }
+            if px == 0.0 {
+                Size::Percent(percent)
+            } else {
+                Size::Calc { px, percent }
+            }
+        };
+        let width = room([Side::Left, Side::Right], true);
+        let height = room([Side::Top, Side::Bottom], false);
+        for (property, size, room) in [
+            (Longhand::Width, &mut self.width, width),
+            (Longhand::MinWidth, &mut self.min_width, width),
+            (Longhand::MaxWidth, &mut self.max_width, width),
+            (Longhand::Height, &mut self.height, height),
+            (Longhand::MinHeight, &mut self.min_height, height),
+            (Longhand::MaxHeight, &mut self.max_height, height),
+        ] {
+            if self.stretched & stretch_bit(property) != 0 {
+                *size = room;
+            }
         }
     }
 
@@ -1130,6 +1208,7 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         }
         Longhand::Width => {
             style.width = from.width;
+            style.copy_stretch(from, property);
             style.width_keyword = from.width_keyword;
         }
         Longhand::AspectRatio => style.aspect_ratio = from.aspect_ratio,
@@ -1206,11 +1285,26 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         Longhand::Scale => style.scale = from.scale,
         Longhand::TransformOriginX => style.transform_origin.0 = from.transform_origin.0,
         Longhand::TransformOriginY => style.transform_origin.1 = from.transform_origin.1,
-        Longhand::Height => style.height = from.height,
-        Longhand::MinWidth => style.min_width = from.min_width,
-        Longhand::MaxWidth => style.max_width = from.max_width,
-        Longhand::MinHeight => style.min_height = from.min_height,
-        Longhand::MaxHeight => style.max_height = from.max_height,
+        Longhand::Height => {
+            style.height = from.height;
+            style.copy_stretch(from, property);
+        }
+        Longhand::MinWidth => {
+            style.min_width = from.min_width;
+            style.copy_stretch(from, property);
+        }
+        Longhand::MaxWidth => {
+            style.max_width = from.max_width;
+            style.copy_stretch(from, property);
+        }
+        Longhand::MinHeight => {
+            style.min_height = from.min_height;
+            style.copy_stretch(from, property);
+        }
+        Longhand::MaxHeight => {
+            style.max_height = from.max_height;
+            style.copy_stretch(from, property);
+        }
         Longhand::BoxSizing => style.border_box = from.border_box,
         Longhand::ListStyleType => style.list_style = from.list_style,
         Longhand::Position => style.position = from.position,
@@ -1288,6 +1382,19 @@ fn font_size_px(value: &Value, cx: &Context<'_>) -> Option<f32> {
         },
         _ => return None,
     })
+}
+
+/// Bit of a size in [`ComputedStyle::stretched`].
+fn stretch_bit(property: Longhand) -> u8 {
+    match property {
+        Longhand::Width => 1,
+        Longhand::MinWidth => 2,
+        Longhand::MaxWidth => 4,
+        Longhand::Height => 8,
+        Longhand::MinHeight => 16,
+        Longhand::MaxHeight => 32,
+        _ => 0,
+    }
 }
 
 fn size_of(value: &Value, font_size: f32, cx: &Context<'_>) -> Size {
@@ -1503,6 +1610,7 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
         Longhand::Width => {
             style.width = size_of(&decl.value, fs, cx);
             style.width_keyword = SizeKeyword::parse(ident);
+            style.set_stretch(property, ident);
         }
         Longhand::AnimationName => {
             if let Value::Names(names) = &decl.value {
@@ -1757,11 +1865,26 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 _ => None,
             };
         }
-        Longhand::Height => style.height = size_of(&decl.value, fs, cx),
-        Longhand::MinWidth => style.min_width = size_of(&decl.value, fs, cx),
-        Longhand::MaxWidth => style.max_width = size_of(&decl.value, fs, cx),
-        Longhand::MinHeight => style.min_height = size_of(&decl.value, fs, cx),
-        Longhand::MaxHeight => style.max_height = size_of(&decl.value, fs, cx),
+        Longhand::Height => {
+            style.height = size_of(&decl.value, fs, cx);
+            style.set_stretch(property, ident);
+        }
+        Longhand::MinWidth => {
+            style.min_width = size_of(&decl.value, fs, cx);
+            style.set_stretch(property, ident);
+        }
+        Longhand::MaxWidth => {
+            style.max_width = size_of(&decl.value, fs, cx);
+            style.set_stretch(property, ident);
+        }
+        Longhand::MinHeight => {
+            style.min_height = size_of(&decl.value, fs, cx);
+            style.set_stretch(property, ident);
+        }
+        Longhand::MaxHeight => {
+            style.max_height = size_of(&decl.value, fs, cx);
+            style.set_stretch(property, ident);
+        }
         Longhand::BoxSizing => style.border_box = ident == "border-box",
         Longhand::Position => {
             style.position = match ident {
@@ -3436,6 +3559,7 @@ fn style_from(
     {
         apply(&mut style, d, &cx);
     }
+    style.resolve_stretch();
     let important = list
         .iter()
         .filter(|(rank, _)| *rank >= RANK_AUTHOR_IMPORTANT)
@@ -3891,6 +4015,42 @@ mod tests {
         let table = style_of(&doc, &map, "table");
         assert_eq!(table.background_color, Color::rgb(255, 0, 0));
         assert_eq!(table.width, Size::Percent(50.0));
+    }
+
+    #[test]
+    fn stretched_sizes_fill_the_containing_block() {
+        let (doc, map) = styled(
+            "<style>
+               p { width: stretch; margin: 1px 2px 3px 10%; padding: 4px; border: 1px solid }
+               i { box-sizing: border-box; max-width: -webkit-fill-available; padding: 4px;
+                   min-height: stretch; margin-top: 10%; margin-bottom: 5px }
+               b { position: absolute; left: 7px; width: stretch; width: 50px; height: stretch }
+               u { width: -webkit-fill-available; width: 20px }
+             </style><p>x</p><i>x</i><b>x</b><u>x</u>",
+        );
+        let style = |tag| style_of(&doc, &map, tag);
+        // The box itself takes its margins, padding and borders.
+        assert_eq!(
+            style("p").width,
+            Size::Calc {
+                px: -12.0,
+                percent: 90.0
+            }
+        );
+        assert_eq!(style("i").width, Size::Auto);
+        assert_eq!(style("i").max_width, Size::Percent(100.0));
+        // A vertical margin in percentage is relative to the width.
+        assert_eq!(
+            style("i").min_height,
+            Size::Calc {
+                px: -5.0,
+                percent: 100.0
+            }
+        );
+        assert_eq!(style("b").width, Size::Px(50.0));
+        assert_eq!(style("b").height, Size::Percent(100.0));
+        // The last declaration wins.
+        assert_eq!(style("u").width, Size::Px(20.0));
     }
 
     #[test]
