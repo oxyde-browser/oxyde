@@ -18,13 +18,15 @@ use indexmap::IndexMap;
 
 use crate::ast::BinaryOp;
 use crate::builtins::promise::Job;
-use crate::bytecode::{FunctionKind, FunctionProto, Op, Reg};
+use crate::bytecode::{FunctionKind, FunctionProto, Op, Reg, UnaryKind};
 use crate::heap::{
     Closure, CoKind, CoState, Coroutine, Heap, IterState, Kind, Links, Object, Property,
     SavedFrame, Slot, UpId, Upvalue,
 };
+use crate::object::Found;
 use crate::value::{
-    Concat, JsStr, ObjId, Symbol, Value, number_to_string, remainder, to_int32, to_uint32,
+    Concat, JsStr, ObjId, Symbol, Value, array_index, number_to_string, remainder, to_int32,
+    to_uint32,
 };
 
 /// Résultat d'une opération qui peut lever une exception JavaScript.
@@ -607,6 +609,54 @@ impl Default for Vm {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// Value of `key` on `id` or on its prototypes, when reading it runs no script
+/// and asks nothing of the host: a stored value, never an accessor. `None`
+/// leaves the answer to [`Vm::get`]. `absent`: a name that is nowhere is
+/// `undefined`.
+fn stored_property(heap: &Heap, id: ObjId, key: &str, absent: bool) -> Option<Value> {
+    /// Prototypes looked at; beyond, the general way answers.
+    const PROTOTYPE_WALK: usize = 32;
+    let mut current = Some(id);
+    for _ in 0..PROTOTYPE_WALK {
+        let Some(holder) = current else {
+            return absent.then_some(Value::Undefined);
+        };
+        let object = heap.get(holder);
+        match &object.kind {
+            Kind::Ordinary
+            | Kind::Error
+            | Kind::Native { .. }
+            | Kind::NativeData { .. }
+            | Kind::Promise(_)
+            | Kind::Map(_)
+            | Kind::Set(_)
+            | Kind::RegExp { .. }
+            | Kind::Date(_) => {}
+            Kind::Array(items) => {
+                if key == "length" {
+                    #[expect(
+                        clippy::cast_precision_loss,
+                        reason = "the length of an array is small next to 2^53"
+                    )]
+                    return Some(Value::Number(items.len() as f64));
+                }
+                if array_index(key).is_some() {
+                    return None;
+                }
+            }
+            Kind::Closure(_) if !matches!(key, "name" | "length" | "prototype") => {}
+            Kind::Primitive(Value::String(_)) if key != "length" && array_index(key).is_none() => {}
+            _ => return None,
+        }
+        match object.props.get(key).map(|property| &property.slot) {
+            Some(Slot::Data(Value::Hole) | Slot::Accessor { .. }) => return None,
+            Some(Slot::Data(value)) => return Some(value.clone()),
+            None => current = object.proto,
+        }
+    }
+    None
 }
 
 impl Vm {
@@ -2441,9 +2491,6 @@ impl Vm {
     /// La boucle s'arrête à la première instruction qui demande davantage ;
     /// elle est laissée à la boucle générale, compteur ordinal sur elle.
     fn run_simple_ops(&mut self) {
-        /// Longueur de chaîne de prototypes remontée ici ; au-delà, la
-        /// boucle générale prend le relais.
-        const PROTOTYPE_WALK: usize = 32;
         let Some(frame) = self.frames.last_mut() else {
             return;
         };
@@ -2453,6 +2500,7 @@ impl Vm {
         let stack = self.stack.as_mut_slice();
         let heap = &mut self.heap;
         let closure = frame.closure;
+        let scope = frame.scope.unwrap_or(self.global);
         // Une lecture peut déclencher une construction différée (`Temporal`,
         // espace de noms d'un module différé) : la boucle générale s'en charge.
         let plain_reads = self.deferred_namespaces.is_empty();
@@ -2460,6 +2508,8 @@ impl Vm {
         // élément de la page, ce que seul le chemin général sait demander.
         let named_global = self.host_hooks.map(|_| self.global);
         let lazy_temporal = !self.lazy_temporal.is_empty();
+        let (global, global_lexicals) = (self.global, self.global_lexicals);
+        let string_proto = self.intrinsics.string_proto;
         // Le budget d'instructions vaut aussi ici ; la dernière unité est
         // laissée à la boucle générale, qui signale l'épuisement.
         let allowed = self
@@ -2572,13 +2622,13 @@ impl Vm {
                     *target = value;
                     pc += 1;
                 }
-                // Propriété de donnée d'un objet ordinaire, lue sur lui ou sur
-                // ses prototypes ordinaires : ni accesseur, ni objet exotique.
+                // Data property of an object that computes none, or of a
+                // string, found on it or on its prototypes.
                 Op::GetProp { dst, obj, name } => {
                     if !plain_reads {
                         break;
                     }
-                    let (Some(Value::Object(id)), Some(Value::String(key))) =
+                    let (Some(target), Some(Value::String(key))) =
                         (stack.get(slot(obj)), constants.get(name as usize))
                     else {
                         break;
@@ -2586,28 +2636,38 @@ impl Vm {
                     if lazy_temporal && &**key == "Temporal" {
                         break;
                     }
-                    let mut current = Some(*id);
-                    let mut found = None;
-                    for _ in 0..PROTOTYPE_WALK {
-                        let Some(holder) = current else {
-                            if named_global != Some(*id) {
-                                found = Some(Value::Undefined);
-                            }
-                            break;
-                        };
-                        let object = heap.get(holder);
-                        if !matches!(object.kind, Kind::Ordinary | Kind::Error) {
-                            break;
+                    let found = match target {
+                        Value::Object(id) => {
+                            stored_property(heap, *id, key, named_global != Some(*id))
                         }
-                        match object.props.get(&**key).map(|property| &property.slot) {
-                            Some(Slot::Data(Value::Hole) | Slot::Accessor { .. }) => break,
-                            Some(Slot::Data(value)) => {
-                                found = Some(value.clone());
-                                break;
-                            }
-                            None => current = object.proto,
+                        Value::String(_) if &**key != "length" && array_index(key).is_none() => {
+                            stored_property(heap, string_proto, key, true)
                         }
+                        _ => None,
+                    };
+                    let (Some(value), Some(target)) = (found, stack.get_mut(slot(dst))) else {
+                        break;
+                    };
+                    *target = value;
+                    pc += 1;
+                }
+                // Variable of the script or of the page, already initialized.
+                Op::GetGlobal { dst, name } => {
+                    let Some(Value::String(key)) = constants.get(name as usize) else {
+                        break;
+                    };
+                    if !plain_reads || (lazy_temporal && &**key == "Temporal") {
+                        break;
                     }
+                    let found = match heap.get(global_lexicals).props.get(&**key) {
+                        Some(binding) => match &binding.slot {
+                            Slot::Data(value) if scope == global && *value != Value::Hole => {
+                                Some(value.clone())
+                            }
+                            _ => None,
+                        },
+                        None => stored_property(heap, scope, key, false),
+                    };
                     let (Some(value), Some(target)) = (found, stack.get_mut(slot(dst))) else {
                         break;
                     };
@@ -2696,6 +2756,29 @@ impl Vm {
                     pc += 1;
                 }
                 Op::Nop => pc += 1,
+                Op::Unary {
+                    op: UnaryKind::Not,
+                    dst,
+                    src,
+                } => {
+                    let Some(value) = stack.get(slot(src)) else {
+                        break;
+                    };
+                    let value = Value::Bool(!heap.truthy(value));
+                    let Some(target) = stack.get_mut(slot(dst)) else {
+                        break;
+                    };
+                    *target = value;
+                    pc += 1;
+                }
+                Op::PushHandler { target, reg } => {
+                    frame.handlers.push((target, reg));
+                    pc += 1;
+                }
+                Op::PopHandler => {
+                    frame.handlers.pop();
+                    pc += 1;
+                }
                 Op::LoadUndefined { dst } | Op::LoadNull { dst } | Op::LoadHole { dst } => {
                     let Some(target) = stack.get_mut(slot(dst)) else {
                         break;
@@ -3374,7 +3457,19 @@ impl Vm {
                             "cannot read property '{name}' of {shown} (value of {origin})"
                         )));
                     }
-                    let value = self.get(&target, &name)?;
+                    // The getter of an object runs in this loop, like any
+                    // function that a script calls.
+                    let value = match &target {
+                        Value::Object(id) => match self.find(*id, &name, &target)? {
+                            Found::Value(value) => value,
+                            Found::Getter(getter) => {
+                                let getter = Value::Object(getter);
+                                self.call_from_loop(dst, &getter, target, Vec::new())?;
+                                return Ok(None);
+                            }
+                        },
+                        _ => self.get(&target, &name)?,
+                    };
                     self.set_reg(dst, value);
                 }
                 Op::SetProp { obj, name, src } => {
@@ -3869,6 +3964,18 @@ impl Vm {
                                 *slot = value;
                             }
                         }
+                    } else if argc <= 2
+                        && let Value::Object(id) = &callee
+                        && matches!(self.heap.get(*id).kind, Kind::Native { .. })
+                    {
+                        // Most built-in functions are called with two
+                        // arguments or less: no list to allocate for them.
+                        let result = match argc {
+                            0 => self.call(&callee, &this, &[]),
+                            1 => self.call(&callee, &this, &[self.reg(first)]),
+                            _ => self.call(&callee, &this, &[self.reg(first), self.reg(first + 1)]),
+                        }?;
+                        self.set_reg(dst, result);
                     } else {
                         let args: Vec<Value> = (0..argc).map(|i| self.reg(first + i)).collect();
                         self.check_called(callee_reg, &callee)?;
