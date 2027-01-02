@@ -10741,6 +10741,43 @@ mod tests {
         assert!(marks[2].y >= 30.0, "{marks:?}");
     }
 
+    /// Otherwise a script that waits for the window's `load` and, told too
+    /// early, starts waiting again has twice as many listeners after each
+    /// image of the page.
+    #[test]
+    fn the_load_of_an_element_does_not_reach_the_window() {
+        let mut p = page(
+            "<body><img id=image><script>
+               const seen = [];
+               const note = (where) => (e) => seen.push(where + ' ' + e.type);
+               for (const kind of ['load', 'error']) {
+                 addEventListener(kind, note('window'), true);
+                 document.addEventListener(kind, note('document'), true);
+               }
+               let calls = 0;
+               const wait = () => {
+                 calls++;
+                 if (document.readyState !== 'complete') addEventListener('load', wait, true);
+                 if (document.readyState !== 'complete') addEventListener('load', () => wait(), true);
+               };
+               wait();
+               const image = document.getElementById('image');
+               for (let i = 0; i < 30; i++) image.dispatchEvent(new Event('load'));
+               image.dispatchEvent(new Event('load', { bubbles: true }));
+               image.dispatchEvent(new Event('error'));
+               seen.splice(0, 30);
+               addEventListener('load', () => {
+                 document.title = seen.join() + ' ' + calls;
+               });
+             </script>",
+        );
+        p.run_scripts();
+        assert_eq!(
+            p.title(),
+            "document load,window error,document error,window load 3"
+        );
+    }
+
     #[test]
     fn a_frame_scrolls_and_takes_clicks() {
         let mut text = TextContext::new();

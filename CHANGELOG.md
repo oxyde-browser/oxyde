@@ -259,6 +259,9 @@ of the version.
 
 ### Fixed
 
+- The `load` event of an image, a script or a frame no longer reaches the window: a script waiting
+  for the whole page took each of them for it, and waited twice as many times after each. AlloCiné
+  did nothing else for 90 seconds and stayed blank.
 - A long page no longer leaves the window black (from about half a megabyte of text) nor stops the
   browser (from about one): what the window does not show is no longer sent to the graphics card,
   and a page that piles up more than the card can hold loses its last items only.
