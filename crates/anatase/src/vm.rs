@@ -386,7 +386,7 @@ pub struct Vm {
     /// passe et applique directement la règle ordinaire.
     pub(crate) has_instance_function: Option<ObjId>,
     /// Clés des emplacements internes posés par l'hôte, par nom.
-    slot_keys: std::collections::HashMap<&'static str, Symbol>,
+    slot_keys: std::collections::HashMap<&'static str, Symbol, foldhash::fast::RandomState>,
     /// Le constructeur `Promise` d'origine : ses promesses sont créées et
     /// réglées directement, sans passer par un exécuteur.
     pub(crate) promise_ctor: Option<ObjId>,
@@ -752,7 +752,7 @@ impl Vm {
             native_proto: None,
             can_block: false,
             has_instance_function: None,
-            slot_keys: std::collections::HashMap::new(),
+            slot_keys: std::collections::HashMap::default(),
             promise_ctor: None,
             self_hosted: Vec::new(),
             array_ctor: None,
@@ -1464,6 +1464,15 @@ impl Vm {
             }
             _ => None,
         }
+    }
+
+    /// [`Vm::plain_instance_of`] between two registers.
+    fn register_instance_of(&self, value: Reg, constructor: Reg) -> Option<bool> {
+        let base = self.base();
+        self.plain_instance_of(
+            self.stack.get(base + usize::from(value))?,
+            self.stack.get(base + usize::from(constructor))?,
+        )
     }
 
     fn set_reg(&mut self, r: Reg, value: Value) {
@@ -3928,6 +3937,10 @@ impl Vm {
                         && let Some(value) = self.concat(left, right)
                     {
                         self.set_reg(dst, value);
+                    } else if op == BinaryOp::Instanceof
+                        && let Some(answer) = self.register_instance_of(left, right)
+                    {
+                        self.set_reg(dst, Value::Bool(answer));
                     } else {
                         let (l, r) = (self.reg(left), self.reg(right));
                         let value = self.binary(op, &l, &r)?;

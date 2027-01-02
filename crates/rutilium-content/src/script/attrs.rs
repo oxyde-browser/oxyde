@@ -311,7 +311,7 @@ pub(super) fn map_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult
         let count = host(vm)?.doc.element(element)?.attrs.len();
         return Some(Ok(super::number(count)));
     }
-    if let Some(index) = super::lists::array_index(key) {
+    if let Some(index) = anatase::value::array_index(key) {
         let present = host(vm)?.doc.element(element)?.attrs.len() > index;
         return present.then(|| Ok(wrap_attr(vm, element, Some(index))));
     }
@@ -368,7 +368,7 @@ pub(super) fn map_policy(vm: &mut Vm, data: u64, key: &str) -> HostKey {
             Some(h.doc.element(element)?.attrs.len())
         })
         .unwrap_or(0);
-    if let Some(index) = super::lists::array_index(key) {
+    if let Some(index) = anatase::value::array_index(key) {
         return if index < count {
             HostKey::Fixed { enumerable: true }
         } else {

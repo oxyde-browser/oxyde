@@ -11,6 +11,7 @@
 //! `document.all` is not callable, and gives the first element of a name that
 //! several have, not a collection of them.
 
+use anatase::value::array_index;
 use anatase::{HostKey, JsResult, Value, Vm};
 use rutilium_dom::{Document, Namespace, NodeId, QuirksMode};
 
@@ -135,18 +136,14 @@ fn new_list(vm: &mut Vm, root: NodeId, query: Query, named: bool) -> JsResult {
 }
 
 /// Nœuds de la collection `data`, à jour.
-fn nodes(vm: &mut Vm, data: u64) -> Option<Vec<NodeId>> {
+fn nodes(vm: &mut Vm, data: u64) -> Option<&[NodeId]> {
     let h = host(vm)?;
     let version = h.doc.version();
     let list = h.lists.get_mut(usize::try_from(data).ok()?)?;
-    if let Some((cached, nodes)) = &list.cache
-        && *cached == version
-    {
-        return Some(nodes.clone());
+    if !matches!(&list.cache, Some((cached, _)) if *cached == version) {
+        list.cache = Some((version, evaluate(&h.doc, list.root, &list.query)));
     }
-    let fresh = evaluate(&h.doc, list.root, &list.query);
-    list.cache = Some((version, fresh.clone()));
-    Some(fresh)
+    list.cache.as_ref().map(|(_, nodes)| nodes.as_slice())
 }
 
 /// Collection `childNodes` ou `children` de `node` : toujours le même objet.
@@ -182,8 +179,10 @@ pub(super) fn property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
     }
     if let Some(index) = array_index(key) {
         // Un rang hors de la collection n'est pas une propriété.
-        return found.get(index).map(|node| Ok(wrap(vm, *node)));
+        let node = found.get(index).copied()?;
+        return Some(Ok(wrap(vm, node)));
     }
+    let found = found.to_vec();
     let h = host(vm)?;
     let list = h.lists.get(usize::try_from(data).ok()?)?;
     if !list.named || key.is_empty() {
@@ -200,15 +199,6 @@ pub(super) fn property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
         return None;
     }
     Some(Ok(wrap(vm, named)))
-}
-
-/// Rang de tableau que désigne `key` (« 0 », « 12 »), s'il en désigne un :
-/// « 01 », « -2 » ou « 4294967295 » sont des noms, pas des rangs.
-pub(super) fn array_index(key: &str) -> Option<usize> {
-    let index = key.parse::<u32>().ok()?;
-    (index != u32::MAX && index.to_string() == key)
-        .then(|| usize::try_from(index).ok())
-        .flatten()
 }
 
 /// Statut de la clé `key` de la collection `data` : ses rangs, sa longueur
@@ -235,7 +225,7 @@ pub(super) fn policy(vm: &mut Vm, data: u64, key: &str) -> HostKey {
 /// Clés propres de la collection `data` : ses rangs, puis — pour une
 /// `HTMLCollection` — les identifiants et les noms de ses éléments.
 pub(super) fn keys(vm: &mut Vm, data: u64) -> Vec<String> {
-    let found = nodes(vm, data).unwrap_or_default();
+    let found = nodes(vm, data).unwrap_or_default().to_vec();
     let mut keys: Vec<String> = (0..found.len()).map(|index| index.to_string()).collect();
     let Some(h) = host(vm) else { return keys };
     let named = usize::try_from(data)
