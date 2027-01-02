@@ -5,6 +5,7 @@
 //! knows `none`, and every other value is `auto`.
 
 use std::cell::RefCell;
+use std::collections::HashSet;
 
 use brookite::Float;
 use rutilium_dom::{Document, NodeId};
@@ -61,7 +62,10 @@ pub fn hits(
         all: Some(RefCell::default()),
     };
     search.run(x, y);
-    search.all.map(RefCell::into_inner).unwrap_or_default()
+    let mut seen = HashSet::new();
+    let mut all = search.all.map(RefCell::into_inner).unwrap_or_default();
+    all.retain(|node| seen.insert(*node));
+    all
 }
 
 /// True if the box is painted in the layer of the positioned boxes of the
@@ -107,7 +111,8 @@ struct Search<'a> {
     doc: &'a Document,
     tree: &'a LayoutTree,
     scroll: ScrollOffsets<'a>,
-    /// What is found, if the search goes on after the first element.
+    /// What is found, if the search goes on after the first element; an
+    /// element of several boxes comes as many times.
     all: Option<RefCell<Vec<NodeId>>>,
 }
 
@@ -125,10 +130,7 @@ impl Search<'_> {
         let Some(all) = &self.all else {
             return Some(node);
         };
-        let mut all = all.borrow_mut();
-        if !all.contains(&node) {
-            all.push(node);
-        }
+        all.borrow_mut().push(node);
         None
     }
 
