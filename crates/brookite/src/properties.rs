@@ -373,6 +373,9 @@ pub fn parse_declarations(tokens: &[Token]) -> Vec<Declaration> {
         }
         parse_value(&name, value, important, &mut out);
     }
+    // The sheets of a page hold thousands of these lists, for as long as it
+    // is open.
+    out.shrink_to_fit();
     out
 }
 

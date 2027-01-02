@@ -22,7 +22,7 @@ use crate::builtins::promise::Job;
 use crate::bytecode::{FunctionKind, FunctionProto, Op, Reg, UnaryKind};
 use crate::heap::{
     Closure, CoKind, CoState, Coroutine, Heap, IterState, Kind, Links, Object, Property,
-    SavedFrame, Slot, UpId, Upvalue,
+    SavedFrame, Slot, UpId, Upvalue, Walk,
 };
 use crate::object::Found;
 use crate::value::{
@@ -821,7 +821,7 @@ pub(crate) fn store_property(heap: &mut Heap, id: ObjId, key: &JsStr, value: &Va
         let Some(holder) = current else {
             heap.get_mut(id)
                 .props
-                .insert(Arc::clone(key), Property::data(value.settled()));
+                .insert(JsStr::clone(key), Property::data(value.settled()));
             return true;
         };
         let object = heap.get(holder);
@@ -839,7 +839,7 @@ impl Vm {
     pub fn new() -> Self {
         let mut heap = Heap::new();
         let (intrinsics, global, global_lexicals) = fresh_realm_objects(&mut heap);
-        let known = |id: u64, name: &str| Symbol::new(id, Some(Arc::from(name)));
+        let known = |id: u64, name: &str| Symbol::new(id, Some(JsStr::from(name)));
         let well_known = WellKnown {
             iterator: known(1, "Symbol.iterator"),
             async_iterator: known(2, "Symbol.asyncIterator"),
@@ -885,7 +885,7 @@ impl Vm {
             module_loader: None,
             import_preparer: None,
             iteration_intrinsics: None,
-            script_url: Arc::from(""),
+            script_url: JsStr::from(""),
             pending_throw: None,
             #[cfg(test)]
             compiled_again: 0,
@@ -1420,7 +1420,7 @@ impl Vm {
     pub fn new_symbol(&mut self, description: Option<&str>) -> Symbol {
         let id = self.next_symbol;
         self.next_symbol = self.next_symbol.saturating_add(1);
-        Symbol::new(id, description.map(Arc::from))
+        Symbol::new(id, description.map(JsStr::from))
     }
 
     /// Nouvelle fonction native.
@@ -1447,7 +1447,7 @@ impl Vm {
         }
         let id = self.next_symbol;
         self.next_symbol = self.next_symbol.saturating_add(1);
-        let key = Symbol::new_private(id, Arc::from(name));
+        let key = Symbol::new_private(id, JsStr::from(name));
         self.slot_keys.insert(name, key.clone());
         key
     }
@@ -1490,12 +1490,13 @@ impl Vm {
             enumerable: false,
             configurable: true,
         };
+        object.props.insert(
+            JsStr::from("length"),
+            hidden(Value::Number(f64::from(arity))),
+        );
         object
             .props
-            .insert(Arc::from("length"), hidden(Value::Number(f64::from(arity))));
-        object
-            .props
-            .insert(Arc::from("name"), hidden(Value::string(name)));
+            .insert(JsStr::from("name"), hidden(Value::string(name)));
         self.heap.alloc(object)
     }
 
@@ -1503,7 +1504,10 @@ impl Vm {
     pub fn new_native_data(&mut self, func: NativeDataFn, data: Vec<Value>) -> Value {
         Value::Object(self.heap.alloc(Object::new(
             Some(self.intrinsics.function_proto),
-            Kind::NativeData { func, data },
+            Kind::NativeData {
+                func,
+                data: data.into_boxed_slice(),
+            },
         )))
     }
 
@@ -1547,7 +1551,7 @@ impl Vm {
             .unwrap_or(self.intrinsics.error_proto);
         let mut object = Object::new(Some(proto), Kind::Error);
         object.props.insert(
-            Arc::from("message"),
+            JsStr::from("message"),
             Property::hidden(Value::string(message)),
         );
         Value::Object(self.heap.alloc(object))
@@ -1662,7 +1666,7 @@ impl Vm {
     fn name(&self, index: u32) -> JsStr {
         match self.constant(index) {
             Value::String(s) => s,
-            _ => Arc::from(""),
+            _ => JsStr::from(""),
         }
     }
 
@@ -1675,7 +1679,7 @@ impl Vm {
         let found = self
             .string_cursors
             .iter()
-            .position(|cursor| Arc::ptr_eq(&cursor.text, text));
+            .position(|cursor| JsStr::ptr_eq(&cursor.text, text));
         let at = match found {
             Some(at) => at,
             None => {
@@ -1684,7 +1688,7 @@ impl Vm {
                     self.string_cursors.remove(0);
                 }
                 self.string_cursors.push(StringCursor {
-                    text: Arc::clone(text),
+                    text: JsStr::clone(text),
                     ascii,
                     units: if ascii {
                         text.len()
@@ -1800,17 +1804,17 @@ impl Vm {
         }
         // La chaîne entière : la même, sans copie.
         if first == 0 && last == text.len() {
-            return Value::String(Arc::clone(text));
+            return Value::String(JsStr::clone(text));
         }
         let piece = text.get(first..last).unwrap_or("");
-        let result: JsStr = Arc::from(piece);
+        let result: JsStr = JsStr::from(piece);
         // La longueur de la tranche est connue ici : la noter épargne de la
         // recompter à la première lecture (un analyseur qui avance par
         // tranches successives relirait sinon chaque tranche en entier).
         if result.len() >= 32 {
             let ascii = piece.is_ascii();
             self.remember_string(StringCursor {
-                text: Arc::clone(&result),
+                text: JsStr::clone(&result),
                 ascii,
                 units: if ascii {
                     piece.len()
@@ -1921,7 +1925,7 @@ impl Vm {
     fn upvalue_id(&self, index: u16) -> Option<UpId> {
         let frame = self.frames.last()?;
         match &self.heap.get(frame.closure).kind {
-            Kind::Closure(c) => c.upvalues.get(usize::from(index)).copied(),
+            Kind::Closure(c) => c.upvalues().get(usize::from(index)).copied(),
             _ => None,
         }
     }
@@ -1977,7 +1981,7 @@ impl Vm {
             return Err(self.type_error("a class constructor must be called with 'new'"));
         }
         let scope = function.scope();
-        let lexical_this = c.links().this.is_some();
+        let lexical_this = c.links().this.is_some() || proto.plain_arrow;
         let this = c.links().this.clone().unwrap_or(this);
         let this_cell = c.links().this_cell;
         let new_target = if proto.kind == FunctionKind::Arrow {
@@ -2135,7 +2139,7 @@ impl Vm {
             format!("{prefix} {base}")
         };
         self.heap.get_mut(id).props.insert(
-            Arc::from("name"),
+            JsStr::from("name"),
             Property {
                 slot: Slot::Data(Value::string(&name)),
                 writable: false,
@@ -2188,14 +2192,16 @@ impl Vm {
                 self.capture(base + usize::from(desc.index))
             } else {
                 match &self.heap.get(parent).kind {
-                    Kind::Closure(c) => c.upvalues.get(usize::from(desc.index)).copied(),
+                    Kind::Closure(c) => c.upvalues().get(usize::from(desc.index)).copied(),
                     _ => None,
                 }
                 .unwrap_or_else(|| self.heap.alloc_upvalue(Upvalue::Closed(Value::Undefined)))
             };
             upvalues.push(id);
         }
-        let is_arrow = proto.kind == FunctionKind::Arrow;
+        // Most arrow functions take nothing from the one around them but
+        // variables.
+        let is_arrow = proto.kind == FunctionKind::Arrow && !proto.plain_arrow;
         // Une fonction fléchée hérite de l'objet d'attache (pour `super`).
         let home = match (&self.heap.get(parent).kind, is_arrow) {
             (Kind::Closure(c), true) => c.links().home,
@@ -2256,7 +2262,7 @@ impl Vm {
             .iter()
             .map(|(name, ..)| name)
             .chain(site.upvalues.iter().map(|(name, ..)| name))
-            .filter_map(|name| name.strip_prefix('#').map(Arc::from))
+            .filter_map(|name| name.strip_prefix('#').map(JsStr::from))
             .collect();
         let compiled = crate::parser::parse_direct_eval(
             source,
@@ -2305,7 +2311,7 @@ impl Vm {
         };
         crate::builtins::freeze(self, raw_id)?;
         self.heap.get_mut(id).props.insert(
-            Arc::from("raw"),
+            JsStr::from("raw"),
             Property {
                 slot: Slot::Data(raw),
                 writable: false,
@@ -2660,11 +2666,11 @@ impl Vm {
         }
         let (from_base, from_len) = *self.realm_spans.get(usize::from(from))?;
         let (to_base, to_len) = *self.realm_spans.get(usize::from(realm))?;
-        let rank = object.0.checked_sub(from_base)?;
+        let rank = object.rank().checked_sub(from_base)?;
         if from_len != to_len || rank >= from_len {
             return None;
         }
-        let twin = ObjId(to_base.checked_add(rank)?);
+        let twin = ObjId::new(to_base.checked_add(rank)?);
         let same_kind = std::mem::discriminant(&self.heap.get(twin).kind)
             == std::mem::discriminant(&self.heap.get(object).kind);
         (self.heap.get(twin).realm == realm && same_kind).then_some(twin)
@@ -3103,7 +3109,7 @@ impl Vm {
                     let Kind::Closure(function) = &heap.get(closure).kind else {
                         break;
                     };
-                    let Some(cell) = function.upvalues.get(usize::from(index)).copied() else {
+                    let Some(cell) = function.upvalues().get(usize::from(index)).copied() else {
                         break;
                     };
                     let value = match heap.upvalue(cell) {
@@ -3131,7 +3137,7 @@ impl Vm {
                         break;
                     };
                     let (Some(cell), Some(value)) = (
-                        function.upvalues.get(usize::from(index)).copied(),
+                        function.upvalues().get(usize::from(index)).copied(),
                         stack.get(slot(src)).cloned(),
                     ) else {
                         break;
@@ -3268,22 +3274,20 @@ impl Vm {
                         }
                         IterState::Keys {
                             keys,
-                            index,
                             target: Some(target),
-                        } => match keys.get(*index) {
+                        } => match keys.items.get(keys.index) {
                             Some(key) if heap.get(*target).props.contains_key(key) => {
-                                Some(Value::String(Arc::clone(key)))
+                                Some(Value::String(JsStr::clone(key)))
                             }
                             Some(_) => break,
                             None => None,
                         },
                         _ => break,
                     };
-                    if let Kind::Iterator(
-                        IterState::Array { index, .. } | IterState::Keys { index, .. },
-                    ) = &mut heap.get_mut(id).kind
-                    {
-                        *index += 1;
+                    match &mut heap.get_mut(id).kind {
+                        Kind::Iterator(IterState::Array { index, .. }) => *index += 1,
+                        Kind::Iterator(IterState::Keys { keys, .. }) => keys.index += 1,
+                        _ => {}
                     }
                     let value = match (next, *op) {
                         (Some(value), _) => value,
@@ -3437,7 +3441,7 @@ impl Vm {
                     };
                     heap.get_mut(*id)
                         .props
-                        .insert(Arc::clone(name), Property::data(value.settled()));
+                        .insert(JsStr::clone(name), Property::data(value.settled()));
                     pc += 1;
                 }
                 Op::ArrayPush { array, src } => {
@@ -3922,7 +3926,7 @@ impl Vm {
                     let (name, value) = (self.name(name), self.reg(src));
                     let scope = self.scope();
                     if declared && scope == self.global {
-                        self.global_vars.insert(Arc::clone(&name));
+                        self.global_vars.insert(JsStr::clone(&name));
                     }
                     if value == Value::Hole {
                         // Déclaration `var` : ne remplace pas une variable existante.
@@ -4042,7 +4046,7 @@ impl Vm {
                     let (name, value) = (self.name(name), self.reg(src));
                     let scope = self.scope();
                     if declared && scope == self.global {
-                        self.global_vars.insert(Arc::clone(&name));
+                        self.global_vars.insert(JsStr::clone(&name));
                     }
                     // `CreateGlobalFunctionBinding` : une propriété non
                     // configurable garde ses attributs, seule sa valeur change.
@@ -4106,7 +4110,7 @@ impl Vm {
                     let (object, name) = (self.reg(obj), self.name(name));
                     let mut found = false;
                     if let Some(id) = object.as_object() {
-                        let key = crate::value::PropertyKey::String(Arc::clone(&name));
+                        let key = crate::value::PropertyKey::String(JsStr::clone(&name));
                         found = self.has_property_op(id, &key)?;
                         if found {
                             let unscopables = crate::value::PropertyKey::Symbol(
@@ -4845,8 +4849,7 @@ impl Vm {
                     let object = self.reg(obj);
                     let keys = self.for_in_keys(&object)?;
                     let iter = self.new_iterator(IterState::Keys {
-                        keys: keys.into_boxed_slice(),
-                        index: 0,
+                        keys: Walk::new(keys.into_boxed_slice()),
                         target: object.as_object(),
                     });
                     self.set_reg(dst, iter);
@@ -4914,9 +4917,9 @@ impl Vm {
                     let length = Value::Number(args.len() as f64);
                     let props = &mut self.heap.get_mut(object).props;
                     for (index, value) in args.into_iter().enumerate() {
-                        props.insert(Arc::from(index.to_string()), Property::data(value));
+                        props.insert(JsStr::from(index.to_string()), Property::data(value));
                     }
-                    props.insert(Arc::from("length"), Property::hidden(length));
+                    props.insert(JsStr::from("length"), Property::hidden(length));
                     let callee = match callee {
                         Some(callee) => Property::hidden(Value::Object(callee)),
                         None => Property {
@@ -4932,7 +4935,7 @@ impl Vm {
                     self.heap
                         .get_mut(object)
                         .props
-                        .insert(Arc::from("callee"), callee);
+                        .insert(JsStr::from("callee"), callee);
                     let values = self.get(&Value::Object(self.intrinsics.array_proto), "values")?;
                     let iterator = self.well_known.iterator.clone();
                     self.define_hidden_symbol(object, &iterator, values);
@@ -4980,12 +4983,12 @@ impl Vm {
                     let proto_id = self.heap.alloc(Object::new(proto_parent, Kind::Ordinary));
                     if let Some(ctor_id) = ctor_id {
                         self.heap.get_mut(proto_id).props.insert(
-                            Arc::from("constructor"),
+                            JsStr::from("constructor"),
                             Property::hidden(Value::Object(ctor_id)),
                         );
                         let object = self.heap.get_mut(ctor_id);
                         object.props.insert(
-                            Arc::from("prototype"),
+                            JsStr::from("prototype"),
                             Property {
                                 slot: Slot::Data(Value::Object(proto_id)),
                                 writable: false,
@@ -5236,7 +5239,7 @@ impl Vm {
     fn start_coroutine(&mut self, closure: ObjId, this: Value, args: Vec<Value>) -> JsResult {
         let sloppy = matches!(
             &self.heap.get(closure).kind,
-            Kind::Closure(c) if !c.proto.strict && c.links().this.is_none()
+            Kind::Closure(c) if !(c.proto.strict || c.proto.plain_arrow || c.links().this.is_some())
         );
         let this = if sloppy { self.sloppy_this(this) } else { this };
         let kind = match &self.heap.get(closure).kind {

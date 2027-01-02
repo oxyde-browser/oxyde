@@ -9,10 +9,8 @@
 //! est borné à `MAX_LENGTH` éléments ; `Array.fromAsync` est écrit en
 //! JavaScript (`from_async.js`).
 
-use std::sync::Arc;
-
 use crate::heap::{IndexedKind, IterState, Kind, Object, Property, Slot};
-use crate::value::{ObjId, PropertyKey, Value};
+use crate::value::{JsStr, ObjId, PropertyKey, Value};
 use crate::vm::{JsResult, NativeFn, Vm};
 
 use super::{arg, callable, constructor, is_callable, relative_index};
@@ -93,7 +91,7 @@ fn has(vm: &mut Vm, target: &Target, index: usize) -> JsResult<bool> {
     {
         return Ok(true);
     }
-    let key = PropertyKey::String(Arc::from(index.to_string()));
+    let key = PropertyKey::String(JsStr::from(index.to_string()));
     vm.has_property_op(target.id, &key)
 }
 
@@ -234,7 +232,7 @@ impl Sink {
                 Ok(())
             }
             Self::Custom(_, id) => {
-                let key = PropertyKey::String(Arc::from(index.to_string()));
+                let key = PropertyKey::String(JsStr::from(index.to_string()));
                 if vm.create_data_property(*id, &key, value)? {
                     Ok(())
                 } else {
@@ -732,7 +730,7 @@ fn concat(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 pub(super) fn join(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let t = target(vm, this)?;
     let separator = match arg(args, 0) {
-        Value::Undefined => Arc::from(","),
+        Value::Undefined => JsStr::from(","),
         other => vm.to_string(&other)?,
     };
     let mut out = String::new();
@@ -1335,7 +1333,10 @@ fn flat_map(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 // ---- Itérateurs ------------------------------------------------------------------
 
 fn indexed_iterator(vm: &mut Vm, this: &Value, kind: IndexedKind) -> JsResult {
-    let target = vm.to_object(this)?;
+    let object = vm.to_object(this)?;
+    let Some(target) = object.as_object() else {
+        return Ok(Value::Undefined);
+    };
     Ok(vm.new_iterator(IterState::Indexed {
         target,
         index: 0,
@@ -1429,7 +1430,7 @@ pub(super) fn install(vm: &mut Vm) {
         vm.heap
             .get_mut(unscopables)
             .props
-            .insert(Arc::from(name), Property::data(Value::Bool(true)));
+            .insert(JsStr::from(name), Property::data(Value::Bool(true)));
     }
     let key = PropertyKey::Symbol(vm.well_known.unscopables.clone());
     vm.heap.get_mut(proto).insert_prop(

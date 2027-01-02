@@ -702,6 +702,9 @@ pub(crate) struct FunctionProto {
     /// non stricte aux paramètres simples) ; sinon y lire `callee` lève
     /// `TypeError`.
     pub(crate) arguments_callee: bool,
+    /// An arrow function in which nothing reads what it has from the function
+    /// around it: `this`, `new.target`, `super`.
+    pub(crate) plain_arrow: bool,
     /// `None` if the code must stay: see [`Recipe`].
     pub(crate) recipe: Option<Arc<Recipe>>,
     /// The code, or that of a function it contains, holds something that has
@@ -727,7 +730,7 @@ impl FunctionProto {
     pub(crate) fn without_code(&self) -> Self {
         Self {
             source: self.source.clone(),
-            name: Arc::clone(&self.name),
+            name: JsStr::clone(&self.name),
             param_count: self.param_count,
             length: self.length,
             registers: self.registers,
@@ -744,6 +747,7 @@ impl FunctionProto {
             mapped_arguments: self.mapped_arguments,
             needs_args: self.needs_args,
             arguments_callee: self.arguments_callee,
+            plain_arrow: self.plain_arrow,
             recipe: self.recipe.clone(),
             pinned: false,
             used: AtomicU32::new(self.used.load(Ordering::Relaxed)),

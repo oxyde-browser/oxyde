@@ -47,9 +47,9 @@ type Compiled<T> = Result<Arc<T>, SyntaxError>;
 type Slot<T> = Arc<OnceLock<Compiled<T>>>;
 
 struct Store<T> {
-    slots: HashMap<Arc<str>, Slot<T>>,
+    slots: HashMap<JsStr, Slot<T>>,
     /// From the oldest to the newest.
-    order: VecDeque<Arc<str>>,
+    order: VecDeque<JsStr>,
     bytes: usize,
 }
 
@@ -78,16 +78,16 @@ impl<T> Store<T> {
             self.bytes -= oldest.len();
             self.slots.remove(&oldest);
         }
-        let key: Arc<str> = Arc::from(source);
+        let key: JsStr = JsStr::from(source);
         self.bytes += key.len();
-        self.order.push_back(Arc::clone(&key));
+        self.order.push_back(JsStr::clone(&key));
         self.slots.insert(key, Arc::clone(&slot));
         slot
     }
 
     fn take(&mut self, source: &str) -> Option<Slot<T>> {
         let (key, slot) = self.slots.remove_entry(source)?;
-        self.order.retain(|other| !Arc::ptr_eq(other, &key));
+        self.order.retain(|other| !JsStr::ptr_eq(other, &key));
         self.bytes -= key.len();
         Some(slot)
     }
@@ -212,12 +212,12 @@ pub fn prepare_scripts(sources: &[&str]) {
     if total < WORTH_THREADS {
         return;
     }
-    let jobs: Arc<Vec<(Arc<str>, Slot<FunctionProto>)>> = {
+    let jobs: Arc<Vec<(JsStr, Slot<FunctionProto>)>> = {
         let mut store = lock(&SCRIPTS);
         let jobs = sources.iter().scan(0, |bytes, source| {
             *bytes += source.len();
             // The first to run must not leave for the last.
-            (*bytes <= MAX_BYTES).then(|| (Arc::from(*source), store.slot(source, MAX_BYTES)))
+            (*bytes <= MAX_BYTES).then(|| (JsStr::from(*source), store.slot(source, MAX_BYTES)))
         });
         Arc::new(jobs.collect())
     };

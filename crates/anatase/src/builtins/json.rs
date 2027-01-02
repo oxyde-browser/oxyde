@@ -4,8 +4,6 @@
 //! LIMITE CONNUE : une chaîne ne peut pas porter de substitut isolé, que
 //! `JSON.stringify` devrait écrire `\udXXX`.
 
-use std::sync::Arc;
-
 use crate::heap::{Kind, Object};
 use crate::internal::same_value;
 use crate::value::{JsStr, ObjId, PropertyKey, Value, number_to_string};
@@ -93,7 +91,7 @@ impl Parser<'_> {
                     if self.bytes.get(self.pos) != Some(&b'"') {
                         return Err(self.error(vm, "property name expected"));
                     }
-                    let key: JsStr = Arc::from(self.string(vm)?);
+                    let key: JsStr = JsStr::from(self.string(vm)?);
                     self.skip_ws();
                     if self.bytes.get(self.pos) != Some(&b':') {
                         return Err(self.error(vm, "':' expected"));
@@ -105,7 +103,7 @@ impl Parser<'_> {
                         vm.heap
                             .get_mut(id)
                             .props
-                            .insert(Arc::clone(&key), crate::heap::Property::data(value));
+                            .insert(JsStr::clone(&key), crate::heap::Property::data(value));
                     }
                     if let Some(record) = record {
                         // Une clé répétée : la dernière valeur l'emporte.
@@ -157,7 +155,7 @@ impl Parser<'_> {
         // Primitive : son texte source accompagne l'instantané.
         let record = records.then(|| Record {
             value: value.clone(),
-            source: self.text.get(start..self.pos).map(Arc::from),
+            source: self.text.get(start..self.pos).map(JsStr::from),
             elements: Vec::new(),
             entries: Vec::new(),
         });
@@ -295,7 +293,7 @@ fn parse_text(vm: &mut Vm, text: &str, records: bool) -> JsResult<(Value, Option
 }
 
 fn text_key(name: &str) -> PropertyKey {
-    PropertyKey::String(Arc::from(name))
+    PropertyKey::String(JsStr::from(name))
 }
 
 impl Vm {
@@ -320,7 +318,7 @@ fn json_parse(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     internalize(
         vm,
         &Value::Object(root),
-        &Arc::from(""),
+        &JsStr::from(""),
         &reviver,
         record.as_ref(),
         0,
@@ -351,7 +349,7 @@ fn internalize(
         vm.create_data_property(
             context,
             &text_key("source"),
-            Value::String(Arc::clone(source)),
+            Value::String(JsStr::clone(source)),
         )?;
     }
     if let Some(id) = value.as_object() {
@@ -360,7 +358,7 @@ fn internalize(
             for index in 0..len {
                 vm.tick(1)?;
                 let element = record.and_then(|record| record.elements.get(index));
-                let key: JsStr = Arc::from(index.to_string());
+                let key: JsStr = JsStr::from(index.to_string());
                 revive(vm, &value, id, &key, reviver, element, depth)?;
             }
         } else {
@@ -380,7 +378,7 @@ fn internalize(
         reviver,
         holder,
         &[
-            Value::String(Arc::clone(name)),
+            Value::String(JsStr::clone(name)),
             value,
             Value::Object(context),
         ],
@@ -398,7 +396,7 @@ fn revive(
     depth: usize,
 ) -> JsResult<()> {
     let revived = internalize(vm, value, key, reviver, record, depth + 1)?;
-    let key = PropertyKey::String(Arc::clone(key));
+    let key = PropertyKey::String(JsStr::clone(key));
     if revived == Value::Undefined {
         vm.delete_property(id, &key)?;
     } else {
@@ -484,11 +482,11 @@ impl Writer {
         if value.as_object().is_some() || matches!(value, Value::BigInt(_)) {
             let to_json = vm.get(&value, "toJSON")?;
             if is_callable(vm, &to_json) {
-                value = vm.call(&to_json, &value, &[Value::String(Arc::clone(key))])?;
+                value = vm.call(&to_json, &value, &[Value::String(JsStr::clone(key))])?;
             }
         }
         if let Some(replacer) = &self.replacer {
-            value = vm.call(replacer, holder, &[Value::String(Arc::clone(key)), value])?;
+            value = vm.call(replacer, holder, &[Value::String(JsStr::clone(key)), value])?;
         }
         // Objets enveloppes : la primitive qu'ils portent.
         if let Some(id) = value.as_object() {
@@ -563,7 +561,7 @@ impl Writer {
                     self.out.push(',');
                 }
                 self.newline();
-                let key: JsStr = Arc::from(index.to_string());
+                let key: JsStr = JsStr::from(index.to_string());
                 if !self.property(vm, value, &key)? {
                     self.out.push_str("null");
                 }
@@ -665,7 +663,7 @@ fn json_stringify(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         stack: Vec::new(),
         out: String::new(),
     };
-    let wrote = writer.property(vm, &Value::Object(wrapper), &Arc::from(""))?;
+    let wrote = writer.property(vm, &Value::Object(wrapper), &JsStr::from(""))?;
     Ok(if wrote {
         Value::string(&writer.out)
     } else {

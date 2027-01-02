@@ -140,9 +140,22 @@ pub struct BoxFragment {
     /// The box is out of the flow, and its fragment is not in that of its
     /// parent: the depth of what holds it is not for it.
     pub adrift: bool,
+    /// How far the box moved since its content was placed: what `children`
+    /// lead to is that far from where it says. Nothing in a [`LayoutTree`]:
+    /// see [`cache::Settled`].
+    pub(crate) moved: (f32, f32),
 }
 
 impl BoxFragment {
+    /// Moves the box. Its content, which a kept fragment often shares, is
+    /// left where it is until the end of the layout.
+    pub(crate) fn translate(&mut self, dx: f32, dy: f32) {
+        self.border_box.x += dx;
+        self.border_box.y += dy;
+        self.moved.0 += dx;
+        self.moved.1 += dy;
+    }
+
     /// Rank of the box in the document, from [`LayoutTree::order`]; the
     /// highest one for a box that stands for no node.
     #[must_use]
@@ -216,13 +229,7 @@ pub enum Fragment {
 impl Fragment {
     fn translate(&mut self, dx: f32, dy: f32) {
         match self {
-            Self::Box(b) => {
-                b.border_box.x += dx;
-                b.border_box.y += dy;
-                for c in Arc::make_mut(&mut b.children) {
-                    c.translate(dx, dy);
-                }
-            }
+            Self::Box(b) => b.translate(dx, dy),
             Self::Text(t) => {
                 t.x += dx;
                 t.y += dy;
@@ -342,6 +349,7 @@ fn without_nodes(fragment: &Fragment, len: usize) -> Option<Fragment> {
             Some(Fragment::Box(BoxFragment {
                 forgotten: b.forgotten.or(b.node.filter(|_| foreign(b))),
                 adrift: b.adrift,
+                moved: b.moved,
                 node: b.node.filter(|_| !foreign(b)),
                 style: Arc::clone(&b.style),
                 border_box: b.border_box,
@@ -454,6 +462,7 @@ pub fn layout_document_cached(
                 through: false,
             };
             let mut root = engine.layout_box(node, style, space, 0);
+            engine.cache.settle(&mut root);
             // Bloc conteneur initial : les boîtes fixes, et les boîtes
             // absolues sans ancêtre positionné, se placent dans la fenêtre.
             let initial = Rect {
@@ -470,7 +479,10 @@ pub fn layout_document_cached(
                     break;
                 }
                 for item in pending {
-                    let placed = engine.layout_out_of_flow(item, initial, None);
+                    let mut placed = engine.layout_out_of_flow(item, initial, None);
+                    if let Fragment::Box(b) = &mut placed {
+                        engine.cache.settle(b);
+                    }
                     Arc::make_mut(&mut root.children).push(placed);
                 }
             }
@@ -483,6 +495,7 @@ pub fn layout_document_cached(
     let height = root.as_ref().map_or(0.0, |b| {
         b.border_box.y + b.border_box.h + px(b.style.margin.bottom, viewport.width)
     });
+    engine.cache.end();
     let order = Order::of(doc, styles);
     let reach = root.as_ref().map_or((0.0, 0.0), window::extent);
     LayoutTree {
@@ -1260,6 +1273,7 @@ fn decoration_boxes(
             Some(BoxFragment {
                 forgotten: None,
                 adrift: false,
+                moved: (0.0, 0.0),
                 node: Some(element.node),
                 style,
                 border_box: Rect {
@@ -1454,8 +1468,13 @@ fn last_baseline(fragments: &[Fragment], items: bool) -> Option<f32> {
             let margin = b.style.margin.bottom.resolve(0.0).unwrap_or(0.0);
             Some(b.border_box.y + b.border_box.h + margin)
         }
-        Fragment::Box(b) => last_baseline(&b.children, holds_items(&b.style)),
+        Fragment::Box(b) => inner_last_baseline(b),
     })
+}
+
+/// Same as [`last_baseline`], for the content of `b`.
+fn inner_last_baseline(b: &BoxFragment) -> Option<f32> {
+    last_baseline(&b.children, holds_items(&b.style)).map(|line| line + b.moved.1)
 }
 
 /// The rank of the line before the last, if it ends with a box too wide for it
@@ -2196,6 +2215,7 @@ impl Engine<'_> {
         BoxFragment {
             forgotten: None,
             adrift: false,
+            moved: (0.0, 0.0),
             node: Some(node),
             style: Arc::clone(style),
             border_box,
@@ -3636,7 +3656,7 @@ impl Engine<'_> {
                         baseline: if scrolls_lines(&b.style) && !is_control(self.doc, b.node) {
                             None
                         } else {
-                            last_baseline(&b.children, holds_items(&b.style))
+                            inner_last_baseline(b)
                         },
                         vertical_align: vertical_align(
                             b.style.vertical_align,

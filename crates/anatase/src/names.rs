@@ -10,6 +10,7 @@
 //! than reading the few names one after the other, so a hash table only comes
 //! past [`SHARED`] properties, or [`SMALL`] for an object that shares nothing.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::hash::BuildHasher;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -42,10 +43,33 @@ const MET: usize = 8192;
 type Hashing = foldhash::fast::RandomState;
 type Table = IndexMap<JsStr, Property, Hashing>;
 
+/// A name, and its length to tell it from most others without reading it.
+#[derive(Clone)]
+pub(crate) struct Name {
+    len: usize,
+    text: JsStr,
+}
+
+impl Name {
+    fn new(text: JsStr) -> Self {
+        Self {
+            len: text.len(),
+            text,
+        }
+    }
+
+    /// True if it is `key`. Both mostly come from the same constant of the
+    /// script or differ by their length: the text is rarely compared.
+    fn is(&self, key: &str) -> bool {
+        self.len == key.len()
+            && (std::ptr::eq(self.text.as_ptr(), key.as_ptr()) || *self.text == *key)
+    }
+}
+
 /// Names of properties in the order of their creation.
 #[derive(Default)]
 pub(crate) struct Shape {
-    names: Vec<JsStr>,
+    names: Vec<Name>,
     /// The shapes with one name more; none for the list of a single object.
     next: OnceLock<Box<Next>>,
     /// True if only one object is to have this list, which changes with it.
@@ -64,10 +88,30 @@ struct Next {
 /// The shape of an object without properties, where all begin.
 static EMPTY: OnceLock<Shape> = OnceLock::new();
 
-/// True if both are the same name. Names mostly come from the same constant
-/// of the script or differ by their length: the text is rarely compared.
-fn same(name: &str, key: &str) -> bool {
-    name.len() == key.len() && (std::ptr::eq(name.as_ptr(), key.as_ptr()) || *name == *key)
+/// Shapes of one name kept at hand: nearly every object begins by one.
+const BEGINNINGS: usize = 64;
+
+thread_local! {
+    /// By the address of the name.
+    static BEGUN: RefCell<[Option<Arc<Shape>>; BEGINNINGS]> =
+        const { RefCell::new([const { None }; BEGINNINGS]) };
+}
+
+/// The shape of an object that only has `key`; `None` as for [`Shape::with`].
+fn begin(key: &JsStr) -> Option<Arc<Shape>> {
+    BEGUN.with_borrow_mut(|begun| {
+        // Names are at least sixteen bytes apart.
+        let place = begun.get_mut((key.as_ptr().addr() >> 4) % BEGINNINGS)?;
+        if let Some(known) = place
+            && let [name] = &*known.names
+            && name.is(key)
+        {
+            return Some(Arc::clone(known));
+        }
+        let shape = EMPTY.get_or_init(Shape::default).with(key)?;
+        *place = Some(Arc::clone(&shape));
+        Some(shape)
+    })
 }
 
 /// A list for one object, as [`Arc::make_mut`] asks for when others have this
@@ -86,13 +130,13 @@ impl Clone for Shape {
 
 impl Shape {
     fn rank(&self, key: &str) -> Option<usize> {
-        self.names.iter().position(|name| same(name, key))
+        self.names.iter().position(|name| name.is(key))
     }
 
     /// The first shape that follows this one, if it does by `key`.
     fn first_with(&self, key: &str) -> Option<&Arc<Self>> {
         let first = &self.next.get()?.first;
-        (first.names.last().is_some_and(|name| same(name, key))).then_some(first)
+        (first.names.last().is_some_and(|name| name.is(key))).then_some(first)
     }
 
     /// The shared shape with `key` after the names of this one; `None` if
@@ -102,7 +146,12 @@ impl Shape {
             return Some(Arc::clone(first));
         }
         let longer = || {
-            let names = self.names.iter().chain([key]).cloned().collect();
+            let names = self
+                .names
+                .iter()
+                .cloned()
+                .chain([Name::new(JsStr::clone(key))])
+                .collect();
             Arc::new(Self {
                 names,
                 ..Self::default()
@@ -134,7 +183,7 @@ impl Shape {
             return None;
         }
         let shape = longer();
-        others.insert(Arc::clone(key), Arc::clone(&shape));
+        others.insert(JsStr::clone(key), Arc::clone(&shape));
         Some(shape)
     }
 
@@ -146,8 +195,8 @@ impl Shape {
         }
         let mut kept = (self.names.iter().enumerate()).filter(|(rank, _)| *rank != at);
         let (_, first) = kept.next()?;
-        let first = EMPTY.get()?.with(first)?;
-        kept.try_fold(first, |shape, (_, name)| shape.with(name))
+        let first = begin(&first.text)?;
+        kept.try_fold(first, |shape, (_, name)| shape.with(&name.text))
     }
 
     /// Notes that an object of this shape was given `key`, and tells if one
@@ -193,7 +242,7 @@ impl Shape {
 }
 
 /// The names of `shape`, for the one object that has it to change them.
-fn own_names(shape: &mut Option<Arc<Shape>>) -> &mut Vec<JsStr> {
+fn own_names(shape: &mut Option<Arc<Shape>>) -> &mut Vec<Name> {
     let shape = Arc::make_mut(shape.get_or_insert_default());
     shape.own = true;
     shape.next = OnceLock::new();
@@ -264,11 +313,8 @@ impl NameMap {
     pub(crate) fn insert(&mut self, key: JsStr, property: Property) -> Option<Property> {
         // A shape followed by another with `key` does not have it.
         let follows = match self {
-            Self::List(shape, _) => shape
-                .as_deref()
-                .or_else(|| EMPTY.get())
-                .and_then(|shape| shape.first_with(&key))
-                .map(Arc::clone),
+            Self::List(Some(shape), _) => shape.first_with(&key).map(Arc::clone),
+            Self::List(None, _) => begin(&key),
             Self::Table(table) => return table.insert(key, property),
         };
         if follows.is_none()
@@ -281,10 +327,7 @@ impl NameMap {
             let own = shape.as_ref().is_some_and(|shape| shape.own);
             let next = follows.or_else(|| {
                 (!own && len < SHARED)
-                    .then(|| match shape.as_ref() {
-                        Some(shape) => shape.with(&key),
-                        None => EMPTY.get_or_init(Shape::default).with(&key),
-                    })
+                    .then(|| shape.as_ref()?.with(&key))
                     .flatten()
             });
             if let Some(next) = next {
@@ -293,7 +336,7 @@ impl NameMap {
                 return None;
             }
             if len < SMALL {
-                own_names(shape).push(key);
+                own_names(shape).push(Name::new(key));
                 place(values, len, property, || (2 * len).clamp(4, SMALL));
                 return None;
             }
@@ -307,7 +350,12 @@ impl NameMap {
             let names = shape.take();
             let names = names.as_ref().map_or(&[][..], |shape| &shape.names);
             let mut table = Table::with_capacity_and_hasher(names.len() + 1, Hashing::default());
-            table.extend(names.iter().cloned().zip(std::mem::take(values)));
+            table.extend(
+                names
+                    .iter()
+                    .map(|name| JsStr::clone(&name.text))
+                    .zip(std::mem::take(values)),
+            );
             *self = Self::Table(Box::new(table));
         }
         match self {
@@ -371,7 +419,7 @@ impl NameMap {
 }
 
 pub(crate) enum Iter<'a> {
-    List(std::iter::Zip<std::slice::Iter<'a, JsStr>, std::slice::Iter<'a, Property>>),
+    List(std::iter::Zip<std::slice::Iter<'a, Name>, std::slice::Iter<'a, Property>>),
     Table(indexmap::map::Iter<'a, JsStr, Property>),
 }
 
@@ -380,7 +428,7 @@ impl<'a> Iterator for Iter<'a> {
 
     fn next(&mut self) -> Option<Self::Item> {
         match self {
-            Self::List(list) => list.next(),
+            Self::List(list) => list.next().map(|(name, property)| (&name.text, property)),
             Self::Table(table) => table.next(),
         }
     }
@@ -418,12 +466,12 @@ mod tests {
         for round in 0..200 {
             let (mut map, mut model) = (NameMap::default(), Table::default());
             for step in 0..60 {
-                let name: JsStr = Arc::from(format!("p{}", draw(30)));
+                let name: JsStr = JsStr::from(format!("p{}", draw(30)));
                 if round % 2 == 0 && draw(3) == 0 {
                     let (a, b) = (map.shift_remove(&name), model.shift_remove(&*name));
                     assert_eq!(format!("{a:?}"), format!("{b:?}"));
                 } else {
-                    let a = map.insert(Arc::clone(&name), property(step));
+                    let a = map.insert(JsStr::clone(&name), property(step));
                     let b = model.insert(name, property(step));
                     assert_eq!(format!("{a:?}"), format!("{b:?}"));
                 }
@@ -449,11 +497,11 @@ mod tests {
     fn an_object_alone_makes_no_shape() {
         let mut map = NameMap::default();
         for n in 0..6 {
-            map.insert(Arc::from(format!("alone{n}")), property(n));
+            map.insert(JsStr::from(format!("alone{n}")), property(n));
         }
         let mut copy = map.clone();
         copy.shift_remove("alone2");
-        copy.insert(Arc::from("alone6"), property(6));
+        copy.insert(JsStr::from("alone6"), property(6));
         let names = |map: &NameMap| map.iter().map(|(name, _)| name.to_string()).collect();
         let (kept, changed): (Vec<_>, Vec<_>) = (names(&map), names(&copy));
         assert_eq!(kept.concat(), "alone0alone1alone2alone3alone4alone5");
@@ -473,7 +521,7 @@ mod tests {
         let make = |names: &[String]| {
             let mut map = NameMap::default();
             for name in names {
-                map.insert(Arc::from(name.as_str()), property(1));
+                map.insert(JsStr::from(name.as_str()), property(1));
             }
             map
         };
@@ -495,7 +543,7 @@ mod tests {
         for n in 0..50_000 {
             for _ in 0..2 {
                 let mut other = first.clone();
-                other.insert(Arc::from(format!("one{n}")), property(n));
+                other.insert(JsStr::from(format!("one{n}")), property(n));
                 assert_eq!(other.len(), base + 1);
             }
         }

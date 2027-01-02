@@ -9,11 +9,9 @@
 //! l'objet global du royaume ; `importValue` charge le module sans attendre
 //! et règle sa promesse aussitôt.
 
-use std::sync::Arc;
-
 use super::{arg, constructor, is_callable};
 use crate::heap::{Kind, Object, Property, Slot};
-use crate::value::{PropertyKey, Value};
+use crate::value::{JsStr, PropertyKey, Value};
 use crate::vm::{JsResult, NativeFn, Vm};
 use crate::{compiler, parser};
 
@@ -78,7 +76,7 @@ fn wrapped_value(vm: &mut Vm, realm: usize, value: Value) -> JsResult {
     let copied = (|| -> JsResult<(f64, Value)> {
         let mut length = 0.0;
         if let Some(id) = value.as_object() {
-            let key = PropertyKey::String(Arc::from("length"));
+            let key = PropertyKey::String(JsStr::from("length"));
             if vm.get_own_property(id, &key)?.is_some()
                 && let Value::Number(target) = vm.get(&value, "length")?
             {
@@ -113,8 +111,8 @@ fn wrapped_value(vm: &mut Vm, realm: usize, value: Value) -> JsResult {
             configurable: true,
         };
         let props = &mut vm.heap.get_mut(id).props;
-        props.insert(Arc::from("length"), frozen(Value::Number(length)));
-        props.insert(Arc::from("name"), frozen(name));
+        props.insert(JsStr::from("length"), frozen(Value::Number(length)));
+        props.insert(JsStr::from("name"), frozen(name));
     }
     Ok(wrapped)
 }
@@ -172,12 +170,12 @@ fn shadow_realm_import_value(vm: &mut Vm, this: &Value, args: &[Value]) -> JsRes
     };
     let caller = vm.realm();
     let promise = vm.new_promise();
-    let referrer = Arc::clone(&vm.script_url);
+    let referrer = JsStr::clone(&vm.script_url);
     vm.set_realm(realm);
     let exported = vm
         .import_namespace(&specifier, &referrer)
         .and_then(|namespace| {
-            let key = PropertyKey::String(Arc::clone(&export_name));
+            let key = PropertyKey::String(JsStr::clone(&export_name));
             match vm.get_own_property(namespace, &key)? {
                 Some(_) => vm.get(&Value::Object(namespace), &export_name),
                 None => Err(Value::Undefined),

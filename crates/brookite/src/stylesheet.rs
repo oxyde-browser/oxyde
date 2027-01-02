@@ -487,6 +487,7 @@ fn parse_sheet(source: &str, around: &Around, mut parsed: Parsed) -> Stylesheet 
     let tokens = tokenize(source.strip_prefix('\u{feff}').unwrap_or(source));
     let mut sheet = Stylesheet::default();
     parse_rules(&tokens, around, &mut parsed, 0);
+    parsed.rules.shrink_to_fit();
     sheet.rules = Arc::new(parsed.rules);
     sheet.layers = Arc::new(parsed.layers);
     sheet.registered = Arc::new(parsed.registered);

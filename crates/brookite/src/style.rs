@@ -7,6 +7,7 @@
 //! [`compute_styles_cached`] garde les styles d'un calcul à l'autre et ne
 //! refait que ceux qu'un changement du document peut toucher.
 
+use std::collections::hash_map::Entry as Seat;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock};
 
@@ -4526,6 +4527,8 @@ fn cascade(
     let mut candidates = Vec::new();
     let mut above = Above::default();
     let mut trees = Trees::default();
+    // The last style given to an element of a name and a `class`.
+    let mut alike: HashMap<(&str, Option<&str>), Arc<ComputedStyle>> = HashMap::new();
 
     let flat = doc.has_shadow_roots();
     let mut all = match &reuse {
@@ -4630,6 +4633,19 @@ fn cascade(
             let base = Arc::new(cascaded.style);
             let base = match &old_output {
                 Some((old, _)) => Reuse::settle(Some(old), base),
+                None => base,
+            };
+            // Elements of the same classes mostly have the same style.
+            let kept = (old_output.as_ref()).is_some_and(|(old, _)| Arc::ptr_eq(old, &base));
+            let base = match doc.element(node).filter(|_| !kept) {
+                Some(element) => match alike.entry((&*element.name, element.attr("class"))) {
+                    Seat::Occupied(mut last) => {
+                        let base = Reuse::settle(Some(last.get()), base);
+                        last.insert(Arc::clone(&base));
+                        base
+                    }
+                    Seat::Vacant(seat) => Arc::clone(seat.insert(base)),
+                },
                 None => base,
             };
             (base, Arc::from(cascaded.important), cascaded.reads_parent)

@@ -1192,6 +1192,10 @@ fn parse_compound(tokens: &[Token], mut i: usize) -> Option<(Compound, usize)> {
             _ => break,
         }
     }
+    // Most hold one name, and room for four.
+    c.classes.shrink_to_fit();
+    c.attrs.shrink_to_fit();
+    c.pseudos.shrink_to_fit();
     if i == start { None } else { Some((c, i)) }
 }
 

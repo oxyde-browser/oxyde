@@ -198,6 +198,7 @@ impl Engine<'_> {
             rows.push(Fragment::Box(BoxFragment {
                 forgotten: None,
                 adrift: false,
+                moved: (0.0, 0.0),
                 node: Some(option),
                 style: Arc::new(backdrop),
                 border_box: rect,
@@ -213,6 +214,7 @@ impl Engine<'_> {
         Fragment::Box(BoxFragment {
             forgotten: None,
             adrift: false,
+            moved: (0.0, 0.0),
             node: Some(node),
             style: Arc::new(border),
             border_box: frame,
@@ -372,6 +374,7 @@ impl Engine<'_> {
         Fragment::Box(BoxFragment {
             forgotten: None,
             adrift: false,
+            moved: (0.0, 0.0),
             node: None,
             style: Arc::new(style),
             border_box: rect,

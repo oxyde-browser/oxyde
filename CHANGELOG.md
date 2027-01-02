@@ -213,6 +213,11 @@ of the version.
   if they are called after all. On a recording of YouTube's search page in a window, scrolled for
   75 s, the scripts and the page take about 595 MB instead of 690. Each object of a script also takes
   a fifth less room.
+- Pages take less memory again: the values and objects of scripts are smaller, elements with the same
+  style share it, style sheets keep no spare room, and the boxes of a page are no longer copied for each
+  level that moves them. On recordings, YouTube's search page takes about 500 MB in a window instead of
+  585, Vimeo 395 at its peak instead of 475, GitHub 255 instead of 295 and the Outlook page of
+  microsoft.com 220 instead of 260.
 - Pages receive the data they ask the network for much faster: texts and bytes were converted one
   character at a time by a script, in `fetch`, `TextEncoder`, `TextDecoder`, `btoa`, `atob`,
   `WebSocket`, `crypto.subtle` and canvases. The memory of scripts is freed without going through the whole

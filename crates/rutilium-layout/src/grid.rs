@@ -1331,6 +1331,7 @@ impl Engine<'_> {
             item.fragment = Some(BoxFragment {
                 forgotten: None,
                 adrift: false,
+                moved: (0.0, 0.0),
                 node: None,
                 style,
                 border_box: Rect {

@@ -143,7 +143,7 @@ impl MapKey {
                 };
                 Self::Number(normalized.to_bits())
             }
-            Value::String(s) => Self::String(Arc::clone(s)),
+            Value::String(s) => Self::String(JsStr::clone(s)),
             Value::Concat(c) => Self::String(c.flat()),
             Value::Symbol(s) => Self::Symbol(s.clone()),
             Value::BigInt(b) => Self::BigInt(Arc::clone(b)),
@@ -156,9 +156,15 @@ impl MapKey {
 #[derive(Clone, Debug)]
 pub(crate) struct Closure {
     pub(crate) proto: Arc<FunctionProto>,
-    pub(crate) upvalues: Box<[UpId]>,
-    /// `None` for most functions: see [`Closure::links`].
-    links: Option<Box<Links>>,
+    held: Held,
+}
+
+/// What a function holds on to besides its code.
+#[derive(Clone, Debug)]
+enum Held {
+    /// Up to three captured variables, and how many: most functions.
+    Few(u8, [UpId; 3]),
+    Many(Box<(Box<[UpId]>, Links)>),
 }
 
 /// What only methods, classes and the arrow functions written in them need.
@@ -195,27 +201,46 @@ impl Links {
     };
 }
 
-/// Stands for the absence of a scope: a heap never gets that large.
-const NO_SCOPE: ObjId = ObjId(u32::MAX);
-
 /// The links of a function that has none.
 static NO_LINKS: Links = Links::NONE;
 
 impl Closure {
     pub(crate) fn new(proto: Arc<FunctionProto>, upvalues: Vec<UpId>, links: Links) -> Self {
-        Self {
-            proto,
-            upvalues: upvalues.into_boxed_slice(),
-            links: (links != Links::NONE).then(|| Box::new(links)),
+        let mut few = [UpId(0); 3];
+        let held = match (few.get_mut(..upvalues.len()), u8::try_from(upvalues.len())) {
+            (Some(places), Ok(count)) if links == Links::NONE => {
+                places.copy_from_slice(&upvalues);
+                Held::Few(count, few)
+            }
+            _ => Held::Many(Box::new((upvalues.into_boxed_slice(), links))),
+        };
+        Self { proto, held }
+    }
+
+    /// The captured variables.
+    pub(crate) fn upvalues(&self) -> &[UpId] {
+        match &self.held {
+            Held::Few(count, few) => few.get(..usize::from(*count)).unwrap_or_default(),
+            Held::Many(held) => &held.0,
         }
     }
 
     pub(crate) fn links(&self) -> &Links {
-        self.links.as_deref().unwrap_or(&NO_LINKS)
+        match &self.held {
+            Held::Few(..) => &NO_LINKS,
+            Held::Many(held) => &held.1,
+        }
     }
 
     pub(crate) fn links_mut(&mut self) -> &mut Links {
-        self.links.get_or_insert_with(|| Box::new(Links::NONE))
+        if let Held::Few(..) = self.held {
+            let upvalues = self.upvalues().into();
+            self.held = Held::Many(Box::new((upvalues, Links::NONE)));
+        }
+        match &mut self.held {
+            Held::Many(held) => &mut held.1,
+            Held::Few(..) => unreachable!("replaced just above"),
+        }
     }
 }
 
@@ -224,8 +249,7 @@ impl Closure {
 pub(crate) enum IterState {
     /// Clés énumérables d'un objet, figées au début de la boucle.
     Keys {
-        keys: Box<[JsStr]>,
-        index: usize,
+        keys: Box<Walk<JsStr>>,
         /// Objet parcouru, pour sauter les clés supprimées en cours de route.
         target: Option<ObjId>,
     },
@@ -240,17 +264,38 @@ pub(crate) enum IterState {
         kind: IndexedKind,
     },
     /// Valeurs figées (chaînes, itérables convertis).
-    Values { values: Box<[Value]>, index: usize },
+    Values(Box<Walk<Value>>),
     /// Objet respectant le protocole d'itération (`next()` → `{ value, done }`).
     /// `done` : épuisé, ou fermé ; plus aucun appel ne lui sera fait.
     Protocol { source: Box<Source>, done: bool },
     /// Propriétés indexées d'un objet de type tableau, relues à chaque tour
     /// (`Array.prototype.keys`, `values`, `entries`).
     Indexed {
-        target: Value,
+        target: ObjId,
         index: usize,
         kind: IndexedKind,
     },
+}
+
+/// A list that does not change, and the rank of its next item.
+#[derive(Clone, Debug)]
+pub(crate) struct Walk<T> {
+    pub(crate) items: Box<[T]>,
+    pub(crate) index: usize,
+}
+
+impl<T> Walk<T> {
+    pub(crate) fn new(items: Box<[T]>) -> Box<Self> {
+        Box::new(Self { items, index: 0 })
+    }
+}
+
+impl<T: Clone> Walk<T> {
+    pub(crate) fn step(&mut self) -> Option<T> {
+        let item = self.items.get(self.index)?.clone();
+        self.index += 1;
+        Some(item)
+    }
 }
 
 /// An object that follows the iteration protocol, and its `next`.
@@ -868,6 +913,15 @@ pub(crate) struct TypedArrayData {
     pub(crate) length: Option<usize>,
 }
 
+/// A `DataView`.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct DataViewData {
+    pub(crate) buffer: ObjId,
+    pub(crate) offset: usize,
+    /// `None` if the view follows the length of the buffer.
+    pub(crate) length: Option<usize>,
+}
+
 /// Nature d'un objet (emplacements internes).
 ///
 /// Every object has room for the largest variant: the large ones are boxed.
@@ -883,20 +937,16 @@ pub(crate) enum Kind {
     /// Fonction native accompagnée de valeurs capturées.
     NativeData {
         func: NativeDataFn,
-        data: Vec<Value>,
+        data: Box<[Value]>,
     },
     Coroutine(Box<Coroutine>),
     Promise(Box<PromiseData>),
     /// Date : valeur temporelle en millisecondes depuis 1970, ou `NaN`.
     Date(f64),
     ArrayBuffer(Box<BufferData>),
-    TypedArray(TypedArrayData),
+    TypedArray(Box<TypedArrayData>),
     /// Vue non typée sur un tampon ; `length` : `None` si elle suit sa longueur.
-    DataView {
-        buffer: ObjId,
-        offset: usize,
-        length: Option<usize>,
-    },
+    DataView(Box<DataViewData>),
     /// Expression rationnelle compilée, avec le texte de son motif.
     RegExp {
         regex: Arc<crate::regexp::Regex>,
@@ -1042,6 +1092,16 @@ pub(crate) struct ProxyData {
     pub(crate) constructor: bool,
 }
 
+/// Objet hôte dont un script a changé le prototype (élément personnalisé) :
+/// une propriété de sa chaîne de prototypes passe avant celle que l'hôte
+/// servirait.
+pub(crate) const CUSTOM_PROTO: u8 = 4;
+
+/// `[[IsHTMLDDA]]` (ECMA-262 annex B.3.6), the case of `document.all`: false
+/// in a condition, `"undefined"` for `typeof`, loosely equal to `undefined`
+/// and `null`.
+const UNDETECTABLE: u8 = 8;
+
 #[derive(Clone, Debug)]
 pub(crate) struct Object {
     pub(crate) proto: Option<ObjId>,
@@ -1050,22 +1110,14 @@ pub(crate) struct Object {
     pub(crate) symbols: SymbolMap,
     pub(crate) kind: Kind,
     pub(crate) extensible: bool,
-    /// Propriétés virtuelles d'une fonction (`name`, `length`) supprimées ;
-    /// voir [`crate::internal::DELETED_NAME`].
-    pub(crate) deleted_virtual: u8,
-    /// Objet hôte dont un script a changé le prototype (élément
-    /// personnalisé) : une propriété de sa chaîne de prototypes passe
-    /// avant celle que l'hôte servirait.
-    pub(crate) custom_proto: bool,
-    /// `[[IsHTMLDDA]]` (ECMA-262 annex B.3.6), the case of `document.all`:
-    /// false in a condition, `"undefined"` for `typeof`, loosely equal to
-    /// `undefined` and `null`.
-    pub(crate) undetectable: bool,
+    /// [`crate::internal::DELETED_NAME`], [`crate::internal::DELETED_LENGTH`],
+    /// [`CUSTOM_PROTO`] and [`UNDETECTABLE`].
+    pub(crate) flags: u8,
     /// Royaume dans lequel l'objet a été créé ; pour une fonction, celui
     /// dans lequel elle s'exécute.
     pub(crate) realm: u16,
-    /// See [`Object::scope`]; [`NO_SCOPE`] for none, in half the room.
-    scope: ObjId,
+    /// See [`Object::scope`].
+    scope: Option<ObjId>,
     /// Nested run during which the object was created or first changed (see
     /// [`Young::epoch`]).
     epoch: u32,
@@ -1075,11 +1127,11 @@ impl Object {
     /// For a function, top-level scope in which it looks up its free names:
     /// that of its module, or `None` for the global object.
     pub(crate) fn scope(&self) -> Option<ObjId> {
-        (self.scope != NO_SCOPE).then_some(self.scope)
+        self.scope
     }
 
     pub(crate) fn with_scope(mut self, scope: Option<ObjId>) -> Self {
-        self.scope = scope.unwrap_or(NO_SCOPE);
+        self.scope = scope;
         self
     }
 
@@ -1090,10 +1142,8 @@ impl Object {
             symbols: SymbolMap::default(),
             kind,
             extensible: true,
-            deleted_virtual: 0,
-            custom_proto: false,
-            scope: NO_SCOPE,
-            undetectable: false,
+            flags: 0,
+            scope: None,
             realm: 0,
             epoch: 0,
         }
@@ -1309,12 +1359,13 @@ impl Heap {
     /// Marks `id` as `[[IsHTMLDDA]]`.
     pub(crate) fn mark_undetectable(&mut self, id: ObjId) {
         self.has_undetectable = true;
-        self.get_mut(id).undetectable = true;
+        self.get_mut(id).flags |= UNDETECTABLE;
     }
 
     /// True if `value` is an object marked by [`Heap::mark_undetectable`].
     pub(crate) fn is_undetectable(&self, value: &Value) -> bool {
-        self.has_undetectable && matches!(value, Value::Object(id) if self.get(*id).undetectable)
+        self.has_undetectable
+            && matches!(value, Value::Object(id) if self.get(*id).flags & UNDETECTABLE != 0)
     }
 
     /// `ToBoolean` (ECMA-262 §7.1.2), annex B included.
@@ -1333,7 +1384,7 @@ impl Heap {
             if self.young.runs > 0 {
                 self.young.objects.push(index);
             }
-            return ObjId(index);
+            return ObjId::new(index);
         }
         let index = u32::try_from(self.objects.len()).unwrap_or(u32::MAX);
         grow_by_steps(&mut self.objects);
@@ -1341,17 +1392,17 @@ impl Heap {
         if self.young.runs > 0 {
             self.young.objects.push(index);
         }
-        ObjId(index)
+        ObjId::new(index)
     }
 
     /// Génération de l'emplacement de `id` : change quand l'objet est libéré.
     pub(crate) fn generation(&self, id: ObjId) -> u32 {
-        self.generations.get(id.0 as usize).copied().unwrap_or(0)
+        self.generations.get(id.index()).copied().unwrap_or(0)
     }
 
     /// Vrai si `id` désigne un objet vivant.
     pub(crate) fn is_live(&self, id: ObjId) -> bool {
-        matches!(self.objects.get(id.0 as usize), Some(Some(_)))
+        matches!(self.objects.get(id.index()), Some(Some(_)))
     }
 
     /// Nombre d'emplacements d'objets, libres ou occupés.
@@ -1361,17 +1412,17 @@ impl Heap {
 
     pub(crate) fn get(&self, id: ObjId) -> &Object {
         self.objects
-            .get(id.0 as usize)
+            .get(id.index())
             .and_then(Option::as_ref)
             .unwrap_or(&self.empty)
     }
 
     pub(crate) fn get_mut(&mut self, id: ObjId) -> &mut Object {
-        match self.objects.get_mut(id.0 as usize) {
+        match self.objects.get_mut(id.index()) {
             Some(Some(object)) => {
                 if object.epoch != self.young.epoch && self.young.runs > 0 {
                     object.epoch = self.young.epoch;
-                    self.young.changed.push(id.0);
+                    self.young.changed.push(id.rank());
                 }
                 object
             }
@@ -1670,14 +1721,14 @@ impl Heap {
                 continue;
             }
             let Some(id) = pending.pop() else { break };
-            let Some(mark) = marks.get_mut(id.0 as usize) else {
+            let Some(mark) = marks.get_mut(id.index()) else {
                 continue;
             };
             if *mark != Mark::Unseen {
                 continue;
             }
             *mark = Mark::Seen;
-            if let Some(Some(object)) = self.objects.get(id.0 as usize) {
+            if let Some(Some(object)) = self.objects.get(id.index()) {
                 trace(object, &marks, &mut pending, &mut pending_upvalues);
             }
         }
@@ -1813,7 +1864,7 @@ fn trace(
     let push = |value: &Value, pending: &mut Vec<ObjId>| {
         if let Value::Object(id) = value
             && marks
-                .get(id.0 as usize)
+                .get(id.index())
                 .is_some_and(|mark| *mark == Mark::Unseen)
         {
             pending.push(*id);
@@ -1846,11 +1897,11 @@ fn trace(
         | Kind::ArrayBuffer(_)
         | Kind::RegExp { .. } => {}
         Kind::TypedArray(view) => pending.push(view.buffer),
-        Kind::DataView { buffer, .. } => pending.push(*buffer),
+        Kind::DataView(view) => pending.push(view.buffer),
         Kind::Array(items) => items.iter().for_each(|v| push(v, pending)),
         Kind::Closure(closure) => {
             let links = closure.links();
-            pending_upvalues.extend(&closure.upvalues);
+            pending_upvalues.extend(closure.upvalues());
             if let Some(this) = &closure.links().this {
                 push(this, pending);
             }
@@ -1965,12 +2016,12 @@ fn trace(
             IterState::Array { target, .. } | IterState::Collection { target, .. } => {
                 pending.push(*target);
             }
-            IterState::Values { values, .. } => values.iter().for_each(|v| push(v, pending)),
+            IterState::Values(values) => values.items.iter().for_each(|v| push(v, pending)),
             IterState::Protocol { source, .. } => {
                 push(&source.iterator, pending);
                 push(&source.next, pending);
             }
-            IterState::Indexed { target, .. } => push(target, pending),
+            IterState::Indexed { target, .. } => pending.push(*target),
         },
     }
 }
@@ -1991,13 +2042,13 @@ mod tests {
         let garbage = ordinary(&mut heap);
         heap.get_mut(root)
             .props
-            .insert(Arc::from("c"), Property::data(Value::Object(child)));
+            .insert(JsStr::from("c"), Property::data(Value::Object(child)));
         // Cycle entre deux objets inatteignables.
         let cycle = ordinary(&mut heap);
         heap.get_mut(garbage).proto = Some(cycle);
         heap.get_mut(cycle)
             .props
-            .insert(Arc::from("g"), Property::data(Value::Object(garbage)));
+            .insert(JsStr::from("g"), Property::data(Value::Object(garbage)));
 
         heap.collect(std::iter::once(Value::Object(root)), &[], false);
         assert_eq!(heap.live_objects(), 2);
@@ -2037,8 +2088,8 @@ mod tests {
         assert!(heap.get(id).props.is_empty());
         heap.get_mut(id)
             .props
-            .insert(Arc::from("x"), Property::data(Value::Null));
-        assert!(heap.get(ObjId(9999)).props.is_empty());
+            .insert(JsStr::from("x"), Property::data(Value::Null));
+        assert!(heap.get(ObjId::new(9999)).props.is_empty());
     }
 
     #[test]

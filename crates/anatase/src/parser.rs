@@ -7,6 +7,7 @@
 //! LIMITE CONNUE : Les parenthèses ne sont pas conservées : `(a) = 1` et `([a]) = 1`
 //! sont traités de la même façon.
 
+use crate::value::JsStr;
 use std::sync::Arc;
 
 use crate::ast::{
@@ -93,9 +94,9 @@ enum PrivateKind {
 #[derive(Default)]
 struct PrivateScope {
     /// Membres déclarés : nom (sans `#`), nature, statique ou non.
-    declared: Vec<(Arc<str>, PrivateKind, bool)>,
+    declared: Vec<(JsStr, PrivateKind, bool)>,
     /// Noms employés, avec leur position, à vérifier en fin de classe.
-    used: Vec<(Arc<str>, usize)>,
+    used: Vec<(JsStr, usize)>,
 }
 
 /// Contexte d'analyse propre à une fonction, mis de côté pendant l'analyse
@@ -112,7 +113,7 @@ struct FnState {
     in_static_block: bool,
     no_return: bool,
     in_params: bool,
-    labels: Vec<Arc<str>>,
+    labels: Vec<JsStr>,
     cover_init: Option<usize>,
 }
 
@@ -162,7 +163,7 @@ struct Parser {
     /// d'un script et directement dans une clause de `switch`.
     no_using: bool,
     /// Étiquettes des instructions englobantes de la fonction courante.
-    labels: Vec<Arc<str>>,
+    labels: Vec<JsStr>,
     /// Corps de classes en cours d'analyse, du plus externe au plus interne.
     private_scopes: Vec<PrivateScope>,
     /// Le module emploie `await` au premier niveau.
@@ -213,7 +214,7 @@ pub(crate) fn parse_direct_eval(
     in_function: bool,
     in_method: bool,
     in_field_init: bool,
-    private_names: &[Arc<str>],
+    private_names: &[JsStr],
 ) -> PResult<Script> {
     parse_script(
         source,
@@ -260,7 +261,7 @@ fn parse_script(
     source: &str,
     in_function: bool,
     in_method: bool,
-    private_names: &[Arc<str>],
+    private_names: &[JsStr],
     strict: bool,
     in_field_init: bool,
 ) -> PResult<Script> {
@@ -274,7 +275,7 @@ fn parse_script(
         parser.private_scopes.push(PrivateScope {
             declared: private_names
                 .iter()
-                .map(|name| (Arc::clone(name), PrivateKind::Field, false))
+                .map(|name| (JsStr::clone(name), PrivateKind::Field, false))
                 .collect(),
             used: Vec::new(),
         });
@@ -303,7 +304,7 @@ pub(crate) fn parse_module(source: &str) -> PResult<(Vec<Stmt>, ModuleInfo)> {
     }
     info.has_top_level_await = parser.top_level_await;
     // Un nom exporté par `export { x }` doit être déclaré dans le module.
-    let mut declared: Vec<Arc<str>> = Vec::new();
+    let mut declared: Vec<JsStr> = Vec::new();
     crate::compiler::var_names(&body, &mut declared);
     crate::compiler::lexical_names(&body, &mut declared);
     for stmt in &body {
@@ -311,8 +312,12 @@ pub(crate) fn parse_module(source: &str) -> PResult<(Vec<Stmt>, ModuleInfo)> {
             declared.extend(func.name.clone());
         }
     }
-    declared.extend(info.imports.iter().map(|import| Arc::clone(&import.local)));
-    let declared: std::collections::HashSet<Arc<str>> = declared.into_iter().collect();
+    declared.extend(
+        info.imports
+            .iter()
+            .map(|import| JsStr::clone(&import.local)),
+    );
+    let declared: std::collections::HashSet<JsStr> = declared.into_iter().collect();
     for (_, local) in &info.local_exports {
         if !declared.contains(local) {
             return Err(parser
@@ -495,10 +500,10 @@ impl Parser {
         self.advance()?;
         // Attributs d'importation : seul `type` est reconnu ; il fait
         // partie de la demande (voir `module::split_request`).
-        let mut kind: Option<Arc<str>> = None;
+        let mut kind: Option<JsStr> = None;
         if self.eat_kw("with")? {
             self.expect_punct("{")?;
-            let mut seen: Vec<Arc<str>> = Vec::new();
+            let mut seen: Vec<JsStr> = Vec::new();
             while !self.eat_punct("}")? {
                 let key = match &self.tok.tok {
                     Tok::Ident(name) | Tok::Str(name) => name.clone(),
@@ -540,10 +545,10 @@ impl Parser {
 
     /// Nom d'export : identifiant quelconque (mot réservé compris) ou chaîne.
     /// Le booléen dit si c'est un identifiant utilisable comme liaison.
-    fn export_name(&mut self) -> PResult<(Arc<str>, bool)> {
+    fn export_name(&mut self) -> PResult<(JsStr, bool)> {
         let name = match &self.tok.tok {
-            Tok::Ident(name) => (Arc::clone(name), !is_reserved(name)),
-            Tok::Str(name) => (Arc::clone(name), false),
+            Tok::Ident(name) => (JsStr::clone(name), !is_reserved(name)),
+            Tok::Str(name) => (JsStr::clone(name), false),
             _ => return self.error("export name expected"),
         };
         self.advance()?;
@@ -576,14 +581,14 @@ impl Parser {
             }
         }
         // (nom dans la source ; `None` : espace de noms, liaison locale).
-        let mut bindings: Vec<(Option<Arc<str>>, Arc<str>)> = Vec::new();
+        let mut bindings: Vec<(Option<JsStr>, JsStr)> = Vec::new();
         let mut more = true;
         if phase == 1 {
             // Une seule liaison, qui reçoit la source du module.
-            bindings.push((Some(Arc::from("default")), self.binding_ident()?));
+            bindings.push((Some(JsStr::from("default")), self.binding_ident()?));
             more = false;
         } else if phase == 0 && matches!(self.tok.tok, Tok::Ident(_)) {
-            bindings.push((Some(Arc::from("default")), self.binding_ident()?));
+            bindings.push((Some(JsStr::from("default")), self.binding_ident()?));
             more = self.eat_punct(",")?;
         }
         if more {
@@ -600,7 +605,7 @@ impl Parser {
                     } else if is_binding {
                         // `import { eval }` lie un nom interdit en mode strict.
                         self.check_identifier(&imported, true)?;
-                        Arc::clone(&imported)
+                        JsStr::clone(&imported)
                     } else {
                         return self.error("'as' expected");
                     };
@@ -632,12 +637,7 @@ impl Parser {
         Ok(())
     }
 
-    fn add_export(
-        &self,
-        info: &mut ModuleInfo,
-        exported: Arc<str>,
-        local: Arc<str>,
-    ) -> PResult<()> {
+    fn add_export(&self, info: &mut ModuleInfo, exported: JsStr, local: JsStr) -> PResult<()> {
         if info.exports(&exported) {
             return self.error(format!("'{exported}' is exported twice"));
         }
@@ -675,7 +675,7 @@ impl Parser {
                 let exported = if self.eat_kw("as")? {
                     self.export_name()?.0
                 } else {
-                    Arc::clone(&local)
+                    JsStr::clone(&local)
                 };
                 specifiers.push((local, is_binding, exported));
                 if !self.is_punct("}") {
@@ -719,29 +719,29 @@ impl Parser {
             let local = match value {
                 // Fonction ou classe nommée : c'est une déclaration ordinaire.
                 Expr::Function(func) if declaration && func.name.is_some() => {
-                    let name = func.name.clone().unwrap_or_else(|| Arc::from(""));
+                    let name = func.name.clone().unwrap_or_else(|| JsStr::from(""));
                     body.push(Stmt::Function(func));
                     name
                 }
                 Expr::Class(class) if declaration && class.name.is_some() => {
-                    let name = class.name.clone().unwrap_or_else(|| Arc::from(""));
+                    let name = class.name.clone().unwrap_or_else(|| JsStr::from(""));
                     body.push(Stmt::Class(class));
                     name
                 }
                 // Fonction anonyme : une déclaration elle aussi, hissée comme
                 // les autres, liée à `*default*` et nommée « default ».
                 Expr::Function(func) if declaration && !func.is_arrow => {
-                    let local: Arc<str> = Arc::from(DEFAULT_EXPORT);
+                    let local: JsStr = JsStr::from(DEFAULT_EXPORT);
                     let mut named = (*func).clone();
-                    named.name = Some(Arc::clone(&local));
+                    named.name = Some(JsStr::clone(&local));
                     body.push(Stmt::Function(Arc::new(named)));
                     local
                 }
                 value => {
-                    let local: Arc<str> = Arc::from(DEFAULT_EXPORT);
+                    let local: JsStr = JsStr::from(DEFAULT_EXPORT);
                     body.push(Stmt::VarDecl(
                         VarKind::Const,
-                        vec![(Pattern::Ident(Arc::clone(&local)), Some(value))],
+                        vec![(Pattern::Ident(JsStr::clone(&local)), Some(value))],
                     ));
                     local
                 }
@@ -751,7 +751,7 @@ impl Parser {
             } else {
                 self.semicolon()?;
             }
-            return self.add_export(info, Arc::from("default"), local);
+            return self.add_export(info, JsStr::from("default"), local);
         }
         // `export` devant une déclaration.
         let statement = self.statement()?;
@@ -768,7 +768,7 @@ impl Parser {
         }
         body.push(statement);
         for name in names {
-            self.add_export(info, Arc::clone(&name), name)?;
+            self.add_export(info, JsStr::clone(&name), name)?;
         }
         Ok(())
     }
@@ -868,14 +868,14 @@ impl Parser {
 
     /// Identifiant de liaison : ni mot réservé, ni `eval` ou `arguments` en
     /// mode strict.
-    fn binding_ident(&mut self) -> PResult<Arc<str>> {
+    fn binding_ident(&mut self) -> PResult<JsStr> {
         self.identifier(true)
     }
 
     /// Identifiant (pas un mot réservé) ; `binding` dit s'il nomme une liaison.
-    fn identifier(&mut self, binding: bool) -> PResult<Arc<str>> {
-        let name: Arc<str> = match &self.tok.tok {
-            Tok::Ident(name) if !is_reserved(name) => Arc::clone(name),
+    fn identifier(&mut self, binding: bool) -> PResult<JsStr> {
+        let name: JsStr = match &self.tok.tok {
+            Tok::Ident(name) if !is_reserved(name) => JsStr::clone(name),
             _ => return self.error("identifier expected"),
         };
         self.check_identifier(&name, binding)?;
@@ -885,7 +885,7 @@ impl Parser {
 
     /// Étiquette : un identifiant, `arguments` compris même là où la
     /// variable est interdite.
-    fn label(&mut self) -> PResult<Arc<str>> {
+    fn label(&mut self) -> PResult<JsStr> {
         let saved = std::mem::replace(&mut self.in_field_init, false);
         let label = self.identifier(false);
         self.in_field_init = saved;
@@ -899,7 +899,7 @@ impl Parser {
         &mut self,
         is_async: bool,
         is_generator: bool,
-    ) -> PResult<Option<Arc<str>>> {
+    ) -> PResult<Option<JsStr>> {
         if self.is_punct("(") {
             return Ok(None);
         }
@@ -948,7 +948,7 @@ impl Parser {
 
     fn declare_private(
         &mut self,
-        name: Arc<str>,
+        name: JsStr,
         kind: PrivateKind,
         is_static: bool,
         start: usize,
@@ -984,7 +984,7 @@ impl Parser {
     fn use_private(&mut self, name: &str, start: usize) -> PResult<()> {
         match self.private_scopes.last_mut() {
             Some(scope) => {
-                scope.used.push((Arc::from(name), start));
+                scope.used.push((JsStr::from(name), start));
                 Ok(())
             }
             None => Err(self
@@ -1018,7 +1018,7 @@ impl Parser {
 
     /// Accès `object.name`. Un nom privé (`#x`) devient un accès indexé par
     /// la clé privée, que la classe englobante lie sous ce nom.
-    fn member(object: Expr, name: Arc<str>, optional: bool) -> Expr {
+    fn member(object: Expr, name: JsStr, optional: bool) -> Expr {
         if name.starts_with('#') {
             return Expr::Index {
                 object: Box::new(object),
@@ -1034,13 +1034,13 @@ impl Parser {
     }
 
     /// Nom de propriété après un point : les mots réservés y sont permis.
-    fn property_name(&mut self) -> PResult<Arc<str>> {
-        let name: Arc<str> = match &self.tok.tok {
-            Tok::Ident(name) => Arc::clone(name),
+    fn property_name(&mut self) -> PResult<JsStr> {
+        let name: JsStr = match &self.tok.tok {
+            Tok::Ident(name) => JsStr::clone(name),
             Tok::Private(name) => {
                 let name = name.clone();
                 self.use_private(&name, self.tok.start)?;
-                Arc::from(format!("#{name}"))
+                JsStr::from(format!("#{name}"))
             }
             _ => return self.error("property name expected"),
         };
@@ -1278,7 +1278,7 @@ impl Parser {
         if lexical && !self.tok.escaped {
             return self.error("declaration not allowed after a label");
         }
-        self.labels.push(Arc::clone(&label));
+        self.labels.push(JsStr::clone(&label));
         let body = self.statement();
         self.labels.pop();
         Ok(Stmt::Labeled(label, Box::new(body?)))
@@ -1695,7 +1695,7 @@ impl Parser {
 
     /// Noms liés par la tête `let` ou `const` d'une boucle : sans doublon,
     /// et distincts des `var` que déclare le corps.
-    fn check_loop_names(&self, names: &[Arc<str>], body: &Stmt) -> PResult<()> {
+    fn check_loop_names(&self, names: &[JsStr], body: &Stmt) -> PResult<()> {
         let mut vars = Vec::new();
         crate::compiler::var_names(std::slice::from_ref(body), &mut vars);
         for (i, name) in names.iter().enumerate() {
@@ -1827,14 +1827,14 @@ impl Parser {
     }
 
     /// Paramètres et corps d'une fonction ordinaire dont le nom a déjà été lu.
-    fn function_rest(&mut self, name: Option<Arc<str>>, is_method: bool) -> PResult<Function> {
+    fn function_rest(&mut self, name: Option<JsStr>, is_method: bool) -> PResult<Function> {
         self.function_with(name, is_method, false, false)
     }
 
     /// Paramètres et corps d'une fonction, éventuellement async ou génératrice.
     fn function_with(
         &mut self,
-        name: Option<Arc<str>>,
+        name: Option<JsStr>,
         is_method: bool,
         is_async: bool,
         is_generator: bool,
@@ -2029,11 +2029,11 @@ impl Parser {
 
     fn property_key(&mut self) -> PResult<PropKey> {
         let key = match &self.tok.tok {
-            Tok::Ident(name) => PropKey::Name(Arc::clone(name)),
-            Tok::Private(name) => PropKey::Name(Arc::from(format!("#{name}"))),
-            Tok::Str(s) => PropKey::Name(Arc::clone(s)),
-            Tok::Num(n) => PropKey::Name(Arc::from(crate::value::number_to_string(*n))),
-            Tok::BigInt(big) => PropKey::Name(Arc::from(big.to_string())),
+            Tok::Ident(name) => PropKey::Name(JsStr::clone(name)),
+            Tok::Private(name) => PropKey::Name(JsStr::from(format!("#{name}"))),
+            Tok::Str(s) => PropKey::Name(JsStr::clone(s)),
+            Tok::Num(n) => PropKey::Name(JsStr::from(crate::value::number_to_string(*n))),
+            Tok::BigInt(big) => PropKey::Name(JsStr::from(big.to_string())),
             Tok::Punct("[") => {
                 self.advance()?;
                 let expr = self.assignment()?;
@@ -2061,18 +2061,18 @@ impl Parser {
     }
 
     /// Nom d'une méthode ou d'un accesseur (`get x`, `set x`).
-    fn accessor_name(key: &PropKey, accessor: Option<bool>) -> Option<Arc<str>> {
+    fn accessor_name(key: &PropKey, accessor: Option<bool>) -> Option<JsStr> {
         let name = Self::method_name(key)?;
         Some(match accessor {
-            Some(true) => Arc::from(format!("get {name}")),
-            Some(false) => Arc::from(format!("set {name}")),
+            Some(true) => JsStr::from(format!("get {name}")),
+            Some(false) => JsStr::from(format!("set {name}")),
             None => name,
         })
     }
 
-    fn method_name(key: &PropKey) -> Option<Arc<str>> {
+    fn method_name(key: &PropKey) -> Option<JsStr> {
         match key {
-            PropKey::Name(name) => Some(Arc::clone(name)),
+            PropKey::Name(name) => Some(JsStr::clone(name)),
             PropKey::Computed(_) => None,
         }
     }
@@ -2126,7 +2126,7 @@ impl Parser {
             if self.is_kw("static") && self.peek_is_punct("{")? {
                 self.advance()?;
                 members.push(ClassMember {
-                    key: PropKey::Name(Arc::from("")),
+                    key: PropKey::Name(JsStr::from("")),
                     is_static: true,
                     kind: ClassMemberKind::StaticBlock(Arc::new(self.static_block()?)),
                 });
@@ -2153,7 +2153,7 @@ impl Parser {
                 self.advance()?;
             }
             let private = match &self.tok.tok {
-                Tok::Private(name) => Some((Arc::<str>::from(name.as_str()), self.tok.start)),
+                Tok::Private(name) => Some((JsStr::from(name.as_str()), self.tok.start)),
                 _ => None,
             };
             let key = self.property_key()?;
@@ -2254,7 +2254,7 @@ impl Parser {
                     match &key {
                         PropKey::Name(name) if is_plain_ident && !is_reserved(name) => {
                             self.check_identifier(name, true)?;
-                            Pattern::Ident(Arc::clone(name))
+                            Pattern::Ident(JsStr::clone(name))
                         }
                         _ => return self.error("':' expected"),
                     }
@@ -3041,7 +3041,7 @@ impl Parser {
 
     /// Morceaux d'un gabarit (interprétés et bruts) et ses substitutions.
     #[expect(clippy::type_complexity, reason = "triplet interne à l'analyseur")]
-    fn template_parts(&mut self) -> PResult<(Vec<Option<Arc<str>>>, Vec<Arc<str>>, Vec<Expr>)> {
+    fn template_parts(&mut self) -> PResult<(Vec<Option<JsStr>>, Vec<JsStr>, Vec<Expr>)> {
         let mut cooked_parts = Vec::new();
         let mut raw_parts = Vec::new();
         let mut exprs = Vec::new();
@@ -3049,8 +3049,8 @@ impl Parser {
             let Tok::Template { cooked, raw, tail } = &self.tok.tok else {
                 return self.error("malformed template");
             };
-            cooked_parts.push(cooked.as_deref().map(Arc::from));
-            raw_parts.push(Arc::from(raw.as_str()));
+            cooked_parts.push(cooked.as_deref().map(JsStr::from));
+            raw_parts.push(JsStr::from(raw.as_str()));
             if *tail {
                 self.advance()?;
                 return Ok((cooked_parts, raw_parts, exprs));
@@ -3081,7 +3081,7 @@ impl Parser {
             Tok::Private(name) => {
                 let bare = name.clone();
                 self.use_private(&bare, self.tok.start)?;
-                let name: Arc<str> = Arc::from(format!("#{bare}"));
+                let name: JsStr = JsStr::from(format!("#{bare}"));
                 self.advance()?;
                 if !self.is_kw("in") {
                     return self.error("unexpected private name");
@@ -3089,7 +3089,7 @@ impl Parser {
                 Ok(Expr::PrivateName(name))
             }
             Tok::Str(s) => {
-                let s: Arc<str> = Arc::clone(s);
+                let s: JsStr = JsStr::clone(s);
                 self.advance()?;
                 Ok(Expr::String(s))
             }
@@ -3116,8 +3116,8 @@ impl Parser {
                     return self.error(message);
                 }
                 let expr = Expr::Regex {
-                    pattern: Arc::from(pattern.as_str()),
-                    flags: Arc::from(flags.as_str()),
+                    pattern: JsStr::from(pattern.as_str()),
+                    flags: JsStr::from(flags.as_str()),
                 };
                 self.advance()?;
                 Ok(expr)
@@ -3234,7 +3234,7 @@ impl Parser {
                         return self.error("'meta' expected after 'import.'");
                     }
                     // Lu comme une liaison de la portée du module (voir `module.rs`).
-                    Ok(Expr::Ident(Arc::from("import.meta")))
+                    Ok(Expr::Ident(JsStr::from("import.meta")))
                 }
                 w if is_reserved(w) => self.error(format!("unexpected '{w}'")),
                 _ => Ok(Expr::Ident(self.identifier(false)?)),
@@ -3289,7 +3289,7 @@ impl Parser {
                     self.rest_comma.get_or_insert(self.tok.start);
                 }
                 props.push(Property {
-                    key: PropKey::Name(Arc::from("")),
+                    key: PropKey::Name(JsStr::from("")),
                     kind: PropKind::Spread(value),
                 });
             } else {
@@ -3340,7 +3340,7 @@ impl Parser {
             return Ok(Property { key, kind });
         }
         let shorthand = match &self.tok.tok {
-            Tok::Ident(name) if !is_reserved(name) => Some(Arc::clone(name)),
+            Tok::Ident(name) if !is_reserved(name) => Some(JsStr::clone(name)),
             _ => None,
         };
         let key_start = self.tok.start;
@@ -3385,7 +3385,7 @@ impl Parser {
             let default = self.assignment()?;
             Expr::Assign {
                 op: AssignOp::Assign,
-                target: Box::new(Pattern::Ident(Arc::clone(&name))),
+                target: Box::new(Pattern::Ident(JsStr::clone(&name))),
                 value: Box::new(default),
             }
         } else {

@@ -30,11 +30,9 @@ mod typed_array;
 pub use typed_array::SharedStorage;
 mod weak;
 
-use std::sync::Arc;
-
 use crate::heap::{BoundData, Kind, Object, Property, Slot};
 use crate::internal::{Descriptor, key_value, same_value};
-use crate::value::{ObjId, PropertyKey, Value, number_to_string};
+use crate::value::{JsStr, ObjId, PropertyKey, Value, number_to_string};
 use crate::vm::{JsResult, NativeFn, Vm, store_property};
 
 /// Argument d'index `i`, ou `undefined`.
@@ -99,7 +97,7 @@ pub(crate) fn constructor(
 ) -> ObjId {
     let ctor = vm.new_native(name, arity, func, true);
     vm.heap.get_mut(ctor).props.insert(
-        Arc::from("prototype"),
+        JsStr::from("prototype"),
         Property {
             slot: Slot::Data(Value::Object(proto)),
             writable: false,
@@ -116,7 +114,7 @@ pub(crate) fn constructor(
 pub(crate) fn getter(vm: &mut Vm, target: ObjId, name: &str, func: NativeFn) {
     let get = vm.new_function(&format!("get {name}"), 0, func);
     vm.heap.get_mut(target).props.insert(
-        Arc::from(name),
+        JsStr::from(name),
         Property {
             slot: Slot::Accessor {
                 get: Some(get),
@@ -233,7 +231,7 @@ fn enumerable_own_values(vm: &mut Vm, target: &Value, entries: bool) -> JsResult
         }
         let value = vm.get(target, name)?;
         values.push(if entries {
-            vm.new_array(vec![Value::String(Arc::clone(name)), value])
+            vm.new_array(vec![Value::String(JsStr::clone(name)), value])
         } else {
             value
         });
@@ -284,7 +282,7 @@ fn from_entry(vm: &mut Vm, result: ObjId, entry: &Value) -> JsResult<()> {
     {
         // An ordinary pair: nothing to call to read it. The result is an
         // object that no script has seen yet.
-        let (key, value) = (Arc::clone(key), value.clone());
+        let (key, value) = (JsStr::clone(key), value.clone());
         vm.heap
             .get_mut(result)
             .props
@@ -835,7 +833,7 @@ fn install_object(vm: &mut Vm) {
     let get = vm.new_function("get __proto__", 0, object_proto_get_proto);
     let set = vm.new_function("set __proto__", 1, object_proto_set_proto);
     vm.heap.get_mut(proto).props.insert(
-        Arc::from("__proto__"),
+        JsStr::from("__proto__"),
         Property {
             slot: Slot::Accessor {
                 get: Some(get),
@@ -860,7 +858,7 @@ fn dynamic_function(vm: &mut Vm, prefix: &str, args: &[Value]) -> JsResult {
     for value in args {
         texts.push(vm.to_string(value)?);
     }
-    let body = texts.pop().unwrap_or_else(|| Arc::from(""));
+    let body = texts.pop().unwrap_or_else(|| JsStr::from(""));
     let params = texts.join(",");
     // Les sauts de ligne isolent un éventuel commentaire en fin de paramètres ou de corps.
     vm.eval_global(&format!("({prefix} anonymous({params}\n) {{\n{body}\n}})"))
@@ -946,7 +944,7 @@ fn install_function_kinds(vm: &mut Vm) {
         let ctor = vm.new_native(name, 1, func, true);
         vm.heap.get_mut(ctor).proto = function_ctor;
         vm.heap.get_mut(ctor).props.insert(
-            Arc::from("prototype"),
+            JsStr::from("prototype"),
             Property {
                 configurable: false,
                 ..fixed(Value::Object(proto))
@@ -957,18 +955,18 @@ fn install_function_kinds(vm: &mut Vm) {
         object.proto = Some(function_proto);
         object
             .props
-            .insert(Arc::from("constructor"), fixed(Value::Object(ctor)));
+            .insert(JsStr::from("constructor"), fixed(Value::Object(ctor)));
         object
             .symbols
             .insert(tag.clone(), fixed(Value::string(name)));
         if let Some(instances) = instances {
             object
                 .props
-                .insert(Arc::from("prototype"), fixed(Value::Object(instances)));
+                .insert(JsStr::from("prototype"), fixed(Value::Object(instances)));
             vm.heap
                 .get_mut(instances)
                 .props
-                .insert(Arc::from("constructor"), fixed(Value::Object(proto)));
+                .insert(JsStr::from("constructor"), fixed(Value::Object(proto)));
         }
     }
 }
@@ -1059,7 +1057,7 @@ fn function_bind(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let proto = vm.get_prototype_of(target)?;
     // Longueur : celle de la cible, diminuée des arguments déjà liés.
     let mut length = 0.0;
-    let length_key = PropertyKey::String(Arc::from("length"));
+    let length_key = PropertyKey::String(JsStr::from("length"));
     if vm.get_own_property(target, &length_key)?.is_some()
         && let Value::Number(n) = vm.get(&func, "length")?
     {
@@ -1075,7 +1073,7 @@ fn function_bind(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     }
     let name = match vm.get(&func, "name")? {
         Value::String(name) => name,
-        _ => Arc::from(""),
+        _ => JsStr::from(""),
     };
     let bound = Object::new(
         proto,
@@ -1091,7 +1089,7 @@ fn function_bind(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         ("name", Value::string(&format!("bound {name}"))),
     ] {
         vm.heap.get_mut(id).props.insert(
-            Arc::from(key),
+            JsStr::from(key),
             Property {
                 slot: Slot::Data(value),
                 writable: false,
@@ -1178,7 +1176,7 @@ fn install_function(vm: &mut Vm) {
     vm.intrinsics.throw_type_error = thrower;
     for name in ["caller", "arguments"] {
         vm.heap.get_mut(proto).props.insert(
-            Arc::from(name),
+            JsStr::from(name),
             Property {
                 slot: Slot::Accessor {
                     get: Some(thrower),
@@ -1193,7 +1191,7 @@ fn install_function(vm: &mut Vm) {
     // `Function.prototype` est lui-même une fonction : longueur 0, nom vide.
     for (name, value) in [("length", Value::Number(0.0)), ("name", Value::string(""))] {
         vm.heap.get_mut(proto).props.insert(
-            Arc::from(name),
+            JsStr::from(name),
             Property {
                 slot: Slot::Data(value),
                 writable: false,
@@ -1219,7 +1217,7 @@ fn make_error(vm: &mut Vm, class: &str, args: &[Value]) -> JsResult {
         vm.heap.get_mut(id).props.shift_remove("message");
     }
     if let Value::Object(options) = arg(args, 1)
-        && vm.has_property_op(options, &PropertyKey::String(Arc::from("cause")))?
+        && vm.has_property_op(options, &PropertyKey::String(JsStr::from("cause")))?
     {
         let cause = vm.get(&Value::Object(options), "cause")?;
         if let Some(id) = error.as_object() {
@@ -1249,11 +1247,11 @@ fn error_to_string(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
         return Err(vm.type_error("Error.prototype.toString: an object is expected"));
     }
     let name = match vm.get(this, "name")? {
-        Value::Undefined => Arc::from("Error"),
+        Value::Undefined => JsStr::from("Error"),
         other => vm.to_string(&other)?,
     };
     let message = match vm.get(this, "message")? {
-        Value::Undefined => Arc::from(""),
+        Value::Undefined => JsStr::from(""),
         other => vm.to_string(&other)?,
     };
     Ok(Value::string(
@@ -1273,7 +1271,7 @@ fn plain_text(vm: &Vm, id: ObjId, key: &str) -> Option<crate::value::JsStr> {
         let object = vm.heap.get(current?);
         if let Some(property) = object.props.get(key) {
             return match &property.slot {
-                Slot::Data(Value::String(text)) => Some(Arc::clone(text)),
+                Slot::Data(Value::String(text)) => Some(JsStr::clone(text)),
                 _ => None,
             };
         }
@@ -1291,8 +1289,8 @@ fn error_stack_get(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     if !matches!(vm.heap.get(id).kind, Kind::Error) {
         return Ok(Value::Undefined);
     }
-    let name = plain_text(vm, id, "name").unwrap_or_else(|| Arc::from("Error"));
-    let message = plain_text(vm, id, "message").unwrap_or_else(|| Arc::from(""));
+    let name = plain_text(vm, id, "name").unwrap_or_else(|| JsStr::from("Error"));
+    let message = plain_text(vm, id, "message").unwrap_or_else(|| JsStr::from(""));
     Ok(Value::string(&if message.is_empty() {
         name.to_string()
     } else {
@@ -1313,7 +1311,7 @@ fn error_stack_set(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     if id == vm.intrinsics.error_proto {
         return Err(vm.type_error("'stack' cannot be written on Error.prototype"));
     }
-    let key = PropertyKey::String(Arc::from("stack"));
+    let key = PropertyKey::String(JsStr::from("stack"));
     let written = if vm.get_own_property(id, &key)?.is_none() {
         vm.create_data_property(id, &key, value)?
     } else {
@@ -1336,7 +1334,7 @@ fn install_errors(vm: &mut Vm) {
     let stack_get = vm.new_function("get stack", 0, error_stack_get);
     let stack_set = vm.new_function("set stack", 1, error_stack_set);
     vm.heap.get_mut(base).props.insert(
-        Arc::from("stack"),
+        JsStr::from("stack"),
         Property {
             slot: Slot::Accessor {
                 get: Some(stack_get),

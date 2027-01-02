@@ -1,5 +1,6 @@
 //! Arbre syntaxique abstrait d'ECMAScript.
 
+use crate::value::JsStr;
 use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -75,7 +76,7 @@ pub(crate) enum AssignOp {
 /// Clé d'une propriété dans un littéral objet, une classe ou un motif.
 #[derive(Clone, Debug)]
 pub(crate) enum PropKey {
-    Name(Arc<str>),
+    Name(JsStr),
     Computed(Box<Expr>),
 }
 
@@ -100,22 +101,22 @@ pub(crate) struct Property {
 /// Pieces of text of a tagged template, as read and as written.
 #[derive(Clone, Debug)]
 pub(crate) struct TemplateParts {
-    pub(crate) cooked: Vec<Option<Arc<str>>>,
-    pub(crate) raw: Vec<Arc<str>>,
+    pub(crate) cooked: Vec<Option<JsStr>>,
+    pub(crate) raw: Vec<JsStr>,
 }
 
 #[derive(Clone, Debug)]
 pub(crate) enum Expr {
     Number(f64),
     BigInt(Arc<crate::bigint::BigInt>),
-    String(Arc<str>),
+    String(JsStr),
     Bool(bool),
     Null,
-    Ident(Arc<str>),
+    Ident(JsStr),
     This,
     /// `quasis.len() == exprs.len() + 1`
     Template {
-        quasis: Box<[Arc<str>]>,
+        quasis: Box<[JsStr]>,
         exprs: Vec<Expr>,
     },
     /// Gabarit étiqueté ``tag`…` `` : `cooked[i]` vaut `None` si le morceau
@@ -126,8 +127,8 @@ pub(crate) enum Expr {
         exprs: Vec<Expr>,
     },
     Regex {
-        pattern: Arc<str>,
-        flags: Arc<str>,
+        pattern: JsStr,
+        flags: JsStr,
     },
     /// `None` : trou (`[1, , 3]`).
     Array(Vec<Option<Expr>>),
@@ -175,7 +176,7 @@ pub(crate) enum Expr {
     },
     Member {
         object: Box<Expr>,
-        name: Arc<str>,
+        name: JsStr,
         optional: bool,
     },
     Index {
@@ -210,7 +211,7 @@ pub(crate) enum Expr {
     /// Nom privé (`#x`) : vaut la clé du membre privé, liée dans le corps de
     /// la classe qui le déclare. N'apparaît que comme index (`obj.#x`) ou à
     /// gauche de `in`.
-    PrivateName(Arc<str>),
+    PrivateName(JsStr),
     /// Initialisation d'un champ d'instance : définit la propriété `key` de
     /// `this` (sans passer par un mutateur hérité).
     FieldInit {
@@ -221,8 +222,8 @@ pub(crate) enum Expr {
     /// construction : `key` est le nom privé, `binding` la liaison cachée
     /// qui porte la fonction, `kind` vaut 0 (méthode), 1 (`get`) ou 2 (`set`).
     PrivateInit {
-        key: Arc<str>,
-        binding: Arc<str>,
+        key: JsStr,
+        binding: JsStr,
         kind: u8,
     },
 }
@@ -230,7 +231,7 @@ pub(crate) enum Expr {
 /// Cible d'affectation ou de déclaration.
 #[derive(Clone, Debug)]
 pub(crate) enum Pattern {
-    Ident(Arc<str>),
+    Ident(JsStr),
     /// Cible quelconque (`a.b`, `a[i]`) — affectation seulement.
     Expr(Expr),
     Object {
@@ -329,7 +330,7 @@ impl std::fmt::Debug for SourceSpan {
 pub(crate) struct Function {
     /// Texte source, absent d'une fonction synthétisée par le compilateur.
     pub(crate) source: Option<SourceSpan>,
-    pub(crate) name: Option<Arc<str>>,
+    pub(crate) name: Option<JsStr>,
     pub(crate) params: Vec<Param>,
     pub(crate) rest: Option<Pattern>,
     pub(crate) body: Vec<Stmt>,
@@ -370,7 +371,7 @@ pub(crate) enum ClassMemberKind {
 pub(crate) struct Class {
     /// Texte source de la classe entière.
     pub(crate) source: Option<SourceSpan>,
-    pub(crate) name: Option<Arc<str>>,
+    pub(crate) name: Option<JsStr>,
     pub(crate) parent: Option<Expr>,
     pub(crate) constructor: Option<Arc<Function>>,
     pub(crate) members: Vec<ClassMember>,
@@ -425,8 +426,8 @@ pub(crate) enum Stmt {
         body: Box<Stmt>,
         test: Expr,
     },
-    Break(Option<Arc<str>>),
-    Continue(Option<Arc<str>>),
+    Break(Option<JsStr>),
+    Continue(Option<JsStr>),
     Throw(Expr),
     Try {
         block: Vec<Stmt>,
@@ -439,7 +440,7 @@ pub(crate) enum Stmt {
         cases: Vec<(Option<Expr>, Vec<Stmt>)>,
     },
     Block(Vec<Stmt>),
-    Labeled(Arc<str>, Box<Stmt>),
+    Labeled(JsStr, Box<Stmt>),
     /// `with (objet) instruction`.
     With(Expr, Box<Stmt>),
     Empty,
