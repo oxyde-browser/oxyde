@@ -11,7 +11,7 @@ use crate::gl;
 use crate::glsl::types::Base;
 use crate::program::Program;
 use crate::texture::{Image, Unit, encode};
-use crate::vm::{LANES, Lane, Machine};
+use crate::vm::{LANES, Lane, Machine, Meter};
 
 pub(crate) const STRIP: u32 = 16;
 /// Steps of a position in a pixel.
@@ -150,6 +150,19 @@ pub(crate) fn clip_area(state: &State, width: u32, height: u32) -> [i32; 4] {
         cut(scissor);
     }
     area
+}
+
+/// Same, for primitives, which also stay in the viewport: clipping leaves
+/// them a margin around it, and points may be larger than what is left.
+pub(crate) fn draw_area(state: &State, width: u32, height: u32) -> [i32; 4] {
+    let area = clip_area(state, width, height);
+    let [x, y, w, h] = state.viewport;
+    [
+        area[0].max(x),
+        area[1].max(y),
+        area[2].min(x.saturating_add(w)),
+        area[3].min(y.saturating_add(h)),
+    ]
 }
 
 impl Queue {
@@ -331,8 +344,7 @@ pub(crate) struct Job<'a> {
     pub(crate) units: &'a [Unit<'a>],
     pub(crate) state: &'a State,
     pub(crate) threads: usize,
-    /// Instructions a fragment machine may run.
-    pub(crate) budget: u64,
+    pub(crate) meter: &'a Meter,
 }
 
 fn strips<'a>(targets: &'a mut Targets<'_>, state: &State, queue: &Queue) -> Vec<Strip<'a>> {
@@ -496,7 +508,7 @@ const QUADS: usize = LANES / 4;
 struct Painter<'a> {
     queue: &'a Queue,
     job: &'a Job<'a>,
-    machine: Machine,
+    machine: Machine<'a>,
     width: i32,
     samples: usize,
     positions: &'static [(i64, i64)],
@@ -516,7 +528,7 @@ impl<'a> Painter<'a> {
         Self {
             queue,
             job,
-            machine: Machine::new(&shader.code, job.uniforms, job.budget),
+            machine: Machine::new(&shader.code, job.uniforms, job.meter),
             width: width.cast_signed(),
             samples: samples as usize,
             positions: if samples == 1 { &CENTER } else { &SAMPLES },
@@ -546,6 +558,15 @@ impl<'a> Painter<'a> {
         let [left, bottom, right, top] = triangle.bounds;
         let (bottom, top) = (bottom.max(strip.rows.0), top.min(strip.rows.1));
         let edges = triangle.edges;
+        // A block takes about 5 ns, and a strip has few rows of them.
+        let blocks = (right - left) / BLOCK + 1;
+        if !self
+            .machine
+            .spend(u64::from(blocks.cast_unsigned()) * 2 + 4)
+        {
+            self.outcome.exhausted = true;
+            return;
+        }
         let all = (1u8 << self.samples) - 1;
         // What each sample adds to the value of an edge at the corner of its
         // pixel.
@@ -596,6 +617,10 @@ impl<'a> Painter<'a> {
                         })
                     };
                     if coverage != [0; 4] {
+                        if !self.machine.spend(self.samples as u64) {
+                            self.outcome.exhausted = true;
+                            return;
+                        }
                         self.quad(
                             Quad {
                                 x: qx,
@@ -729,6 +754,15 @@ impl<'a> Painter<'a> {
         }
         let program = self.job.program;
         let shader = &program.fragment;
+        // What is read before the shader and written after it.
+        let writes = program.outputs.iter().flatten().count() * self.samples;
+        if !self
+            .machine
+            .spend((10 + program.varyings.len() * 2 + writes * 15) as u64)
+        {
+            self.outcome.exhausted = true;
+            return;
+        }
         let mut px = [0.0f32; LANES];
         let mut py = [0.0f32; LANES];
         for (q, quad) in self.quads[..count].iter().enumerate() {

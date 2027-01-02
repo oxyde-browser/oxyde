@@ -13,6 +13,8 @@
 //! Nothing a shader does can leave its registers: indexes are clamped, and a
 //! budget ends the loops that never end.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use crate::glsl::types::Sampler;
 use crate::math;
 use crate::texture::{self, Unit};
@@ -308,14 +310,56 @@ struct Frame {
     other: Lane,
 }
 
+/// Work that a call to draw may still do, shared by its threads. The unit is
+/// an instruction over [`LANES`] vertices or pixels, about 20 ns; whatever
+/// else takes time is counted in it too.
+pub(crate) struct Meter(AtomicU64);
+
+impl Meter {
+    pub(crate) fn new(units: u64) -> Self {
+        Self(AtomicU64::new(units))
+    }
+
+    /// Takes `wanted` units, or what is left.
+    fn part(&self, wanted: u64) -> u64 {
+        let mut left = self.0.load(Ordering::Relaxed);
+        loop {
+            let taken = left.min(wanted);
+            let after = left - taken;
+            let order = Ordering::Relaxed;
+            match self.0.compare_exchange_weak(left, after, order, order) {
+                Ok(_) => return taken,
+                Err(now) => left = now,
+            }
+        }
+    }
+
+    /// Takes `units`. Returns false if they are not there.
+    pub(crate) fn spend(&self, units: u64) -> bool {
+        self.part(units) == units
+    }
+}
+
+/// Units a machine takes at once from its meter.
+const SHARE: u64 = 10_000;
+/// Units of a texture read, next to those of other instructions.
+const READ: u64 = 40;
+
 /// Registers and masks of a shader being run.
-pub(crate) struct Machine {
+pub(crate) struct Machine<'a> {
     pub(crate) registers: Vec<Lane>,
     mask: Lane,
     stack: Vec<Frame>,
     killed: Lane,
-    /// Instructions left before the shader is stopped.
+    /// Units taken from the meter and not spent yet.
     budget: u64,
+    meter: &'a Meter,
+}
+
+impl Drop for Machine<'_> {
+    fn drop(&mut self) {
+        self.meter.0.fetch_add(self.budget, Ordering::Relaxed);
+    }
 }
 
 fn none(mask: &Lane) -> bool {
@@ -555,9 +599,9 @@ pub(crate) fn fold(op: Op, operands: [u32; 3]) -> u32 {
     registers[0][0]
 }
 
-impl Machine {
+impl<'a> Machine<'a> {
     /// A machine ready to run `code`, its uniforms read.
-    pub(crate) fn new(code: &Code, uniforms: &[u32], budget: u64) -> Self {
+    pub(crate) fn new(code: &Code, uniforms: &[u32], meter: &'a Meter) -> Self {
         let mut registers = vec![[0; LANES]; code.registers as usize];
         for (register, value) in &code.constants {
             registers[*register as usize] = [*value; LANES];
@@ -569,13 +613,31 @@ impl Machine {
         for inst in &code.preamble {
             compute(&mut registers, inst);
         }
-        Self {
+        let size = registers.len() as u64;
+        let mut machine = Self {
             registers,
             mask: [0; LANES],
             stack: Vec::new(),
             killed: [0; LANES],
-            budget,
+            budget: 0,
+            meter,
+        };
+        // If there is not that much left, the first run fails.
+        machine.spend(size);
+        machine
+    }
+
+    /// Spends `units`. Returns false if the call has no more.
+    #[inline]
+    pub(crate) fn spend(&mut self, units: u64) -> bool {
+        if self.budget < units {
+            self.budget += self.meter.part(units.max(SHARE));
+            if self.budget < units {
+                return false;
+            }
         }
+        self.budget -= units;
+        true
     }
 
     /// Lanes discarded by the last run.
@@ -604,6 +666,9 @@ impl Machine {
         uniforms: &[u32],
         units: &[Unit<'_>],
     ) -> bool {
+        if !self.spend((code.body.len() + code.zeroed.len()) as u64) {
+            return false;
+        }
         self.mask = active;
         self.killed = [0; LANES];
         self.stack.clear();
@@ -650,6 +715,9 @@ impl Machine {
                     }
                 }
                 Op::Texture => {
+                    if !self.spend(READ) {
+                        return false;
+                    }
                     if let Some(read) = code.textures.get(i.a as usize) {
                         texture::read(&mut self.registers, read, &self.mask, units);
                     }
@@ -713,10 +781,9 @@ impl Machine {
                 }
                 Op::LoopBack => {
                     let length = at as u64 - u64::from(i.b);
-                    let Some(budget) = self.budget.checked_sub(length) else {
+                    if !self.spend(length) {
                         return false;
-                    };
-                    self.budget = budget;
+                    }
                     at = i.b as usize;
                 }
                 Op::End => {
@@ -754,10 +821,6 @@ impl Machine {
                 _ => compute(&mut self.registers, i),
             }
         }
-        self.budget = match self.budget.checked_sub(code.body.len() as u64) {
-            Some(budget) => budget,
-            None => return false,
-        };
         true
     }
 }

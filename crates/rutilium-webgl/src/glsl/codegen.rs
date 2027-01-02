@@ -33,6 +33,11 @@ const MAX_VARIABLE: usize = 1 << 16;
 pub(crate) const MAX_VARYING_COMPONENTS: usize = 128;
 pub(crate) const MAX_DRAW_BUFFERS: usize = 8;
 
+/// Expressions, statements and components gone through to generate a shader.
+/// Calls are copied in place: a few functions that call each other twice
+/// make a tree without end, even if nothing comes out of it.
+const MAX_WORK: usize = 1 << 21;
+
 pub(crate) const TRUE: u32 = u32::MAX;
 
 /// One component of a value.
@@ -57,6 +62,9 @@ struct Symbol {
     /// Number of blocks open where it was declared.
     level: usize,
     writable: bool,
+    /// Declared as a constant. Variables never written also have values
+    /// known in advance, but the language still takes them for variables.
+    constant: bool,
 }
 
 /// Something that can be read, and maybe written.
@@ -214,6 +222,8 @@ pub(crate) struct Generator<'a> {
     used_statics: HashSet<u32>,
     special: Special,
     discards: bool,
+    /// See [`MAX_WORK`].
+    work: usize,
 }
 
 /// Generates the instructions of a whole shader.
@@ -251,8 +261,18 @@ pub(crate) fn generate(unit: &Unit, stage: Stage, version: u32) -> Result<Compil
         used_statics: HashSet::new(),
         special: Special::default(),
         discards: false,
+        work: 0,
     };
     g.whole()
+}
+
+/// Closest index to `index` in an array of `count` elements.
+fn clamped(index: u32, base: Base, count: u32) -> u32 {
+    if base == Base::Int && index.cast_signed() < 0 {
+        0
+    } else {
+        index.min(count - 1)
+    }
 }
 
 /// Number of `return` in `body`.
@@ -459,6 +479,7 @@ impl Generator<'_> {
         if self.body.len() + self.preamble.len() > MAX_INSTRUCTIONS
             || self.temporaries > MAX_REGISTERS * 4
             || self.statics > MAX_REGISTERS
+            || self.work > MAX_WORK
         {
             return error(line, "shader too complex");
         }
@@ -649,6 +670,7 @@ impl Generator<'_> {
             slots: registers.map(Slot::Reg).collect(),
             level: self.open.len(),
             writable: true,
+            constant: false,
         })
     }
 
@@ -724,6 +746,7 @@ impl Generator<'_> {
             slots: init.slots,
             level: self.open.len(),
             writable: false,
+            constant,
         };
         self.insert(name, symbol, line)
     }
@@ -815,6 +838,7 @@ impl Generator<'_> {
                 .collect(),
             level: 0,
             writable: false,
+            constant: false,
         };
         self.insert(&declaration.name, symbol, line)
     }
@@ -865,6 +889,7 @@ impl Generator<'_> {
                 ty,
                 level: 0,
                 writable: false,
+                constant: false,
             };
             self.insert(instance, symbol, line)?;
         } else {
@@ -875,6 +900,7 @@ impl Generator<'_> {
                     ty: ty.clone(),
                     level: 0,
                     writable: false,
+                    constant: false,
                 };
                 at += ty.slots();
                 self.insert(name, symbol, line)?;
@@ -947,6 +973,7 @@ impl Generator<'_> {
             slots: registers.map(Slot::Reg).collect(),
             level: 0,
             writable: !input,
+            constant: false,
         };
         self.insert(&declaration.name, symbol, line)
     }
@@ -959,6 +986,7 @@ impl Generator<'_> {
                 slots: vec![Slot::Const(value.cast_unsigned())],
                 level: 0,
                 writable: false,
+                constant: true,
             }))
         };
         let modern = self.version >= 300;
@@ -987,6 +1015,7 @@ impl Generator<'_> {
                     slots: (rank..rank + 3).map(Slot::Uniform).collect(),
                     level: 0,
                     writable: false,
+                    constant: false,
                 }));
             }
             _ => {}
@@ -1022,6 +1051,7 @@ impl Generator<'_> {
             slots: (first..first + count).map(Slot::Reg).collect(),
             level: 0,
             writable,
+            constant: false,
         }))
     }
 
@@ -1045,6 +1075,8 @@ impl Generator<'_> {
         match &expr.kind {
             ExprKind::Name(name) => {
                 let symbol = self.lookup(name, line)?;
+                // All the components of an array are copied.
+                self.work += symbol.slots.len() / 16;
                 Ok(Place {
                     ty: symbol.ty,
                     slots: symbol.slots,
@@ -1099,26 +1131,37 @@ impl Generator<'_> {
                     Type::Vec(base, n) if *n > 1 => (Type::Vec(*base, 1), u32::from(*n)),
                     ty => return error(line, format!("'[]' : '{ty}' cannot be indexed")),
                 };
+                let written = index;
                 let index = self.expr(index)?;
-                if !matches!(index.ty, Type::Vec(Base::Int | Base::Uint, 1)) {
+                let Type::Vec(base @ (Base::Int | Base::Uint), 1) = index.ty else {
                     return error(line, "'[]' : an integer is expected");
-                }
+                };
                 let size = element.slots();
                 place.ty = element;
                 if let Slot::Const(i) = index.slots[0] {
-                    if i >= count {
+                    // A variable whose value is known here is still a
+                    // variable: its value is clamped, as when it runs.
+                    let i = if i < count {
+                        i
+                    } else if !self.is_constant(written) {
+                        clamped(i, base, count)
+                    } else {
                         return error(
                             line,
                             format!("'[]' : index {} out of range", i.cast_signed()),
                         );
-                    }
+                    };
                     let at = i as usize * size;
                     place.slots = place.slots[at..at + size].to_vec();
                     return Ok(place);
                 }
                 let stride = u32::try_from(size).unwrap_or(1);
                 let last = Slot::Const(count - 1);
-                let index = self.emit(Op::MinU, &[index.slots[0], last]);
+                let index = match base {
+                    Base::Int => self.emit(Op::MaxI, &[index.slots[0], Slot::Const(0)]),
+                    _ => index.slots[0],
+                };
+                let index = self.emit(Op::MinU, &[index, last]);
                 let index = self.emit(Op::MulI, &[index, Slot::Const(stride)]);
                 let end = self.contiguous(&mut place, line)?;
                 let index = match place.dynamic {
@@ -1140,6 +1183,18 @@ impl Generator<'_> {
                 })
             }
         }
+    }
+
+    /// A constant expression, for the language: made of literals, of
+    /// constants and of built-in functions.
+    fn is_constant(&mut self, expr: &Expr) -> bool {
+        let own = match &expr.kind {
+            ExprKind::Name(name) => self.lookup(name, expr.line).is_ok_and(|s| s.constant),
+            ExprKind::Call(name, _) => !self.functions.contains_key(name),
+            ExprKind::Assign(..) | ExprKind::Step { .. } => false,
+            _ => true,
+        };
+        own && children(expr).into_iter().all(|e| self.is_constant(e))
     }
 
     /// Makes sure the components of `place` are side by side, and gives the
@@ -1593,6 +1648,7 @@ impl Generator<'_> {
 
     pub(crate) fn expr(&mut self, expr: &Expr) -> Result<Val> {
         let line = expr.line;
+        self.work += 1;
         self.check_size(line)?;
         let constant = |ty, bits| {
             Ok(Val {
@@ -1880,6 +1936,7 @@ impl Generator<'_> {
                     slots: val.slots,
                     level: 0,
                     writable: false,
+                    constant: false,
                 }
             };
             if output {
@@ -1987,6 +2044,7 @@ impl Generator<'_> {
 
     /// `last`: the statement ends the body of the function.
     fn statement(&mut self, statement: &Stmt, last: bool) -> Result<()> {
+        self.work += 1;
         match statement {
             Stmt::Empty => {}
             Stmt::Struct(ty, line) => {

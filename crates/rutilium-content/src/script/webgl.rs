@@ -6,6 +6,7 @@
 //! given: this module only converts.
 
 use std::borrow::Cow;
+use std::time::Instant;
 
 use anatase::{JsResult, NativeFn, Value, Vm};
 use rutilium_webgl::{
@@ -96,13 +97,25 @@ fn lend<T>(vm: &mut Vm, id: u32, act: impl FnOnce(&mut Vm, &mut Context) -> T) -
     Some(out)
 }
 
+/// Takes the time spent since `start` from that of the script, as if it had
+/// run instructions of 20 ns: each call is bounded, this bounds their sum.
+///
+/// # Errors
+/// The script has used all its time; it cannot catch the error.
+fn charge(vm: &mut Vm, start: Instant) -> JsResult<()> {
+    let steps = start.elapsed().as_nanos() / 20;
+    vm.tick(u64::try_from(steps).unwrap_or(u64::MAX))
+}
+
 /// A call that takes only numbers.
 fn call(vm: &mut Vm, args: &[Value], act: fn(&mut Context, &Numbers)) -> JsResult {
     let numbers = numbers(vm, args.get(1..).unwrap_or(&[]))?;
+    let start = Instant::now();
     if let Some(context) = context(vm, surface(&arg(args, 0)))
         && !context.is_lost()
     {
         act(context, &numbers);
+        charge(vm, start)?;
     }
     Ok(Value::Undefined)
 }
@@ -124,11 +137,14 @@ fn draw(vm: &mut Vm, args: &[Value], act: fn(&mut Context, &Numbers)) -> JsResul
     let Some(context) = h.webgl.get_mut(&surface(&arg(args, 0))) else {
         return Ok(Value::Bool(false));
     };
-    let before = context.is_lost();
-    if !before {
-        act(context, &numbers);
+    if context.is_lost() {
+        return Ok(Value::Bool(false));
     }
-    Ok(Value::Bool(context.is_lost() && !before))
+    let start = Instant::now();
+    act(context, &numbers);
+    let lost = context.is_lost();
+    charge(vm, start)?;
+    Ok(Value::Bool(lost))
 }
 
 fn kind(rank: u32) -> Object {

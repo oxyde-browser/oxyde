@@ -189,6 +189,109 @@ fn new_shaders_compute() {
     assert_eq!(new(packing), [255, 128, 64, 255]);
 }
 
+/// Forty functions: the first one, then others that each have `body`, where
+/// `@` stands for the one before.
+fn tree(first: &str, body: &str, value: &str) -> String {
+    let kind = first.split(' ').next().unwrap_or("");
+    let mut source = format!("precision highp float; {first}\n");
+    for i in 1..40 {
+        let body = body.replace('@', &(i - 1).to_string());
+        source += &format!("{kind} f{i}(float x) {{ {body} }}\n");
+    }
+    source + &format!("void main() {{ float r = {value}; gl_FragColor = vec4(r); }}")
+}
+
+#[test]
+fn indexes_out_of_range_are_clamped_unless_they_are_constant() {
+    for (index, expected) in [
+        ("int m = -2147483647 - 1; i = m;", 1),
+        ("int m = 7; i = m;", 3),
+        ("int m = int(v.x * 0.0) - 5; i = m;", 1),
+        ("int m = int(v.x * 0.0) + 5; i = m;", 3),
+    ] {
+        let source = format!(
+            "void main() {{ float a[3]; a[0] = 1.0; a[1] = 2.0; a[2] = 3.0; int i; {index} \
+             gl_FragColor = vec4(a[i] / 255.0); }}"
+        );
+        assert_eq!(old(&source), [expected; 4], "{index}");
+        // Same, with a variable that is written only once.
+        let source = source
+            .replace("int i; ", "")
+            .replace(" i = m", " int i = m");
+        assert_eq!(old(&source), [expected; 4], "{index}");
+    }
+    let mut c = context(OPTIONS, 4);
+    for index in ["3", "-1", "n", "1 + n / 2 * 2"] {
+        let shader = c.create_shader(gl::FRAGMENT_SHADER);
+        c.shader_source(
+            shader,
+            format!(
+                "precision highp float; const int n = 3; \
+                 void main() {{ float a[3]; a[0] = 1.0; gl_FragColor = vec4(a[{index}]); }}"
+            ),
+        );
+        c.compile_shader(shader);
+        assert_ne!(c.shader_log(shader), Some(""), "{index}");
+    }
+}
+
+#[test]
+fn primitives_stay_in_the_viewport() {
+    let white = "void main() { gl_FragColor = vec4(1.0); }";
+    let lit = |c: &mut Context| -> Vec<(i32, i32)> {
+        let all = (0..64).map(|i| (i % 8, i / 8));
+        all.filter(|(x, y)| pixel(c, *x, *y) == [255; 4]).collect()
+    };
+    let inside: Vec<_> = (0..64)
+        .map(|i| (i % 8, i / 8))
+        .filter(|(x, y)| (2..6).contains(x) && (1..4).contains(y))
+        .collect();
+    // A triangle much larger than the view, in a viewport of 4 × 3.
+    let mut c = context(OPTIONS, 8);
+    program(&mut c, FLAT_VERTEX, white);
+    attribute(&mut c, 0, 2, &[-3., -3., 9., -3., -3., 9.]);
+    c.set_area(false, [2, 1, 4, 3]);
+    c.draw(gl::TRIANGLES, Vertices::Arrays(0, 3), 1);
+    assert_eq!(lit(&mut c), inside);
+    // A point whose center is on the left of it: its right side shows.
+    let mut c = context(OPTIONS, 8);
+    program(
+        &mut c,
+        "void main() { gl_Position = vec4(-1.5, 0.0, 0.0, 1.0); gl_PointSize = 4.0; }",
+        white,
+    );
+    c.set_area(false, [2, 0, 4, 8]);
+    c.draw(gl::POINTS, Vertices::Arrays(0, 1), 1);
+    assert_eq!(lit(&mut c), [(2, 2), (2, 3), (2, 4), (2, 5)]);
+}
+
+/// Each of these would take minutes or years.
+#[test]
+fn draws_too_long_lose_the_context() {
+    let plain = "attribute vec4 p; void main() { gl_Position = p; }";
+    let apart = "void main() { gl_Position = vec4(2.0); }";
+    let point = "void main() { gl_Position = vec4(0.0, 0.0, 0.0, 1.0); gl_PointSize = 1.0; }";
+    let white = "void main() { gl_FragColor = vec4(1.0); }";
+    let most = i32::MAX;
+    for (vertex, mode, count, instances) in [
+        // Pixels, primitives, points, then vertices that draw nothing.
+        (plain, gl::TRIANGLES, 6, 200_000),
+        (plain, gl::TRIANGLES, 6, most),
+        (point, gl::POINTS, most, 1),
+        (apart, gl::POINTS, most, 1),
+        (apart, gl::TRIANGLES, 3, most),
+        (apart, gl::LINES, 36_249, 32_969),
+    ] {
+        let mut c = context(NEW, 64);
+        program(&mut c, vertex, white);
+        if vertex == plain {
+            quad(&mut c);
+        }
+        c.draw(mode, Vertices::Arrays(0, count), instances);
+        assert!(c.is_lost(), "{vertex} {mode} {count} {instances}");
+    }
+}
+
 #[test]
 fn bad_shaders_give_a_log() {
     let mut c = context(OPTIONS, 4);
@@ -226,6 +329,10 @@ fn bad_shaders_give_a_log() {
          #define K L L L L\n#define L M M M M\n#define M N N N N\nA"
             .to_owned(),
         "precision highp float; void main() { float a[100000000]; a[0] = 1.0; }".to_owned(),
+        // 2^39 calls, that leave no instruction.
+        tree("float f0(float x) { return x; }", "return f@(x) + f@(x);", "f39(1.0)"),
+        // The same, that do not even have a value.
+        tree("void f0(float x) {}", "f@(x); f@(x);", "1.0; f39(1.0)"),
     ] {
         let shader = c.create_shader(gl::FRAGMENT_SHADER);
         c.shader_source(shader, source);

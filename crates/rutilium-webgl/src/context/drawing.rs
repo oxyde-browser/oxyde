@@ -10,12 +10,15 @@ use crate::glsl::types::{Base, Dim, Sampler};
 use crate::program::{MAX_ATTRIBUTES, Program};
 use crate::raster::{Blend, Outcome, State, StencilFace};
 use crate::texture::{Sampling, Texture, Unit};
+use crate::vm::Meter;
 
 /// Vertices given at once to the pipeline, when primitives can be split.
 /// A multiple of the vertices of each primitive.
 const PART: usize = 49_152;
 /// Most vertices of a strip.
 const MAX_STRIP: usize = 1 << 20;
+/// Most indices of a draw: they are copied.
+const MAX_INDICES: usize = 1 << 25;
 
 /// Vertices of a draw.
 #[derive(Clone, Copy, Debug)]
@@ -67,6 +70,32 @@ impl Part {
             }
         }
         Self { order, vertices }
+    }
+}
+
+/// Vertices of a draw, in order.
+enum List<'a> {
+    Range(std::ops::Range<u32>),
+    Indices(&'a [u32]),
+}
+
+impl List<'_> {
+    /// The parts of `size` vertices, each built when it is asked for.
+    fn parts(&self, size: usize) -> impl Iterator<Item = Part> {
+        let count = match self {
+            Self::Range(range) => range.len(),
+            Self::Indices(list) => list.len(),
+        };
+        (0..count).step_by(size).map(move |at| match self {
+            Self::Range(range) => {
+                let vertices: Vec<u32> = range.clone().skip(at).take(size).collect();
+                Part {
+                    order: (0..).take(vertices.len()).collect(),
+                    vertices,
+                }
+            }
+            Self::Indices(list) => Part::new(&list[at..count.min(at + size)]),
+        })
     }
 }
 
@@ -159,6 +188,9 @@ impl Context {
             && !(ty == gl::UNSIGNED_INT && wide)
         {
             return Err(gl::INVALID_ENUM);
+        }
+        if count > MAX_INDICES {
+            return Err(gl::OUT_OF_MEMORY);
         }
         let size = type_size(ty);
         let offset = usize::try_from(offset).map_err(|_| gl::INVALID_VALUE)?;
@@ -259,7 +291,6 @@ impl Context {
             return Ok(());
         }
 
-        let mut parts = Vec::new();
         let split = matches!(mode, gl::POINTS | gl::LINES | gl::TRIANGLES);
         if !split && count as usize > MAX_STRIP {
             return Err(gl::OUT_OF_MEMORY);
@@ -273,33 +304,18 @@ impl Context {
         if split && instances > 1 && count as usize > MAX_STRIP {
             return Err(gl::OUT_OF_MEMORY);
         }
-        match &indices {
-            Some(list) => {
-                // A restart would shift the primitives of the next part.
-                let whole = list.contains(&RESTART) && list.len() <= MAX_STRIP;
-                let size = if whole { list.len() } else { size };
-                parts.extend(list.chunks(size).map(Part::new));
-            }
-            None => {
-                let mut at = first;
-                while at < first + count {
-                    let length = (first + count - at).min(u32::try_from(size).unwrap_or(u32::MAX));
-                    // Built one at a time below: this is only a mark.
-                    parts.push(Part {
-                        order: vec![length],
-                        vertices: vec![at],
-                    });
-                    at += length;
-                }
-            }
-        }
-        self.run(
-            mode,
-            indices.is_none(),
-            &parts,
-            instances,
-            capturing.is_some(),
-        );
+        // A restart would shift the primitives of the next part.
+        let whole = |list: &Vec<u32>| list.contains(&RESTART) && list.len() <= MAX_STRIP;
+        let size = if indices.as_ref().is_some_and(whole) {
+            MAX_STRIP
+        } else {
+            size
+        };
+        let list = match &indices {
+            Some(list) => List::Indices(list),
+            None => List::Range(first..first + count),
+        };
+        self.run(mode, list, size, instances, capturing.is_some());
         Ok(())
     }
 
@@ -468,7 +484,8 @@ impl Context {
     }
 
     /// Runs the pipeline; everything is checked.
-    fn run(&mut self, mode: u32, arrays: bool, parts: &[Part], instances: u32, capture: bool) {
+    /// Draws `list`, in parts of `size` vertices.
+    fn run(&mut self, mode: u32, list: List<'_>, size: usize, instances: u32, capture: bool) {
         let mut taken = self.take_targets();
         let (mut color, mut depth) = self.take_back(&taken);
         let mut captured = Vec::new();
@@ -491,18 +508,13 @@ impl Context {
                 let uniforms = self.uniforms(program);
                 let units = self.texture_units(program);
                 let attributes = self.sources();
-                for part in parts {
-                    let built;
-                    let part = if arrays {
-                        let (first, length) = (part.vertices[0], part.order[0]);
-                        built = Part {
-                            order: (0..length).collect(),
-                            vertices: (first..first + length).collect(),
-                        };
-                        &built
-                    } else {
-                        part
-                    };
+                let meter = Meter::new(BUDGET);
+                for part in list.parts(size) {
+                    // Putting the part together takes time too.
+                    if !meter.spend(part.order.len() as u64) {
+                        outcome.exhausted = true;
+                        break;
+                    }
                     let call = Call {
                         program,
                         uniforms: [&uniforms[0], &uniforms[1]],
@@ -514,7 +526,7 @@ impl Context {
                         instances,
                         state: &state,
                         threads: self.threads,
-                        budget: BUDGET,
+                        meter: &meter,
                     };
                     let drawn = draw::draw(
                         &call,

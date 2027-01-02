@@ -6,7 +6,7 @@ use crate::glsl::types::Type;
 use crate::program::Program;
 use crate::raster::{self, Job, Outcome, Queue, State, Targets};
 use crate::texture::Unit;
-use crate::vm::{LANES, Machine};
+use crate::vm::{LANES, Machine, Meter};
 
 /// Triangles kept before they are drawn.
 const MAX_QUEUE: usize = 16_384;
@@ -162,7 +162,8 @@ pub(crate) struct Call<'a> {
     pub(crate) instances: u32,
     pub(crate) state: &'a State,
     pub(crate) threads: usize,
-    pub(crate) budget: u64,
+    /// Work left for the whole call, parts and instances included.
+    pub(crate) meter: &'a Meter,
 }
 
 /// Numbers kept for each vertex: position, varyings, size of the point.
@@ -184,12 +185,24 @@ fn shade(
     let count = call.vertices.len();
     let first = instances.start;
     let shader = &program.vertex;
+    // Reading and writing one number of 64 vertices.
+    let moved = program
+        .attributes
+        .iter()
+        .map(|a| a.ty.slots())
+        .sum::<usize>()
+        + stride
+        + capture;
+    let moved = 20 + 5 * moved as u64;
     let work = |start: usize, out: &mut [f32], captured: &mut [u32]| -> bool {
-        let mut machine = Machine::new(&shader.code, call.uniforms[0], call.budget);
+        let mut machine = Machine::new(&shader.code, call.uniforms[0], call.meter);
         let total = out.len() / stride;
         let mut done = 0;
         while done < total {
             let lanes = (total - done).min(LANES);
+            if !machine.spend(moved) {
+                return false;
+            }
             let pair = |lane: usize| {
                 let rank = start + done + lane;
                 let instance = first + u32::try_from(rank / count).unwrap_or(0);
@@ -348,13 +361,27 @@ struct Assembly<'a, 'b> {
     area: [i32; 4],
     /// Side of a pixel in clip space, for `w` = 1.
     pixel: [f32; 2],
+    /// Work done and not taken from the meter yet.
+    work: u64,
 }
 
+/// Work of a primitive that is not drawn, of one that is, and of one whose
+/// vertices are computed again.
+const SEEN: u64 = 1;
+const PLACED: u64 = 10;
+const REBUILT: u64 = 40;
+
 impl Assembly<'_, '_> {
+    /// Takes from the meter what was done. Returns false if it is empty.
+    fn settle(&mut self) -> bool {
+        self.call.meter.spend(std::mem::take(&mut self.work))
+    }
+
     fn triangle(&mut self, vertices: [&[f32]; 3]) {
         if hidden(&vertices) {
             return;
         }
+        self.work += PLACED;
         let state = self.call.state;
         let flat = vertices[2];
         let all = vertices.map(distances);
@@ -366,6 +393,7 @@ impl Assembly<'_, '_> {
         if all.iter().flatten().any(|d| d.is_nan()) {
             return;
         }
+        self.work += REBUILT;
         let mut polygon: Vec<Vec<f32>> = vertices.iter().map(|v| v.to_vec()).collect();
         for plane in 0..7 {
             let mut kept = Vec::with_capacity(polygon.len() + 1);
@@ -415,6 +443,7 @@ impl Assembly<'_, '_> {
         if from >= to {
             return;
         }
+        self.work += REBUILT;
         let flat = b;
         let (a, b) = (between(a, b, from), between(a, b, to));
         let [w, h] = self.pixel;
@@ -450,8 +479,10 @@ impl Assembly<'_, '_> {
     }
 
     fn point(&mut self, v: &[f32]) {
-        let (x, y, z, w) = (v[0], v[1], v[2], v[3]);
-        if !(w > 0.0 && x.abs() <= w && y.abs() <= w && z.abs() <= w) {
+        // A point whose center is out of the view still shows its side that
+        // is in it, as browsers do.
+        let (z, w) = (v[2], v[3]);
+        if !(w > 0.0 && z.abs() <= w) {
             return;
         }
         let size = v.last().copied().unwrap_or(1.0);
@@ -459,6 +490,7 @@ impl Assembly<'_, '_> {
             return;
         }
         let size = size.clamp(1.0, 1024.0);
+        self.work += REBUILT;
         let [pw, ph] = self.pixel;
         let program = self.call.program;
         let corner = |right: f32, up: f32| {
@@ -508,12 +540,13 @@ pub(crate) fn draw(
     let mut targets = targets;
     let area = targets
         .as_ref()
-        .map_or([0; 4], |t| raster::clip_area(call.state, t.width, t.height));
+        .map_or([0; 4], |t| raster::draw_area(call.state, t.width, t.height));
     let mut assembly = Assembly {
         call,
         queue: Queue::new(program.smooth, program.sources.len() - program.smooth),
         area,
         pixel: [2.0 / vw, 2.0 / vh],
+        work: 0,
     };
     let job = Job {
         program,
@@ -521,7 +554,7 @@ pub(crate) fn draw(
         units: call.units,
         state: call.state,
         threads: call.threads,
-        budget: call.budget,
+        meter: call.meter,
     };
     let visible = targets.is_some() && program.vertex.special.position.is_some();
     let group = u32::try_from((MAX_BATCH / count).max(1)).unwrap_or(1);
@@ -545,6 +578,14 @@ pub(crate) fn draw(
             let vertex = |i: u32| &vertices[i as usize * stride..][..stride];
             let mut failed = false;
             primitives(call.mode, call.order, &mut |p| {
+                if failed {
+                    return;
+                }
+                assembly.work += SEEN;
+                if assembly.work >= 10_000 && !assembly.settle() {
+                    failed = true;
+                    return;
+                }
                 if capture > 0
                     && let Some(feedback) = &mut feedback
                 {
@@ -552,7 +593,7 @@ pub(crate) fn draw(
                         feedback.extend_from_slice(&values[*i as usize * whole..][..whole]);
                     }
                 }
-                let Some(targets) = targets.as_deref_mut().filter(|_| visible && !failed) else {
+                let Some(targets) = targets.as_deref_mut().filter(|_| visible) else {
                     return;
                 };
                 match *p {
@@ -568,7 +609,7 @@ pub(crate) fn draw(
                     failed |= drawn.exhausted;
                 }
             });
-            if failed {
+            if failed || !assembly.settle() {
                 outcome.exhausted = true;
                 return outcome;
             }

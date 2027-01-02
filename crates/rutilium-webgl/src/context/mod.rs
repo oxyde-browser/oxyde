@@ -41,8 +41,8 @@ pub(crate) const UNITS: usize = 32;
 pub(crate) const COLORS: usize = 8;
 const UNIFORM_BINDINGS: usize = 32;
 const FEEDBACK_BINDINGS: usize = 4;
-/// Instructions, for 64 vertices or pixels, that one part of a draw may run:
-/// several seconds. Beyond, the context is lost.
+/// Work that a draw may do, in the unit of [`Meter`](crate::vm::Meter): a few
+/// seconds. Beyond, the context is lost.
 const BUDGET: u64 = if cfg!(test) { 1_000_000 } else { 120_000_000 };
 
 /// What `getContext` was asked for.
