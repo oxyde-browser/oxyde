@@ -46,6 +46,7 @@ fn load_page(mut page: Page, files: &[(&str, &str)], allowed: &str) -> (Page, Ve
                 status: 200,
                 headers: vec![("access-control-allow-origin".to_owned(), allowed.to_owned())],
                 body: find(&request.url).unwrap_or_default().into_bytes(),
+                kind: rutilium_content::ResponseKind::Basic,
             };
             page.complete_fetch(request.id, Ok(response));
         }
@@ -428,7 +429,7 @@ fn a_sandboxed_frame_asks_in_the_name_of_no_site() {
     assert_eq!(paths, ["/data", "/worker"]);
     for request in &requests {
         assert_eq!(request.initiator.as_str(), "about:blank");
-        assert_eq!(request.origin.as_deref(), Some("null"));
+        assert_eq!(request.initiator.origin().ascii_serialization(), "null");
     }
     assert_eq!(sockets.len(), 2, "{sockets:?}");
     for command in &sockets {

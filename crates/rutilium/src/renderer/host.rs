@@ -2403,9 +2403,10 @@ mod tests {
                 method: "GET".to_owned(),
                 headers: Vec::new(),
                 body: Vec::new(),
-                origin: None,
                 initiator: url,
-                needs_preflight: false,
+                mode: rutilium_content::FetchMode::Cors,
+                credentials: rutilium_content::Credentials::SameOrigin,
+                redirect: rutilium_content::RedirectMode::Follow,
             })),
             &site,
         );

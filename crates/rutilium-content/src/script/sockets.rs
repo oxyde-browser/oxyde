@@ -45,7 +45,8 @@ fn socket_id(vm: &mut Vm, value: &Value) -> JsResult<u64> {
 /// connexion vers `adresse` (`ws:` ou `wss:`), en proposant les
 /// sous-protocoles de `protocoles` (séparés par des virgules) ; ou, pour une
 /// adresse `http(s)`, d'un flux d'événements, `protocoles` étant alors le
-/// dernier identifiant d'événement reçu. `rappel(nature,
+/// dernier identifiant d'événement reçu, and a fourth argument saying whether
+/// the cookies go to another origin. `rappel(nature,
 /// a, b, c)` sera appelé pour chaque événement. Rend l'identifiant de la
 /// connexion, ou `null` si l'adresse est invalide ou si la page a déjà trop
 /// de connexions.
@@ -53,6 +54,7 @@ pub(super) fn socket_open(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResul
     let address = vm.to_string(&arg(args, 0))?;
     let protocols = vm.to_string(&arg(args, 1))?;
     let callback = arg(args, 2);
+    let include = arg(args, 3).truthy();
     let Ok(url) = Url::parse(&address) else {
         return Ok(Value::Null);
     };
@@ -70,12 +72,18 @@ pub(super) fn socket_open(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResul
         url,
         document: h.initiator(),
         // Pour un flux d'événements (adresse `http(s)`), le texte est le
-        // dernier identifiant d'événement reçu, pris tel quel.
+        // dernier identifiant d'événement reçu, pris tel quel, followed by
+        // `include` if the cookies go to another origin.
         protocols: if stream {
-            Some(protocols.to_string())
-                .filter(|last| !last.is_empty())
-                .into_iter()
-                .collect()
+            let last = protocols.to_string();
+            if include {
+                vec![last, "include".to_owned()]
+            } else {
+                Some(last)
+                    .filter(|last| !last.is_empty())
+                    .into_iter()
+                    .collect()
+            }
         } else {
             protocols
                 .split(',')

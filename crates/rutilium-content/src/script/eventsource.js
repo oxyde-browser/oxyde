@@ -4,7 +4,7 @@
 // d'événements.
 //
 // Fonction appelée par le moteur avec :
-//   socketOpen(adresse, dernierId, rappel) -> identifiant, ou null ;
+//   socketOpen(adresse, dernierId, rappel, credentials) -> identifiant, ou null ;
 //       `rappel(nature, a, b, c)` reçoit "open" quand la réponse est un flux
 //       d'événements, "binary" (chaîne binaire) pour chaque morceau, et
 //       "close" (code, raison, dans les règles) à la fin : code 1000 (flux
@@ -14,8 +14,7 @@
 //   socketClose(id, code, raison) ;
 //   fromBinary(text): `Uint8Array` of a binary string.
 //
-// LIMITES CONNUES : `withCredentials` est retenu sans effet (les cookies
-// suivent les règles ordinaires du site) ; le délai de reconnexion ne
+// LIMITES CONNUES : le délai de reconnexion ne
 // s'allonge pas après des échecs répétés.
 (function (socketOpen, socketClose, fromBinary) {
   "use strict";
@@ -69,7 +68,8 @@
       this.#candidateId = this.#lastEventId;
       const scheme = new global.URL(this.#url).protocol;
       const id = scheme === "http:" || scheme === "https:"
-        ? socketOpen(this.#url, this.#lastEventId, (kind, a) => this.#handle(kind, a))
+        ? socketOpen(this.#url, this.#lastEventId, (kind, a) => this.#handle(kind, a),
+          this.#withCredentials)
         : null;
       if (id === null) {
         // Adresse qui ne se lit pas ainsi, ou trop de connexions : échec

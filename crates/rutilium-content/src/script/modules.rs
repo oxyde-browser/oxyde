@@ -53,6 +53,12 @@ fn request(vm: &mut Vm, load: usize, url: Url) {
     }
     state.waiting += 1;
     let id = NEXT_FETCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    // LIMIT: see the header of this file.
+    let (mode, credentials) = if h.sandbox.is_opaque() {
+        (crate::FetchMode::Cors, crate::Credentials::SameOrigin)
+    } else {
+        (crate::FetchMode::NoCors, crate::Credentials::Include)
+    };
     h.fetch_queue.push(crate::FetchRequest {
         id,
         initiator: h.initiator(),
@@ -60,8 +66,10 @@ fn request(vm: &mut Vm, load: usize, url: Url) {
         method: "GET".to_owned(),
         headers: Vec::new(),
         body: Vec::new(),
-        origin: None,
-        needs_preflight: false,
+        // LIMIT: see the header of this file.
+        mode,
+        credentials,
+        redirect: crate::RedirectMode::Follow,
     });
     h.fetches.insert(
         id,
@@ -72,6 +80,8 @@ fn request(vm: &mut Vm, load: usize, url: Url) {
             script: None,
             module: Some(load),
             realm: h.realm,
+            mode,
+            credentials,
         },
     );
 }

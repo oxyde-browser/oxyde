@@ -183,7 +183,18 @@ pub(crate) fn answer(request: &HttpRequest) -> Option<Result<NetResponse, NetFai
             .collect(),
         // Older recording: see the module's LIMIT.
         Err(_) => {
-            let mut headers = vec![("access-control-allow-origin".to_owned(), "*".to_owned())];
+            let origin = request
+                .headers
+                .iter()
+                .find(|(name, _)| name.eq_ignore_ascii_case("origin"))
+                .map_or("*", |(_, value)| value);
+            let mut headers = vec![
+                ("access-control-allow-origin".to_owned(), origin.to_owned()),
+                (
+                    "access-control-allow-credentials".to_owned(),
+                    "true".to_owned(),
+                ),
+            ];
             if !entry.content_type.is_empty() {
                 headers.push(("content-type".to_owned(), entry.content_type.clone()));
             }

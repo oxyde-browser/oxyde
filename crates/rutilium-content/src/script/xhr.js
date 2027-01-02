@@ -6,8 +6,7 @@
 // `fetchNow` waits for the answer: it serves synchronous requests, whose page
 // is blocked as in other browsers.
 //
-// LIMITES CONNUES : pas d'événements de progression intermédiaires ; `withCredentials` est sans effet (pas de
-// cookies) ; `responseText` reste lisible quel que soit `responseType` ;
+// LIMITES CONNUES : pas d'événements de progression intermédiaires ; `responseText` reste lisible quel que soit `responseType` ;
 // le texte est lu en UTF-8 sauf encodage annoncé par l'en-tête.
 (function (fetch, fetchNow) {
   "use strict";
@@ -126,7 +125,8 @@
       this.#sent = true;
       const generation = this.#generation;
       const current = () => generation === this.#generation;
-      const init = { method: this.#method, headers: this.#headers };
+      const credentials = this.withCredentials ? "include" : "same-origin";
+      const init = { method: this.#method, headers: this.#headers, credentials };
       const bodiless = /^(GET|HEAD)$/i.test(this.#method);
       if (body !== null && body !== undefined && !bodiless) init.body = body;
       if (this.#waits) {

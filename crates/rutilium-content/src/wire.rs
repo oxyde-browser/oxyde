@@ -54,9 +54,10 @@ impl Encode for FetchRequest {
         self.method.encode(writer);
         self.headers.encode(writer);
         encode_bytes(&self.body, writer);
-        self.origin.encode(writer);
         encode_url(&self.initiator, writer);
-        self.needs_preflight.encode(writer);
+        self.mode.encode(writer);
+        self.credentials.encode(writer);
+        self.redirect.encode(writer);
     }
 }
 
@@ -68,9 +69,10 @@ impl Decode for FetchRequest {
             method: String::decode(reader)?,
             headers: Vec::decode(reader)?,
             body: decode_bytes(reader)?,
-            origin: Option::decode(reader)?,
             initiator: decode_url(reader)?,
-            needs_preflight: bool::decode(reader)?,
+            mode: Decode::decode(reader)?,
+            credentials: Decode::decode(reader)?,
+            redirect: Decode::decode(reader)?,
         })
     }
 }
@@ -81,6 +83,7 @@ impl Encode for FetchResponse {
         self.status.encode(writer);
         self.headers.encode(writer);
         encode_bytes(&self.body, writer);
+        self.kind.encode(writer);
     }
 }
 
@@ -91,6 +94,7 @@ impl Decode for FetchResponse {
             status: u16::decode(reader)?,
             headers: Vec::decode(reader)?,
             body: decode_bytes(reader)?,
+            kind: Decode::decode(reader)?,
         })
     }
 }
@@ -151,9 +155,10 @@ mod tests {
             method: "POST".to_owned(),
             headers: vec![("X-Essai".to_owned(), "oui".to_owned())],
             body: vec![0, 1, 2, 255],
-            origin: Some("https://exemple.test".to_owned()),
             initiator: url.clone(),
-            needs_preflight: true,
+            mode: crate::FetchMode::NoCors,
+            credentials: crate::Credentials::Include,
+            redirect: crate::RedirectMode::Manual,
         };
         assert_eq!(from_bytes::<FetchRequest>(&to_bytes(&request)), Ok(request));
         let response = FetchResponse {
@@ -161,6 +166,7 @@ mod tests {
             status: 404,
             headers: Vec::new(),
             body: b"absent".to_vec(),
+            kind: crate::ResponseKind::Opaque,
         };
         assert_eq!(
             from_bytes::<FetchResponse>(&to_bytes(&response)),

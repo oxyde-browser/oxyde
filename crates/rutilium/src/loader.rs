@@ -473,6 +473,7 @@ pub(crate) fn post_http(
         initiator: None,
         anonymous: crate::network::is_without_cookies(),
         partition: crate::network::cookie_partition(),
+        single: false,
     })
     .map_err(|e| network_error(url, &e))?;
     // Les noms d'en-têtes sont en minuscules.
@@ -499,7 +500,8 @@ pub(crate) fn fetch_for_script_blocking(
 }
 
 /// Exécute une requête `fetch` émise par un script, précédée de sa
-/// pré-vérification CORS si la page la demande. L'échec est décrit par un
+/// pré-vérification CORS s'il en faut une ; chaque redirection est soumise
+/// aux mêmes règles ([`rutilium_content::follow`]). L'échec est décrit par un
 /// message destiné au script (`TypeError`).
 pub(crate) fn fetch_for_script(
     request: &rutilium_content::FetchRequest,
@@ -513,6 +515,7 @@ pub(crate) fn fetch_for_script(
                 status: 200,
                 headers: Vec::new(),
                 body,
+                kind: rutilium_content::ResponseKind::Basic,
             })
             .map_err(|error| error.detail);
     }
@@ -520,47 +523,38 @@ pub(crate) fn fetch_for_script(
     if !matches!(request.url.scheme(), "http" | "https") {
         return Err(format!("protocol '{}' refused", request.url.scheme()));
     }
-    let send = |method: &str, headers: Vec<(String, String)>, body: Vec<u8>| {
+    rutilium_content::follow(request, |step| {
+        let mut headers = step.headers;
+        // Sans `Accept` choisi par le script, la norme Fetch envoie « */* ».
+        if !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
+        {
+            headers.push(("Accept".to_owned(), "*/*".to_owned()));
+        }
+        if step.url.scheme() == "https" {
+            headers.push(("Sec-Fetch-Dest".to_owned(), "empty".to_owned()));
+            headers.push(("Sec-Fetch-Mode".to_owned(), request.mode.name().to_owned()));
+        }
         network::send(&sagenite::HttpRequest {
-            method: method.to_owned(),
-            url: request.url.clone(),
+            method: step.method,
+            url: step.url,
             headers,
-            body,
+            body: step.body,
             initiator: Some(request.initiator.clone()),
-            anonymous: crate::network::is_without_cookies(),
+            anonymous: crate::network::is_without_cookies() || !step.with_cookies,
             partition: crate::network::cookie_partition(),
+            single: true,
         })
         .map(|response| rutilium_content::FetchResponse {
             url: response.url,
             status: response.status,
             headers: response.headers,
             body: response.body,
+            kind: rutilium_content::ResponseKind::Basic,
         })
         .map_err(|e| e.text)
-    };
-    if request.needs_preflight {
-        let answer = send("OPTIONS", request.preflight_headers(), Vec::new())?;
-        rutilium_content::preflight_allows(request, &answer)?;
-    }
-    let mut headers = request.headers.clone();
-    let named = |wanted: &str| {
-        request
-            .headers
-            .iter()
-            .any(|(name, _)| name.eq_ignore_ascii_case(wanted))
-    };
-    // Sans `Accept` choisi par le script, la norme Fetch envoie « */* ».
-    if !named("accept") {
-        headers.push(("Accept".to_owned(), "*/*".to_owned()));
-    }
-    if request.url.scheme() == "https" {
-        headers.push(("Sec-Fetch-Dest".to_owned(), "empty".to_owned()));
-        headers.push(("Sec-Fetch-Mode".to_owned(), "cors".to_owned()));
-    }
-    if let Some(origin) = &request.origin {
-        headers.push(("Origin".to_owned(), origin.clone()));
-    }
-    send(&request.method, headers, request.body.clone())
+    })
 }
 
 /// Loads the style sheets that `page` awaits, then what they import

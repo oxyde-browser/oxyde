@@ -367,6 +367,9 @@
     }
     return value;
   };
+  const SAFE_HEADERS = ["accept", "accept-language", "content-language", "content-type"];
+  const SAFE_TYPE =
+    /^\s*(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\s*(;|$)/i;
   class Request {
     #url; #method; #headers; #signal; #mode; #credentials; #cache; #redirect; #referrer;
     #integrity; #keepalive;
@@ -394,6 +397,18 @@
       this.#headers = new global.Headers(init.headers !== undefined ? init.headers : source ? source.headers : undefined);
       this.#mode = choice(init, "mode", ["same-origin", "no-cors", "cors", "navigate"], source ? source.mode : "cors");
       if (this.#mode === "navigate") throw new TypeError("the 'navigate' mode is not allowed");
+      if (this.#mode === "no-cors") {
+        // Another origin is not asked: nothing out of the ordinary goes there.
+        if (!["GET", "HEAD", "POST"].includes(this.#method)) {
+          throw new TypeError("method '" + this.#method + "' is not allowed in 'no-cors' mode");
+        }
+        for (const name of [...this.#headers.keys()]) {
+          const value = this.#headers.get(name);
+          if (!SAFE_HEADERS.includes(name) || (name === "content-type" && !SAFE_TYPE.test(value))) {
+            this.#headers.delete(name);
+          }
+        }
+      }
       this.#credentials = choice(init, "credentials", ["omit", "same-origin", "include"], source ? source.credentials : "same-origin");
       this.#cache = choice(init, "cache", ["default", "no-store", "reload", "no-cache", "force-cache", "only-if-cached"], source ? source.cache : "default");
       this.#redirect = choice(init, "redirect", ["follow", "error", "manual"], source ? source.redirect : "follow");
@@ -533,6 +548,10 @@
   expose("Response", Response);
 
   // ---- fetch -----------------------------------------------------------------------------
+  const nativeOptions = (request) => ({
+    method: request.method, headers: [...request.headers], mode: request.mode,
+    credentials: request.credentials, redirect: request.redirect,
+  });
   function fetch(input, init) {
     let request;
     try {
@@ -559,7 +578,7 @@
       return Promise.resolve(response);
     }
     const body = bodyOf(request);
-    const options = { method: request.method, headers: [...request.headers] };
+    const options = nativeOptions(request);
     if (body.bytes !== null) {
       options.binaryBody = toBinary(body.bytes);
       body.used = true;
@@ -572,7 +591,7 @@
         status: raw.status, statusText: raw.statusText, headers, type: raw.type, url: raw.url,
         redirected: raw.redirected,
       });
-      const empty = NULL_BODY.includes(raw.status) || raw.type === "opaque";
+      const empty = NULL_BODY.includes(raw.status) || raw.type.startsWith("opaque");
       bodies.set(response, { bytes: empty ? null : fromBinary(raw.binary()), used: false });
       return response;
     });
@@ -597,7 +616,7 @@
       return { status: 200, statusText: "OK", url: request.url, headers, bytes: fromBinary(found[0]) };
     }
     const body = bodyOf(request);
-    const options = { method: request.method, headers: [...request.headers] };
+    const options = nativeOptions(request);
     if (body.bytes !== null) options.binaryBody = toBinary(body.bytes);
     const raw = nativeFetchNow(request.url, options);
     raw.headers.forEach((value, name) => headers.append(name, value));
