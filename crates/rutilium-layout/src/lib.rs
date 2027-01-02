@@ -3574,7 +3574,7 @@ mod tests {
              <div>1.0</div></div></div><div id=b>b</div></div>",
             600.0,
         );
-        let (a, b) = (rect(&doc, &tree, "first"), rect(&doc, &tree, "last"));
+        let (a, b) = (rect(&doc, &tree, "a"), rect(&doc, &tree, "b"));
         assert_eq!((a.x, a.w), (0.0, 300.0));
         assert_eq!((b.x, b.w), (300.0, 300.0));
     }
