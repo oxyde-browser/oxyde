@@ -117,6 +117,8 @@ of the version.
 
 ### Changed
 
+- Reading a property that neither `window` nor `document` has no longer searches the whole page each
+  time, which scripts do thousands of times on the Outlook page of microsoft.com and on YouTube.
 - CSS variables cost less: an element keeps the ones it changes instead of a copy of all those it
   inherits, and an object of a script with eight properties or less no longer carries a hash table.
   On recordings, the Outlook page of microsoft.com shows its content after about 25 s instead of

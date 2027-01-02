@@ -75,3 +75,26 @@ fn unsupported_features_answer_instead_of_throwing() {
          TypeError denied denied refused"
     );
 }
+
+#[test]
+fn named_elements_follow_the_document() {
+    // Each name is read three times: the answer may come from a walk of the
+    // page, or from the list made at the second question.
+    assert_eq!(
+        out("const read = (on, name) => { const r = [1, 2, 3].map(() => on[name]);
+               if (r[0] !== r[1] || r[1] !== r[2]) seen.push('unstable ' + name);
+               return r[0] === undefined ? '-' : r[0].tagName + (r[0].title || ''); };
+             const both = (...names) => seen.push(names.map((n) => read(window, n) + '/' + read(document, n)).join());
+             const box = document.createElement('div'); document.body.append(box);
+             both('zz');
+             box.innerHTML = '<p id=zz title=1></p><img name=zz title=2><img id=only><img id=pic name=q>' +
+               '<object id=ob></object><a name=zz></a><embed name=em>';
+             both('zz', 'only', 'pic', 'q', 'ob', 'em');
+             box.firstChild.id = 'yy'; both('zz', 'yy');
+             box.prepend(box.lastChild); box.querySelector('img').remove(); both('zz', 'em');
+             box.remove(); both('zz', 'ob');
+             document.zz = { tagName: 'own' }; both('zz');"),
+        "-/- P1/IMG2,IMG/-,IMG/IMG,IMG/IMG,OBJECT/OBJECT,EMBED/EMBED IMG2/IMG2,P1/- \
+         -/-,EMBED/EMBED -/-,-/- -/own"
+    );
+}
