@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::ast::BinaryOp;
 use crate::bigint::BigInt;
 use crate::bytecode::UnaryKind;
-use crate::heap::Kind;
+use crate::heap::{Kind, Property, Slot};
 use crate::value::{
     JsStr, PropertyKey, Value, number_to_string, string_to_number, to_int32, to_uint32,
 };
@@ -325,6 +325,9 @@ impl Vm {
 
     /// `value instanceof constructor`.
     pub(crate) fn instance_of(&mut self, value: &Value, constructor: &Value) -> JsResult<bool> {
+        if let Some(answer) = self.plain_instance_of(value, constructor) {
+            return Ok(answer);
+        }
         if constructor.as_object().is_none() {
             return Err(self.type_error("the right-hand side of instanceof is not an object"));
         }
@@ -342,6 +345,66 @@ impl Vm {
             return Err(self.type_error("the right-hand side of instanceof is not a function"));
         }
         self.ordinary_has_instance(value, constructor)
+    }
+
+    /// What `value instanceof constructor` gives when finding it out runs no
+    /// script: a function that nothing gives another `Symbol.hasInstance`,
+    /// whose `prototype` is a stored object, and no proxy on the way. `None`
+    /// leaves the answer to the general way.
+    pub(crate) fn plain_instance_of(&self, value: &Value, constructor: &Value) -> Option<bool> {
+        /// Prototypes looked at; beyond, the general way answers.
+        const WALK: usize = 64;
+        let constructor = constructor.as_object()?;
+        let function = self.heap.get(constructor);
+        if !matches!(
+            function.kind,
+            Kind::Closure(_) | Kind::Native { .. } | Kind::NativeData { .. }
+        ) {
+            return None;
+        }
+        let mut holder = function;
+        let mut left = WALK;
+        loop {
+            match holder.symbols.get(&self.well_known.has_instance) {
+                Some(Property {
+                    slot: Slot::Data(Value::Object(method)),
+                    ..
+                }) if Some(*method) == self.has_instance_function => break,
+                Some(_) => return None,
+                None => {}
+            }
+            let Some(next) = holder.proto else { break };
+            holder = self.heap.get(next);
+            left = left.checked_sub(1)?;
+            if !matches!(
+                holder.kind,
+                Kind::Closure(_) | Kind::Native { .. } | Kind::NativeData { .. } | Kind::Ordinary
+            ) {
+                return None;
+            }
+        }
+        let Some(Property {
+            slot: Slot::Data(Value::Object(proto)),
+            ..
+        }) = function.props.get("prototype")
+        else {
+            return None;
+        };
+        let Some(mut current) = value.as_object() else {
+            return Some(false);
+        };
+        for _ in 0..WALK {
+            let object = self.heap.get(current);
+            if matches!(object.kind, Kind::Proxy(_)) {
+                return None;
+            }
+            match object.proto {
+                Some(next) if next == *proto => return Some(true),
+                Some(next) => current = next,
+                None => return Some(false),
+            }
+        }
+        None
     }
 
     /// `OrdinaryHasInstance` (ECMA-262 §7.3.21).
