@@ -45,6 +45,9 @@ of the version.
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
 - `@property`: a custom property has the initial value, the syntax and the inheritance that the page
   gives it. Style sheets made with Tailwind 4 depend on it for borders, shadows and transforms.
+- `text-overflow: ellipsis` and `-webkit-line-clamp`: a title too long for its box, or for the
+  lines it is given, ends with “…” instead of being sliced or taking all the room it wants.
+  `display: -webkit-box` is understood.
 - Text, blocks and positioned boxes placed directly in a `display: table`, a row or a row group: they
   share an anonymous cell, instead of being one column each (blocks) or missing (text and
   positioned boxes).
@@ -114,6 +117,8 @@ of the version.
 
 ### Changed
 
+- Reading a property that neither `window` nor `document` has no longer searches the whole page each
+  time, which scripts do thousands of times on the Outlook page of microsoft.com and on YouTube.
 - CSS variables cost less: an element keeps the ones it changes instead of a copy of all those it
   inherits, and an object of a script with eight properties or less no longer carries a hash table.
   On recordings, the Outlook page of microsoft.com shows its content after about 25 s instead of

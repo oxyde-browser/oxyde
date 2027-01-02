@@ -15,7 +15,7 @@
 //! property is checked but kept as written: its `em` are those of the element
 //! that uses it, and it jumps in a transition or an animation.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::style::{Rung, discards};
@@ -185,7 +185,8 @@ impl Layers {
     }
 }
 
-type Own = Arc<Table<Arc<str>, Tokens>>;
+/// `None` for a property that has no value, not even its initial one.
+type Own = Arc<Table<Arc<str>, Option<Tokens>>>;
 
 /// Propriétés personnalisées d'un élément, héritage compris. Partagé entre
 /// un élément et ses descendants tant qu'aucun n'en déclare.
@@ -195,6 +196,9 @@ pub struct CustomProperties {
     /// Values of the element itself for the properties that are not
     /// inherited.
     own: Option<Own>,
+    /// Inherited properties that have no value although their rule gives an
+    /// initial one: those of syntax `*` with a reference to nothing.
+    void: Option<Arc<BTreeSet<Arc<str>>>>,
     /// The `@property` rules of the document.
     registry: Option<Arc<Registry>>,
 }
@@ -211,6 +215,7 @@ fn same_shared<T: PartialEq>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
 impl PartialEq for CustomProperties {
     fn eq(&self, other: &Self) -> bool {
         same_shared(self.own.as_ref(), other.own.as_ref())
+            && same_shared(self.void.as_ref(), other.void.as_ref())
             && same_shared(self.registry.as_ref(), other.registry.as_ref())
             && self.inherited == other.inherited
     }
@@ -228,11 +233,18 @@ impl CustomProperties {
     /// Valeur de la propriété `name` (avec ses deux tirets).
     #[must_use]
     pub fn get(&self, name: &str) -> Option<&Tokens> {
-        self.own
-            .as_ref()
-            .and_then(|own| own.get(name))
-            .or_else(|| self.inherited.get(name))
-            .or_else(|| self.rule(name)?.initial.as_ref())
+        if let Some(value) = self.own.as_ref().and_then(|own| own.get(name)) {
+            return value.as_ref();
+        }
+        self.inherited.get(name).or_else(|| self.initial(name))
+    }
+
+    /// The initial value of `name`, unless it was given none at all.
+    fn initial(&self, name: &str) -> Option<&Tokens> {
+        if self.void.as_ref().is_some_and(|void| void.contains(name)) {
+            return None;
+        }
+        self.rule(name)?.initial.as_ref()
     }
 
     fn rule(&self, name: &str) -> Option<&Registration> {
@@ -243,7 +255,7 @@ impl CustomProperties {
     fn passed_on(&self, name: &str) -> Option<&Tokens> {
         match self.rule(name) {
             Some(rule) if !rule.inherits => rule.initial.as_ref(),
-            Some(rule) => self.inherited.get(name).or(rule.initial.as_ref()),
+            Some(_) => self.inherited.get(name).or_else(|| self.initial(name)),
             None => self.inherited.get(name),
         }
     }
@@ -425,6 +437,11 @@ impl Resolver<'_> {
         self.stack.push(name);
         let rule = self.inherited.rule(name);
         let unset = self.inherited.passed_on(name).cloned();
+        // Invalid, a registered property counts as `unset`, save for the
+        // syntax `*`, which has no value then, like one without a rule.
+        let invalid = unset
+            .clone()
+            .filter(|_| rule.is_some_and(|rule| rule.syntax != Syntax::Any));
         let mut result = unset.clone();
         // De la dernière déclaration vers la première, tant que
         // `revert-layer` renvoie à la précédente.
@@ -456,23 +473,22 @@ impl Resolver<'_> {
                     result = rule.and_then(|rule| rule.initial.clone());
                     break;
                 }
-                // Invalid, a registered property counts as `unset`.
                 None => {
-                    result = unset.clone().filter(|_| rule.is_some());
+                    result = invalid.clone();
                     break;
                 }
                 Some(None) => {
                     let fits = substituted
                         .as_deref()
                         .is_some_and(|value| rule.is_none_or(|rule| rule.syntax.accepts(value)));
-                    result = if fits { substituted } else { unset.clone() };
+                    result = if fits { substituted } else { invalid.clone() };
                     break;
                 }
             }
         }
         self.stack.pop();
         if self.cyclic.contains(name) {
-            result = unset.filter(|_| rule.is_some());
+            result = invalid;
         }
         self.done.insert(name, result.clone());
         result
@@ -513,11 +529,26 @@ pub(crate) fn resolve(
     let mut changes: Table<Arc<str>, Option<Tokens>> = Table::default();
     for (name, ..) in own {
         let value = resolver.value(name);
-        if inherited.rule(name).is_some_and(|rule| !rule.inherits) {
-            if let Some(value) = value {
-                Arc::make_mut(resolved.own.get_or_insert_default()).insert(Arc::clone(name), value);
-            }
+        let rule = inherited.rule(name);
+        if rule.is_some_and(|rule| !rule.inherits) {
+            Arc::make_mut(resolved.own.get_or_insert_default()).insert(Arc::clone(name), value);
             continue;
+        }
+        let void = value.is_none() && rule.is_some_and(|rule| rule.initial.is_some());
+        let known = resolved
+            .void
+            .as_ref()
+            .is_some_and(|all| all.contains(&***name));
+        if void != known {
+            let all = Arc::make_mut(resolved.void.get_or_insert_default());
+            if void {
+                all.insert(Arc::clone(name));
+            } else {
+                all.remove(&***name);
+            }
+            if all.is_empty() {
+                resolved.void = None;
+            }
         }
         // A theme often declares again what the element inherits.
         if !same_value(value.as_ref(), inherited.inherited.get(name)) {
@@ -1111,6 +1142,7 @@ mod tests {
                 "syntax: '<color># | none'; inherits: true; initial-value: none",
             ),
             rule("--any", "syntax: '*'; inherits: false"),
+            rule("--all", "syntax: '*'; inherits: true; initial-value: a"),
         ];
         let window = Viewport {
             width: 800.0,
@@ -1141,6 +1173,23 @@ mod tests {
         let asks = resolved(&[("--own", "inherit"), ("--passed", "initial")], &parent);
         assert_eq!(text(&asks, "--own"), text(&parent, "--own"));
         assert_eq!(text(&asks, "--passed").as_deref(), Some("none"));
+        // A reference to nothing: no value for `*`, not even the initial one.
+        let wrong = resolved(
+            &[
+                ("--own", "var(--no)"),
+                ("--any", "var(--no)"),
+                ("--all", "var(--no)"),
+                ("--sum", "var(--any, x) var(--all, y) var(--own, z)"),
+            ],
+            &parent,
+        );
+        assert_eq!(text(&wrong, "--sum").as_deref(), Some("x y 1px"));
+        assert_eq!(text(&parent, "--all").as_deref(), Some("a"));
+        for lost in [&wrong, &resolved(&[("--x", "1")], &wrong)] {
+            assert_eq!(text(lost, "--all"), None);
+        }
+        let back = resolved(&[("--all", "initial")], &wrong);
+        assert_eq!(text(&back, "--all").as_deref(), Some("a"));
     }
 
     #[test]

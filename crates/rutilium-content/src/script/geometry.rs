@@ -850,7 +850,24 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
     };
     let edge_of = |edges: [f32; 4], name: &str| edges[side(name)];
     Some(match name {
+        "display" if style.clamped_lines().is_some() => "flow-root".to_owned(),
+        "display" if style.legacy_box => if style.display == Display::InlineBlock {
+            "-webkit-inline-box"
+        } else {
+            "-webkit-box"
+        }
+        .to_owned(),
         "display" => display_name(style.display).to_owned(),
+        "text-overflow" => if style.ellipsis { "ellipsis" } else { "clip" }.to_owned(),
+        "-webkit-line-clamp" => style
+            .line_clamp
+            .map_or_else(|| "none".to_owned(), |lines| lines.to_string()),
+        "-webkit-box-orient" => if style.box_vertical {
+            "vertical"
+        } else {
+            "horizontal"
+        }
+        .to_owned(),
         "color" => color(style.color),
         "background-color" => color(style.background_color),
         "stop-color" => color(style.stop_color),
@@ -1227,6 +1244,9 @@ pub(super) fn get_computed_style(vm: &mut Vm, _this: &Value, args: &[Value]) -> 
 /// ne demande que le calcul des styles, pas la mise en page.
 const STYLE_ONLY: &[&str] = &[
     "display",
+    "text-overflow",
+    "-webkit-line-clamp",
+    "-webkit-box-orient",
     "visibility",
     "position",
     "float",
@@ -1446,6 +1466,7 @@ const COMPUTED_NAMES: &[&str] = &[
     "stroke-opacity",
     "stroke-width",
     "text-align",
+    "text-overflow",
     "top",
     "transform",
     "transform-origin",
@@ -1458,6 +1479,8 @@ const COMPUTED_NAMES: &[&str] = &[
     "white-space",
     "width",
     "z-index",
+    "-webkit-box-orient",
+    "-webkit-line-clamp",
 ];
 
 /// Propriété `key` d'un objet rendu par `getComputedStyle`.
