@@ -4471,6 +4471,33 @@ mod tests {
     }
 
     #[test]
+    fn reversed_lines_start_from_the_far_side() {
+        let place = |container: &str, child: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>body{{margin:0}}div{{display:flex;width:200px;height:100px;{container}}}\
+                     i{{width:20px;height:10px;{child}}}</style><div><i id=a></i></div>"
+                ),
+                400.0,
+            );
+            (rect(&doc, &tree, "a").x, rect(&doc, &tree, "a").y)
+        };
+        let wrap = "flex-wrap:wrap-reverse";
+        assert_eq!(place(wrap, ""), (0.0, 90.0));
+        assert_eq!(place(wrap, "align-self:flex-end"), (0.0, 0.0));
+        assert_eq!(place(wrap, "align-self:end;margin-bottom:5px"), (0.0, 85.0));
+        let row = "flex-direction:row-reverse";
+        assert_eq!(place(row, "margin:0 10px 0 30px"), (170.0, 0.0));
+        let end = format!("{row};justify-content:end");
+        assert_eq!(place(&end, ""), (180.0, 0.0));
+        let left = format!("{row};justify-content:left");
+        assert_eq!(place(&left, ""), (0.0, 0.0));
+        let center = "align-items:center";
+        assert_eq!(place(center, "align-self:auto"), (0.0, 45.0));
+        assert_eq!(place(center, "align-self:normal"), (0.0, 0.0));
+    }
+
+    #[test]
     fn the_clearance_of_an_empty_box_covers_its_margin_before_a_line() {
         let (doc, tree) = layout(
             "<style>body{margin:0}</style><div id=a><span style='float:left;height:100px'></span>\
