@@ -424,6 +424,12 @@ fn is_baseline(value: &Value) -> bool {
     matches!(value, Value::Ident(word) if word.ends_with("baseline"))
 }
 
+/// True for an alignment that only the horizontal axis has.
+fn is_horizontal(value: &Value) -> bool {
+    matches!(value, Value::Ident(word)
+        if word == "legacy" || word.ends_with("left") || word.ends_with("right"))
+}
+
 /// Alignments written one after the other (CSS Box Alignment): a word of
 /// `allowed`, a baseline, or a position after `safe` or `unsafe`.
 fn alignments(tokens: &[Token], allowed: &[&str]) -> Option<Vec<Value>> {
@@ -1977,7 +1983,7 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
         ),
         "align-content" => single(
             Longhand::AlignContent,
-            alignment(tokens, CONTENT_ALIGNMENTS),
+            alignment(tokens, CONTENT_ALIGNMENTS).filter(|value| !is_horizontal(value)),
         ),
         "align-items" => single(Longhand::AlignItems, alignment(tokens, ITEM_ALIGNMENTS)),
         "align-self" => single(Longhand::AlignSelf, alignment(tokens, ITEM_ALIGNMENTS)),
@@ -2183,6 +2189,7 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                 return Some(vec![(block, w.clone()), (inline, w)]);
             }
             match alignments(tokens, allowed)?.as_slice() {
+                [first, ..] if is_horizontal(first) => None,
                 // `justify-content` has no baseline: it takes `start`.
                 [both] if inline == Longhand::JustifyContent && is_baseline(both) => Some(vec![
                     (block, both.clone()),
@@ -2383,5 +2390,20 @@ mod tests {
         assert_eq!(d[0].value, Value::Color(Color::rgb(0x0e, 0x11, 0x16)));
         let d = decls("background: linear-gradient(red, blue)");
         assert_eq!(d[0].value, Value::Color(Color::TRANSPARENT));
+    }
+
+    #[test]
+    fn the_vertical_axis_has_no_left_nor_right() {
+        for (name, value, known) in [
+            ("align-content", "left", false),
+            ("align-content", "safe end", true),
+            ("justify-content", "unsafe right", true),
+            ("place-content", "unsafe right", false),
+            ("place-content", "center right", true),
+            ("place-items", "left", false),
+            ("place-self", "legacy center", false),
+        ] {
+            assert_eq!(crate::supports(name, value), known, "{name}: {value}");
+        }
     }
 }
