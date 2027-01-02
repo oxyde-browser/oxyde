@@ -14,7 +14,7 @@
 
 use std::sync::Arc;
 
-use brookite::{Alignment, ComputedStyle, FlexWrap, Overflow, Position, Size};
+use brookite::{Alignment, ComputedStyle, FlexWrap, Overflow, Size};
 use rutilium_dom::NodeId;
 
 use crate::{
@@ -416,9 +416,10 @@ impl Engine<'_> {
                     (x + cross_final, y + main_final)
                 };
                 if let Some(fragment) = item.fragment.take() {
+                    let (rx, ry) = crate::relative_offset(&item.style, (width, height));
                     let (dx, dy) = (
-                        target_x - fragment.border_box.x,
-                        target_y - fragment.border_box.y,
+                        target_x - fragment.border_box.x + rx,
+                        target_y - fragment.border_box.y + ry,
                     );
                     let mut fragment = Fragment::Box(fragment);
                     fragment.translate(dx, dy);
@@ -427,19 +428,6 @@ impl Engine<'_> {
                         waiting.static_x += dx;
                         waiting.static_y += dy;
                         self.out_of_flow.push(waiting);
-                    }
-                    // Décalage relatif de l'élément lui-même.
-                    if item.style.position == Position::Relative {
-                        let inset = item.style.inset;
-                        let rx = inset
-                            .left
-                            .resolve(width)
-                            .or_else(|| inset.right.resolve(width).map(|r| -r))
-                            .unwrap_or(0.0);
-                        let ry = resolve_height(inset.top, height)
-                            .or_else(|| resolve_height(inset.bottom, height).map(|b| -b))
-                            .unwrap_or(0.0);
-                        fragment.translate(rx, ry);
                     }
                     placed.push((*index, fragment));
                 }

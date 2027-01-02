@@ -187,9 +187,10 @@ fn collect(
                 let metrics = line.metrics();
                 for item in line.items() {
                     if let PositionedLayoutItem::GlyphRun(run) = item {
+                        let (dx, dy) = t.shifts.of(run.style().brush.node);
                         let rect = Rect {
-                            x: t.x + run.offset(),
-                            y: t.y + metrics.block_min_coord,
+                            x: t.x + run.offset() + dx,
+                            y: t.y + metrics.block_min_coord + dy,
                             w: run.advance(),
                             h: metrics.block_max_coord - metrics.block_min_coord,
                         };

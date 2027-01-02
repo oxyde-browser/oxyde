@@ -21,7 +21,10 @@ use std::sync::Arc;
 use brookite::{BorderStyle, ComputedStyle, Display, Edges, Float, Size, VerticalAlign};
 use rutilium_dom::NodeId;
 
-use crate::{BoxFragment, Engine, Fragment, OutOfFlow, Rect, Space, Width, edges_px, fitting, px};
+use crate::{
+    BoxFragment, Engine, Fragment, OutOfFlow, Rect, Space, Width, edges_px, fitting, px,
+    relative_offset,
+};
 
 /// Nombre maximal de colonnes d'un tableau.
 const MAX_COLUMNS: usize = 1000;
@@ -1443,6 +1446,12 @@ impl Engine<'_> {
             cursor += h + bottom + vs;
         }
 
+        // Style of the group of each row.
+        let moved_groups: Vec<Option<Arc<ComputedStyle>>> = groups
+            .iter()
+            .flat_map(|group| group.rows.clone().map(|_| group.style.clone()))
+            .collect();
+
         // Seconde passe : chaque cellule prend la hauteur de ses rangées et
         // son contenu s'aligne verticalement.
         let mut row_children: Vec<Vec<Fragment>> = rows.iter().map(|_| Vec::new()).collect();
@@ -1509,13 +1518,21 @@ impl Engine<'_> {
                 (_, Some(baseline)) => (row_baseline[cell.row] - baseline).clamp(0.0, free),
                 _ => 0.0,
             };
-            shift(&mut item.fragment, 0.0, top);
+            // `position: relative` moves the cell, and its row and group do.
+            let (dx, dy) = [Some(&cell.style), rows[cell.row].style.as_ref()]
+                .into_iter()
+                .flatten()
+                .chain(moved_groups[cell.row].as_ref())
+                .map(|style| relative_offset(style, (width, height)))
+                .fold((0.0, 0.0), |sum, own| (sum.0 + own.0, sum.1 + own.1));
+            shift(&mut item.fragment, dx, top + dy);
             for child in Arc::make_mut(&mut item.fragment.children) {
                 child.translate(0.0, offset);
             }
             item.fragment.border_box.h = total.max(item.natural);
             for mut waiting in item.out_of_flow {
-                waiting.static_y += top + offset;
+                waiting.static_x += dx;
+                waiting.static_y += top + offset + dy;
                 self.out_of_flow.push(waiting);
             }
             row_children[cell.row].push(Fragment::Box(item.fragment));
@@ -1538,18 +1555,21 @@ impl Engine<'_> {
         }
         for group in groups {
             let mut children = Vec::new();
+            let moved = |style: &ComputedStyle| relative_offset(style, (width, height));
+            let (group_x, group_y) = group.style.as_deref().map(moved).unwrap_or_default();
             for r in group.rows.clone() {
                 let cells = std::mem::take(&mut row_children[r]);
                 match &row_styles[r] {
                     Some(style) => {
                         let (top, bottom) = row_border[r];
+                        let (dx, dy) = moved(style);
                         children.push(Fragment::Box(BoxFragment {
                             forgotten: None,
                             node: rows[r].node,
                             style: Arc::clone(style),
                             border_box: Rect {
-                                x: grid_x,
-                                y: row_y[r] - top,
+                                x: grid_x + group_x + dx,
+                                y: row_y[r] - top + group_y + dy,
                                 w: grid_w,
                                 h: row_h[r] + top + bottom,
                             },
@@ -1569,8 +1589,8 @@ impl Engine<'_> {
                         node: group.node,
                         style: without_borders(style, [true; 4]),
                         border_box: Rect {
-                            x: grid_x,
-                            y: top,
+                            x: grid_x + group_x,
+                            y: top + group_y,
                             w: grid_w,
                             h: bottom - top,
                         },

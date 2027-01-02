@@ -207,8 +207,10 @@ impl Engine<'_> {
         let dx = outer_x + margin.left - fragment.border_box.x;
         let dy = top + margin.top - fragment.border_box.y;
         let mut fragment = Fragment::Box(fragment);
-        fragment.translate(dx, dy);
-        self.shift_out_of_flow(waiting, dx, dy);
+        // Its place among the floats is the one it has without its offset.
+        let (rx, ry) = crate::relative_offset(style, (width, cb_h));
+        fragment.translate(dx + rx, dy + ry);
+        self.shift_out_of_flow(waiting, dx + rx, dy + ry);
         self.floats.push(FloatBox {
             rect: Rect {
                 x: outer_x,
