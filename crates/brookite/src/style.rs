@@ -590,6 +590,8 @@ pub struct ComputedStyle {
     pub container_name: Option<Arc<[String]>>,
     /// `visibility`
     pub visibility: Visibility,
+    /// False for `pointer-events: none`; the other values are not told apart.
+    pub pointer_events: bool,
     /// `opacity`
     pub opacity: f32,
     /// `flex-direction`
@@ -789,6 +791,7 @@ impl ComputedStyle {
             container_type: ContainerType::Normal,
             container_name: None,
             visibility: Visibility::Visible,
+            pointer_events: true,
             opacity: 1.0,
             flex_direction: FlexDirection::Row,
             flex_wrap: FlexWrap::NoWrap,
@@ -853,6 +856,13 @@ impl ComputedStyle {
     #[must_use]
     pub fn is_positioned(&self) -> bool {
         self.position != Position::Static
+    }
+
+    /// True if the pointer can reach the box: it is visible, and
+    /// `pointer-events` does not let the pointer through.
+    #[must_use]
+    pub fn takes_pointer(&self) -> bool {
+        self.pointer_events && self.visibility == Visibility::Visible
     }
 
     /// Whether the box takes its place among the positioned boxes of its
@@ -1043,6 +1053,7 @@ impl ComputedStyle {
             line_through: parent.line_through,
             list_style: parent.list_style,
             visibility: parent.visibility,
+            pointer_events: parent.pointer_events,
             border_spacing: parent.border_spacing,
             border_collapse: parent.border_collapse,
             caption_bottom: parent.caption_bottom,
@@ -1266,6 +1277,7 @@ fn is_inherited(property: Longhand) -> bool {
             | Longhand::OverflowWrap
             | Longhand::ListStyleType
             | Longhand::Visibility
+            | Longhand::PointerEvents
             | Longhand::BorderSpacingH
             | Longhand::BorderSpacingV
             | Longhand::BorderCollapse
@@ -1466,6 +1478,7 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         Longhand::ContainerType => style.container_type = from.container_type,
         Longhand::ContainerName => style.container_name.clone_from(&from.container_name),
         Longhand::Visibility => style.visibility = from.visibility,
+        Longhand::PointerEvents => style.pointer_events = from.pointer_events,
         Longhand::Opacity => style.opacity = from.opacity,
         Longhand::FlexDirection => style.flex_direction = from.flex_direction,
         Longhand::FlexWrap => style.flex_wrap = from.flex_wrap,
@@ -2173,6 +2186,7 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 style.overflow_y = overflow;
             }
         }
+        Longhand::PointerEvents => style.pointer_events = ident != "none",
         Longhand::Visibility => {
             style.visibility = match ident {
                 "hidden" => Visibility::Hidden,

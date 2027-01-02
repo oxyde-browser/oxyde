@@ -13,7 +13,7 @@ use brookite::{
 use rutilium_layout::BoxFragment;
 
 use crate::corners::inside;
-use crate::{DisplayItem, DisplayList, Radii, Rect, content_rect, outline};
+use crate::{DisplayItem, DisplayList, Radii, Rect, content_box, outline};
 
 /// Nombre maximal de tuiles dessinées pour une couche répétée.
 const MAX_TILES: usize = 4096;
@@ -70,7 +70,7 @@ pub(crate) fn box_rect(b: &BoxFragment, which: BgBox) -> (Rect, Radii) {
             radii.inset([bw.top, bw.right, bw.bottom, bw.left]),
         ),
         BgBox::Content => {
-            let content = content_rect(b);
+            let content = content_box(b);
             let (dx, dy) = (content.x - r.x, content.y - r.y);
             let edges = [dy, r.w - content.w - dx, r.h - content.h - dy, dx];
             (content, radii.inset(edges))

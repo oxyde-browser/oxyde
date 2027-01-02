@@ -9,7 +9,7 @@
 //! - pour `flex` et `grid`, voir les modules [`flex`] et [`grid`] ;
 //! - tableaux : voir le module [`table`] ; des cellules hors de tout tableau s'empilent ;
 //! - pas de flottants (`float`) ; `position: sticky` est mis en page comme `relative` sans décalage, et retenu dans la
-//!   partie visible à la composition (`rutilium_paint::Sticky`) ;
+//!   partie visible à la composition ([`Sticky`]) ;
 //! - une boîte positionnée est peinte après le contenu de son bloc conteneur,
 //!   sans tenir compte de `z-index` ;
 //! - un élément en ligne contenant un bloc est traité comme un bloc ;
@@ -24,15 +24,19 @@ mod find;
 mod flex;
 mod floats;
 mod grid;
+mod hit;
 mod margins;
 mod selection;
+mod sticky;
 mod table;
 
 pub use cache::LayoutCache;
 pub use controls::{PASSWORD_MASK, area_caret_at, field_caret_at};
 pub use ellipsis::{Cuts, LineCut};
 pub use find::{MAX_MATCHES, TextMatch, clip_around, find_matches, find_text};
+pub use hit::{ScrollOffsets, hit_test, hit_test_scrolled, hits, stacks};
 pub use selection::{TextSelection, select_all, select_between, select_word};
+pub use sticky::{Holder, Sticky, content_box};
 
 use std::fmt::Write as _;
 use std::sync::Arc;
@@ -227,11 +231,16 @@ pub struct LayoutTree {
     pub width: f32,
     /// Hauteur du contenu.
     pub height: f32,
+    /// Width and height of the window the page was laid out for.
+    pub viewport: (f32, f32),
     /// Rang de chaque nœud dans l'ordre du document (arbre aplati), par
     /// index de nœud ; `u32::MAX` pour un nœud hors du document. La peinture
     /// s'en sert pour ordonner les boîtes positionnées, que la mise en page
     /// range sous leur bloc conteneur et non à leur place dans l'arbre.
     pub order: Vec<u32>,
+    /// Nodes of the generated content that the document does not know, by
+    /// index, and the element of the document each belongs to.
+    pub generated: std::collections::HashMap<u32, NodeId>,
     /// The `<body>` of the document, child of the root element: the canvas
     /// takes its background when the root element has none.
     pub body: Option<NodeId>,
@@ -419,6 +428,8 @@ pub fn layout_document_cached(
         root: root.map(Fragment::Box),
         width: viewport.width,
         height,
+        viewport: (viewport.width, viewport.height),
+        generated: std::collections::HashMap::new(),
     }
 }
 
@@ -452,48 +463,6 @@ fn document_order(doc: &Document, styles: &StyleMap) -> Vec<u32> {
     order
 }
 
-/// Enfants d'une boîte dans l'ordre où ils se peignent (CSS 2, annexe E,
-/// en version simplifiée) : les boîtes positionnées d'indice `z-index`
-/// négatif, puis le contenu ordinaire, puis les boîtes positionnées d'indice
-/// nul ou positif ; à indice égal, l'ordre du document, donné par `order`
-/// ([`LayoutTree::order`]).
-///
-/// LIMITE : l'ordre est établi entre les enfants directs d'une boîte, pas à
-/// l'échelle de tout un contexte d'empilement. La peinture, elle, ordonne
-/// le contexte entier (`rutilium_paint`) ; cette fonction ne sert plus qu'à
-/// chercher la boîte sous un point, qui peut donc différer de la boîte
-/// peinte au-dessus quand des boîtes positionnées se recouvrent.
-#[must_use]
-pub fn paint_order<'a>(children: &'a [Fragment], order: &[u32]) -> Vec<&'a Fragment> {
-    // Une boîte transformée s'empile comme une boîte positionnée.
-    let layer = |fragment: &Fragment| match fragment {
-        Fragment::Box(b)
-            if b.style.is_positioned()
-                || b.style.is_stacked_item()
-                || b.style.holds_out_of_flow() =>
-        {
-            Some((b.style.z_index.unwrap_or(0), b.rank(order)))
-        }
-        _ => None,
-    };
-    let mut below: Vec<((i32, u32), &Fragment)> = Vec::new();
-    let mut above: Vec<((i32, u32), &Fragment)> = Vec::new();
-    let mut ordered: Vec<&Fragment> = Vec::with_capacity(children.len());
-    for child in children {
-        match layer(child) {
-            Some(z) if z.0 < 0 => below.push((z, child)),
-            Some(z) => above.push((z, child)),
-            None => ordered.push(child),
-        }
-    }
-    below.sort_by_key(|(z, _)| *z);
-    above.sort_by_key(|(z, _)| *z);
-    let mut out: Vec<&Fragment> = below.into_iter().map(|(_, f)| f).collect();
-    out.append(&mut ordered);
-    out.extend(above.into_iter().map(|(_, f)| f));
-    out
-}
-
 /// Transformation (`transform`) de la boîte `b`, en coordonnées de page ;
 /// `None` si elle n'est pas transformée.
 #[must_use]
@@ -507,9 +476,6 @@ pub fn box_transform(b: &BoxFragment) -> Option<brookite::Affine> {
             .then_inner(Affine::translate(-rect.x, -rect.y)),
     )
 }
-
-/// Décalage de défilement d'un élément ; `None` désigne la fenêtre.
-pub type ScrollOffsets<'a> = &'a dyn Fn(Option<NodeId>) -> (f32, f32);
 
 /// Vrai si la boîte découpe son contenu (`overflow` autre que `visible`).
 #[must_use]
@@ -528,6 +494,21 @@ pub fn padding_box(b: &BoxFragment) -> Rect {
         w: (b.border_box.w - bw.left - bw.right).max(0.0),
         h: (b.border_box.h - bw.top - bw.bottom).max(0.0),
     }
+}
+
+/// Where `b` lets its content show: its padding box, without limit on an axis
+/// whose `overflow` is `visible`, next to `clip` on the other.
+#[must_use]
+pub fn clip_rect(b: &BoxFragment) -> Rect {
+    const FAR: f32 = 1.0e5;
+    let mut rect = padding_box(b);
+    if b.style.overflow_x == brookite::Overflow::Visible {
+        (rect.x, rect.w) = (rect.x - FAR, rect.w + 2.0 * FAR);
+    }
+    if b.style.overflow_y == brookite::Overflow::Visible {
+        (rect.y, rect.h) = (rect.y - FAR, rect.h + 2.0 * FAR);
+    }
+    rect
 }
 
 /// Taille du contenu défilable de `b`, mesurée depuis le coin de sa boîte de
@@ -567,133 +548,6 @@ pub fn scrollable_extent(b: &BoxFragment) -> (f32, f32) {
         reach(child, &mut right, &mut bottom);
     }
     (right - port.x, bottom - port.y)
-}
-
-/// Nœud du document situé au point (`x`, `y`) de la page, le plus profond.
-#[must_use]
-pub fn hit_test(doc: &Document, tree: &LayoutTree, x: f32, y: f32) -> Option<NodeId> {
-    hit_test_scrolled(doc, tree, x, y, &|_| (0.0, 0.0))
-}
-
-/// Comme [`hit_test`], le contenu des boîtes défilantes étant décalé de
-/// `scroll` ; (`x`, `y`) est un point de la page, défilement de la fenêtre
-/// compris.
-#[must_use]
-pub fn hit_test_scrolled(
-    doc: &Document,
-    tree: &LayoutTree,
-    x: f32,
-    y: f32,
-    scroll: ScrollOffsets<'_>,
-) -> Option<NodeId> {
-    hit_fragment(doc, &tree.order, tree.root.as_ref()?, x, y, scroll)
-}
-
-/// Nœud atteint au point (`x`, `y`) dans les boîtes fixes de `fragment` et de
-/// sa descendance : elles échappent au découpage de leurs ancêtres, leur
-/// bloc conteneur étant la fenêtre.
-///
-/// LIMITE : un ancêtre transformé, qui devrait les contenir, est ignoré.
-fn hit_fixed(
-    doc: &Document,
-    order: &[u32],
-    fragment: &Fragment,
-    x: f32,
-    y: f32,
-    scroll: ScrollOffsets<'_>,
-) -> Option<NodeId> {
-    match fragment {
-        Fragment::Box(b) if b.style.position == Position::Fixed => {
-            hit_fragment(doc, order, fragment, x, y, scroll)
-        }
-        Fragment::Box(b) => paint_order(&b.children, order)
-            .into_iter()
-            .rev()
-            .find_map(|c| hit_fixed(doc, order, c, x, y, scroll)),
-        Fragment::Text(t) => t
-            .boxes
-            .iter()
-            .rev()
-            .find_map(|c| hit_fixed(doc, order, c, x, y, scroll)),
-    }
-}
-
-/// Node reached at the point (`x`, `y`) in `fragment`, `order` being that of
-/// the tree.
-fn hit_fragment(
-    doc: &Document,
-    order: &[u32],
-    fragment: &Fragment,
-    x: f32,
-    y: f32,
-    scroll: ScrollOffsets<'_>,
-) -> Option<NodeId> {
-    match fragment {
-        Fragment::Box(b) => {
-            // Une boîte fixe ne suit pas le défilement de la fenêtre.
-            let (x, y) = if b.style.position == Position::Fixed {
-                let (sx, sy) = scroll(None);
-                (x - sx, y - sy)
-            } else {
-                (x, y)
-            };
-            // Boîte transformée : le point est ramené dans son repère d'origine.
-            let (x, y) = match box_transform(b) {
-                Some(matrix) => matrix.inverse()?.apply(x, y),
-                None => (x, y),
-            };
-            let own = || b.border_box.contains(x, y).then_some(b.node).flatten();
-            // Boîte qui découpe : son contenu n'est atteint qu'à travers elle,
-            // décalé de son défilement.
-            let (cx, cy) = if clips_content(&b.style) {
-                if !padding_box(b).contains(x, y) {
-                    // Hors de la boîte, seules ses descendantes fixes restent
-                    // atteignables : c'est la fenêtre qui les contient.
-                    return paint_order(&b.children, order)
-                        .into_iter()
-                        .rev()
-                        .find_map(|c| hit_fixed(doc, order, c, x, y, scroll))
-                        .or_else(own);
-                }
-                let (sx, sy) = b.node.map_or((0.0, 0.0), |node| scroll(Some(node)));
-                (x + sx, y + sy)
-            } else {
-                // Les enfants peuvent déborder de leur parent : on les teste toujours.
-                (x, y)
-            };
-            paint_order(&b.children, order)
-                .into_iter()
-                .rev()
-                .find_map(|c| hit_fragment(doc, order, c, cx, cy, scroll))
-                .or_else(own)
-        }
-        Fragment::Text(t) => {
-            if let Some(hit) = t
-                .boxes
-                .iter()
-                .rev()
-                .find_map(|c| hit_fragment(doc, order, c, x, y, scroll))
-            {
-                return Some(hit);
-            }
-            let (lx, ly) = (x - t.x, y - t.y);
-            for line in t.layout.lines() {
-                let m = line.metrics();
-                if ly < m.block_min_coord || ly >= m.block_max_coord {
-                    continue;
-                }
-                for item in line.items() {
-                    if let PositionedLayoutItem::GlyphRun(run) = item
-                        && lx >= run.offset()
-                        && lx < run.offset() + run.advance()
-                    {
-                        return doc.id_from_index(run.style().brush.node as usize);
-                    }
-                }
-            }
-            None
-        }
-    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -1280,6 +1134,7 @@ fn brush(style: &ComputedStyle, node: NodeId, with_background: bool) -> TextBrus
             [0; 4]
         },
         node: u32::try_from(node.index()).unwrap_or(0),
+        inert: !style.takes_pointer(),
     }
 }
 

@@ -728,6 +728,7 @@ impl Painter<'_> {
                 color: [c.r, c.g, c.b, c.a],
                 background: [0; 4],
                 node: 0,
+                inert: true,
             },
             line_height: LineHeight::FontSizeRelative(label.line),
             text_wrap_mode: if wrap.is_some() {
