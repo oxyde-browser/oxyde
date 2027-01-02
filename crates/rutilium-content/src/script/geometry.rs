@@ -20,7 +20,9 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anatase::{JsResult, Value, Vm};
-use brookite::{BorderStyle, Color, ComputedStyle, Display, LineHeight, Size, StyleMap, TextAlign};
+use brookite::{
+    BorderStyle, Color, ComputedStyle, Display, Float, LineHeight, Size, StyleMap, TextAlign,
+};
 use rutilium_dom::{Document, NodeId};
 use rutilium_layout::{Fragment, Holder, LayoutTree, Rect};
 use rutilium_text::TextContext;
@@ -1096,6 +1098,45 @@ fn radius_text(value: Size) -> String {
     }
 }
 
+/// True if the children of the box are blocks, whatever their `display`.
+fn makes_blocks(style: &ComputedStyle) -> bool {
+    !style.legacy_box && (style.flex_container || style.grid_container)
+}
+
+/// Computed value of `display`; `item` if the parent is a flex or a grid
+/// container. A floating box, one out of the flow and an item are blocks.
+fn computed_display(style: &ComputedStyle, item: bool) -> &'static str {
+    let block = item || style.is_out_of_flow() || style.float != Float::None;
+    if style.clamped_lines().is_some() {
+        return "flow-root";
+    }
+    let inline = style.display == Display::InlineBlock && !block;
+    let (inside, inline_inside) = if style.legacy_box {
+        ("-webkit-box", "-webkit-inline-box")
+    } else if style.flex_container {
+        ("flex", "inline-flex")
+    } else if style.grid_container {
+        ("grid", "inline-grid")
+    } else if style.flow_root && style.display == Display::Block {
+        ("flow-root", "flow-root")
+    } else {
+        return match style.display {
+            Display::None | Display::Contents | Display::ListItem | Display::Table => {
+                display_name(style.display)
+            }
+            _ if block => "block",
+            display => display_name(display),
+        };
+    };
+    if style.display == Display::None {
+        "none"
+    } else if inline {
+        inline_inside
+    } else {
+        inside
+    }
+}
+
 fn display_name(display: Display) -> &'static str {
     match display {
         Display::None => "none",
@@ -1224,14 +1265,6 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
     };
     let edge_of = |edges: [f32; 4], name: &str| edges[side(name)];
     Some(match name {
-        "display" if style.clamped_lines().is_some() => "flow-root".to_owned(),
-        "display" if style.legacy_box => if style.display == Display::InlineBlock {
-            "-webkit-inline-box"
-        } else {
-            "-webkit-box"
-        }
-        .to_owned(),
-        "display" => display_name(style.display).to_owned(),
         "text-overflow" => if style.ellipsis { "ellipsis" } else { "clip" }.to_owned(),
         "-webkit-line-clamp" => style
             .line_clamp
@@ -1729,6 +1762,12 @@ fn computed_value(vm: &mut Vm, data: u64, name: &str) -> Option<String> {
     }
     if STYLE_ONLY.contains(&name) {
         let style = style_only(vm, node)?;
+        if name == "display" {
+            let parent = host(vm)?.doc.flat_parent(node);
+            let parent = parent.and_then(|parent| style_only(vm, parent));
+            let item = parent.is_some_and(|parent| makes_blocks(&parent));
+            return Some(computed_display(&style, item).to_owned());
+        }
         return resolved(&style, None, 0.0, name);
     }
     let seen = seen(vm, node)?;
@@ -1770,6 +1809,17 @@ fn computed_value(vm: &mut Vm, data: u64, name: &str) -> Option<String> {
             )
         })
         .unwrap_or(geometry.viewport.0);
+    // An inline box that is made a block has a width and a height.
+    if style.display == Display::Inline {
+        let parent = doc.flat_parent(node);
+        let parent = parent.and_then(|parent| geometry.styles.get(parent));
+        let item = parent.is_some_and(|parent| makes_blocks(parent));
+        if computed_display(style, item) == "block" {
+            let mut block = ComputedStyle::clone(style);
+            block.display = Display::Block;
+            return resolved(&block, rect, base, name);
+        }
+    }
     resolved(style, rect, base, name)
 }
 

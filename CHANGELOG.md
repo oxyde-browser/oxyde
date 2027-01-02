@@ -59,6 +59,8 @@ of the version.
   inline block by that of a block over it; a `z-index` counts through a positioned box that has none;
   a menu or a dialog in `position: fixed` stays under what covers the box it is written in, and is as
   translucent as that box. Clicks follow the same order.
+- `getComputedStyle` gives the `display` of the box that is made: `block` for a floating `span`, `flex`
+  for an `inline-flex` item; and the width and height of such a box.
 - `all`, `revert` and `transition-behavior: allow-discrete`. A transition no longer delays a change
   between keywords, and shadows change little by little.
 - A box fitted to its content is no longer rounded up to a whole pixel: items that fit on a line no
