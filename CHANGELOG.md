@@ -396,6 +396,9 @@ of the version.
   service-public.fr were cut into pieces set side by side.
 - An SVG picture that only has a `viewBox`, as wide as a container that fits its content, is 300 pixels
   wide: the logo of service-public.fr did not show.
+- Elements in `display: table-cell` or `table-row` without a table around them stand side by side, in a
+  table of their own: each one took a line. The cookie banner of microsoft.com had its icon above its
+  text.
 
 ## 0.1.0-alpha.1 — unreleased
 
