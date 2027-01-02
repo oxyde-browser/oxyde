@@ -217,6 +217,9 @@ of the version.
 
 ### Fixed
 
+- A long page no longer leaves the window black (from about half a megabyte of text) nor stops the
+  browser (from about one): what the window does not show is no longer sent to the graphics card,
+  and a page that piles up more than the card can hold loses its last items only.
 - An event of the browser could be freed from memory while its listeners ran, if the page had
   replaced `window.event`: the next listener received another object.
 - Style sheets and images inside a `<template>` no longer count for the page.
