@@ -145,7 +145,7 @@ impl<L: Copy> TransformFunction<L> {
 }
 
 /// Angle en radians.
-fn angle(token: &Token) -> Option<f32> {
+pub(crate) fn angle(token: &Token) -> Option<f32> {
     match token {
         Token::Number(v) if *v == 0.0 => Some(0.0),
         Token::Dimension(v, unit) => match unit.as_str() {
@@ -160,7 +160,7 @@ fn angle(token: &Token) -> Option<f32> {
 }
 
 /// Nombre ; un pourcentage vaut sa fraction (`scale(50%)`).
-fn number(token: &Token) -> Option<f32> {
+pub(crate) fn number(token: &Token) -> Option<f32> {
     match token {
         Token::Number(v) => Some(*v),
         Token::Percentage(v) => Some(v / 100.0),

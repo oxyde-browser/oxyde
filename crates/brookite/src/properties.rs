@@ -124,6 +124,8 @@ pub enum Longhand {
     VerticalAlign,
     AspectRatio,
     Transform,
+    /// `filter`
+    Filter,
     Translate,
     Rotate,
     Scale,
@@ -255,6 +257,8 @@ pub enum Value {
     Paint(crate::svg::SvgPaint),
     /// Fonctions de transformation ; liste vide pour `none`.
     Transform(Vec<crate::transform::TransformFunction<Length>>),
+    /// `filter`; an empty list for `none`.
+    Filter(Vec<crate::filter::Filter<Length>>),
     /// Liste de noms ou de mots-clés (`animation-name`, `transition-property`…).
     Names(Vec<String>),
     /// Liste de durées, en millisecondes.
@@ -1668,6 +1672,10 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
         "transform" | "-webkit-transform" => single(
             Longhand::Transform,
             crate::transform::parse_transform(tokens).map(Value::Transform),
+        ),
+        "filter" | "-webkit-filter" => single(
+            Longhand::Filter,
+            crate::filter::parse_filter(tokens).map(Value::Filter),
         ),
         "transform-box" => single(
             Longhand::TransformBox,
