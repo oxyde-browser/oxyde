@@ -346,17 +346,18 @@ impl Vm {
             } => (*buffer, *offset, length.map(Some)),
             _ => return None,
         };
-        let left = self.buffer(buffer)?.len().checked_sub(offset)?;
-        let length = match length {
-            Some(length) => length.filter(|n| *n <= left)?,
-            None => left,
-        };
-        Some((buffer, offset, length))
+        let left = self.buffer(buffer)?.len().checked_sub(offset);
+        Some(match (left, length) {
+            (Some(left), None) => (buffer, offset, left),
+            (Some(left), Some(Some(length))) if length <= left => (buffer, offset, length),
+            // Out of a buffer that shrank or was detached.
+            _ => (buffer, 0, 0),
+        })
     }
 
-    /// Bytes of `value`, an `ArrayBuffer` or a view (typed array or
-    /// `DataView`). `None` for anything else, and for a view out of its
-    /// buffer.
+    /// Bytes of `value`: an `ArrayBuffer`, shared or not, or the part of one
+    /// that a typed array or a `DataView` shows; copied only if shared.
+    /// `None` for anything else, nothing for what was detached.
     #[must_use]
     pub fn buffer_bytes(&self, value: &Value) -> Option<Cow<'_, [u8]>> {
         let (buffer, offset, length) = self.byte_range(value)?;
@@ -397,6 +398,20 @@ impl Vm {
             }
             None => Err(self.type_error("an ArrayBuffer is expected")),
         }
+    }
+
+    /// New `Uint8Array` of `bytes`, on a buffer of its own.
+    ///
+    /// # Errors
+    /// `RangeError` if there are too many of them.
+    pub fn new_uint8_array(&mut self, bytes: &[u8]) -> JsResult {
+        let id = self.new_typed(ElementKind::Uint8, bytes.len())?;
+        if let Some(view) = self.typed_array(id)
+            && let Some(buffer) = self.buffer_mut(view.buffer)
+        {
+            buffer.write(0, bytes);
+        }
+        Ok(Value::Object(id))
     }
 
     /// Vrai si `id` est un tableau typé posé sur un tampon immuable.
@@ -2050,7 +2065,7 @@ mod tests {
         let left = vm
             .eval("const b = new ArrayBuffer(8, { maxByteLength: 16 }); const v = new Uint8Array(b, 4, 4); b.resize(5); v")
             .expect("view");
-        assert!(vm.buffer_bytes(&left).is_none());
+        assert_eq!(vm.buffer_bytes(&left).as_deref(), Some(&[][..]));
         assert!(vm.buffer_bytes(&Value::Number(3.0)).is_none());
     }
 

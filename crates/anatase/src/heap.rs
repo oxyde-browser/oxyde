@@ -1063,6 +1063,9 @@ pub(crate) struct Object {
     /// Royaume dans lequel l'objet a été créé ; pour une fonction, celui
     /// dans lequel elle s'exécute.
     pub(crate) realm: u16,
+    /// Nested run during which the object was created or first changed (see
+    /// [`Young::epoch`]).
+    epoch: u32,
 }
 
 impl Object {
@@ -1077,6 +1080,7 @@ impl Object {
             custom_proto: false,
             undetectable: false,
             realm: 0,
+            epoch: 0,
         }
     }
 
@@ -1115,6 +1119,23 @@ impl Object {
 /// Nombre d'allocations entre deux passages du ramasse-miettes, au minimum.
 const GC_MIN_THRESHOLD: usize = 4096;
 
+/// Objects that a nested run creates, at least, before what it left behind is
+/// looked for.
+const YOUNG_MIN_THRESHOLD: usize = 16_384;
+
+/// What the collector knows of a slot.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mark {
+    /// Not looked at: in use, whatever leads to it.
+    Kept,
+    /// May be freed, unless something leads to it.
+    Unseen,
+    Seen,
+}
+
+/// Entry of the lists of [`Young`] whose slot was freed since.
+const FREED: u32 = u32::MAX;
+
 pub(crate) struct Heap {
     /// True once an object was marked `[[IsHTMLDDA]]`: before that, no
     /// conversion to a boolean reads the heap.
@@ -1130,8 +1151,8 @@ pub(crate) struct Heap {
     empty: Object,
     /// Reçoit les écritures faites à travers un identifiant périmé.
     scratch: Object,
-    allocated_since_gc: usize,
-    threshold: usize,
+    /// Number of live objects at which a full collection is due.
+    full_at: usize,
     /// Nombre de passages du ramasse-miettes (pour les tests et le diagnostic).
     pub(crate) collections: usize,
     /// Royaume courant, inscrit dans chaque objet créé.
@@ -1143,18 +1164,33 @@ pub(crate) struct Heap {
     /// What was created since the oldest nested run began, oldest first
     /// (see [`Heap::enter_run`]).
     young: Young,
+    /// Same as `epoch` of [`Object`], for each captured variable.
+    upvalue_epochs: Vec<u32>,
 }
 
 /// Slots filled during nested runs of the interpreter, in the order they
-/// were.
+/// were, and older ones changed meanwhile.
+///
+/// An object created before the innermost run leads to something younger only
+/// if it was changed during that run. Every change goes through
+/// [`Heap::get_mut`] or [`Heap::upvalue_mut`], which list it: looking for what
+/// a run left behind does not have to go through the whole heap.
 #[derive(Debug, Default)]
 struct Young {
     objects: Vec<u32>,
     upvalues: Vec<u32>,
+    /// Older objects and captured variables changed; may hold duplicates.
+    changed: Vec<u32>,
+    changed_upvalues: Vec<u32>,
     /// Nested runs in progress; nothing is listed when there is none.
     runs: usize,
-    /// Where the innermost of them begins in the two lists.
+    /// Where the innermost of them begins in the lists.
     start: RunStart,
+    /// Changes each time a run begins or ends. What bears the current number
+    /// was created, or listed as changed, since then.
+    epoch: u32,
+    /// Length of the lists of changes at which duplicates are removed.
+    compact_at: usize,
 }
 
 /// Place of the start of a nested run in the lists of [`Young`].
@@ -1162,6 +1198,18 @@ struct Young {
 pub(crate) struct RunStart {
     objects: usize,
     upvalues: usize,
+    changed: usize,
+    changed_upvalues: usize,
+    /// Number of listed objects at which the run is due for a collection.
+    due: usize,
+}
+
+/// Removes the duplicates of `list` from `start` on.
+fn compact(list: &mut Vec<u32>, start: usize) {
+    let mut kept = list.split_off(start.min(list.len()));
+    kept.sort_unstable();
+    kept.dedup();
+    list.append(&mut kept);
 }
 
 impl Heap {
@@ -1174,8 +1222,8 @@ impl Heap {
             free_upvalues: Vec::new(),
             empty: Object::new(None, Kind::Ordinary),
             scratch: Object::new(None, Kind::Ordinary),
-            allocated_since_gc: 0,
-            threshold: GC_MIN_THRESHOLD,
+            full_at: GC_MIN_THRESHOLD,
+            upvalue_epochs: Vec::new(),
             collections: 0,
             realm: 0,
             append_only: false,
@@ -1202,7 +1250,7 @@ impl Heap {
 
     pub(crate) fn alloc(&mut self, mut object: Object) -> ObjId {
         object.realm = self.realm;
-        self.allocated_since_gc += 1;
+        object.epoch = self.young.epoch;
         if !self.append_only
             && let Some(index) = self.free.pop()
             && let Some(slot) = self.objects.get_mut(index as usize)
@@ -1251,7 +1299,13 @@ impl Heap {
 
     pub(crate) fn get_mut(&mut self, id: ObjId) -> &mut Object {
         match self.objects.get_mut(id.0 as usize) {
-            Some(Some(object)) => object,
+            Some(Some(object)) => {
+                if object.epoch != self.young.epoch && self.young.runs > 0 {
+                    object.epoch = self.young.epoch;
+                    self.young.changed.push(id.0);
+                }
+                object
+            }
             // Identifiant périmé : les écritures partent dans un objet jetable, remis à neuf.
             _ => {
                 self.scratch = Object::new(None, Kind::Ordinary);
@@ -1282,6 +1336,9 @@ impl Heap {
             && let Some(slot) = self.upvalues.get_mut(index as usize)
         {
             *slot = Some(upvalue);
+            if let Some(epoch) = self.upvalue_epochs.get_mut(index as usize) {
+                *epoch = self.young.epoch;
+            }
             if self.young.runs > 0 {
                 self.young.upvalues.push(index);
             }
@@ -1289,6 +1346,7 @@ impl Heap {
         }
         let index = u32::try_from(self.upvalues.len()).unwrap_or(u32::MAX);
         self.upvalues.push(Some(upvalue));
+        self.upvalue_epochs.push(self.young.epoch);
         if self.young.runs > 0 {
             self.young.upvalues.push(index);
         }
@@ -1300,14 +1358,27 @@ impl Heap {
     }
 
     pub(crate) fn upvalue_mut(&mut self, id: UpId) -> Option<&mut Upvalue> {
+        if self.young.runs > 0
+            && let Some(epoch) = self.upvalue_epochs.get_mut(id.0 as usize)
+            && *epoch != self.young.epoch
+        {
+            *epoch = self.young.epoch;
+            self.young.changed_upvalues.push(id.0);
+        }
         self.upvalues
             .get_mut(id.0 as usize)
             .and_then(Option::as_mut)
     }
 
-    /// Vrai si assez d'objets ont été alloués pour justifier une collecte.
+    /// True if enough objects were created for a collection of any kind.
     pub(crate) fn should_collect(&self) -> bool {
-        self.allocated_since_gc >= self.threshold
+        self.should_collect_all() || self.should_collect_young()
+    }
+
+    /// True if the heap has grown enough to look for everything that is out
+    /// of reach.
+    pub(crate) fn should_collect_all(&self) -> bool {
+        self.live_objects() >= self.full_at
     }
 
     /// Notes that a nested run of the interpreter begins: a native function
@@ -1319,314 +1390,400 @@ impl Heap {
     /// counts as in use.
     pub(crate) fn enter_run(&mut self) -> RunStart {
         self.young.runs += 1;
+        self.next_epoch();
+        let young = &mut self.young;
         let start = RunStart {
-            objects: self.young.objects.len(),
-            upvalues: self.young.upvalues.len(),
+            objects: young.objects.len(),
+            upvalues: young.upvalues.len(),
+            changed: young.changed.len(),
+            changed_upvalues: young.changed_upvalues.len(),
+            due: young.objects.len() + YOUNG_MIN_THRESHOLD.max(self.objects.len() / 16),
         };
-        std::mem::replace(&mut self.young.start, start)
+        std::mem::replace(&mut young.start, start)
     }
 
     /// Notes that the innermost nested run ends. What it created may now be
     /// held by the function that asked for it: it belongs to the run around.
     pub(crate) fn leave_run(&mut self, around: RunStart) {
-        self.young.start = around;
-        self.young.runs = self.young.runs.saturating_sub(1);
-        if self.young.runs == 0 {
-            self.young = Young::default();
+        self.next_epoch();
+        let young = &mut self.young;
+        young.start = around;
+        young.runs = young.runs.saturating_sub(1);
+        if young.runs == 0 {
+            *young = Young {
+                epoch: young.epoch,
+                ..Young::default()
+            };
+            return;
+        }
+        // A long run around many short ones lists the same objects again for
+        // each of them.
+        let listed = young.changed.len() + young.changed_upvalues.len();
+        if listed >= young.compact_at.max(1024) {
+            compact(&mut young.changed, around.changed);
+            compact(&mut young.changed_upvalues, around.changed_upvalues);
+            young.compact_at = 2 * (young.changed.len() + young.changed_upvalues.len());
+        }
+    }
+
+    fn next_epoch(&mut self) {
+        self.young.epoch = self.young.epoch.wrapping_add(1);
+        if self.young.epoch == 0 {
+            // Back to numbers already given: none is left on an object.
+            for object in self.objects.iter_mut().flatten() {
+                object.epoch = 0;
+            }
+            self.upvalue_epochs.fill(0);
+            self.young.epoch = 1;
         }
     }
 
     /// True if the innermost nested run has created enough objects for a
     /// collection limited to them.
     pub(crate) fn should_collect_young(&self) -> bool {
-        self.young
-            .objects
-            .len()
-            .saturating_sub(self.young.start.objects)
-            >= self.threshold
+        self.young.runs > 0 && self.young.objects.len() >= self.young.start.due
     }
 
-    /// Everything that the innermost nested run did not create.
-    fn older(&self) -> (Vec<ObjId>, Vec<UpId>) {
-        /// Filled slots of `slots`, those of `young` left out.
-        fn others<T>(slots: &[Option<T>], young: &[u32]) -> Vec<u32> {
-            let mut old: Vec<bool> = slots.iter().map(Option::is_some).collect();
-            for index in young {
-                if let Some(flag) = old.get_mut(*index as usize) {
-                    *flag = false;
-                }
+    /// What is known of each slot before a collection.
+    fn unmarked(slots: usize, young: Option<&[u32]>) -> Vec<Mark> {
+        let Some(young) = young else {
+            return vec![Mark::Unseen; slots];
+        };
+        let mut marks = vec![Mark::Kept; slots];
+        for index in young {
+            if let Some(mark) = marks.get_mut(*index as usize) {
+                *mark = Mark::Unseen;
             }
-            (0..)
-                .zip(old)
-                .filter_map(|(i, old)| old.then_some(i))
-                .collect()
         }
-        let Young {
-            objects,
-            upvalues,
-            start,
-            ..
-        } = &self.young;
-        let objects = objects.get(start.objects..).unwrap_or_default();
-        let upvalues = upvalues.get(start.upvalues..).unwrap_or_default();
-        (
-            others(&self.objects, objects)
-                .into_iter()
-                .map(ObjId)
-                .collect(),
-            others(&self.upvalues, upvalues)
-                .into_iter()
-                .map(UpId)
-                .collect(),
-        )
+        marks
     }
 
     /// Marque tout ce qui est atteignable depuis `roots` (valeurs) et
     /// `upvalue_roots` (cellules encore ouvertes), puis libère le reste.
     /// With `young_only`, only what the innermost nested run created is
-    /// freed (see [`Heap::enter_run`]).
+    /// freed, and looked at (see [`Heap::enter_run`]).
     pub(crate) fn collect(
         &mut self,
         roots: impl Iterator<Item = Value>,
         upvalue_roots: &[UpId],
         young_only: bool,
     ) {
-        let mut marked = vec![false; self.objects.len()];
-        let mut marked_upvalues = vec![false; self.upvalues.len()];
-        let (mut pending, mut pending_upvalues) = if young_only {
-            self.older()
-        } else {
-            (Vec::new(), Vec::new())
-        };
-        pending_upvalues.extend_from_slice(upvalue_roots);
-        let push = |value: &Value, pending: &mut Vec<ObjId>| {
-            if let Value::Object(id) = value {
-                pending.push(*id);
+        let Young {
+            objects,
+            upvalues,
+            changed,
+            changed_upvalues,
+            start,
+            ..
+        } = &self.young;
+        let listed = young_only.then(|| objects.get(start.objects..).unwrap_or_default());
+        let mut marks = Self::unmarked(self.objects.len(), listed);
+        let listed = young_only.then(|| upvalues.get(start.upvalues..).unwrap_or_default());
+        let mut upvalue_marks = Self::unmarked(self.upvalues.len(), listed);
+        let mut pending = Vec::new();
+        let mut pending_upvalues = upvalue_roots.to_vec();
+        pending.extend(roots.filter_map(|root| root.as_object()));
+        if young_only {
+            // What is older counts as in use; only what was changed can lead
+            // to something younger.
+            for index in changed.get(start.changed..).unwrap_or_default() {
+                if let Some(Some(object)) = self.objects.get(*index as usize) {
+                    trace(object, &marks, &mut pending, &mut pending_upvalues);
+                }
             }
-        };
-        for root in roots {
-            push(&root, &mut pending);
+            for index in changed_upvalues
+                .get(start.changed_upvalues..)
+                .unwrap_or_default()
+            {
+                if let Some(Upvalue::Closed(Value::Object(id))) = self.upvalue(UpId(*index)) {
+                    pending.push(*id);
+                }
+            }
         }
         loop {
             if let Some(up) = pending_upvalues.pop() {
-                let Some(flag) = marked_upvalues.get_mut(up.0 as usize) else {
+                let Some(mark) = upvalue_marks.get_mut(up.0 as usize) else {
                     continue;
                 };
-                if std::mem::replace(flag, true) {
+                if *mark != Mark::Unseen {
                     continue;
                 }
-                if let Some(Upvalue::Closed(value)) = self.upvalue(up) {
-                    push(value, &mut pending);
+                *mark = Mark::Seen;
+                if let Some(Upvalue::Closed(Value::Object(id))) = self.upvalue(up) {
+                    pending.push(*id);
                 }
                 continue;
             }
             let Some(id) = pending.pop() else { break };
-            let Some(flag) = marked.get_mut(id.0 as usize) else {
+            let Some(mark) = marks.get_mut(id.0 as usize) else {
                 continue;
             };
-            if std::mem::replace(flag, true) {
+            if *mark != Mark::Unseen {
                 continue;
             }
-            let Some(Some(object)) = self.objects.get(id.0 as usize) else {
-                continue;
-            };
-            pending.extend(object.proto);
-            for property in object
-                .props
-                .values()
-                .chain(object.symbols.iter().map(|(_, property)| property))
-            {
-                match &property.slot {
-                    Slot::Data(value) => push(value, &mut pending),
-                    Slot::Accessor { get, set } => {
-                        pending.extend(*get);
-                        pending.extend(*set);
-                    }
-                }
-            }
-            match &object.kind {
-                Kind::Arguments(map) => pending_upvalues.extend(map.iter().flatten().copied()),
-                Kind::Ordinary
-                | Kind::Namespace
-                | Kind::Native { .. }
-                | Kind::Error
-                | Kind::RawJson
-                | Kind::Host { .. }
-                | Kind::Date(_)
-                | Kind::ArrayBuffer(_)
-                | Kind::RegExp { .. } => {}
-                Kind::TypedArray(view) => pending.push(view.buffer),
-                Kind::DataView { buffer, .. } => pending.push(*buffer),
-                Kind::Array(items) => items.iter().for_each(|v| push(v, &mut pending)),
-                Kind::Closure(closure) => {
-                    let links = closure.links();
-                    pending_upvalues.extend(&closure.upvalues);
-                    if let Some(this) = &closure.bound_this {
-                        push(this, &mut pending);
-                    }
-                    push(&links.new_target, &mut pending);
-                    pending_upvalues.extend(links.this_cell);
-                    pending.extend(links.ctor);
-                    pending.extend(links.home);
-                    pending.extend(links.parent);
-                    pending.extend(links.fields);
-                    pending.extend(closure.scope);
-                }
-                Kind::Bound { target, this, args } => {
-                    pending.push(*target);
-                    push(this, &mut pending);
-                    args.iter().for_each(|v| push(v, &mut pending));
-                }
-                Kind::Primitive(value) => push(value, &mut pending),
-                Kind::Proxy(proxy) => {
-                    pending.extend(proxy.target);
-                    pending.extend(proxy.handler);
-                }
-                Kind::IteratorHelper(helper) => {
-                    for value in [&helper.iterator, &helper.next, &helper.func] {
-                        push(value, &mut pending);
-                    }
-                    for (a, b) in helper.inner.iter().chain(&helper.sources) {
-                        push(a, &mut pending);
-                        push(b, &mut pending);
-                    }
-                    for value in &helper.buffer {
-                        push(value, &mut pending);
-                    }
-                    if let Some(zip) = &helper.zip {
-                        for (a, b) in zip.iters.iter().flatten() {
-                            push(a, &mut pending);
-                            push(b, &mut pending);
-                        }
-                        for value in zip.open.iter().flatten().chain(&zip.padding) {
-                            push(value, &mut pending);
-                        }
-                    }
-                }
-                Kind::NativeData { data, .. } => data.iter().for_each(|v| push(v, &mut pending)),
-                Kind::Coroutine(coroutine) => {
-                    pending.extend(coroutine.promise);
-                    for request in &coroutine.queue {
-                        pending.push(request.promise);
-                        match &request.mode {
-                            Some(Resume::Next(v) | Resume::Throw(v) | Resume::Return(v)) => {
-                                push(v, &mut pending);
-                            }
-                            None => {}
-                        }
-                    }
-                    match &coroutine.state {
-                        CoState::Start {
-                            closure,
-                            this,
-                            args,
-                        } => {
-                            pending.push(*closure);
-                            push(this, &mut pending);
-                            args.iter().for_each(|v| push(v, &mut pending));
-                        }
-                        CoState::Suspended(frame) => {
-                            pending.push(frame.closure);
-                            pending.extend(frame.scope);
-                            push(&frame.this, &mut pending);
-                            push(&frame.new_target, &mut pending);
-                            frame.args.iter().for_each(|v| push(v, &mut pending));
-                            frame.registers.iter().for_each(|v| push(v, &mut pending));
-                            pending_upvalues.extend(frame.upvalues.iter().map(|(_, id)| *id));
-                        }
-                        CoState::Running | CoState::Done => {}
-                    }
-                }
-                Kind::Promise(promise) => {
-                    match &promise.state {
-                        PromiseState::Pending => {}
-                        PromiseState::Fulfilled(value) | PromiseState::Rejected(value) => {
-                            push(value, &mut pending);
-                        }
-                    }
-                    for reaction in &promise.reactions {
-                        push(&reaction.on_fulfilled, &mut pending);
-                        push(&reaction.on_rejected, &mut pending);
-                        let mut kept = Vec::new();
-                        reaction.target.trace(&mut kept);
-                        for value in &kept {
-                            push(value, &mut pending);
-                        }
-                    }
-                }
-                Kind::Map(map) | Kind::WeakMap(map) => {
-                    for (key, value) in map.values() {
-                        push(key, &mut pending);
-                        push(value, &mut pending);
-                    }
-                }
-                Kind::Set(set) | Kind::WeakSet(set) => {
-                    set.values().for_each(|v| push(v, &mut pending))
-                }
-                Kind::WeakRef(target) => push(target, &mut pending),
-                Kind::FinalizationRegistry(registry) => {
-                    push(&registry.cleanup, &mut pending);
-                    for (target, held, token) in &registry.cells {
-                        push(target, &mut pending);
-                        push(held, &mut pending);
-                        push(token, &mut pending);
-                    }
-                }
-                Kind::Iterator(state) => match state {
-                    IterState::Keys { target, .. } => pending.extend(*target),
-                    IterState::Array { target, .. } | IterState::Collection { target, .. } => {
-                        pending.push(*target);
-                    }
-                    IterState::Values { values, .. } => {
-                        values.iter().for_each(|v| push(v, &mut pending))
-                    }
-                    IterState::Protocol { iterator, next, .. } => {
-                        push(iterator, &mut pending);
-                        push(next, &mut pending);
-                    }
-                    IterState::Indexed { target, .. } => push(target, &mut pending),
-                },
+            *mark = Mark::Seen;
+            if let Some(Some(object)) = self.objects.get(id.0 as usize) {
+                trace(object, &marks, &mut pending, &mut pending_upvalues);
             }
         }
-        for (index, slot) in self.objects.iter_mut().enumerate() {
-            if slot.is_some() && !marked.get(index).copied().unwrap_or(false) {
-                *slot = None;
-                if self.generations.len() <= index {
-                    self.generations.resize(index + 1, 0);
-                }
-                if let Some(generation) = self.generations.get_mut(index) {
-                    *generation = generation.wrapping_add(1);
-                }
-                self.free.push(u32::try_from(index).unwrap_or(u32::MAX));
-            }
-        }
-        for (index, slot) in self.upvalues.iter_mut().enumerate() {
-            if slot.is_some() && !marked_upvalues.get(index).copied().unwrap_or(false) {
-                *slot = None;
-                self.free_upvalues
-                    .push(u32::try_from(index).unwrap_or(u32::MAX));
-            }
-        }
-        // A freed slot is listed again when it is filled again.
-        let Young {
-            objects, upvalues, ..
-        } = &mut self.young;
-        objects.retain(|i| matches!(self.objects.get(*i as usize), Some(Some(_))));
-        upvalues.retain(|i| matches!(self.upvalues.get(*i as usize), Some(Some(_))));
-        self.allocated_since_gc = 0;
+        self.sweep(&marks, &upvalue_marks, young_only);
         // Prochaine collecte quand le tas aura doublé, pour amortir le coût du marquage.
-        // After a collection limited to young objects, most of the others may
-        // be garbage that this one could not free: counting them as in use
-        // would put the next one off further each time.
-        let live = self.live_objects();
-        self.threshold = if young_only {
-            let young = self.young.objects.len();
-            let survivors = young.saturating_sub(self.young.start.objects);
-            self.threshold.max(survivors * 2).max(live / 2)
-        } else {
-            (live * 2).max(GC_MIN_THRESHOLD)
-        };
+        if !young_only {
+            let live = self.live_objects();
+            self.full_at = live + (live * 2).max(GC_MIN_THRESHOLD);
+        }
+        let young = &mut self.young;
+        let survivors = young.objects.len().saturating_sub(young.start.objects);
+        young.start.due = young.objects.len()
+            + survivors
+                .max(YOUNG_MIN_THRESHOLD)
+                .max(self.objects.len() / 16);
         self.collections += 1;
+    }
+
+    /// Frees the slots that nothing led to.
+    fn sweep(&mut self, marks: &[Mark], upvalue_marks: &[Mark], young_only: bool) {
+        let unseen = |marks: &[Mark], index: u32| {
+            marks
+                .get(index as usize)
+                .is_some_and(|mark| *mark == Mark::Unseen)
+        };
+        let mut free = |index: u32| {
+            let Some(slot) = self.objects.get_mut(index as usize) else {
+                return;
+            };
+            if slot.take().is_none() {
+                return;
+            }
+            if self.generations.len() <= index as usize {
+                self.generations.resize(index as usize + 1, 0);
+            }
+            if let Some(generation) = self.generations.get_mut(index as usize) {
+                *generation = generation.wrapping_add(1);
+            }
+            self.free.push(index);
+        };
+        let mut free_upvalue = |index: u32| {
+            if let Some(slot) = self.upvalues.get_mut(index as usize)
+                && slot.take().is_some()
+            {
+                self.free_upvalues.push(index);
+            }
+        };
+        let Young {
+            objects,
+            upvalues,
+            start,
+            ..
+        } = &mut self.young;
+        if young_only {
+            let young = objects.get(start.objects..).unwrap_or_default();
+            young
+                .iter()
+                .filter(|index| unseen(marks, **index))
+                .for_each(|index| free(*index));
+            let young = upvalues.get(start.upvalues..).unwrap_or_default();
+            young
+                .iter()
+                .filter(|index| unseen(upvalue_marks, **index))
+                .for_each(|index| free_upvalue(*index));
+        } else {
+            (0..)
+                .zip(marks)
+                .filter(|(_, mark)| **mark == Mark::Unseen)
+                .for_each(|(index, _)| free(index));
+            (0..)
+                .zip(upvalue_marks)
+                .filter(|(_, mark)| **mark == Mark::Unseen)
+                .for_each(|(index, _)| free_upvalue(index));
+        }
+        // A freed slot is listed again when it is filled again. The runs
+        // around know their start by its place: nothing moves before the
+        // start of the innermost one.
+        for (list, start, marks) in [
+            (objects, start.objects, marks),
+            (upvalues, start.upvalues, upvalue_marks),
+        ] {
+            let mut young = list.split_off(start.min(list.len()));
+            young.retain(|index| !unseen(marks, *index));
+            for index in list.iter_mut() {
+                if unseen(marks, *index) {
+                    *index = FREED;
+                }
+            }
+            list.append(&mut young);
+        }
+    }
+}
+
+/// Adds to `pending` and `pending_upvalues` what `object` leads to.
+fn trace(
+    object: &Object,
+    marks: &[Mark],
+    pending: &mut Vec<ObjId>,
+    pending_upvalues: &mut Vec<UpId>,
+) {
+    let push = |value: &Value, pending: &mut Vec<ObjId>| {
+        if let Value::Object(id) = value
+            && marks
+                .get(id.0 as usize)
+                .is_some_and(|mark| *mark == Mark::Unseen)
+        {
+            pending.push(*id);
+        }
+    };
+    pending.extend(object.proto);
+    for property in object
+        .props
+        .values()
+        .chain(object.symbols.iter().map(|(_, property)| property))
+    {
+        match &property.slot {
+            Slot::Data(value) => push(value, pending),
+            Slot::Accessor { get, set } => {
+                pending.extend(*get);
+                pending.extend(*set);
+            }
+        }
+    }
+    match &object.kind {
+        Kind::Arguments(map) => pending_upvalues.extend(map.iter().flatten().copied()),
+        Kind::Ordinary
+        | Kind::Namespace
+        | Kind::Native { .. }
+        | Kind::Error
+        | Kind::RawJson
+        | Kind::Host { .. }
+        | Kind::Date(_)
+        | Kind::ArrayBuffer(_)
+        | Kind::RegExp { .. } => {}
+        Kind::TypedArray(view) => pending.push(view.buffer),
+        Kind::DataView { buffer, .. } => pending.push(*buffer),
+        Kind::Array(items) => items.iter().for_each(|v| push(v, pending)),
+        Kind::Closure(closure) => {
+            let links = closure.links();
+            pending_upvalues.extend(&closure.upvalues);
+            if let Some(this) = &closure.bound_this {
+                push(this, pending);
+            }
+            push(&links.new_target, pending);
+            pending_upvalues.extend(links.this_cell);
+            pending.extend(links.ctor);
+            pending.extend(links.home);
+            pending.extend(links.parent);
+            pending.extend(links.fields);
+            pending.extend(closure.scope);
+        }
+        Kind::Bound { target, this, args } => {
+            pending.push(*target);
+            push(this, pending);
+            args.iter().for_each(|v| push(v, pending));
+        }
+        Kind::Primitive(value) => push(value, pending),
+        Kind::Proxy(proxy) => {
+            pending.extend(proxy.target);
+            pending.extend(proxy.handler);
+        }
+        Kind::IteratorHelper(helper) => {
+            for value in [&helper.iterator, &helper.next, &helper.func] {
+                push(value, pending);
+            }
+            for (a, b) in helper.inner.iter().chain(&helper.sources) {
+                push(a, pending);
+                push(b, pending);
+            }
+            for value in &helper.buffer {
+                push(value, pending);
+            }
+            if let Some(zip) = &helper.zip {
+                for (a, b) in zip.iters.iter().flatten() {
+                    push(a, pending);
+                    push(b, pending);
+                }
+                for value in zip.open.iter().flatten().chain(&zip.padding) {
+                    push(value, pending);
+                }
+            }
+        }
+        Kind::NativeData { data, .. } => data.iter().for_each(|v| push(v, pending)),
+        Kind::Coroutine(coroutine) => {
+            pending.extend(coroutine.promise);
+            for request in &coroutine.queue {
+                pending.push(request.promise);
+                match &request.mode {
+                    Some(Resume::Next(v) | Resume::Throw(v) | Resume::Return(v)) => {
+                        push(v, pending);
+                    }
+                    None => {}
+                }
+            }
+            match &coroutine.state {
+                CoState::Start {
+                    closure,
+                    this,
+                    args,
+                } => {
+                    pending.push(*closure);
+                    push(this, pending);
+                    args.iter().for_each(|v| push(v, pending));
+                }
+                CoState::Suspended(frame) => {
+                    pending.push(frame.closure);
+                    pending.extend(frame.scope);
+                    push(&frame.this, pending);
+                    push(&frame.new_target, pending);
+                    frame.args.iter().for_each(|v| push(v, pending));
+                    frame.registers.iter().for_each(|v| push(v, pending));
+                    pending_upvalues.extend(frame.upvalues.iter().map(|(_, id)| *id));
+                }
+                CoState::Running | CoState::Done => {}
+            }
+        }
+        Kind::Promise(promise) => {
+            match &promise.state {
+                PromiseState::Pending => {}
+                PromiseState::Fulfilled(value) | PromiseState::Rejected(value) => {
+                    push(value, pending);
+                }
+            }
+            for reaction in &promise.reactions {
+                push(&reaction.on_fulfilled, pending);
+                push(&reaction.on_rejected, pending);
+                let mut kept = Vec::new();
+                reaction.target.trace(&mut kept);
+                for value in &kept {
+                    push(value, pending);
+                }
+            }
+        }
+        Kind::Map(map) | Kind::WeakMap(map) => {
+            for (key, value) in map.values() {
+                push(key, pending);
+                push(value, pending);
+            }
+        }
+        Kind::Set(set) | Kind::WeakSet(set) => set.values().for_each(|v| push(v, pending)),
+        Kind::WeakRef(target) => push(target, pending),
+        Kind::FinalizationRegistry(registry) => {
+            push(&registry.cleanup, pending);
+            for (target, held, token) in &registry.cells {
+                push(target, pending);
+                push(held, pending);
+                push(token, pending);
+            }
+        }
+        Kind::Iterator(state) => match state {
+            IterState::Keys { target, .. } => pending.extend(*target),
+            IterState::Array { target, .. } | IterState::Collection { target, .. } => {
+                pending.push(*target);
+            }
+            IterState::Values { values, .. } => values.iter().for_each(|v| push(v, pending)),
+            IterState::Protocol { iterator, next, .. } => {
+                push(iterator, pending);
+                push(next, pending);
+            }
+            IterState::Indexed { target, .. } => push(target, pending),
+        },
     }
 }
 

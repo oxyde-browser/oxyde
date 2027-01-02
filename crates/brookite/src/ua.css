@@ -51,6 +51,8 @@ pre, listing, plaintext, xmp { white-space: pre; }
 small { font-size: smaller; }
 big { font-size: larger; }
 sub, sup { font-size: smaller; }
+sub { vertical-align: sub; }
+sup { vertical-align: super; }
 u, ins { text-decoration: underline; }
 s, strike, del { text-decoration: line-through; }
 mark { background-color: yellow; color: black; }
@@ -85,9 +87,9 @@ th { text-align: center; }
 col { display: table-column; }
 colgroup { display: table-column-group; }
 
-img, button, input, select, textarea, video, canvas, iframe, object, embed, svg {
-  display: inline-block;
-}
+button, input, select, textarea { display: inline-block; }
+/* `inline`, laid out as an inline block. */
+img, video, canvas, iframe, object, embed, svg { display: -rutilium-replaced; }
 button, input, select, textarea {
   font-size: 13.333px;
   color: black;

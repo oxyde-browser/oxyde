@@ -188,6 +188,12 @@ of the version.
   like, however deeply these calls nest, and their source is kept in one byte for most characters
   instead of four. On the recording of the Outlook page of microsoft.com, the browser takes about
   160 MB less before the page is drawn.
+- Pages receive the data they ask the network for much faster: texts and bytes were converted one
+  character at a time by a script, in `fetch`, `TextEncoder`, `TextDecoder`, `btoa`, `atob`,
+  `WebSocket`, `crypto.subtle` and canvases. The memory of scripts is freed without going through the whole
+  page each time, and copying objects (`Object.entries`, `Object.fromEntries`, `{ ...object }`) or
+  taking a pair apart (`const [a, b] = pair`) costs less. On recordings, Vimeo is ready in 15 s
+  instead of 20, and GitHub in 5 s instead of 6.5.
 - The memory of scripts is freed while a script runs under a built-in function, such as a promise or
   `forEach`, and no longer only after it, and each object takes 120 bytes instead of 272. On the
   recording of the Outlook page of microsoft.com, the browser peaks at 1.4 GB instead of 2.4 GB.
@@ -410,6 +416,17 @@ of the version.
 - `position: relative` moves the text of inline elements (`<sup>`, icons beside a label), inline blocks,
   floats, and the cells and rows of tables: their `top` and `left` had no effect. A box out of flow in
   an inline block, without `top` or `left`, stands where it is written.
+- An absolute box goes by the inline element in `position: relative` that holds it: the badge of a link or
+  the icon of a button stood at the edge of the block around. A bubble hidden under a link no longer
+  doubles the height of its line.
+- `vertical-align` applies to what stands in a line (images, icons, inline blocks, `<sub>` and `<sup>`): it
+  only did in the cells of tables.
+- The bottom of an inline block that scrolls or hides what overflows is on the baseline, and a line that
+  holds only an empty inline block has its height.
+- The `alt` of an image that failed, or that has no address, stands in its place even if the page
+  gives a size to the image, which left an empty box. It no longer shows while the image loads.
+- `min-width` and `max-width` take `min-content`, `max-content` and `fit-content`, which were ignored. The
+  three buttons of the cookie banner of microsoft.com stand side by side.
 
 ## 0.1.0-alpha.1 — unreleased
 

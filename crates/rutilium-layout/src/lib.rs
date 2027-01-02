@@ -25,7 +25,9 @@ mod flex;
 mod floats;
 mod grid;
 mod hit;
+mod limits;
 mod margins;
+mod missing;
 mod selection;
 mod stacking;
 mod sticky;
@@ -358,6 +360,8 @@ fn without_nodes(fragment: &Fragment, len: usize) -> Option<Fragment> {
 }
 
 /// Taille intrinsèque d'un élément remplacé (image), si elle est connue.
+///
+/// [`MISSING_IMAGE`] for an image that failed or that has no address.
 pub type IntrinsicSize<'a> = &'a dyn Fn(NodeId) -> Option<(f32, f32)>;
 
 /// Met en page `doc` pour une fenêtre `viewport`.
@@ -371,6 +375,9 @@ pub fn layout_document(
     let mut cache = LayoutCache::default();
     layout_document_cached(doc, styles, text, viewport, intrinsic, &mut cache)
 }
+
+/// Size given for an image that is not to come: its text stands for it.
+pub const MISSING_IMAGE: (f32, f32) = (-1.0, -1.0);
 
 /// Like [`layout_document`], but takes from `cache` the boxes that are still
 /// what they were. [`LayoutCache::prepare`] must have been called with the
@@ -409,12 +416,16 @@ pub fn layout_document_cached(
         table_sizes: std::collections::HashMap::new(),
         cell_sizes: std::collections::HashMap::new(),
         control_widths: std::collections::HashMap::new(),
+        limits: std::collections::HashMap::new(),
+        missing: std::collections::HashMap::new(),
         cache,
         depth_peak: 0,
         grid_log: Vec::new(),
         table_log: Vec::new(),
     };
     engine.measure_controls();
+    engine.replace_missing_images();
+    engine.measure_limits(viewport.width);
     let root = doc
         .children(doc.root())
         .find(|n| doc.element(*n).is_some())
@@ -759,6 +770,48 @@ fn drop_last_break(items: &mut Vec<InlineItem>, outer: WhiteSpace) -> Vec<usize>
     Vec::new()
 }
 
+/// Removes from `items` the space that ends the text, if an absolute box or
+/// the padding of an element comes after it: neither keeps it on the line.
+fn drop_last_space(items: &mut [InlineItem], outer: WhiteSpace) {
+    let mut spaces = vec![outer];
+    // The texts that end with such a space, and whether something hides it.
+    let mut last = Vec::new();
+    let mut hidden = false;
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            InlineItem::Start { style, .. } => {
+                spaces.push(style.white_space);
+                hidden |= inline_edges(style, 0.0) != (0.0, 0.0);
+            }
+            InlineItem::End => {
+                spaces.pop();
+                hidden = true;
+            }
+            InlineItem::Anchor(_) => hidden = true,
+            InlineItem::Box(..) => last.clear(),
+            InlineItem::Text(text) => {
+                let space = spaces.last().copied().unwrap_or(outer);
+                let blank = |c| space.collapses() && collapsible_ws(c);
+                if !text.chars().all(blank) {
+                    last.clear();
+                    hidden = false;
+                }
+                if text.ends_with(blank) {
+                    last.push(index);
+                }
+            }
+        }
+    }
+    if !hidden {
+        return;
+    }
+    for index in last {
+        if let Some(InlineItem::Text(text)) = items.get_mut(index) {
+            text.truncate(text.trim_end_matches(collapsible_ws).len());
+        }
+    }
+}
+
 /// Identifiant Parley du premier emplacement de boîte hors flux ; en dessous,
 /// ce sont les boîtes en ligne-bloc.
 const ANCHOR_BASE: u64 = 1 << 40;
@@ -880,6 +933,7 @@ fn line_pieces(
     text: &str,
     decorated: &[Decorated],
     boxes: &[Fragment],
+    waiting: &[OutOfFlow],
 ) -> Vec<Vec<LinePiece>> {
     let mut pieces: Vec<Vec<LinePiece>> = decorated.iter().map(|_| Vec::new()).collect();
     if decorated.is_empty() {
@@ -905,8 +959,9 @@ fn line_pieces(
         let mut here: Vec<(usize, LinePiece)> = Vec::new();
         let mut places: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
         // Widens to `left`..`right` the piece of each element that holds
-        // `node`, with `extent` the ascent and descent of the text.
-        let mut cover = |node: Option<NodeId>, left: f32, right: f32, extent| {
+        // `node`, with `extent` the ascent and descent of the text, `raise`
+        // above the baseline of the line.
+        let mut cover = |node: Option<NodeId>, left: f32, right: f32, raise: f32, extent| {
             let Some(node) = node else {
                 return;
             };
@@ -934,8 +989,13 @@ fn line_pieces(
                 piece.left = piece.left.min(left);
                 piece.right = piece.right.max(right);
                 match extent {
-                    Some(extent) if holder == node => piece.own = higher(piece.own, extent),
-                    Some(extent) => piece.inner = higher(piece.inner, extent),
+                    Some(extent) if holder == node => {
+                        piece.own = higher(piece.own, extent);
+                        piece.baseline = baseline - raise;
+                    }
+                    Some((up, down)) => {
+                        piece.inner = higher(piece.inner, (up + raise, down - raise));
+                    }
                     None => {}
                 }
             }
@@ -954,7 +1014,7 @@ fn line_pieces(
                         .ok()
                         .and_then(|index| doc.id_from_index(index));
                     let extent = (inner.font_size() > 0.0).then_some(extent);
-                    cover(node, left, right, extent);
+                    cover(node, left, right, baseline - run.baseline(), extent);
                 }
                 PositionedLayoutItem::InlineBox(placed) => {
                     let (left, right) = (placed.x, placed.x + placed.width);
@@ -966,7 +1026,12 @@ fn line_pieces(
                             Fragment::Box(b) => b.node,
                             Fragment::Text(_) => None,
                         });
-                    cover(node, left, right, None);
+                    // A box out of flow is a place in the line.
+                    let anchored = || {
+                        let rank = usize::try_from(placed.id.checked_sub(ANCHOR_BASE)?).ok()?;
+                        waiting.get(rank).map(|item| item.node)
+                    };
+                    cover(node.or_else(anchored), left, right, 0.0, None);
                 }
             }
         }
@@ -1086,6 +1151,32 @@ fn decoration_boxes(
         .collect()
 }
 
+/// Containing block that an inline element of style `style` makes of its
+/// `pieces`, from the padding edge of the first one to that of the last one.
+fn inline_padding_box(style: &ComputedStyle, pieces: &[LinePiece], cb_w: f32) -> Option<Rect> {
+    let (first, last) = (pieces.first()?, pieces.last()?);
+    let margin = edges_px(style.margin, cb_w);
+    let padding = edges_px(style.padding, cb_w);
+    let bw = style.border_widths();
+    let extent = |piece: &LinePiece| {
+        piece
+            .own
+            .or(piece.inner)
+            .unwrap_or((style.font_size * 0.8, style.font_size * 0.2))
+    };
+    let left = first.left + margin.left.max(0.0) + bw.left;
+    let right = last.right - margin.right.max(0.0) - bw.right;
+    // The height of a font is a whole number of pixels.
+    let top = first.baseline.round() - extent(first).0.round() - padding.top;
+    let bottom = last.baseline.round() + extent(last).1.round() + padding.bottom;
+    Some(Rect {
+        x: left,
+        y: top,
+        w: (right - left).max(0.0),
+        h: (bottom - top).max(0.0),
+    })
+}
+
 struct Engine<'a> {
     doc: &'a Document,
     styles: &'a StyleMap,
@@ -1135,6 +1226,11 @@ struct Engine<'a> {
     /// Largeurs de contenu minimale et maximale des cellules déjà mesurées.
     cell_sizes: std::collections::HashMap<NodeId, (f32, f32)>,
     /// Boxes already laid out, in this layout or in the ones before.
+    /// Styles of the elements whose `min-width` or `max-width` is that of
+    /// their content, with this width in place of the keyword.
+    limits: std::collections::HashMap<NodeId, Arc<ComputedStyle>>,
+    /// Texts shown in place of the images that are not to come.
+    missing: std::collections::HashMap<NodeId, String>,
     cache: &'a mut LayoutCache,
     /// Deepest `depth` a box was laid out at (see `shrink_peak`).
     depth_peak: usize,
@@ -1177,7 +1273,9 @@ fn fitting(width: f32) -> f32 {
 const SLACK: f32 = 0.001;
 
 /// Ordonnée de la ligne de base de la dernière ligne de texte de `fragments`.
-fn last_baseline(fragments: &[Fragment]) -> Option<f32> {
+///
+/// `items` if they are those of a flex or grid container: none floats.
+fn last_baseline(fragments: &[Fragment], items: bool) -> Option<f32> {
     fragments.iter().rev().find_map(|f| match f {
         Fragment::Text(t) if t.hint => None,
         Fragment::Text(t) => match t.cuts.shown {
@@ -1187,8 +1285,44 @@ fn last_baseline(fragments: &[Fragment]) -> Option<f32> {
             }
             None => t.layout.last_baseline().map(|b| t.y + b),
         },
-        Fragment::Box(b) => last_baseline(&b.children),
+        // A float, a table or what is out of the flow gives none. A table
+        // without an element is that of an `inline-table`.
+        Fragment::Box(b)
+            if b.style.is_out_of_flow()
+                || (!items && b.style.float != brookite::Float::None)
+                || (b.style.display == Display::Table && b.node.is_some()) =>
+        {
+            None
+        }
+        // An item of a flex or grid container gives its own, even if it scrolls.
+        Fragment::Box(b) if !items && scrolls_lines(&b.style) => {
+            let margin = b.style.margin.bottom.resolve(0.0).unwrap_or(0.0);
+            Some(b.border_box.y + b.border_box.h + margin)
+        }
+        Fragment::Box(b) => last_baseline(&b.children, holds_items(&b.style)),
     })
+}
+
+/// True for a flex or a grid container.
+fn holds_items(style: &ComputedStyle) -> bool {
+    style.flex_container || style.grid_container
+}
+
+/// True for a block that scrolls its lines: none of them is its baseline, the
+/// bottom of its margin box is (CSS 2 §10.8.1).
+fn scrolls_lines(style: &ComputedStyle) -> bool {
+    let scrolls = |overflow| !matches!(overflow, Overflow::Visible | Overflow::Clip);
+    !holds_items(style) && (scrolls(style.overflow_x) || scrolls(style.overflow_y))
+}
+
+/// True for a field or a button, whose text is the baseline even if it scrolls.
+fn is_control(doc: &Document, node: Option<NodeId>) -> bool {
+    node.and_then(|node| doc.element(node))
+        .is_some_and(|element| {
+            ["input", "select", "button"]
+                .iter()
+                .any(|name| element.is_html(name))
+        })
 }
 
 /// Largeur de boîte de bordure d'un contenu de largeur `inner`, une fois
@@ -1324,6 +1458,22 @@ fn without_box(style: &mut Arc<ComputedStyle>) {
 
 /// Style Parley correspondant à un style calculé. `family` doit provenir de
 /// [`css_font_family`] et vivre aussi longtemps que le résultat.
+/// How a box or a span stands on its line, in an element whose font has the
+/// size `around`.
+fn vertical_align(value: brookite::VerticalAlign, around: f32) -> VerticalAlign {
+    match value {
+        brookite::VerticalAlign::Baseline => VerticalAlign::BASELINE,
+        brookite::VerticalAlign::Top => VerticalAlign::TOP,
+        brookite::VerticalAlign::TextTop => VerticalAlign::TEXT_TOP,
+        brookite::VerticalAlign::Middle => VerticalAlign::MIDDLE,
+        brookite::VerticalAlign::Bottom => VerticalAlign::BOTTOM,
+        brookite::VerticalAlign::TextBottom => VerticalAlign::TEXT_BOTTOM,
+        brookite::VerticalAlign::Sub => VerticalAlign::length(-(around / 5.0 + 1.0)),
+        brookite::VerticalAlign::Super => VerticalAlign::length(around / 3.0 + 1.0),
+        brookite::VerticalAlign::Offset(raise) => VerticalAlign::length(raise),
+    }
+}
+
 fn text_style<'f>(
     style: &ComputedStyle,
     family: &'f str,
@@ -1373,8 +1523,13 @@ fn text_style<'f>(
 }
 
 impl Engine<'_> {
+    /// Size of the image of `node`, if it has one.
+    fn natural_size(&self, node: NodeId) -> Option<(f32, f32)> {
+        (self.intrinsic)(node).filter(|size| *size != MISSING_IMAGE)
+    }
+
     fn style(&self, node: NodeId) -> Option<&Arc<ComputedStyle>> {
-        self.styles.get(node)
+        self.limits.get(&node).or_else(|| self.styles.get(node))
     }
 
     /// Enfants à mettre en page : `display: none` et commentaires écartés,
@@ -1868,6 +2023,84 @@ impl Engine<'_> {
         }
     }
 
+    /// Inline element, in the lines of the block `parent`, that is the
+    /// containing block of the box out of flow `item` (CSS 2 §10.1).
+    fn inline_holder(&self, item: &OutOfFlow, parent: NodeId) -> Option<NodeId> {
+        if item.style.position == Position::Fixed {
+            return None;
+        }
+        std::iter::successors(self.doc.flat_parent(item.node), |around| {
+            self.doc.flat_parent(*around)
+        })
+        .take_while(|around| *around != parent)
+        .find(|around| {
+            self.style(*around)
+                .is_some_and(|style| style.display == Display::Inline && style.is_positioned())
+        })
+    }
+
+    /// Lays out the boxes out of flow, from the rank `start`, whose
+    /// containing block is an inline element of `layout`: it goes from the
+    /// start of its first box to the end of its last one.
+    #[expect(clippy::too_many_arguments, reason = "lines that were just built")]
+    fn fill_inline_elements(
+        &mut self,
+        start: usize,
+        parent: NodeId,
+        layout: &TextLayout,
+        text: &str,
+        shifts: &Shifts,
+        (x, y): (f32, f32),
+        width: f32,
+        boxes: &mut Vec<Fragment>,
+    ) {
+        let holders: Vec<Option<NodeId>> = self
+            .out_of_flow
+            .iter()
+            .skip(start)
+            .map(|item| self.inline_holder(item, parent))
+            .collect();
+        let mut elements: Vec<Decorated> = Vec::new();
+        for node in holders.iter().flatten() {
+            if elements.iter().all(|element| element.node != *node)
+                && let Some(style) = self.style(*node).cloned()
+            {
+                elements.push(Decorated { style, node: *node });
+            }
+        }
+        if elements.is_empty() {
+            return;
+        }
+        let waiting = &self.out_of_flow;
+        let pieces = line_pieces(self.doc, parent, layout, text, &elements, boxes, waiting);
+        let blocks: Vec<Option<Rect>> = elements
+            .iter()
+            .zip(&pieces)
+            .map(|(element, pieces)| {
+                let (dx, dy) = u32::try_from(element.node.index())
+                    .map(|node| shifts.of(node))
+                    .unwrap_or_default();
+                let block = inline_padding_box(&element.style, pieces, width)?;
+                Some(Rect {
+                    x: block.x + x + dx,
+                    y: block.y + y + dy,
+                    ..block
+                })
+            })
+            .collect();
+        for (item, holder) in self.out_of_flow.split_off(start).into_iter().zip(holders) {
+            let rank = elements
+                .iter()
+                .position(|element| Some(element.node) == holder);
+            if let Some(Some(block)) = rank.and_then(|rank| blocks.get(rank)) {
+                let placed = self.layout_out_of_flow(item, *block);
+                boxes.push(placed);
+            } else {
+                self.out_of_flow.push(item);
+            }
+        }
+    }
+
     /// Décale de (`dx`, `dy`) la position statique des boîtes hors flux mises
     /// en attente depuis le rang `from` : elles suivent la boîte qui les
     /// contient quand celle-ci est déplacée après sa mise en page.
@@ -2091,7 +2324,7 @@ impl Engine<'_> {
         };
         // Width, height, and whether the element has a ratio. Without one,
         // the size is the one it takes for want of a better one.
-        let own = if let Some((w, h)) = (self.intrinsic)(node) {
+        let own = if let Some((w, h)) = self.natural_size(node) {
             let missing = |name: &str| element.attr(name).is_none_or(|value| value.contains('%'));
             let ratio = element.name != "svg"
                 || !missing("viewBox")
@@ -2148,7 +2381,7 @@ impl Engine<'_> {
     /// Whether `node` is an SVG picture that has no width of its own.
     pub(crate) fn is_picture_without_size(&self, node: NodeId) -> bool {
         self.doc.element(node).is_some_and(|el| el.name == "svg")
-            && (self.intrinsic)(node).is_none()
+            && self.natural_size(node).is_none()
     }
 
     /// Border-box width that the replaced element or form control `b` has by
@@ -2234,6 +2467,7 @@ impl Engine<'_> {
                 // room of its content only.
                 for inline in &t.boxes {
                     if let Fragment::Box(b) = inline
+                        && !b.style.is_out_of_flow()
                         && (matches!(b.style.width, Size::Percent(_) | Size::Calc { .. })
                             || !matches!(b.style.min_width, Size::Auto | Size::Px(_))
                             || self.fills_the_room(b))
@@ -2299,6 +2533,12 @@ impl Engine<'_> {
         let entering = self.strut;
         if depth > MAX_DEPTH {
             return (Vec::new(), 0.0);
+        }
+        if self.missing.contains_key(&node) {
+            let size = (width, height);
+            let text = self.layout_inline(&[node], style, node, x, y, size, 0.0, depth);
+            let height = text.layout.height();
+            return (vec![Fragment::Text(Box::new(text))], height);
         }
         let mut children = Vec::new();
         self.flow_children(node, &mut children, depth);
@@ -2612,13 +2852,32 @@ impl Engine<'_> {
                     .filter_map(|around| self.style(around))
                     .map(|around| relative_offset(around, (width, height)))
                     .fold((0.0, 0.0), |sum, own| (sum.0 + own.0, sum.1 + own.1));
-                    self.out_of_flow.push(OutOfFlow {
+                    // It would be on a line of its own, if it is inline.
+                    let inline =
+                        matches!(child_style.display, Display::Inline | Display::InlineBlock);
+                    let start = match style.text_align {
+                        TextAlign::Center | TextAlign::WebkitCenter if inline => width / 2.0,
+                        TextAlign::Right | TextAlign::WebkitRight | TextAlign::End if inline => {
+                            width
+                        }
+                        _ => 0.0,
+                    };
+                    let item = OutOfFlow {
                         node: n,
                         style: child_style,
-                        static_x: x + dx,
+                        static_x: x + start + dx,
                         static_y: *cursor + pending_margin.sum().max(0.0) + dy,
                         depth,
-                    });
+                    };
+                    if self.inline_holder(&item, parent).is_some() {
+                        // An element without a line is a point.
+                        let (x, y) = (item.static_x, item.static_y);
+                        let (w, h) = (0.0, 0.0);
+                        let placed = self.layout_out_of_flow(item, Rect { x, y, w, h });
+                        fragments.push(placed);
+                    } else {
+                        self.out_of_flow.push(item);
+                    }
                 }
             }
             return false;
@@ -2799,16 +3058,6 @@ impl Engine<'_> {
             items.push(InlineItem::Text("\u{2028}".to_owned()));
             return;
         }
-        let replaced_without_image = el.is_html("img") && (self.intrinsic)(node).is_none();
-        if replaced_without_image && style.width == Size::Auto {
-            // Image indisponible : son texte alternatif est affiché en ligne.
-            if let Some(alt) = el.attr("alt").filter(|a| !a.is_empty()) {
-                items.push(InlineItem::Start { style, node });
-                items.push(InlineItem::Text(alt.to_owned()));
-                items.push(InlineItem::End);
-            }
-            return;
-        }
         // A replaced element or a form control stays one box in the line
         // when a page gives it `display: inline`.
         let atomic = style.display == Display::InlineBlock
@@ -2869,8 +3118,17 @@ impl Engine<'_> {
     ) -> TextFragment {
         let mut items = Vec::new();
         let mut boxes = Vec::new();
+        let out_of_flow_start = self.out_of_flow.len();
         self.inline_origin = (x, y);
         for node in nodes {
+            if *node == parent
+                && let Some(text) = self.missing.get(node)
+            {
+                // The line of an image that did not come.
+                let text = style.text_transform.apply(text, false);
+                items.push(InlineItem::Text(text.into_owned()));
+                continue;
+            }
             self.collect_inline(*node, (width, height), &mut items, &mut boxes, depth);
         }
 
@@ -2882,6 +3140,7 @@ impl Engine<'_> {
             .is_some_and(|e| e.is_html("textarea"))
         {
             below = drop_last_break(&mut items, style.white_space);
+            drop_last_space(&mut items, style.white_space);
         }
 
         // Les chaînes de familles doivent survivre au constructeur Parley.
@@ -2967,12 +3226,25 @@ impl Engine<'_> {
         if indent > 0.0 && !items.is_empty() {
             spacer!(indent, root_wraps);
         }
+        // Font size of each open element, and whether its own height is still
+        // to be counted in a line that is not as high as its text.
+        let outer = style;
+        let quirks = self.doc.quirks_mode == rutilium_dom::QuirksMode::Quirks;
+        let mut sizes: Vec<(f32, bool)> = Vec::new();
         for (item, family) in items.iter().zip(&families) {
             match item {
                 InlineItem::Start { style, node } => {
                     let (before, after) = inline_edges(style, width);
                     let wraps = style.white_space.wraps();
-                    let span = text_style(style, family, brush(style, *node, false));
+                    let around = sizes.last().map_or(outer.font_size, |size| size.0);
+                    let span = TextStyle {
+                        vertical_align: vertical_align(style.vertical_align, around),
+                        ..text_style(style, family, brush(style, *node, false))
+                    };
+                    let apart = style.vertical_align != brookite::VerticalAlign::Baseline
+                        || style.font_size != outer.font_size
+                        || style.line_height != outer.line_height;
+                    sizes.push((style.font_size, apart && !quirks));
                     let _ = write!(key, "\u{1}{span:?}");
                     builder.push_style_span(span);
                     brushes.push(brush(style, *node, false));
@@ -2996,6 +3268,7 @@ impl Engine<'_> {
                         hidden = true;
                     }
                     brushes.pop();
+                    sizes.pop();
                     key.push('\u{3}');
                     builder.pop_style_span();
                 }
@@ -3052,9 +3325,18 @@ impl Engine<'_> {
                     if breaks != wraps {
                         spacer!(0.0, wraps, SPACER_START);
                     }
+                    let margin = edges_px(b.style.margin, width);
+                    let empty = b.border_box.h <= 0.0 && margin.top + margin.bottom <= 0.0;
+                    let apart = sizes
+                        .last_mut()
+                        .is_some_and(|size| std::mem::take(&mut size.1));
+                    if empty || apart {
+                        // The line has its height all the same, and that of the
+                        // element that holds the box.
+                        spacer!(0.0, wraps, SPACER_START);
+                    }
                     after_space = false;
                     hidden = false;
-                    let margin = edges_px(b.style.margin, width);
                     // Ligne de base d'une boîte en ligne-bloc : celle de sa dernière
                     // ligne de texte (CSS 2 §10.8.1) ; à défaut, son bord inférieur.
                     // À ce stade le fragment est en (marge gauche, marge haute), donc
@@ -3065,8 +3347,15 @@ impl Engine<'_> {
                         index: 0,
                         width: b.border_box.w + margin.left + margin.right,
                         height: b.border_box.h + margin.top + margin.bottom,
-                        baseline: last_baseline(&b.children),
-                        vertical_align: VerticalAlign::BASELINE,
+                        baseline: if scrolls_lines(&b.style) && !is_control(self.doc, b.node) {
+                            None
+                        } else {
+                            last_baseline(&b.children, holds_items(&b.style))
+                        },
+                        vertical_align: vertical_align(
+                            b.style.vertical_align,
+                            sizes.last().map_or(style.font_size, |size| size.0),
+                        ),
                     };
                     let _ = write!(key, "\u{5}{placed:?}");
                     builder.push_inline_box(placed);
@@ -3166,7 +3455,7 @@ impl Engine<'_> {
         } else {
             Shifts(Some(Arc::new(moved.elements)))
         };
-        let pieces = line_pieces(self.doc, parent, &layout, &built, &decorated, &boxes);
+        let pieces = line_pieces(self.doc, parent, &layout, &built, &decorated, &boxes, &[]);
         let decorations = decorated
             .iter()
             .zip(pieces)
@@ -3177,6 +3466,10 @@ impl Engine<'_> {
                 decoration_boxes(element, pieces, (x + dx, y + dy), width)
             })
             .collect();
+        let (start, origin) = (out_of_flow_start, (x, y));
+        self.fill_inline_elements(
+            start, parent, &layout, &built, &shifts, origin, width, &mut boxes,
+        );
         TextFragment {
             x,
             y,
@@ -3232,6 +3525,27 @@ mod tests {
     }
 
     const RESET: &str = "<style>body{margin:0} div{height:10px}</style>";
+
+    #[test]
+    fn an_item_that_hides_its_overflow_keeps_its_baseline() {
+        let height = |display: &str, overflow: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<!doctype html><style>div{{font:16px/20px monospace}}</style>\
+                     <div id=a>ab<span style='display:{display}'>\
+                     <b style='display:block;padding:3px;overflow:{overflow}'>cd</b></span></div>"
+                ),
+                400.0,
+            );
+            rect(&doc, &tree, "a").h
+        };
+        for display in ["inline-flex", "inline-grid"] {
+            let visible = height(display, "visible");
+            assert_eq!(height(display, "hidden"), visible, "{display}");
+            assert_eq!(height(display, "auto"), visible, "{display}");
+        }
+        assert!(height("inline-block", "hidden") > height("inline-block", "visible"));
+    }
 
     #[test]
     fn block_stacking_and_width() {
@@ -3626,6 +3940,187 @@ mod tests {
         assert_eq!((h("two"), h("next")), (2.0 * line, 2.0 * line));
         assert!(h("pre") < 1.5 * line);
         assert_eq!(h("empty"), 0.0);
+    }
+
+    #[test]
+    fn the_text_of_an_image_that_failed_takes_its_place() {
+        let size = |doctype: &str, image: &str, given: Option<(f32, f32)>| {
+            let doc = rutilium_html::parse_document(&format!(
+                "{doctype}<style>div{{font:10px/20px monospace}}</style><div><img id=a {image}></div>"
+            ));
+            let viewport = Viewport {
+                width: 300.0,
+                height: 600.0,
+            };
+            let sheets = brookite::collect_style_elements(&doc);
+            let styles = brookite::compute_styles(&doc, &sheets, viewport);
+            let mut text = TextContext::new();
+            let tree = layout_document(&doc, &styles, &mut text, viewport, &|node| {
+                let image = doc.element(node).is_some_and(|el| el.is_html("img"));
+                given.filter(|_| image)
+            });
+            let found = rect(&doc, &tree, "a");
+            (found.w, found.h)
+        };
+        let failed = Some(MISSING_IMAGE);
+        let standard = "<!doctype html>";
+        let sized = "width=100 height=50 alt='some words'";
+        let (width, height) = size(standard, "alt='some words'", failed);
+        assert!(width > 20.0 && height > 19.0, "{width} {height}");
+        // The size that the page gives to the image is not that of its text.
+        assert_eq!(size(standard, sized, failed), (width, height));
+        // Out of a line, it is.
+        let block = format!("{sized} style='display:block'");
+        assert_eq!(size(standard, &block, failed), (100.0, 50.0));
+        // It stays as long as the image may come, or without a text.
+        assert_eq!(size(standard, sized, None), (100.0, 50.0));
+        let bare = "width=100 height=50 title=words";
+        assert_eq!(size(standard, bare, failed), (100.0, 50.0));
+        assert_eq!(size("", sized, failed), (100.0, 50.0));
+        assert_eq!(size(standard, "alt='some words'", None).0, 0.0);
+    }
+
+    #[test]
+    fn min_and_max_width_may_be_those_of_the_content() {
+        let width = |outer: &str, own: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>body{{margin:0}} u{{display:inline-block; width:30px; height:10px}}
+                     </style><div style='{outer}'><div id=a style='{own}'><u></u><u></u></div></div>"
+                ),
+                300.0,
+            );
+            rect(&doc, &tree, "a").w
+        };
+        assert_eq!(width("", "width:10px; min-width:max-content"), 60.0);
+        assert_eq!(width("", "width:10px; min-width:min-content"), 30.0);
+        assert_eq!(width("", "max-width:fit-content"), 60.0);
+        assert_eq!(width("", "max-width:-webkit-max-content"), 60.0);
+        // No more than the room there is, unless the content needs it.
+        assert_eq!(width("width:40px", "width:0; min-width:fit-content"), 40.0);
+        assert_eq!(width("width:20px", "width:0; min-width:fit-content"), 30.0);
+        // An item does not shrink below it, and the padding is around it.
+        let item = "flex:0 1 0; padding:0 5px; min-width:max-content";
+        assert_eq!(width("display:flex; width:40px", item), 70.0);
+        let item = "flex:0 1 0; padding:0 5px; box-sizing:border-box; min-width:max-content";
+        assert_eq!(width("display:flex; width:40px", item), 70.0);
+    }
+
+    #[test]
+    fn boxes_stand_on_their_line_as_vertical_align_says() {
+        let place = |align: &str, own: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<!doctype html><style>body{{margin:0}} div{{font:10px/40px monospace}}
+                     b{{display:inline-block; width:5px; height:10px; vertical-align:{align}}}
+                     </style><div id=d>x<b id=a style='{own}'></b></div>"
+                ),
+                300.0,
+            );
+            (rect(&doc, &tree, "a").y, rect(&doc, &tree, "d").h)
+        };
+        assert_eq!(place("top", ""), (0.0, 40.0));
+        assert_eq!(place("bottom", ""), (30.0, 40.0));
+        let (baseline, _) = place("baseline", "");
+        assert_eq!(place("4px", "").0, baseline - 4.0);
+        // A fifth of the size of the font, and one pixel.
+        assert_eq!(place("sub", "").0, baseline + 3.0);
+        assert!(place("middle", "").0 > baseline);
+        assert!(place("text-top", "").0 < place("text-bottom", "").0);
+        // The line has the height of its tallest box.
+        assert_eq!(place("top", "height:60px; overflow:hidden").1, 60.0);
+        // The item of a flex container does not float: it gives the baseline.
+        let item = |float: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>div{{font:10px/20px monospace}}</style><div id=d>x<b
+                     style='display:inline-flex'><i style='{float}'>y</i></b></div>"
+                ),
+                300.0,
+            );
+            rect(&doc, &tree, "d").h
+        };
+        assert_eq!(item("float:left"), item(""));
+    }
+
+    #[test]
+    fn an_absolute_box_is_placed_in_the_inline_element_that_holds_it() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} div{font:10px/20px monospace; width:300px}
+             #e{position:relative; padding:0 4px} #b{position:absolute; top:0; right:-3px;
+             width:5px; height:5px} #c{position:absolute; inset:0}
+             u{display:inline-block; width:30px; height:10px}</style>
+             <div><u></u><span id=e><u></u><i id=b></i><i id=c></i></span></div>",
+            300.0,
+        );
+        let b = find(&doc, tree.root.as_ref().expect("root"), "b")
+            .expect("box")
+            .border_box;
+        // The element goes from 30 to 68.
+        assert_eq!((b.x, b.w, b.h), (66.0, 5.0, 5.0));
+        let c = find(&doc, tree.root.as_ref().expect("root"), "c")
+            .expect("box")
+            .border_box;
+        assert_eq!((c.x, c.y, c.w), (30.0, b.y, 38.0));
+        assert!(c.h < 20.0, "{}", c.h);
+    }
+
+    #[test]
+    fn the_baseline_of_an_inline_block_is_that_of_its_last_line_in_the_flow() {
+        let height = |block: &str, inside: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>div{{font:10px/20px monospace}} b{{display:inline-block}}</style>
+                     <div id=d>x<b style='{block}'>{inside}</b></div>"
+                ),
+                300.0,
+            );
+            find(&doc, tree.root.as_ref().expect("root"), "d")
+                .expect("box")
+                .border_box
+                .h
+        };
+        assert_eq!(height("", "text"), 20.0);
+        // A hidden bubble under a link does not make the line taller.
+        let bubble = "text<i style='position:absolute; top:100%'>bubble</i>";
+        assert_eq!(height("position:relative", bubble), 20.0);
+        // The bottom of a box that scrolls is on the baseline.
+        assert!(height("overflow:hidden", "text") > 23.0);
+        // A line that holds only an empty box has its height.
+        let (doc, tree) = layout(
+            "<style>div{font:10px/20px monospace} b{display:inline-block}</style>
+             <div id=d><b></b></div>",
+            300.0,
+        );
+        assert_eq!(
+            find(&doc, tree.root.as_ref().expect("root"), "d")
+                .expect("box")
+                .border_box
+                .h,
+            20.0
+        );
+    }
+
+    #[test]
+    fn a_space_before_a_last_absolute_box_is_gone() {
+        let place = |align: &str, inside: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>body{{margin:0}} div{{font:10px/20px monospace; width:100px;
+                     text-align:{align}}} a{{position:absolute}}
+                     u{{display:inline-block; width:30px; height:10px}}</style>
+                     <div>{inside}<a id=a></a></div>"
+                ),
+                300.0,
+            );
+            find(&doc, tree.root.as_ref().expect("root"), "a")
+                .expect("box")
+                .border_box
+                .x
+        };
+        assert_eq!(place("left", "<u></u> "), 30.0);
+        assert_eq!(place("right", "<u></u> "), 100.0);
+        assert_eq!(place("center", ""), 50.0);
     }
 
     #[test]

@@ -556,10 +556,12 @@ fn ensure_frame(vm: &mut Vm, document: NodeId) -> Option<()> {
 }
 
 /// Vrai si `node` est un élément en ligne (sans boîte de bloc à lui).
+///
+/// One that floats or is out of the flow is a block, and has its own box.
 fn inline_only(styles: &StyleMap, node: NodeId) -> bool {
-    styles
-        .get(node)
-        .is_some_and(|style| style.display == Display::Inline)
+    styles.get(node).is_some_and(|style| {
+        style.display == Display::Inline && !style.is_out_of_flow() && style.float == Float::None
+    })
 }
 
 /// Boîte de bordure de `node`, s'il est mis en page.
@@ -1126,6 +1128,7 @@ fn computed_display(style: &ComputedStyle, item: bool) -> &'static str {
                 display_name(style.display)
             }
             _ if block => "block",
+            _ if style.replaced_inline => "inline",
             display => display_name(display),
         };
     };
@@ -1327,9 +1330,15 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
             .max(0.0)),
             None => size(style.height, base, "auto"),
         },
-        "min-width" => size(style.min_width, base, "auto"),
+        "min-width" => match style.min_width {
+            Size::Content(keyword) => keyword.name().to_owned(),
+            other => size(other, base, "auto"),
+        },
         "min-height" => size(style.min_height, base, "auto"),
-        "max-width" => size(style.max_width, base, "none"),
+        "max-width" => match style.max_width {
+            Size::Content(keyword) => keyword.name().to_owned(),
+            other => size(other, base, "none"),
+        },
         "max-height" => size(style.max_height, base, "none"),
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
             let m = style.margin;

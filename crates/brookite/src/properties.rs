@@ -762,6 +762,9 @@ const AUTO_SIZES: &[&str] = &[
     "min-content",
     "max-content",
     "fit-content",
+    "-webkit-min-content",
+    "-webkit-max-content",
+    "-webkit-fit-content",
     "stretch",
     "-webkit-fill-available",
 ];
@@ -772,6 +775,9 @@ const NONE_SIZES: &[&str] = &[
     "min-content",
     "max-content",
     "fit-content",
+    "-webkit-min-content",
+    "-webkit-max-content",
+    "-webkit-fit-content",
     "stretch",
     "-webkit-fill-available",
 ];
@@ -867,6 +873,8 @@ const DISPLAYS: &[&str] = &[
     "contents",
     "-webkit-box",
     "-webkit-inline-box",
+    // Of the style sheet of the browser.
+    "-rutilium-replaced",
 ];
 
 /// Composants hors blancs.

@@ -27,6 +27,7 @@ use url::Url;
 
 mod animations;
 mod attrs;
+mod bytes;
 pub(crate) mod canvas;
 mod crypto;
 mod documents;
@@ -3175,6 +3176,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     // Prélude : `URL`, `Headers`, `AbortController`… écrits en JavaScript. Il
     // s'appuie sur les objets installés ci-dessus.
     let prelude = vm.eval_shared_script(include_str!("script/prelude.js"))?;
+    let bytes_to_text = Value::Object(vm.new_function("bytesToText", 1, bytes::bytes_to_text));
+    let text_to_bytes = Value::Object(vm.new_function("textToBytes", 1, bytes::text_to_bytes));
     let helpers = [
         Value::Object(vm.new_function("parseUrl", 2, parse_url)),
         Value::Object(vm.new_function("changeUrl", 3, change_url)),
@@ -3190,6 +3193,11 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("decodeBytes", 4, decode_bytes)),
         Value::Object(vm.new_function("callerWindow", 0, caller_window)),
         Value::Object(vm.new_function("foreign", 4, frames::foreign)),
+        bytes_to_text.clone(),
+        text_to_bytes.clone(),
+        Value::Object(vm.new_function("utf8Bytes", 1, bytes::utf8_bytes)),
+        Value::Object(vm.new_function("base64Encode", 1, bytes::base64_encode)),
+        Value::Object(vm.new_function("base64Decode", 1, bytes::base64_decode)),
     ];
     let hooks = vm.call(&prelude, &Value::Undefined, &helpers)?;
     vm.add_root(hooks.clone());
@@ -3299,6 +3307,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("blobUrlPut", 3, workers::blob_url_put)),
         Value::Object(vm.new_function("blobUrlGet", 1, workers::blob_url_get)),
         Value::Object(vm.new_function("blobUrlDelete", 1, workers::blob_url_delete)),
+        bytes_to_text.clone(),
+        text_to_bytes.clone(),
         is_disturbed,
     ];
     let fetch = vm.call(&factory, &Value::Undefined, &helpers)?;
@@ -3318,6 +3328,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("cryptoAesGcm", 5, crypto::aes_gcm_native)),
         Value::Object(vm.new_function("cryptoPbkdf2", 5, crypto::pbkdf2)),
         Value::Object(vm.new_function("cryptoHkdf", 5, crypto::hkdf)),
+        bytes_to_text.clone(),
+        text_to_bytes.clone(),
     ];
     vm.call(&subtle, &Value::Undefined, &helpers)?;
     // `WebSocket`.
@@ -3326,6 +3338,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("socketOpen", 3, sockets::socket_open)),
         Value::Object(vm.new_function("socketSend", 3, sockets::socket_send)),
         Value::Object(vm.new_function("socketClose", 3, sockets::socket_close)),
+        bytes_to_text.clone(),
+        text_to_bytes.clone(),
     ];
     vm.call(&websocket, &Value::Undefined, &helpers)?;
     // `EventSource`, par le même canal.
@@ -3333,6 +3347,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     let helpers = [
         Value::Object(vm.new_function("socketOpen", 3, sockets::socket_open)),
         Value::Object(vm.new_function("socketClose", 3, sockets::socket_close)),
+        text_to_bytes.clone(),
     ];
     vm.call(&event_source, &Value::Undefined, &helpers)?;
     // Canevas 2D.
@@ -3352,6 +3367,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("canvasDecode", 2, canvas::decode)),
         Value::Object(vm.new_function("canvasText", 7, canvas::text)),
         Value::Object(vm.new_function("canvasMeasure", 2, canvas::measure)),
+        bytes_to_text.clone(),
+        text_to_bytes.clone(),
         Value::Object(vm.new_function("loadWebgl", 1, load_webgl)),
     ];
     vm.call(&canvas_script, &Value::Undefined, &helpers)?;
