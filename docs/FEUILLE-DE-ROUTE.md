@@ -1291,6 +1291,21 @@ End of milestone 7: the screens of the mock-up that are missing.
   - reduced animations in Windows: static icon and progress bar.
 
   The 400 ms and 8 s thresholds are proposals, to be tuned in use.
+- [ ] **Site names in the Windows Task Manager**: under Rutilium, each child process carries
+      the name of its site (`youtube.com`) instead of "Rutilium", to see at a glance which
+      site uses the processor and the memory. Each renderer process is already locked to one
+      site, so the name is known:
+  - first find out how to do it: Microsoft Edge does it on Windows 11, but Microsoft's
+    announcement names no interface open to other programs. By default, all our processes
+    share one executable, hence one description. Try the possible ways on a small program,
+    without loosening the sandbox;
+  - the name follows the site when a tab changes process; a frame that has its own process
+    says so ("Frame: …"), and the network process is named "Network";
+  - a private window never gives the name of its sites: "Private tab";
+  - the browser process chooses the name, from the site it locked the process to, never from
+    what the page claims;
+  - if Windows leaves no reliable way, a task manager of Rutilium's own: site, processor,
+    memory and "End process" for each process. Useful on the other systems too.
 - [ ] Accessibility of page content (AccessKit tree of remote pages), contrast and keyboard
       navigation of the whole interface.
 - [ ] IANA time zones and calendars for `Temporal`, `Date` in local time, `Intl`.
