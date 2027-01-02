@@ -397,6 +397,11 @@ of the version.
 - `position: relative` moves the text of inline elements (`<sup>`, icons beside a label), inline blocks,
   floats, and the cells and rows of tables: their `top` and `left` had no effect. A box out of flow in
   an inline block, without `top` or `left`, stands where it is written.
+- An absolute box goes by the inline element in `position: relative` that holds it: the badge of a link or
+  the icon of a button stood at the edge of the block around. A bubble hidden under a link no longer
+  doubles the height of its line.
+- The bottom of an inline block that scrolls or hides what overflows is on the baseline, and a line that
+  holds only an empty inline block has its height.
 
 ## 0.1.0-alpha.1 — unreleased
 

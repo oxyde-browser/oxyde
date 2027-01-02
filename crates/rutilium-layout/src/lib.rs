@@ -759,6 +759,48 @@ fn drop_last_break(items: &mut Vec<InlineItem>, outer: WhiteSpace) -> Vec<usize>
     Vec::new()
 }
 
+/// Removes from `items` the space that ends the text, if an absolute box or
+/// the padding of an element comes after it: neither keeps it on the line.
+fn drop_last_space(items: &mut [InlineItem], outer: WhiteSpace) {
+    let mut spaces = vec![outer];
+    // The texts that end with such a space, and whether something hides it.
+    let mut last = Vec::new();
+    let mut hidden = false;
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            InlineItem::Start { style, .. } => {
+                spaces.push(style.white_space);
+                hidden |= inline_edges(style, 0.0) != (0.0, 0.0);
+            }
+            InlineItem::End => {
+                spaces.pop();
+                hidden = true;
+            }
+            InlineItem::Anchor(_) => hidden = true,
+            InlineItem::Box(..) => last.clear(),
+            InlineItem::Text(text) => {
+                let space = spaces.last().copied().unwrap_or(outer);
+                let blank = |c| space.collapses() && collapsible_ws(c);
+                if !text.chars().all(blank) {
+                    last.clear();
+                    hidden = false;
+                }
+                if text.ends_with(blank) {
+                    last.push(index);
+                }
+            }
+        }
+    }
+    if !hidden {
+        return;
+    }
+    for index in last {
+        if let Some(InlineItem::Text(text)) = items.get_mut(index) {
+            text.truncate(text.trim_end_matches(collapsible_ws).len());
+        }
+    }
+}
+
 /// Identifiant Parley du premier emplacement de boîte hors flux ; en dessous,
 /// ce sont les boîtes en ligne-bloc.
 const ANCHOR_BASE: u64 = 1 << 40;
@@ -880,6 +922,7 @@ fn line_pieces(
     text: &str,
     decorated: &[Decorated],
     boxes: &[Fragment],
+    waiting: &[OutOfFlow],
 ) -> Vec<Vec<LinePiece>> {
     let mut pieces: Vec<Vec<LinePiece>> = decorated.iter().map(|_| Vec::new()).collect();
     if decorated.is_empty() {
@@ -966,7 +1009,12 @@ fn line_pieces(
                             Fragment::Box(b) => b.node,
                             Fragment::Text(_) => None,
                         });
-                    cover(node, left, right, None);
+                    // A box out of flow is a place in the line.
+                    let anchored = || {
+                        let rank = usize::try_from(placed.id.checked_sub(ANCHOR_BASE)?).ok()?;
+                        waiting.get(rank).map(|item| item.node)
+                    };
+                    cover(node.or_else(anchored), left, right, None);
                 }
             }
         }
@@ -1086,6 +1134,32 @@ fn decoration_boxes(
         .collect()
 }
 
+/// Containing block that an inline element of style `style` makes of its
+/// `pieces`, from the padding edge of the first one to that of the last one.
+fn inline_padding_box(style: &ComputedStyle, pieces: &[LinePiece], cb_w: f32) -> Option<Rect> {
+    let (first, last) = (pieces.first()?, pieces.last()?);
+    let margin = edges_px(style.margin, cb_w);
+    let padding = edges_px(style.padding, cb_w);
+    let bw = style.border_widths();
+    let extent = |piece: &LinePiece| {
+        piece
+            .own
+            .or(piece.inner)
+            .unwrap_or((style.font_size * 0.8, style.font_size * 0.2))
+    };
+    let left = first.left + margin.left.max(0.0) + bw.left;
+    let right = last.right - margin.right.max(0.0) - bw.right;
+    // The height of a font is a whole number of pixels.
+    let top = first.baseline.round() - extent(first).0.round() - padding.top;
+    let bottom = last.baseline.round() + extent(last).1.round() + padding.bottom;
+    Some(Rect {
+        x: left,
+        y: top,
+        w: (right - left).max(0.0),
+        h: (bottom - top).max(0.0),
+    })
+}
+
 struct Engine<'a> {
     doc: &'a Document,
     styles: &'a StyleMap,
@@ -1187,8 +1261,40 @@ fn last_baseline(fragments: &[Fragment]) -> Option<f32> {
             }
             None => t.layout.last_baseline().map(|b| t.y + b),
         },
+        // A float, a table or what is out of the flow gives none. A table
+        // without an element is that of an `inline-table`.
+        Fragment::Box(b)
+            if b.style.is_out_of_flow()
+                || b.style.float != brookite::Float::None
+                || (b.style.display == Display::Table && b.node.is_some()) =>
+        {
+            None
+        }
+        Fragment::Box(b) if scrolls_lines(&b.style) => {
+            let margin = b.style.margin.bottom.resolve(0.0).unwrap_or(0.0);
+            Some(b.border_box.y + b.border_box.h + margin)
+        }
         Fragment::Box(b) => last_baseline(&b.children),
     })
+}
+
+/// True for a block that scrolls its lines: none of them is its baseline, the
+/// bottom of its margin box is (CSS 2 §10.8.1).
+fn scrolls_lines(style: &ComputedStyle) -> bool {
+    let scrolls = |overflow| !matches!(overflow, Overflow::Visible | Overflow::Clip);
+    !style.flex_container
+        && !style.grid_container
+        && (scrolls(style.overflow_x) || scrolls(style.overflow_y))
+}
+
+/// True for a field or a button, whose text is the baseline even if it scrolls.
+fn is_control(doc: &Document, node: Option<NodeId>) -> bool {
+    node.and_then(|node| doc.element(node))
+        .is_some_and(|element| {
+            ["input", "select", "button"]
+                .iter()
+                .any(|name| element.is_html(name))
+        })
 }
 
 /// Largeur de boîte de bordure d'un contenu de largeur `inner`, une fois
@@ -1868,6 +1974,84 @@ impl Engine<'_> {
         }
     }
 
+    /// Inline element, in the lines of the block `parent`, that is the
+    /// containing block of the box out of flow `item` (CSS 2 §10.1).
+    fn inline_holder(&self, item: &OutOfFlow, parent: NodeId) -> Option<NodeId> {
+        if item.style.position == Position::Fixed {
+            return None;
+        }
+        std::iter::successors(self.doc.flat_parent(item.node), |around| {
+            self.doc.flat_parent(*around)
+        })
+        .take_while(|around| *around != parent)
+        .find(|around| {
+            self.style(*around)
+                .is_some_and(|style| style.display == Display::Inline && style.is_positioned())
+        })
+    }
+
+    /// Lays out the boxes out of flow, from the rank `start`, whose
+    /// containing block is an inline element of `layout`: it goes from the
+    /// start of its first box to the end of its last one.
+    #[expect(clippy::too_many_arguments, reason = "lines that were just built")]
+    fn fill_inline_elements(
+        &mut self,
+        start: usize,
+        parent: NodeId,
+        layout: &TextLayout,
+        text: &str,
+        shifts: &Shifts,
+        (x, y): (f32, f32),
+        width: f32,
+        boxes: &mut Vec<Fragment>,
+    ) {
+        let holders: Vec<Option<NodeId>> = self
+            .out_of_flow
+            .iter()
+            .skip(start)
+            .map(|item| self.inline_holder(item, parent))
+            .collect();
+        let mut elements: Vec<Decorated> = Vec::new();
+        for node in holders.iter().flatten() {
+            if elements.iter().all(|element| element.node != *node)
+                && let Some(style) = self.style(*node).cloned()
+            {
+                elements.push(Decorated { style, node: *node });
+            }
+        }
+        if elements.is_empty() {
+            return;
+        }
+        let waiting = &self.out_of_flow;
+        let pieces = line_pieces(self.doc, parent, layout, text, &elements, boxes, waiting);
+        let blocks: Vec<Option<Rect>> = elements
+            .iter()
+            .zip(&pieces)
+            .map(|(element, pieces)| {
+                let (dx, dy) = u32::try_from(element.node.index())
+                    .map(|node| shifts.of(node))
+                    .unwrap_or_default();
+                let block = inline_padding_box(&element.style, pieces, width)?;
+                Some(Rect {
+                    x: block.x + x + dx,
+                    y: block.y + y + dy,
+                    ..block
+                })
+            })
+            .collect();
+        for (item, holder) in self.out_of_flow.split_off(start).into_iter().zip(holders) {
+            let rank = elements
+                .iter()
+                .position(|element| Some(element.node) == holder);
+            if let Some(Some(block)) = rank.and_then(|rank| blocks.get(rank)) {
+                let placed = self.layout_out_of_flow(item, *block);
+                boxes.push(placed);
+            } else {
+                self.out_of_flow.push(item);
+            }
+        }
+    }
+
     /// Décale de (`dx`, `dy`) la position statique des boîtes hors flux mises
     /// en attente depuis le rang `from` : elles suivent la boîte qui les
     /// contient quand celle-ci est déplacée après sa mise en page.
@@ -2234,6 +2418,7 @@ impl Engine<'_> {
                 // room of its content only.
                 for inline in &t.boxes {
                     if let Fragment::Box(b) = inline
+                        && !b.style.is_out_of_flow()
                         && (matches!(b.style.width, Size::Percent(_) | Size::Calc { .. })
                             || !matches!(b.style.min_width, Size::Auto | Size::Px(_))
                             || self.fills_the_room(b))
@@ -2612,13 +2797,32 @@ impl Engine<'_> {
                     .filter_map(|around| self.style(around))
                     .map(|around| relative_offset(around, (width, height)))
                     .fold((0.0, 0.0), |sum, own| (sum.0 + own.0, sum.1 + own.1));
-                    self.out_of_flow.push(OutOfFlow {
+                    // It would be on a line of its own, if it is inline.
+                    let inline =
+                        matches!(child_style.display, Display::Inline | Display::InlineBlock);
+                    let start = match style.text_align {
+                        TextAlign::Center | TextAlign::WebkitCenter if inline => width / 2.0,
+                        TextAlign::Right | TextAlign::WebkitRight | TextAlign::End if inline => {
+                            width
+                        }
+                        _ => 0.0,
+                    };
+                    let item = OutOfFlow {
                         node: n,
                         style: child_style,
-                        static_x: x + dx,
+                        static_x: x + start + dx,
                         static_y: *cursor + pending_margin.sum().max(0.0) + dy,
                         depth,
-                    });
+                    };
+                    if self.inline_holder(&item, parent).is_some() {
+                        // An element without a line is a point.
+                        let (x, y) = (item.static_x, item.static_y);
+                        let (w, h) = (0.0, 0.0);
+                        let placed = self.layout_out_of_flow(item, Rect { x, y, w, h });
+                        fragments.push(placed);
+                    } else {
+                        self.out_of_flow.push(item);
+                    }
                 }
             }
             return false;
@@ -2869,6 +3073,7 @@ impl Engine<'_> {
     ) -> TextFragment {
         let mut items = Vec::new();
         let mut boxes = Vec::new();
+        let out_of_flow_start = self.out_of_flow.len();
         self.inline_origin = (x, y);
         for node in nodes {
             self.collect_inline(*node, (width, height), &mut items, &mut boxes, depth);
@@ -2882,6 +3087,7 @@ impl Engine<'_> {
             .is_some_and(|e| e.is_html("textarea"))
         {
             below = drop_last_break(&mut items, style.white_space);
+            drop_last_space(&mut items, style.white_space);
         }
 
         // Les chaînes de familles doivent survivre au constructeur Parley.
@@ -3052,9 +3258,13 @@ impl Engine<'_> {
                     if breaks != wraps {
                         spacer!(0.0, wraps, SPACER_START);
                     }
+                    let margin = edges_px(b.style.margin, width);
+                    if b.border_box.h <= 0.0 && margin.top + margin.bottom <= 0.0 {
+                        // The line has its height all the same.
+                        spacer!(0.0, wraps, SPACER_START);
+                    }
                     after_space = false;
                     hidden = false;
-                    let margin = edges_px(b.style.margin, width);
                     // Ligne de base d'une boîte en ligne-bloc : celle de sa dernière
                     // ligne de texte (CSS 2 §10.8.1) ; à défaut, son bord inférieur.
                     // À ce stade le fragment est en (marge gauche, marge haute), donc
@@ -3065,7 +3275,11 @@ impl Engine<'_> {
                         index: 0,
                         width: b.border_box.w + margin.left + margin.right,
                         height: b.border_box.h + margin.top + margin.bottom,
-                        baseline: last_baseline(&b.children),
+                        baseline: if scrolls_lines(&b.style) && !is_control(self.doc, b.node) {
+                            None
+                        } else {
+                            last_baseline(&b.children)
+                        },
                         vertical_align: VerticalAlign::BASELINE,
                     };
                     let _ = write!(key, "\u{5}{placed:?}");
@@ -3166,7 +3380,7 @@ impl Engine<'_> {
         } else {
             Shifts(Some(Arc::new(moved.elements)))
         };
-        let pieces = line_pieces(self.doc, parent, &layout, &built, &decorated, &boxes);
+        let pieces = line_pieces(self.doc, parent, &layout, &built, &decorated, &boxes, &[]);
         let decorations = decorated
             .iter()
             .zip(pieces)
@@ -3177,6 +3391,10 @@ impl Engine<'_> {
                 decoration_boxes(element, pieces, (x + dx, y + dy), width)
             })
             .collect();
+        let (start, origin) = (out_of_flow_start, (x, y));
+        self.fill_inline_elements(
+            start, parent, &layout, &built, &shifts, origin, width, &mut boxes,
+        );
         TextFragment {
             x,
             y,
@@ -3626,6 +3844,86 @@ mod tests {
         assert_eq!((h("two"), h("next")), (2.0 * line, 2.0 * line));
         assert!(h("pre") < 1.5 * line);
         assert_eq!(h("empty"), 0.0);
+    }
+
+    #[test]
+    fn an_absolute_box_is_placed_in_the_inline_element_that_holds_it() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} div{font:10px/20px monospace; width:300px}
+             #e{position:relative; padding:0 4px} #b{position:absolute; top:0; right:-3px;
+             width:5px; height:5px} #c{position:absolute; inset:0}
+             u{display:inline-block; width:30px; height:10px}</style>
+             <div><u></u><span id=e><u></u><i id=b></i><i id=c></i></span></div>",
+            300.0,
+        );
+        let b = find(&doc, tree.root.as_ref().expect("root"), "b")
+            .expect("box")
+            .border_box;
+        // The element goes from 30 to 68.
+        assert_eq!((b.x, b.w, b.h), (66.0, 5.0, 5.0));
+        let c = find(&doc, tree.root.as_ref().expect("root"), "c")
+            .expect("box")
+            .border_box;
+        assert_eq!((c.x, c.y, c.w), (30.0, b.y, 38.0));
+        assert!(c.h < 20.0, "{}", c.h);
+    }
+
+    #[test]
+    fn the_baseline_of_an_inline_block_is_that_of_its_last_line_in_the_flow() {
+        let height = |block: &str, inside: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>div{{font:10px/20px monospace}} b{{display:inline-block}}</style>
+                     <div id=d>x<b style='{block}'>{inside}</b></div>"
+                ),
+                300.0,
+            );
+            find(&doc, tree.root.as_ref().expect("root"), "d")
+                .expect("box")
+                .border_box
+                .h
+        };
+        assert_eq!(height("", "text"), 20.0);
+        // A hidden bubble under a link does not make the line taller.
+        let bubble = "text<i style='position:absolute; top:100%'>bubble</i>";
+        assert_eq!(height("position:relative", bubble), 20.0);
+        // The bottom of a box that scrolls is on the baseline.
+        assert!(height("overflow:hidden", "text") > 23.0);
+        // A line that holds only an empty box has its height.
+        let (doc, tree) = layout(
+            "<style>div{font:10px/20px monospace} b{display:inline-block}</style>
+             <div id=d><b></b></div>",
+            300.0,
+        );
+        assert_eq!(
+            find(&doc, tree.root.as_ref().expect("root"), "d")
+                .expect("box")
+                .border_box
+                .h,
+            20.0
+        );
+    }
+
+    #[test]
+    fn a_space_before_a_last_absolute_box_is_gone() {
+        let place = |align: &str, inside: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>body{{margin:0}} div{{font:10px/20px monospace; width:100px;
+                     text-align:{align}}} a{{position:absolute}}
+                     u{{display:inline-block; width:30px; height:10px}}</style>
+                     <div>{inside}<a id=a></a></div>"
+                ),
+                300.0,
+            );
+            find(&doc, tree.root.as_ref().expect("root"), "a")
+                .expect("box")
+                .border_box
+                .x
+        };
+        assert_eq!(place("left", "<u></u> "), 30.0);
+        assert_eq!(place("right", "<u></u> "), 100.0);
+        assert_eq!(place("center", ""), 50.0);
     }
 
     #[test]

@@ -556,10 +556,12 @@ fn ensure_frame(vm: &mut Vm, document: NodeId) -> Option<()> {
 }
 
 /// Vrai si `node` est un élément en ligne (sans boîte de bloc à lui).
+///
+/// One that floats or is out of the flow is a block, and has its own box.
 fn inline_only(styles: &StyleMap, node: NodeId) -> bool {
-    styles
-        .get(node)
-        .is_some_and(|style| style.display == Display::Inline)
+    styles.get(node).is_some_and(|style| {
+        style.display == Display::Inline && !style.is_out_of_flow() && style.float == Float::None
+    })
 }
 
 /// Boîte de bordure de `node`, s'il est mis en page.
