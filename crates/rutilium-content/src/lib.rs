@@ -6465,6 +6465,55 @@ mod tests {
     }
 
     #[test]
+    fn bodies_are_read_as_streams_and_made_from_them() {
+        let mut p = page(
+            "<script>
+               const out = [];
+               const name = (e) => e.name;
+               (async () => {
+                 const size = 65536 + 10;
+                 const big = new Response(new Uint8Array(size).fill(7));
+                 out.push(big.body instanceof ReadableStream, big.body === big.body, big.bodyUsed, big.body.locked);
+                 const reader = big.body.getReader();
+                 out.push(big.bodyUsed, await big.text().catch(name));
+                 let read = 0;
+                 for (;;) {
+                   const { done, value } = await reader.read();
+                   if (done) break;
+                   read += value.length;
+                 }
+                 out.push(read === size, big.bodyUsed);
+                 // As the loader of three.js does.
+                 const passed = new Response(new ReadableStream({
+                   start(controller) {
+                     controller.enqueue(new Uint8Array([104, 101]));
+                     controller.enqueue(new Uint8Array([121]));
+                     controller.close();
+                   },
+                 }));
+                 const copy = passed.clone();
+                 out.push(await passed.text(), await copy.text(), passed.bodyUsed, await passed.text().catch(name));
+                 // Looking at `body` does not consume it.
+                 const seen = new Response('seen');
+                 void seen.body;
+                 out.push(await seen.text(), seen.bodyUsed);
+                 const wrong = new Response(new ReadableStream({ start(c) { c.enqueue('text'); c.close(); } }));
+                 out.push(await wrong.text().catch(name));
+                 out.push(new Response(null).body, new Response(null, { status: 204 }).body);
+                 out.push(await new Response(new Blob(['blob']).stream()).text());
+                 document.body.textContent = out.join('|');
+               })();
+             </script>",
+        );
+        p.run_scripts();
+        assert_eq!(
+            body_text(&p),
+            "true|true|false|false|false|TypeError|true|true|hey|hey|true|TypeError|seen|true|\
+             TypeError|||blob"
+        );
+    }
+
+    #[test]
     fn xml_http_request_runs_over_fetch() {
         let mut p = page(
             "<script>
@@ -11253,6 +11302,101 @@ mod tests {
                 .get(&canvas)
                 .is_some_and(|image| image.width() == 40)
         );
+    }
+
+    #[test]
+    fn webgl_draws_reads_back_and_shows_in_the_page() {
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<body style='margin:0'><canvas id=c width=40 height=20></canvas>
+             <canvas id=d width=8 height=8></canvas><script>
+               const out = [];
+               const c = document.getElementById('c');
+               const gl = c.getContext('webgl', { antialias: false, preserveDrawingBuffer: true });
+               out.push(gl instanceof WebGLRenderingContext, gl === c.getContext('webgl'),
+                 c.getContext('2d'), c.getContext('webgl2'), gl.canvas === c);
+               const build = (gl, vertex, fragment) => {
+                 const program = gl.createProgram();
+                 for (const [kind, text] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+                   const shader = gl.createShader(kind);
+                   gl.shaderSource(shader, text);
+                   gl.compileShader(shader);
+                   gl.attachShader(program, shader);
+                 }
+                 gl.linkProgram(program);
+                 return program;
+               };
+               const program = build(gl, 'attribute vec2 p; varying vec2 at; void main() { at = p; gl_Position = vec4(p, 0, 1); }',
+                 'precision mediump float; uniform vec4 tint; uniform sampler2D map; varying vec2 at; void main() { gl_FragColor = at.x < 0.0 ? tint : texture2D(map, vec2(0.5)); }');
+               out.push(gl.getProgramParameter(program, gl.LINK_STATUS));
+               gl.useProgram(program);
+               gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+               gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+               const place = gl.getAttribLocation(program, 'p');
+               gl.enableVertexAttribArray(place);
+               gl.vertexAttribPointer(place, 2, gl.FLOAT, false, 0, 0);
+               gl.uniform4f(gl.getUniformLocation(program, 'tint'), 1, 0, 0, 1);
+               // A 2D canvas as a texture.
+               const d = document.getElementById('d');
+               const ctx = d.getContext('2d');
+               ctx.fillStyle = '#00f';
+               ctx.fillRect(0, 0, 8, 8);
+               gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+               gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, d);
+               gl.generateMipmap(gl.TEXTURE_2D);
+               gl.drawArrays(gl.TRIANGLES, 0, 3);
+               const read = (gl, x, y) => {
+                 const pixel = new Uint8Array(4);
+                 gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+                 return pixel.join(',');
+               };
+               out.push(read(gl, 5, 5), read(gl, 30, 5), gl.getError());
+               // A WebGL canvas in a 2D canvas.
+               ctx.drawImage(c, 0, 0);
+               out.push([...ctx.getImageData(3, 3, 1, 1).data].join(','), c.toDataURL().length > 100);
+               // Wrong uses: an error, or an exception, and nothing else.
+               gl.bufferData(gl.ARRAY_BUFFER, 4, 1234);
+               out.push(gl.getError() === gl.INVALID_ENUM, gl.getError());
+               try { gl.useProgram({}); } catch (e) { out.push(e.name); }
+               const other = new OffscreenCanvas(4, 4).getContext('webgl2');
+               other.useProgram(program);
+               out.push(other.getError() === gl.INVALID_OPERATION, other instanceof WebGL2RenderingContext);
+               // Vertex array and uniform block of WebGL 2.
+               const second = build(other, `#version 300 es
+                 void main() { gl_Position = vec4(gl_VertexID == 1 ? 3 : -1, gl_VertexID == 2 ? 3 : -1, 0, 1); }`,
+                 `#version 300 es
+                 precision highp float; layout(std140) uniform Look { vec4 color; }; out vec4 o; void main() { o = color; }`);
+               other.useProgram(second);
+               other.bindVertexArray(other.createVertexArray());
+               other.bindBufferBase(other.UNIFORM_BUFFER, 0, other.createBuffer());
+               other.bufferData(other.UNIFORM_BUFFER, new Float32Array([0, 1, 0, 1]), other.STATIC_DRAW);
+               other.uniformBlockBinding(second, other.getUniformBlockIndex(second, 'Look'), 0);
+               other.drawArrays(other.TRIANGLES, 0, 3);
+               out.push(read(other, 2, 2), other.getError());
+               // A lost context.
+               const loss = other.getExtension('WEBGL_lose_context');
+               loss.loseContext();
+               out.push(other.isContextLost(), other.getError() === other.CONTEXT_LOST_WEBGL, other.createBuffer() === null);
+               // A new size clears the image.
+               d.width = 8;
+               document.body.setAttribute('data-out', out.join(' '));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some(
+                "true true   true true 255,0,0,255 0,0,255,255 0 255,0,0,255 true true 0 \
+                 TypeError true true 0,255,0,255 0 true true true"
+            )
+        );
+        // Its image reaches the page.
+        p.update(&mut text, VIEWPORT);
+        let canvas = doc_node(&p, "c");
+        let image = p.canvas_images.get(&canvas).expect("image of the canvas");
+        assert_eq!((image.width(), image.height()), (40, 20));
     }
 
     #[test]

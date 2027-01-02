@@ -23,6 +23,7 @@ rutilium-paint = { path = "crates/rutilium-paint" }
 rutilium-text = { path = "crates/rutilium-text" }
 sagenite = { path = "crates/sagenite" }
 rutilium-gpu = { path = "crates/rutilium-gpu" }
+rutilium-webgl = { path = "crates/rutilium-webgl" }
 rutilium-ui = { path = "crates/rutilium-ui" }
 rutilium-storage = { path = "crates/rutilium-storage" }
 rutilium-platform = { path = "crates/rutilium-platform" }

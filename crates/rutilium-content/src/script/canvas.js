@@ -18,7 +18,8 @@
 //   canvasDecode(id, octets)          -> décode une image dans une surface neuve et rend
 //                                        « largeur hauteur », ou null ;
 //   canvasText(id, texte, police, placement, peinture, état, trait) ;
-//   canvasMeasure(texte, police)      -> « largeur montée descente », ou null.
+//   canvasMeasure(texte, police)      -> « largeur montée descente », ou null ;
+//   loadWebgl(outils)                 -> runs `webgl.js`, see its header.
 //
 // LIMITES CONNUES : le texte se dessine sur une ligne, de gauche à droite
 // (`direction` est retenu sans effet), sans `letterSpacing`, `wordSpacing`
@@ -27,14 +28,14 @@
 // moyennes glissantes) ;
 // `isPointInStroke` rend toujours faux ; pas de dégradé conique ; un motif se
 // répète toujours dans les deux sens ; `drawImage` ne prend ni vidéo ni
-// image SVG ; seul le contexte `2d` existe (ni WebGL, ni `bitmaprenderer`) ;
+// image SVG ; pas de contexte `bitmaprenderer` (WebGL est dans `webgl.js`) ;
 // un `OffscreenCanvas` ne se transfère pas à un worker ; `toDataURL`,
 // `toBlob` et `convertToBlob` ne rendent que du PNG ; `createImageBitmap`
 // ignore `premultiplyAlpha` et `colorSpaceConversion` ;
 // changer la taille d'un canevas par `setAttribute` avec la même valeur ne
 // l'efface pas.
 (function (canvasId, canvasResize, canvasFill, canvasStroke, canvasClip, canvasImage, canvasGetPixels,
-  canvasPutPixels, canvasPng, canvasSourceSize, parseCssColor, canvasDecode, canvasText, canvasMeasure) {
+  canvasPutPixels, canvasPng, canvasSourceSize, parseCssColor, canvasDecode, canvasText, canvasMeasure, loadWebgl) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -713,7 +714,51 @@
       surfaces.set(canvas, surface);
       contexts.get(canvas)?.reset();
     }
+    // What a WebGL context drew is brought there when something reads it.
+    if (glContexts.has(canvas)) webgl().sync(canvas);
     return surface;
+  }
+
+  // ---- WebGL -----------------------------------------------------------------------------
+  // WebGL context of each canvas. The script is run when it is first needed.
+  const glContexts = new WeakMap();
+  let loaded = null;
+  const webgl = () => {
+    loaded ??= loadWebgl({ idOf, sourceOf, ImageData, OffscreenCanvas });
+    return loaded;
+  };
+  const VERSIONS = { webgl: 1, "experimental-webgl": 1, webgl2: 2 };
+  const glContext = (canvas, kind, attributes) => {
+    const version = VERSIONS[kind];
+    if (version === undefined || contexts.has(canvas)) return null;
+    let found = glContexts.get(canvas);
+    if (found === undefined) {
+      const context = webgl().open(canvas, version, attributes);
+      if (context === null) return null;
+      found = { version, context };
+      glContexts.set(canvas, found);
+    }
+    return found.version === version ? found.context : null;
+  };
+  // A new size clears the image, whatever the kind of context.
+  const resized = (canvas) => {
+    surfaces.delete(canvas);
+    if (glContexts.has(canvas)) webgl().resize(canvas);
+    if (contexts.has(canvas)) surfaceOf(canvas);
+  };
+  for (const name of ["WebGLRenderingContext", "WebGL2RenderingContext", "WebGLObject", "WebGLBuffer",
+    "WebGLTexture", "WebGLRenderbuffer", "WebGLFramebuffer", "WebGLShader", "WebGLProgram",
+    "WebGLVertexArrayObject", "WebGLSampler", "WebGLQuery", "WebGLSync", "WebGLTransformFeedback",
+    "WebGLUniformLocation", "WebGLActiveInfo", "WebGLShaderPrecisionFormat", "WebGLContextEvent"]) {
+    define(global, name, {
+      get() {
+        const value = webgl().interfaces[name];
+        expose(name, value);
+        return value;
+      },
+      set(value) { expose(name, value); },
+      enumerable: false, configurable: true,
+    });
   }
 
   class Context2D {
@@ -1162,8 +1207,9 @@
   // ---- Élément <canvas> ------------------------------------------------------------------
   const Canvas = global.HTMLCanvasElement;
   define(Canvas.prototype, "getContext", {
-    value: function getContext(kind) {
-      if (String(kind) !== "2d") return null;
+    value: function getContext(kind, attributes = undefined) {
+      if (String(kind) !== "2d") return glContext(this, String(kind), attributes);
+      if (glContexts.has(this)) return null;
       let context = contexts.get(this);
       if (context === undefined) {
         context = makeContext(this, CanvasRenderingContext2D);
@@ -1181,8 +1227,7 @@
       get: inherited.get,
       set(value) {
         inherited.set.call(this, value);
-        surfaces.delete(this);
-        if (contexts.has(this)) surfaceOf(this);
+        resized(this);
       },
       enumerable: true, configurable: true,
     });
@@ -1238,17 +1283,16 @@
     get width() { return this.#width; }
     set width(value) {
       this.#width = side(value);
-      surfaces.delete(this);
-      if (contexts.has(this)) surfaceOf(this);
+      resized(this);
     }
     get height() { return this.#height; }
     set height(value) {
       this.#height = side(value);
-      surfaces.delete(this);
-      if (contexts.has(this)) surfaceOf(this);
+      resized(this);
     }
-    getContext(kind) {
-      if (String(kind) !== "2d") return null;
+    getContext(kind, attributes = undefined) {
+      if (String(kind) !== "2d") return glContext(this, String(kind), attributes);
+      if (glContexts.has(this)) return null;
       let context = contexts.get(this);
       if (context === undefined) {
         context = makeContext(this, OffscreenCanvasRenderingContext2D);
@@ -1270,7 +1314,7 @@
       });
     }
     transferToImageBitmap() {
-      if (!contexts.has(this)) throw new DOMException("canvas without a context", "InvalidStateError");
+      if (!contexts.has(this) && !glContexts.has(this)) throw new DOMException("canvas without a context", "InvalidStateError");
       const bitmap = copyBitmap({ kind: "c", id: surfaceOf(this).id, width: this.#width, height: this.#height });
       // Le canevas repart d'une surface vide.
       surfaces.delete(this);

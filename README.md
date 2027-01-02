@@ -121,6 +121,7 @@ bytes ─ sagenite ─▶ rutilium-html ─▶ rutilium-dom ─▶ brookite ─�
 | `rutilium-text` | fonts, shaping, line breaking (Parley, HarfRust, ICU4X) | HarfBuzz, ICU |
 | `rutilium-paint` | display list | Blink's paint |
 | `rutilium-gpu` | rasterization (Vello on wgpu) | Skia, Dawn |
+| `rutilium-webgl` | WebGL 1 and 2, drawn by the processor | ANGLE, SwiftShader |
 | `rutilium-compositor` | scroll tree, compositing | cc, Viz |
 | `anatase` | JavaScript engine | V8 (Ignition, Irregexp) |
 | `rutilium-bindings` | Web IDL bindings generator | Blink's bindings |

@@ -1,0 +1,11 @@
+[package]
+name = "rutilium-webgl"
+description = "Software WebGL 1 and 2 for Rutilium: GLSL ES compiler, shader machine and rasterizer, without a graphics card."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

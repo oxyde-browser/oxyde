@@ -11,6 +11,7 @@
 //! LIMITES CONNUES : `Object.defineProperty` sur un index n'est pas
 //! spécialisé ; un tampon est limité à 1 Gio.
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use super::{arg, array, callable, constructor, getter, is_callable};
@@ -326,6 +327,54 @@ impl Vm {
             self.shared_buffer_proto(),
             Kind::ArrayBuffer(Box::new(data)),
         )))
+    }
+
+    /// Buffer that `value` gives access to, first byte and number of bytes:
+    /// an `ArrayBuffer`, or a view of one.
+    fn byte_range(&self, value: &Value) -> Option<(ObjId, usize, usize)> {
+        let id = value.as_object()?;
+        let (buffer, offset, length) = match &self.heap.get(id).kind {
+            Kind::ArrayBuffer(data) => return Some((id, 0, data.len())),
+            Kind::TypedArray(view) => {
+                let length = view.length.map(|n| n.checked_mul(view.kind.size()));
+                (view.buffer, view.offset, length)
+            }
+            Kind::DataView {
+                buffer,
+                offset,
+                length,
+            } => (*buffer, *offset, length.map(Some)),
+            _ => return None,
+        };
+        let left = self.buffer(buffer)?.len().checked_sub(offset)?;
+        let length = match length {
+            Some(length) => length.filter(|n| *n <= left)?,
+            None => left,
+        };
+        Some((buffer, offset, length))
+    }
+
+    /// Bytes of `value`, an `ArrayBuffer` or a view (typed array or
+    /// `DataView`). `None` for anything else, and for a view out of its
+    /// buffer.
+    #[must_use]
+    pub fn buffer_bytes(&self, value: &Value) -> Option<Cow<'_, [u8]>> {
+        let (buffer, offset, length) = self.byte_range(value)?;
+        self.buffer(buffer)?.bytes_at(offset, length)
+    }
+
+    /// Writes `data` from the byte `at` of `value` on (see
+    /// [`Vm::buffer_bytes`]). Returns false, and writes nothing, if it does
+    /// not fit or may not be written.
+    pub fn write_buffer_bytes(&mut self, value: &Value, at: usize, data: &[u8]) -> bool {
+        let Some((buffer, offset, length)) = self.byte_range(value) else {
+            return false;
+        };
+        let fits = at.checked_add(data.len()).is_some_and(|end| end <= length);
+        match self.buffer_mut(buffer) {
+            Some(buffer) if fits && !buffer.immutable => buffer.write(offset + at, data),
+            _ => false,
+        }
     }
 
     /// Détache le tampon `value` : ses octets sont libérés et toutes ses vues
@@ -1980,6 +2029,30 @@ pub(super) fn install(vm: &mut Vm) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_host_reads_and_writes_the_bytes_of_a_view() {
+        let mut vm = Vm::new();
+        let view = vm
+            .eval("globalThis.whole = new Uint8Array([1, 2, 3, 4, 5, 6]); new DataView(whole.buffer, 2, 3)")
+            .expect("view");
+        assert_eq!(vm.buffer_bytes(&view).as_deref(), Some(&[3, 4, 5][..]));
+        assert!(vm.write_buffer_bytes(&view, 1, &[9, 8]));
+        // One byte too many: nothing is written.
+        assert!(!vm.write_buffer_bytes(&view, 2, &[7, 7]));
+        assert!(!vm.write_buffer_bytes(&view, usize::MAX, &[7]));
+        let whole = vm.eval("whole").expect("array");
+        assert_eq!(
+            vm.buffer_bytes(&whole).as_deref(),
+            Some(&[1, 2, 3, 9, 8, 6][..])
+        );
+        // A view left out of its buffer, and a value without bytes.
+        let left = vm
+            .eval("const b = new ArrayBuffer(8, { maxByteLength: 16 }); const v = new Uint8Array(b, 4, 4); b.resize(5); v")
+            .expect("view");
+        assert!(vm.buffer_bytes(&left).is_none());
+        assert!(vm.buffer_bytes(&Value::Number(3.0)).is_none());
+    }
 
     #[test]
     fn half_floats_round_trip() {

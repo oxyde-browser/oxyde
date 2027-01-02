@@ -55,6 +55,31 @@ pub(super) struct Surface {
     dirty: bool,
 }
 
+impl Surface {
+    /// Size and pixels, whose colors are not multiplied by the opacity.
+    pub(super) fn straight(&self) -> (u32, u32, Vec<u8>) {
+        let (width, height) = (self.pixmap.width(), self.pixmap.height());
+        (width, height, straight_pixels(&self.pixmap))
+    }
+}
+
+/// Puts a picture, whose colors are not multiplied by the opacity, on the
+/// surface `id`, for what reads it. False if it does not fit there.
+pub(super) fn store_picture(vm: &mut Vm, id: u32, width: u32, height: u32, pixels: &[u8]) -> bool {
+    let Some(surface) = host(vm).and_then(|h| h.canvases.get_mut(&id)) else {
+        return false;
+    };
+    if (surface.pixmap.width(), surface.pixmap.height()) != (width, height) {
+        return false;
+    }
+    let out = surface.pixmap.data_mut().as_chunks_mut::<4>().0;
+    for (out, pixel) in out.iter_mut().zip(pixels.as_chunks::<4>().0) {
+        *out = premultiply(*pixel);
+    }
+    surface.dirty = false;
+    true
+}
+
 /// Identifiant de surface passé par le script : l'index du nœud `<canvas>`.
 fn surface_id(vm: &mut Vm, value: &Value) -> JsResult<u32> {
     let number = vm.to_number(value)?;
@@ -1414,6 +1439,13 @@ pub(super) fn take_frames(vm: &mut Vm) -> Vec<(u32, u32, u32, Vec<u8>)> {
                 surface.pixmap.height(),
                 straight_pixels(&surface.pixmap),
             ));
+        }
+    }
+    for (id, context) in &mut h.webgl {
+        if *id < DETACHED_IDS
+            && let Some(frame) = context.take_frame()
+        {
+            frames.push((*id, frame.width, frame.height, frame.pixels));
         }
     }
     frames

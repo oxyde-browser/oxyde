@@ -12,6 +12,11 @@ of the version.
 
 ### Added
 
+- WebGL 1 and 2: 3D scenes and animated backgrounds show, like the character of the GitHub home page,
+  which follows the mouse with its eyes. They are drawn by the processor, inside the isolated process
+  of the tab, without access to the graphics card.
+- `Response.body` and `Blob.stream()` give a stream, and a `Response` can be made from a
+  `ReadableStream`: pages that load their files piece by piece, like the 3D models of three.js, work.
 - `safe` and `unsafe` alignments (`justify-content: safe center`), and `first baseline` and
   `last baseline`: these declarations were ignored.
 - `@import` in style sheets, with its layer, its `supports()` and its media conditions.
