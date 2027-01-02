@@ -365,22 +365,22 @@
   // ---- Élément sous un point ------------------------------------------------------------------------------
   // LIMIT: in the document of a frame, the last element whose box contains the
   // point, whatever is painted above it.
-  function elementsAt(doc, x, y) {
+  function elementsAt(doc, x, y, all) {
     const [px, py] = [Number(x), Number(y)];
     if (!Number.isFinite(px) || !Number.isFinite(py)) {
       throw new TypeError("elementFromPoint: two finite coordinates are expected");
     }
     if (px < 0 || py < 0 || px > global.innerWidth || py > global.innerHeight) return [];
     if (doc === global.document) {
-      const found = [];
-      for (let element of elementsUnder(px, py)) {
+      const found = new Set();
+      for (let element of elementsUnder(px, py, all)) {
         // What a shadow tree holds is seen as its host.
         for (let root; (root = element.getRootNode()) !== doc && root.host;) element = root.host;
-        if (!found.includes(element)) found.push(element);
+        found.add(element);
       }
       const root = doc.documentElement;
-      if (root && !found.includes(root)) found.push(root);
-      return found;
+      if (root) found.add(root);
+      return [...found];
     }
     const found = [];
     for (const element of doc.querySelectorAll("*")) {
@@ -390,10 +390,13 @@
     }
     return found.reverse();
   }
-  for (const [name, pick] of [["elementFromPoint", (list) => list[0] ?? null], ["elementsFromPoint", (list) => list]]) {
+  for (const [name, all] of [["elementFromPoint", false], ["elementsFromPoint", true]]) {
     if (typeof global.Document.prototype[name] !== "function") {
       define(global.Document.prototype, name, {
-        value: { [name](x, y) { return pick(elementsAt(this, x, y)); } }[name],
+        value: { [name](x, y) {
+          const list = elementsAt(this, x, y, all);
+          return all ? list : list[0] ?? null;
+        } }[name],
         writable: true, enumerable: true, configurable: true,
       });
     }

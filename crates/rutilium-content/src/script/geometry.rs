@@ -16,7 +16,7 @@
 //! les propriétés du style calculé de Rutilium et ignore les pseudo-éléments ;
 //! `getClientRects` rend un seul rectangle par élément.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use anatase::{JsResult, Value, Vm};
@@ -366,14 +366,15 @@ fn visual_box(vm: &mut Vm, node: NodeId) -> Option<Rect> {
         .copied()
 }
 
-/// `elementsUnder(x, y)`: the elements of the page painted at a point of the
-/// window, the last one first.
+/// `elementsUnder(x, y, all)`: the elements of the page painted at a point of
+/// the window, the last one first, or that one alone.
 pub(super) fn elements_under(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     #[expect(clippy::cast_possible_truncation, reason = "pixels of the window")]
     let (x, y) = (
         vm.to_number(&arg(args, 0))? as f32,
         vm.to_number(&arg(args, 1))? as f32,
     );
+    let all = matches!(arg(args, 2), Value::Bool(true));
     ensure(vm);
     let mut nodes = Vec::new();
     if let Some(h) = host(vm)
@@ -384,8 +385,22 @@ pub(super) fn elements_under(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsRe
             scrolling.offset(node.map_or(rutilium_compositor::ROOT_SCROLLER, crate::scroll_id))
         };
         let (left, top) = offset(None);
-        for node in rutilium_layout::hits(&h.doc, &geometry.tree, x + left, y + top, &offset) {
-            if !nodes.contains(&node) {
+        let (x, y) = (x + left, y + top);
+        let found = if all {
+            rutilium_layout::hits(&h.doc, &geometry.tree, x, y, &offset)
+        } else {
+            nodes.extend(rutilium_layout::hit_test_scrolled(
+                &h.doc,
+                &geometry.tree,
+                x,
+                y,
+                &offset,
+            ));
+            Vec::new()
+        };
+        let mut seen = HashSet::new();
+        for node in found {
+            if seen.insert(node) {
                 nodes.push(node);
             }
             // An inline element has no box: it is under its content.
@@ -396,7 +411,7 @@ pub(super) fn elements_under(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsRe
                     .styles
                     .get(outer)
                     .is_some_and(|style| style.takes_pointer());
-                if reached && !nodes.contains(&outer) {
+                if reached && seen.insert(outer) {
                     nodes.push(outer);
                 }
             }
