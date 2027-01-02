@@ -75,3 +75,49 @@ fn a_page_sets_no_type_for_a_synchronous_request() {
                   try { xhr.open('GET', '/a', false); } catch (error) { log.push(error.name); }";
     assert_eq!(run(script, true), "InvalidAccessError");
 }
+
+#[test]
+fn the_text_is_read_in_the_encoding_of_the_answer() {
+    let html = "<body><script>
+        const out = [];
+        const ask = (address, now, type) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open('GET', address, !now);
+          if (type) xhr.overrideMimeType(type);
+          xhr.onload = () => {
+            out.push(xhr.responseText === 'caf\\u00e9');
+            document.body.setAttribute('data-out', out.join(' '));
+          };
+          xhr.send();
+        };
+        for (const now of [true, false]) {
+          ask('/latin', now); ask('/plain', now, 'text/plain; charset=\"windows-1252\"');
+          ask('/utf8', now); ask('/plain', now);
+        }
+      </script>";
+    let answer = |request: &FetchRequest| {
+        let (kind, body): (&str, &[u8]) = match request.url.path() {
+            "/latin" => ("text/plain;charset=windows-1252", b"caf\xe9"),
+            "/utf8" => ("text/plain", "caf\u{e9}".as_bytes()),
+            _ => ("text/plain", b"caf\xe9"),
+        };
+        FetchResponse {
+            url: request.url.clone(),
+            status: 200,
+            headers: vec![("content-type".to_owned(), kind.to_owned())],
+            body: body.to_vec(),
+        }
+    };
+    let mut p = Page::from_html(Url::parse("https://example.test/").expect("url"), html);
+    p.set_blocking_fetcher(Arc::new(move |request: &FetchRequest| Ok(answer(request))));
+    p.run_scripts();
+    for request in p.take_fetches() {
+        p.complete_fetch(request.id, Ok(answer(&request)));
+    }
+    let doc = p.document();
+    let out = doc
+        .descendants(doc.root())
+        .find_map(|node| doc.get_attribute(node, "data-out"))
+        .expect("output");
+    assert_eq!(out, "true true true false true true true false");
+}

@@ -46,6 +46,18 @@
   }
   const Exception = DOMException;
   const Decoder = TextDecoder;
+  // The text of `bytes`, in the encoding that the type `mime` names, unless a
+  // byte order mark tells UTF-8.
+  const decode = (buffer, mime) => {
+    const bytes = new Uint8Array(buffer);
+    if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) return new Decoder().decode(bytes);
+    const label = /;\s*charset\s*=\s*("?)([^";]+)\1/i.exec(mime)?.[2].trim();
+    try {
+      return new Decoder(label).decode(bytes);
+    } catch {
+      return new Decoder().decode(bytes);
+    }
+  };
   // A page cannot ask for a type or a time limit with a synchronous request.
   const inWindow = () => typeof document === "object";
 
@@ -148,11 +160,11 @@
             });
           }
           const mime = this.#mime ?? response.headers.get("content-type") ?? "";
-          return response.text().then((text) => {
+          return response.arrayBuffer().then((bytes) => {
             if (!current()) return;
             this.#state(LOADING);
             if (!current()) return;
-            this.#read(text, mime);
+            this.#read(bytes, mime);
             this.#finish("load");
           });
         })
@@ -180,7 +192,7 @@
         this.response = new Blob([answer.bytes], { type });
       } else {
         const mime = this.#mime ?? answer.headers.get("content-type") ?? "";
-        this.#read(new Decoder().decode(answer.bytes), mime);
+        this.#read(answer.bytes, mime);
       }
       this.#finish("load");
     }
@@ -194,8 +206,9 @@
       this.#responseHeaders = headers;
     }
 
-    #read(text, mime) {
+    #read(bytes, mime) {
       const kind = this.responseType;
+      const text = decode(bytes, kind === "json" ? "" : mime);
       this.responseText = text;
       if (kind === "json") {
         try {
