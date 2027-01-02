@@ -38,6 +38,18 @@ fn what_is_painted_above_takes_the_pointer() {
             "x",
         ),
         ("<i id=x class=a></i><i id=y class='a top'></i>", "y"),
+        // At the same `z-index`, the order of the document counts, and not
+        // that of the boxes: `x` is laid out with the page, after the rest.
+        (
+            "<div style='height:40px'><section id=x class='a top'></section></div>
+             <i id=y class=a style='position:relative;top:-40px'></i>",
+            "y",
+        ),
+        (
+            "<i id=y class=a style='position:relative'></i>
+             <section><i id=x class='a top'></i></section>",
+            "x",
+        ),
         // What the pointer goes through, and what it does not.
         (
             "<i id=x class=a></i><i id=y class='a top' style='pointer-events:none'></i>",

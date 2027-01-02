@@ -107,8 +107,6 @@ pub struct LayoutCache {
     /// The last layout, and whether the document still gives the very same.
     last: Option<LayoutTree>,
     unchanged: bool,
-    /// Nobody asks for [`LayoutTree::order`].
-    unordered: bool,
 }
 
 impl std::fmt::Debug for LayoutCache {
@@ -120,20 +118,6 @@ impl std::fmt::Debug for LayoutCache {
 }
 
 impl LayoutCache {
-    /// A cache for layouts that are only measured: [`LayoutTree::order`]
-    /// stays empty.
-    #[must_use]
-    pub fn for_measures() -> Self {
-        Self {
-            unordered: true,
-            ..Self::default()
-        }
-    }
-
-    pub(crate) fn orders(&self) -> bool {
-        !self.unordered
-    }
-
     /// Forgets every box.
     pub fn clear(&mut self) {
         self.known = None;

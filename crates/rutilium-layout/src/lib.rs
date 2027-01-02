@@ -416,11 +416,7 @@ pub fn layout_document_cached(
     let height = root.as_ref().map_or(0.0, |b| {
         b.border_box.y + b.border_box.h + px(b.style.margin.bottom, viewport.width)
     });
-    let order = if engine.cache.orders() {
-        document_order(doc, styles)
-    } else {
-        Vec::new()
-    };
+    let order = document_order(doc, styles);
     let body = root.as_ref().and_then(|b| b.node).and_then(|html| {
         doc.children(html)
             .find(|child| doc.element(*child).is_some_and(|e| e.is_html("body")))
