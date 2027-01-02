@@ -848,6 +848,32 @@ fn border_style_name(style: BorderStyle) -> String {
 /// Valeur résolue de la propriété CSS `name` (écrite avec des tirets) pour
 /// un élément de style `style`, de boîte de bordure `rect` et dont le bloc
 /// conteneur a pour largeur `base`.
+/// One function of `filter` as scripts read it; `text` is the colour of a
+/// shadow that gives none.
+fn filter_text(function: &brookite::Filter<f32>, text: Color) -> String {
+    use brookite::Filter;
+    match *function {
+        Filter::Blur(radius) => format!("blur({radius}px)"),
+        Filter::Amount(kind, amount) => format!("{}({amount})", kind.name()),
+        Filter::HueRotate(angle) => format!("hue-rotate({}deg)", angle.to_degrees()),
+        Filter::DropShadow {
+            dx,
+            dy,
+            blur,
+            color: own,
+        } => format!(
+            "drop-shadow({} {dx}px {dy}px {blur}px)",
+            color(own.unwrap_or(text))
+        ),
+        Filter::Reference(ref address) => {
+            format!(
+                "url(\"{}\")",
+                address.replace('\\', "\\\\").replace('"', "\\\"")
+            )
+        }
+    }
+}
+
 /// Liste de noms, ou `default` si elle est vide ou absente.
 fn names(list: Option<&[String]>, default: &str) -> String {
     match list {
@@ -1172,6 +1198,14 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
         "transition-timing-function" => {
             easings(style.transition.as_ref().map(|t| t.easings.as_slice()))
         }
+        "filter" => match style.filter.as_deref() {
+            Some(list) => list
+                .iter()
+                .map(|function| filter_text(function, style.color))
+                .collect::<Vec<_>>()
+                .join(" "),
+            None => "none".to_owned(),
+        },
         "transform" => {
             let (w, h) = rect.map_or((0.0, 0.0), |r| (r.w, r.h));
             match style.transform_functions_matrix(w, h) {
@@ -1325,6 +1359,7 @@ const STYLE_ONLY: &[&str] = &[
     "-webkit-box-orient",
     "visibility",
     "position",
+    "filter",
     "float",
     "opacity",
     "color",
@@ -1493,6 +1528,7 @@ const COMPUTED_NAMES: &[&str] = &[
     "fill",
     "fill-opacity",
     "fill-rule",
+    "filter",
     "flex-basis",
     "flex-direction",
     "flex-grow",

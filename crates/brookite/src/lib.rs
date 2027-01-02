@@ -23,6 +23,7 @@ pub mod background;
 mod color;
 mod container;
 pub mod custom;
+pub mod filter;
 pub mod grid;
 mod invalidation;
 pub mod math;
@@ -46,6 +47,7 @@ pub use background::{
 };
 pub use container::{ContainerSizes, ContainerType};
 pub use custom::CustomProperties;
+pub use filter::{ColorMatrix, Filter, FilterKind};
 pub use grid::{Breadth, GridAreas, GridLine, Repeat, TrackEntry, TrackList, TrackSize};
 pub use properties::{ContentItem, Corner, Side};
 pub use selector::PseudoElement;

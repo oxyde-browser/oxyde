@@ -1649,8 +1649,15 @@ impl Engine<'_> {
 
         // Une boîte positionnée est le bloc conteneur de ses descendants
         // absolus : sa boîte de marge intérieure (la bordure exclue). Une
-        // boîte transformée l'est aussi, y compris pour les boîtes fixes.
-        let transformed = style.is_transformed();
+        // boîte transformée ou filtrée l'est aussi, y compris pour les boîtes
+        // fixes.
+        // A filter on the root element applies to the whole window: fixed boxes
+        // stay in place there.
+        let root = || {
+            let parent = self.doc.node(node).parent;
+            parent.is_some_and(|parent| self.doc.node(parent).parent.is_none())
+        };
+        let transformed = style.is_transformed() || style.holds_out_of_flow() && !root();
         if style.is_positioned() || transformed {
             let padding_box = Rect {
                 x: border_box.x + bw.left,

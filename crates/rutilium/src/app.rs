@@ -366,7 +366,7 @@ impl App {
                 "ERR_FAILED",
             );
             let loaded = Box::new(Loaded {
-                page: rutilium_content::Page::from_html(failed_url, ""),
+                page: rutilium_content::Page::from_html(failed_url, "").into(),
                 error: Some(error),
             });
             let _ = self.proxy.send_event(UserEvent::Loaded {

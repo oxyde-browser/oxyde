@@ -45,6 +45,7 @@ of the version.
 - Cascade layers: `@layer` blocks and statements are sorted by the order in which the sheets first
   name them, whatever the specificity of their rules, and `revert-layer` goes back to the layer
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
+- `filter`: blur, colour changes and `drop-shadow()` apply to a box and to what it holds, and animate.
 - `disabled` on `<link rel=stylesheet>`, `<style>` and style sheets: a sheet turned off no longer
   applies. Style sheets wrapped in `<!-- -->` keep their first rule.
 - The pointer reaches what is painted under it: a sticky header that has moved with the scrolling, a
@@ -128,6 +129,11 @@ of the version.
 
 ### Changed
 
+- A page no longer stops while its images, or the style sheets, fonts and frames its scripts add, are on
+  their way: its timers, its requests and your clicks go on. The window fires `load` once they are in,
+  those added by scripts included.
+- A script that asks the window or the document for a name that nothing bears no longer has the whole
+  document searched after each change.
 - Scripts are ready to run sooner: the ten megabytes of YouTube's main script take about a third less
   time to read and compile.
 - A server that closes its HTTP/2 connections every few requests no longer makes Rutilium open more of

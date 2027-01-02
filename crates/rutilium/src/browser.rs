@@ -617,7 +617,7 @@ fn is_recorded(url: &Url) -> bool {
 
 fn blank() -> Loaded {
     Loaded {
-        page: loader::blank_page(),
+        page: loader::blank_page().into(),
         error: None,
     }
 }
@@ -2709,7 +2709,7 @@ impl Browser {
                         Ok(url) => self.load(self.active, url, true),
                         Err(error) => {
                             let failed = Loaded {
-                                page: loader::blank_page(),
+                                page: loader::blank_page().into(),
                                 error: Some(error),
                             };
                             self.finish_load_at(self.active, failed, true);
@@ -3363,14 +3363,14 @@ mod tests {
 
     fn page(url: &str, html: &str) -> Loaded {
         Loaded {
-            page: Page::from_html(Url::parse(url).expect("url"), html),
+            page: Page::from_html(Url::parse(url).expect("url"), html).into(),
             error: None,
         }
     }
 
     fn failed(url: &str, kind: ErrorKind) -> Loaded {
         Loaded {
-            page: Page::from_html(Url::parse(url).expect("url"), ""),
+            page: Page::from_html(Url::parse(url).expect("url"), "").into(),
             error: Some(LoadError {
                 kind,
                 title: "Titre".into(),
