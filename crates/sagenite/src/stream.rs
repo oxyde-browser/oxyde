@@ -12,35 +12,32 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use http_body_util::BodyExt;
-use hyper::StatusCode;
-use url::Url;
 
-use crate::{Client, HeadStep, HttpRequest, MAX_REDIRECTS, NetError, REQUEST_TIMEOUT};
+use crate::{Client, HeadStep, HttpRequest, NetError, REQUEST_TIMEOUT};
 
 /// Intervalle auquel un flux muet vérifie s'il a été abandonné.
 const CANCEL_POLL: Duration = Duration::from_millis(250);
 
-/// Ce qui arrive à une réponse lue au fil de l'eau.
+/// What happens to the body of an [`OpenResponse`] as it is read.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum StreamEvent {
-    /// En-tête de la réponse finale, redirections suivies.
-    Head {
-        /// Adresse finale.
-        url: Url,
-        /// True if a redirection went through another origin than that of
-        /// the address asked for, even to come back to it.
-        crossed: bool,
-        /// Code d'état.
-        status: u16,
-        /// En-têtes (sans `Set-Cookie`).
-        headers: Vec<(String, String)>,
-    },
     /// Morceau du corps, décompressé.
     Chunk(Vec<u8>),
     /// Le corps est fini. Aucun événement ne suit.
     End,
-    /// La requête ou la lecture a échoué. Aucun événement ne suit.
+    /// La lecture a échoué. Aucun événement ne suit.
     Failed(String),
+}
+
+/// A response whose header has come and whose body is still to be read, with
+/// [`Client::read`]. Dropped, it cuts the connection.
+pub struct OpenResponse {
+    /// Status code.
+    pub status: u16,
+    /// Headers, without `Set-Cookie`.
+    pub headers: Vec<(String, String)>,
+    body: hyper::body::Incoming,
+    inflater: Inflater,
 }
 
 /// Décompression à mesure que les octets arrivent.
@@ -88,68 +85,60 @@ impl Inflater {
 }
 
 impl Client {
-    /// Envoie `request`, suit ses redirections et remet la réponse à
-    /// `on_event` à mesure qu'elle arrive : son en-tête, puis les morceaux
-    /// de son corps, puis [`StreamEvent::End`] ou [`StreamEvent::Failed`].
+    /// Sends `request` and gives its response as soon as its header has
+    /// come. A redirection is given as it is, whatever `request.single`
+    /// says: it is up to the caller to follow it, as only the caller knows
+    /// what the next address may be told.
+    ///
+    /// Blocks the calling thread until then.
+    ///
+    /// # Errors
+    /// The request failed, or the body is in an unknown encoding.
+    pub fn open(&self, request: &HttpRequest) -> Result<OpenResponse, NetError> {
+        let request = HttpRequest {
+            single: true,
+            ..request.clone()
+        };
+        let step = self.runtime.block_on(async {
+            tokio::time::timeout(REQUEST_TIMEOUT, self.send_head(&request))
+                .await
+                .map_err(|_| NetError::Timeout)?
+        })?;
+        match step {
+            // A stream keeps its connection to the end, but not its turn: it
+            // may last as long as the page.
+            HeadStep::Final(head, body, _, _) => Ok(OpenResponse {
+                inflater: Inflater::new(head.encoding.as_deref())
+                    .ok_or_else(|| NetError::Encoding(head.encoding.unwrap_or_default()))?,
+                status: head.status,
+                headers: head.headers,
+                body,
+            }),
+            HeadStep::Redirect(..) => Err(NetError::InvalidRequest(
+                "a single step was asked for".to_owned(),
+            )),
+        }
+    }
+
+    /// Gives the body of `response` to `on_event` as it comes: its pieces,
+    /// then [`StreamEvent::End`] or [`StreamEvent::Failed`].
     ///
     /// Bloque le fil appelant jusqu'à la fin du corps, ou jusqu'à ce que
     /// `cancelled` passe à vrai (vérifié à chaque morceau et quatre fois par
     /// seconde sur un flux muet) ; dans ce dernier cas, plus aucun événement
     /// n'est remis.
-    pub fn stream(
+    pub fn read(
         &self,
-        request: &HttpRequest,
+        response: OpenResponse,
         cancelled: &AtomicBool,
         on_event: &mut dyn FnMut(StreamEvent),
     ) {
-        let outcome = self.runtime.block_on(async {
-            let mut current = request.clone();
-            let mut hops = 0;
-            let mut crossed = false;
-            let (head, mut body) = loop {
-                let step = tokio::time::timeout(REQUEST_TIMEOUT, self.send_head(&current))
-                    .await
-                    .map_err(|_| NetError::Timeout)??;
-                match step {
-                    // A stream keeps its connection to the end, but not its
-                    // turn: it may last as long as the page.
-                    HeadStep::Final(head, body, _, _) => break (head, body),
-                    HeadStep::Redirect(next, status) => {
-                        hops += 1;
-                        if hops > MAX_REDIRECTS {
-                            return Err(NetError::TooManyRedirects);
-                        }
-                        if current.url.scheme() == "https" && next.scheme() != "https" {
-                            return Err(NetError::InvalidRequest(format!(
-                                "insecure redirect to {next}"
-                            )));
-                        }
-                        if status == StatusCode::SEE_OTHER {
-                            current.method = "GET".to_owned();
-                            current.body.clear();
-                        }
-                        crossed |= next.origin() != current.url.origin();
-                        if next.origin() != current.url.origin() {
-                            current
-                                .headers
-                                .retain(|(name, _)| !name.eq_ignore_ascii_case("authorization"));
-                        }
-                        current.url = next;
-                    }
-                }
-            };
-            let Some(mut inflater) = Inflater::new(head.encoding.as_deref()) else {
-                return Err(NetError::Encoding(head.encoding.unwrap_or_default()));
-            };
-            if cancelled.load(Ordering::Relaxed) {
-                return Ok(false);
-            }
-            on_event(StreamEvent::Head {
-                url: current.url.clone(),
-                crossed,
-                status: head.status,
-                headers: head.headers,
-            });
+        let OpenResponse {
+            mut body,
+            mut inflater,
+            ..
+        } = response;
+        let outcome: Result<bool, NetError> = self.runtime.block_on(async {
             loop {
                 if cancelled.load(Ordering::Relaxed) {
                     return Ok(false);
@@ -185,10 +174,11 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
+    use url::Url;
+
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
-    use std::sync::Arc;
     use std::sync::mpsc;
 
     /// Serveur d'essai : lit une requête, puis laisse `script` répondre.
@@ -233,18 +223,22 @@ mod tests {
             ..HttpRequest::get(&url)
         };
         let mut events = Vec::new();
-        client.stream(&request, &AtomicBool::new(false), &mut |event| {
-            if matches!(event, StreamEvent::Chunk(_)) && events.len() == 1 {
+        let response = client.open(&request).expect("en-tête");
+        assert_eq!(response.status, 200);
+        assert!(
+            response
+                .headers
+                .iter()
+                .any(|(n, v)| n == "content-type" && v == "text/event-stream")
+        );
+        client.read(response, &AtomicBool::new(false), &mut |event| {
+            if events.is_empty() {
                 proceed.send(()).expect("signal");
             }
             events.push(event);
         });
-        assert!(
-            matches!(&events[0], StreamEvent::Head { status: 200, headers, .. }
-                if headers.iter().any(|(n, v)| n == "content-type" && v == "text/event-stream"))
-        );
         assert_eq!(
-            events[1..],
+            events,
             [
                 StreamEvent::Chunk(b"data: ".to_vec()),
                 StreamEvent::Chunk(b"un\n".to_vec()),
@@ -263,16 +257,12 @@ mod tests {
             std::thread::sleep(Duration::from_secs(20));
         });
         let client = Client::new().expect("client");
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let flag = Arc::clone(&cancelled);
         let started = std::time::Instant::now();
-        let mut events = Vec::new();
-        client.stream(&HttpRequest::get(&url), &cancelled, &mut |event| {
-            // L'en-tête reçu, la page s'en va.
-            flag.store(true, Ordering::Relaxed);
-            events.push(event);
+        let response = client.open(&HttpRequest::get(&url)).expect("en-tête");
+        // L'en-tête reçu, la page s'en va.
+        client.read(response, &AtomicBool::new(true), &mut |event| {
+            panic!("{event:?}");
         });
-        assert_eq!(events.len(), 1, "{events:?}");
         assert!(started.elapsed() < Duration::from_secs(10));
         // Personne n'écoute : un échec, pas un blocage.
         let closed = {
@@ -280,14 +270,24 @@ mod tests {
             listener.local_addr().expect("adresse").port()
         };
         let gone = Url::parse(&format!("http://127.0.0.1:{closed}/")).expect("url");
-        let mut events = Vec::new();
-        client.stream(
-            &HttpRequest::get(&gone),
-            &AtomicBool::new(false),
-            &mut |event| {
-                events.push(event);
-            },
+        assert!(client.open(&HttpRequest::get(&gone)).is_err());
+    }
+
+    #[test]
+    fn a_redirection_is_left_to_the_caller() {
+        let url = serve(|stream, _| {
+            stream
+                .write_all(b"HTTP/1.1 302 Found\r\nLocation: /next\r\nContent-Length: 0\r\n\r\n")
+                .expect("header");
+        });
+        let client = Client::new().expect("client");
+        let response = client.open(&HttpRequest::get(&url)).expect("header");
+        assert_eq!(response.status, 302);
+        assert!(
+            response
+                .headers
+                .iter()
+                .any(|(n, v)| n == "location" && v == "/next")
         );
-        assert!(matches!(events.as_slice(), [StreamEvent::Failed(_)]));
     }
 }

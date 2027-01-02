@@ -295,6 +295,10 @@ of the version.
 
 ### Fixed
 
+- A frame of another site no longer sends the cookies of the user when it opens a `WebSocket` or an
+  `EventSource`: these connections take the cookies kept apart for the site of the page, like its other
+  requests. An `EventSource` that is redirected to another origin takes no cookie there unless the page
+  asks for it, says where it comes from, and each origin on the way must allow the page.
 - Scripts get the right rectangle for an inline element (`getBoundingClientRect`, `offsetTop`…): as high
   as its font with its padding, not as its line, and without its margins. `getClientRects` gives one on
   each line, and an element with nothing in it has a place. Menus and tooltips that open beside a link

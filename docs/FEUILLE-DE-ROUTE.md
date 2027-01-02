@@ -939,17 +939,19 @@ the page display, can one sign in, can one perform the main action?
       HTTP/2; `bufferedAmount` is always 0; screenshots (`--screenshot`) and the WPT runner
       open no connection; the complete chain between processes has no end-to-end test (each
       link has its own, against a local server) and has not been tried on a real site.
-- [x] `EventSource`: `sagenite` can read a response as a stream (`Client::stream`: header,
-      body chunks decompressed as they come, end or failure, possible abandonment of a silent
-      stream). The `EventSource` class of pages splits the stream (`data`, `event`, `id`,
+- [x] `EventSource`: `sagenite` can read a response as a stream (`Client::open`: header;
+      `Client::read`: body chunks decompressed as they come, end or failure, possible
+      abandonment of a silent stream). The `EventSource` class of pages splits the stream (`data`, `event`, `id`,
       `retry` fields, comments, CR, LF and CR LF line endings, characters cut between two
       chunks), reconnects after an interruption with `Last-Event-ID`, and gives up if the
       response is not an event stream (status other than 200, type other than
-      `text/event-stream`, other origin not allowed). It goes through the channel of
+      `text/event-stream`, other origin not allowed). Redirections obey the rules of `fetch`
+      (cookies, `Origin`, permission of each origin). It goes through the channel of
       `WebSocket` connections.
-      Limitations: `withCredentials` has no effect; the reconnection delay does not grow
+      Limitations: a redirection to an invalid address, or too many of them, close the stream
+      instead of a new attempt; the reconnection delay does not grow
       after repeated failures; each stream occupies a thread of the network service; only
-      `gzip` and `deflate` are decompressed as a stream; `Response.body` of `fetch` gives its
+      `gzip`, `deflate` and Brotli are decompressed as a stream; `Response.body` of `fetch` gives its
       pieces once the whole response has come; as for `WebSocket`, no end-to-end
       test between processes and no trial on a real site.
 - [x] Public suffix list (publicsuffix.org, version of 14 November 2026, ICANN and private

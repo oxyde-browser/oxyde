@@ -162,22 +162,38 @@ fn abnormal() -> SocketEvent {
     }
 }
 
+/// A WebSocket connection to open.
+#[derive(Clone, Debug)]
+pub struct SocketRequest {
+    /// Its address, `ws:` or `wss:`.
+    pub url: Url,
+    /// Address of the document that asks for it: it decides which cookies go
+    /// along, and gives the `Origin` header.
+    pub document: Url,
+    /// The subprotocols offered.
+    pub protocols: Vec<String>,
+    /// No cookie goes along (see [`crate::HttpRequest::anonymous`]).
+    pub anonymous: bool,
+    /// The jar its cookies come from (see [`crate::HttpRequest::partition`]).
+    pub partition: Option<String>,
+}
+
 impl Client {
-    /// Ouvre une connexion WebSocket vers `url` (`ws:` ou `wss:`) au nom du
-    /// document `document`, en proposant les sous-protocoles `protocols`.
+    /// Opens the WebSocket connection that `request` describes.
     /// `on_event` est appelée depuis un fil du client pour chaque événement ;
     /// le dernier est toujours [`SocketEvent::Close`], même si la connexion
     /// n'a jamais pu s'ouvrir.
-    pub fn open_socket<F>(
-        &self,
-        url: &Url,
-        document: &Url,
-        protocols: &[String],
-        on_event: F,
-    ) -> SocketHandle
+    pub fn open_socket<F>(&self, request: SocketRequest, on_event: F) -> SocketHandle
     where
         F: FnMut(SocketEvent) + Send + 'static,
     {
+        let SocketRequest {
+            url,
+            document,
+            protocols,
+            anonymous,
+            partition,
+        } = request;
         let (commands, receiver) = mpsc::unbounded_channel();
         let emitter: SharedEmitter = Arc::new(Mutex::new(Emitter {
             on_event: Box::new(on_event),
@@ -191,19 +207,19 @@ impl Client {
         } else {
             "http"
         };
-        let cookie = if http_url.set_scheme(http_scheme).is_ok() {
-            let cross_site = !same_site(document, &http_url);
-            self.jar
-                .lock()
-                .ok()
-                .and_then(|mut jar| jar.header_for(&http_url, Access::Http, cross_site))
+        let cookie = if !anonymous && http_url.set_scheme(http_scheme).is_ok() {
+            let cross_site = !same_site(&document, &http_url);
+            self.with_jar(partition.as_deref(), |jar| {
+                jar.header_for(&http_url, Access::Http, cross_site)
+            })
+            .flatten()
         } else {
             None
         };
         let request = Handshake {
-            url: url.clone(),
+            url,
             origin: document.origin().ascii_serialization(),
-            protocols: protocols.to_vec(),
+            protocols,
             cookie,
             tls: self.tls_http1.clone(),
             revocation: self.revocation.clone(),
@@ -833,9 +849,13 @@ mod tests {
         let (sender, events) = std_mpsc::channel();
         let document = Url::parse("https://exemple.test/page").expect("url");
         let handle = client.open_socket(
-            url,
-            &document,
-            &["chat".to_owned(), "superchat".to_owned()],
+            SocketRequest {
+                url: url.clone(),
+                document,
+                protocols: vec!["chat".to_owned(), "superchat".to_owned()],
+                anonymous: false,
+                partition: None,
+            },
             move |event| {
                 let _ = sender.send(event);
             },
@@ -847,6 +867,48 @@ mod tests {
         events
             .recv_timeout(Duration::from_secs(10))
             .expect("événement attendu")
+    }
+
+    #[test]
+    fn the_handshake_takes_the_cookies_it_has_a_right_to() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let (sender, requests) = std_mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(3) {
+                let mut stream = stream.expect("connection");
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while !request.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).expect("request");
+                    request.push(byte[0]);
+                }
+                let _ = sender.send(String::from_utf8_lossy(&request).into_owned());
+            }
+        });
+        let document = Url::parse(&format!("http://127.0.0.1:{port}/page")).expect("url");
+        let client = Client::new().expect("client");
+        client.set_cookie_from_script_in(None, &document, "whose=user");
+        client.set_cookie_from_script_in(Some("top.test"), &document, "whose=frame");
+        let sent = |anonymous: bool, partition: Option<&str>| {
+            let _handle = client.open_socket(
+                SocketRequest {
+                    url: Url::parse(&format!("ws://127.0.0.1:{port}/")).expect("url"),
+                    document: document.clone(),
+                    protocols: Vec::new(),
+                    anonymous,
+                    partition: partition.map(str::to_owned),
+                },
+                |_| {},
+            );
+            requests
+                .recv_timeout(Duration::from_secs(10))
+                .expect("request")
+        };
+        assert!(sent(false, None).contains("whose=user"));
+        let frame = sent(false, Some("top.test"));
+        assert!(frame.contains("whose=frame") && !frame.contains("whose=user"));
+        assert!(!sent(true, None).contains("whose="));
     }
 
     #[test]
