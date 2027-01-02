@@ -25,6 +25,7 @@ mod flex;
 mod floats;
 mod grid;
 mod hit;
+mod limits;
 mod margins;
 mod selection;
 mod stacking;
@@ -409,12 +410,14 @@ pub fn layout_document_cached(
         table_sizes: std::collections::HashMap::new(),
         cell_sizes: std::collections::HashMap::new(),
         control_widths: std::collections::HashMap::new(),
+        limits: std::collections::HashMap::new(),
         cache,
         depth_peak: 0,
         grid_log: Vec::new(),
         table_log: Vec::new(),
     };
     engine.measure_controls();
+    engine.measure_limits(viewport.width);
     let root = doc
         .children(doc.root())
         .find(|n| doc.element(*n).is_some())
@@ -1209,6 +1212,9 @@ struct Engine<'a> {
     /// Largeurs de contenu minimale et maximale des cellules déjà mesurées.
     cell_sizes: std::collections::HashMap<NodeId, (f32, f32)>,
     /// Boxes already laid out, in this layout or in the ones before.
+    /// Styles of the elements whose `min-width` or `max-width` is that of
+    /// their content, with this width in place of the keyword.
+    limits: std::collections::HashMap<NodeId, Arc<ComputedStyle>>,
     cache: &'a mut LayoutCache,
     /// Deepest `depth` a box was laid out at (see `shrink_peak`).
     depth_peak: usize,
@@ -1480,7 +1486,7 @@ fn text_style<'f>(
 
 impl Engine<'_> {
     fn style(&self, node: NodeId) -> Option<&Arc<ComputedStyle>> {
-        self.styles.get(node)
+        self.limits.get(&node).or_else(|| self.styles.get(node))
     }
 
     /// Enfants à mettre en page : `display: none` et commentaires écartés,
@@ -3844,6 +3850,32 @@ mod tests {
         assert_eq!((h("two"), h("next")), (2.0 * line, 2.0 * line));
         assert!(h("pre") < 1.5 * line);
         assert_eq!(h("empty"), 0.0);
+    }
+
+    #[test]
+    fn min_and_max_width_may_be_those_of_the_content() {
+        let width = |outer: &str, own: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>body{{margin:0}} u{{display:inline-block; width:30px; height:10px}}
+                     </style><div style='{outer}'><div id=a style='{own}'><u></u><u></u></div></div>"
+                ),
+                300.0,
+            );
+            rect(&doc, &tree, "a").w
+        };
+        assert_eq!(width("", "width:10px; min-width:max-content"), 60.0);
+        assert_eq!(width("", "width:10px; min-width:min-content"), 30.0);
+        assert_eq!(width("", "max-width:fit-content"), 60.0);
+        assert_eq!(width("", "max-width:-webkit-max-content"), 60.0);
+        // No more than the room there is, unless the content needs it.
+        assert_eq!(width("width:40px", "width:0; min-width:fit-content"), 40.0);
+        assert_eq!(width("width:20px", "width:0; min-width:fit-content"), 30.0);
+        // An item does not shrink below it, and the padding is around it.
+        let item = "flex:0 1 0; padding:0 5px; min-width:max-content";
+        assert_eq!(width("display:flex; width:40px", item), 70.0);
+        let item = "flex:0 1 0; padding:0 5px; box-sizing:border-box; min-width:max-content";
+        assert_eq!(width("display:flex; width:40px", item), 70.0);
     }
 
     #[test]

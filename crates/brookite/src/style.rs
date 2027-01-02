@@ -93,6 +93,21 @@ pub enum Size {
     },
     /// Comparaison qui dépend du bloc conteneur (`min(100%, 600px)`).
     Math(crate::math::MathId),
+    /// Limit that the content gives (`min-width: fit-content`). Without a
+    /// measure it counts as `auto`; the layout makes it a [`Size::Px`] or a
+    /// [`Size::Fit`].
+    Content(SizeKeyword),
+    /// `fit-content`, measured: the room there is, between the widths of the
+    /// content with and without all its line breaks.
+    Fit {
+        /// `min-content`, in pixels.
+        min: f32,
+        /// `max-content`, in pixels.
+        max: f32,
+        /// Room that the box takes around this width: its margins and, without
+        /// `box-sizing: border-box`, its padding and its borders.
+        around: f32,
+    },
 }
 
 impl Size {
@@ -100,7 +115,8 @@ impl Size {
     #[must_use]
     pub fn resolve(self, base: f32) -> Option<f32> {
         match self {
-            Self::Auto => None,
+            Self::Auto | Self::Content(_) => None,
+            Self::Fit { min, max, around } => Some((base - around).max(min).min(max)),
             Self::Px(v) => Some(v),
             Self::Percent(p) => Some(base * p / 100.0),
             Self::Calc { px, percent } => Some(px + base * percent / 100.0),
@@ -223,11 +239,22 @@ pub enum SizeKeyword {
 
 impl SizeKeyword {
     fn parse(ident: &str) -> Self {
-        match ident {
+        match ident.strip_prefix("-webkit-").unwrap_or(ident) {
             "min-content" => Self::MinContent,
             "max-content" => Self::MaxContent,
             "fit-content" => Self::FitContent,
             _ => Self::None,
+        }
+    }
+
+    /// The keyword, as it is written.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "auto",
+            Self::MinContent => "min-content",
+            Self::MaxContent => "max-content",
+            Self::FitContent => "fit-content",
         }
     }
 }
@@ -1582,6 +1609,19 @@ fn size_of(value: &Value, font_size: f32, cx: &Context<'_>) -> Size {
     }
 }
 
+/// Value of `min-width` or `max-width`, which may be that of the content.
+fn limit_of(value: &Value, font_size: f32, cx: &Context<'_>) -> Size {
+    let keyword = match value {
+        Value::Ident(ident) => SizeKeyword::parse(ident),
+        _ => SizeKeyword::None,
+    };
+    if keyword == SizeKeyword::None {
+        size_of(value, font_size, cx)
+    } else {
+        Size::Content(keyword)
+    }
+}
+
 pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<'_>) {
     let property = decl.property;
     match &decl.value {
@@ -2088,11 +2128,11 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             style.set_stretch(property, ident);
         }
         Longhand::MinWidth => {
-            style.min_width = size_of(&decl.value, fs, cx);
+            style.min_width = limit_of(&decl.value, fs, cx);
             style.set_stretch(property, ident);
         }
         Longhand::MaxWidth => {
-            style.max_width = size_of(&decl.value, fs, cx);
+            style.max_width = limit_of(&decl.value, fs, cx);
             style.set_stretch(property, ident);
         }
         Longhand::MinHeight => {

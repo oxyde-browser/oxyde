@@ -1329,9 +1329,15 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
             .max(0.0)),
             None => size(style.height, base, "auto"),
         },
-        "min-width" => size(style.min_width, base, "auto"),
+        "min-width" => match style.min_width {
+            Size::Content(keyword) => keyword.name().to_owned(),
+            other => size(other, base, "auto"),
+        },
         "min-height" => size(style.min_height, base, "auto"),
-        "max-width" => size(style.max_width, base, "none"),
+        "max-width" => match style.max_width {
+            Size::Content(keyword) => keyword.name().to_owned(),
+            other => size(other, base, "none"),
+        },
         "max-height" => size(style.max_height, base, "none"),
         "margin-top" | "margin-right" | "margin-bottom" | "margin-left" => {
             let m = style.margin;

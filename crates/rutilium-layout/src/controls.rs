@@ -304,7 +304,7 @@ impl Engine<'_> {
     pub(super) fn measure_controls(&mut self) {
         let doc = self.doc;
         for node in doc.descendants(doc.root()) {
-            let (Some(element), Some(style)) = (doc.element(node), self.styles.get(node)) else {
+            let (Some(element), Some(style)) = (doc.element(node), self.style(node)) else {
                 continue;
             };
             let labels: Vec<String> = if element.is_html("select") {
