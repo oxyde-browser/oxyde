@@ -1222,7 +1222,7 @@ fn content_wrappers(b: &BoxFragment) -> (Option<DisplayItem>, Option<u32>) {
         return (None, None);
     }
     let clip = DisplayItem::PushClip {
-        rect: rutilium_layout::clip_rect(b),
+        rect: rutilium_layout::clip_rect(b).snapped(),
         radius: clip_radius(b),
     };
     // Zone défilante : `overflow: clip` découpe sans défiler.
@@ -1569,7 +1569,7 @@ fn clip_radius(b: &BoxFragment) -> Radii {
 
 /// Fond et bordures d'une boîte.
 fn paint_decorations(list: &mut DisplayList, b: &BoxFragment) {
-    let r = b.border_box;
+    let r = b.border_box.snapped();
     let style = &b.style;
     background::paint_background(list, b);
 
@@ -1646,10 +1646,10 @@ fn paint_replaced(
 ) {
     if let Some((node, frame)) = b.node.and_then(|node| Some((node, frames(node)?))) {
         let id = u32::try_from(node.index()).unwrap_or(ROOT_SCROLLER - 1);
-        embed_frame(list, frame, content_box(b), id);
+        embed_frame(list, frame, content_box(b).snapped(), id);
     }
     if let Some(image) = b.node.and_then(images) {
-        let rect = content_box(b);
+        let rect = content_box(b).snapped();
         if rect.w > 0.0 && rect.h > 0.0 {
             // `border-radius` découpe aussi le contenu d'un élément remplacé.
             let place = image

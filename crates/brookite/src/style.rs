@@ -1775,6 +1775,13 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 },
                 _ => return,
             };
+            // As many whole pixels as it holds, but it stays visible (CSS
+            // Values 4, snapping as a border width).
+            let px = if px > 0.0 && px < 1.0 {
+                1.0
+            } else {
+                px.floor()
+            };
             style.border_width.set(side, px);
         }
         Longhand::BorderStyle(side) => style.border_style.set(

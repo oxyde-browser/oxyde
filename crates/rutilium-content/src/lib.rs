@@ -5895,7 +5895,8 @@ mod tests {
             })
             .collect();
         // L'image 2×1 : à 2x elle mesure 1×0,5 ; 800w pour 400 px vaut 2x aussi.
-        assert_eq!(sizes, vec![(1.0, 0.5), (1.0, 0.5), (2.0, 1.0)]);
+        // Half a pixel is painted as a whole one.
+        assert_eq!(sizes, vec![(1.0, 1.0), (1.0, 1.0), (2.0, 1.0)]);
 
         // La fenêtre s'élargit : la source étroite ne convient plus, le repli
         // de l'`<img>` est demandé ; les images déjà reçues restent.

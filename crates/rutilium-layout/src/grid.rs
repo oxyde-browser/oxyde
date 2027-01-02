@@ -21,7 +21,7 @@ use rutilium_dom::NodeId;
 
 use crate::flex::distribute;
 use crate::{
-    BoxFragment, Engine, Fragment, OutOfFlow, Rect, Space, Width, edges_px, resolve_height,
+    BoxFragment, Engine, Fragment, OutOfFlow, Rect, Space, Width, edges_px, fitting, resolve_height,
 };
 
 /// Nombre maximal de pistes sur un axe : borne la mémoire face à
@@ -1211,7 +1211,7 @@ impl Engine<'_> {
             );
             self.out_of_flow.truncate(waiting);
             let widths = layout.layout.calculate_content_widths();
-            return (widths.min.ceil(), widths.max.ceil());
+            return (fitting(widths.min), fitting(widths.max));
         };
         let style = Arc::clone(&item.style);
         let space = Space {

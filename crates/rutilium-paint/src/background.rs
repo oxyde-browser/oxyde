@@ -55,7 +55,7 @@ enum Resolved {
 
 /// Boîte de référence `which` de `b`, et le rayon de ses coins.
 pub(crate) fn box_rect(b: &BoxFragment, which: BgBox) -> (Rect, Radii) {
-    let (r, style) = (b.border_box, &b.style);
+    let (r, style) = (b.border_box.snapped(), &b.style);
     let bw = style.border_widths();
     let radii = Radii::of(&style.border_radius, r);
     match which {
@@ -70,7 +70,7 @@ pub(crate) fn box_rect(b: &BoxFragment, which: BgBox) -> (Rect, Radii) {
             radii.inset([bw.top, bw.right, bw.bottom, bw.left]),
         ),
         BgBox::Content => {
-            let content = content_box(b);
+            let content = content_box(b).snapped();
             let (dx, dy) = (content.x - r.x, content.y - r.y);
             let edges = [dy, r.w - content.w - dx, r.h - content.h - dy, dx];
             (content, radii.inset(edges))
@@ -527,8 +527,8 @@ pub(crate) fn paint_mask(list: &mut DisplayList, b: &BoxFragment) {
     });
     // `mask-clip: border-box`: nothing of the box shows outside its border.
     list.items.push(DisplayItem::PushClip {
-        rect: b.border_box,
-        radius: Radii::of(&b.style.border_radius, b.border_box),
+        rect: b.border_box.snapped(),
+        radius: Radii::of(&b.style.border_radius, b.border_box.snapped()),
     });
     for layer in mask.layers().iter().rev() {
         paint_layer(list, b, layer);
@@ -540,7 +540,7 @@ pub(crate) fn paint_mask(list: &mut DisplayList, b: &BoxFragment) {
 /// Peint le fond de `b` : ses ombres portées, sa couleur, puis ses couches
 /// d'images, la dernière d'abord.
 pub(crate) fn paint_background(list: &mut DisplayList, b: &BoxFragment) {
-    let (r, style) = (b.border_box, &b.style);
+    let (r, style) = (b.border_box.snapped(), &b.style);
     if let Some(shadows) = &style.box_shadow {
         let px = |length: Size| length.resolve(0.0).unwrap_or(0.0);
         for shadow in shadows.iter().rev().filter(|shadow| !shadow.inset) {

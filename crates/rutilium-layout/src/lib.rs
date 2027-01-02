@@ -95,6 +95,28 @@ impl Rect {
     pub fn contains(&self, x: f32, y: f32) -> bool {
         x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
     }
+
+    /// The same rectangle with its edges on whole pixels, where a box is
+    /// painted: an edge between two pixels would be blurred. What is thinner
+    /// than a pixel still shows.
+    #[must_use]
+    pub fn snapped(&self) -> Self {
+        let near = |value: f32| (value + 0.5).floor();
+        let size = |start: f32, size: f32| {
+            let snapped = near(start + size) - near(start);
+            if snapped < 1.0 && size > 1.0 / 16.0 {
+                1.0
+            } else {
+                snapped
+            }
+        };
+        Self {
+            x: near(self.x),
+            y: near(self.y),
+            w: size(self.x, self.w),
+            h: size(self.y, self.h),
+        }
+    }
 }
 
 /// Fragment de boîte (bloc, cellule, boîte en ligne-bloc…).
@@ -1060,6 +1082,17 @@ fn is_block_display(display: Display) -> bool {
     )
 }
 
+/// `width` to the next 64th of a pixel: that of a box fitted to its content.
+/// The sum of fitted widths is fitted too: a row has room for its items.
+fn fitting(width: f32) -> f32 {
+    // What an addition loses does not count.
+    (width * 64.0 - 0.01).ceil() / 64.0
+}
+
+/// What a line may take past its room: the sum of the widths of its letters is
+/// not exact, and the line of a box fitted to its text must not break.
+const SLACK: f32 = 0.001;
+
 /// Ordonnée de la ligne de base de la dernière ligne de texte de `fragments`.
 fn last_baseline(fragments: &[Fragment]) -> Option<f32> {
     fragments.iter().rev().find_map(|f| match f {
@@ -1546,15 +1579,15 @@ impl Engine<'_> {
                 }
                 None => self.max_content_of(style, &children, content_w),
             };
-            let mut fitted = wanted.ceil().min(content_w);
+            let mut fitted = fitting(wanted).min(content_w);
             // Content that cannot get narrower overflows the room available
             // along with its box (CSS 2 §10.3.5: the preferred minimum width).
             if wanted > content_w {
                 let narrowest = self.min_content_of(Some(node), style, &children);
-                fitted = fitted.max(narrowest.min(wanted).ceil());
+                fitted = fitted.max(fitting(narrowest.min(wanted)));
             }
             let fitted = clamp_w(fitted);
-            if (fitted - content_w).abs() > 0.5 {
+            if (fitted - content_w).abs() > 0.01 {
                 self.shrink_depth += 1;
                 content_w = fitted;
                 if mode == Width::Stretch {
@@ -2079,7 +2112,7 @@ impl Engine<'_> {
     fn max_content(&self, fragment: &Fragment, available: f32) -> f32 {
         match fragment {
             Fragment::Text(t) => {
-                let mut max = t.layout.calculate_content_widths().max;
+                let mut max = fitting(t.layout.calculate_content_widths().max);
                 // An inline-level box whose width is a percentage was laid
                 // out against the width being measured: it asks for the
                 // room of its content only.
@@ -2915,6 +2948,10 @@ impl Engine<'_> {
         };
         if self.floats.is_empty() {
             layout.break_all_lines(Some(width));
+            // The box is fitted to this text, to a rounding: nothing to break.
+            if layout.len() > 1 && (layout.calculate_content_widths().max - width).abs() < SLACK {
+                layout.break_all_lines(None);
+            }
         } else {
             self.break_lines_around_floats(&mut layout, x, y, width, style.line_height_px());
         }
@@ -4410,6 +4447,45 @@ mod tests {
         assert_eq!(rect(&doc, &tree, "e3").x, 25.0);
         // Le marqueur d'un élément de liste ne compte pas pour une ligne.
         assert_eq!(rect(&doc, &tree, "puce").x, 40.0 + 25.0);
+    }
+
+    #[test]
+    fn a_row_fitted_to_its_items_keeps_them_on_one_line() {
+        // One font size or another, the widths of the letters are not whole.
+        for size in ["11px", "12.3px", "13px", "14.7px", "17px"] {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>body{{margin:0;font-size:{size}}}
+                     #out{{display:flex}} #row{{display:flex;flex-wrap:wrap;gap:4px}}</style>
+                     <div id=out><div id=row><b id=first>name of a place</b><i>to</i>\
+                     <u id=last>17 hours ago</u></div></div>"
+                ),
+                600.0,
+            );
+            let (a, b) = (rect(&doc, &tree, "first"), rect(&doc, &tree, "last"));
+            assert_eq!(a.y, b.y, "{size}");
+            let row = rect(&doc, &tree, "row");
+            assert!(
+                (row.x + row.w - b.x - b.w).abs() < 0.05,
+                "{size}: {row:?} {b:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn painted_boxes_have_their_edges_on_whole_pixels() {
+        let snapped = |x, w| {
+            let all = Rect { x, y: x, w, h: w }.snapped();
+            assert_eq!((all.x, all.w), (all.y, all.h));
+            (all.x, all.w)
+        };
+        assert_eq!(snapped(10.3, 20.3), (10.0, 21.0));
+        assert_eq!(snapped(-0.5, 1.0), (0.0, 1.0));
+        // What follows starts where this ends.
+        assert_eq!(snapped(30.6, 9.4), (31.0, 9.0));
+        // A thin line shows, an empty box does not.
+        assert_eq!(snapped(5.1, 0.2), (5.0, 1.0));
+        assert_eq!(snapped(5.1, 0.0), (5.0, 0.0));
     }
 
     #[test]
