@@ -35,7 +35,7 @@ use std::sync::Arc;
 use crate::heap::{Kind, Object, Property, Slot};
 use crate::internal::{Descriptor, key_value, same_value};
 use crate::value::{ObjId, PropertyKey, Value, number_to_string};
-use crate::vm::{JsResult, NativeFn, Vm};
+use crate::vm::{JsResult, NativeFn, Vm, store_property};
 
 /// Argument d'index `i`, ou `undefined`.
 pub(crate) fn arg(args: &[Value], i: usize) -> Value {
@@ -207,6 +207,18 @@ fn enumerable_own_values(vm: &mut Vm, target: &Value, entries: bool) -> JsResult
     let Some(id) = target.as_object() else {
         return Ok(Vec::new());
     };
+    if let Some(plain) = vm.plain_entries(id) {
+        return Ok(plain
+            .into_iter()
+            .map(|(key, value)| {
+                if entries {
+                    vm.new_array(vec![Value::String(key), value])
+                } else {
+                    value
+                }
+            })
+            .collect());
+    }
     let mut values = Vec::new();
     for key in vm.own_property_keys(id)? {
         let PropertyKey::String(name) = &key else {
@@ -265,6 +277,20 @@ fn from_entry(vm: &mut Vm, result: ObjId, entry: &Value) -> JsResult<()> {
     if entry.as_object().is_none() {
         return Err(vm.type_error("Object.fromEntries: each entry must be an object"));
     }
+    if let Some(id) = entry.as_object()
+        && let Kind::Array(items) = &vm.heap.get(id).kind
+        && let [Value::String(key), value, ..] = items.as_slice()
+        && *value != Value::Hole
+    {
+        // An ordinary pair: nothing to call to read it. The result is an
+        // object that no script has seen yet.
+        let (key, value) = (Arc::clone(key), value.clone());
+        vm.heap
+            .get_mut(result)
+            .props
+            .insert(key, Property::data(value));
+        return Ok(());
+    }
     let key = vm.get(entry, "0")?;
     let value = vm.get(entry, "1")?;
     let key = vm.to_key(&key)?;
@@ -282,6 +308,21 @@ fn object_assign(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         let Some(id) = from.as_object() else {
             continue;
         };
+        if let Some(to) = target.as_object()
+            && let Some(entries) = vm.plain_entries(id)
+            && vm.heap.get(id).symbols.is_empty()
+            && id != to
+        {
+            let done = entries
+                .iter()
+                .take_while(|(key, value)| store_property(&mut vm.heap, to, key, value))
+                .count();
+            if done == entries.len() {
+                continue;
+            }
+            // A script may run from here on: the general way starts again
+            // from the first property, whose value is the same.
+        }
         for key in vm.own_property_keys(id)? {
             if !vm
                 .get_own_property(id, &key)?

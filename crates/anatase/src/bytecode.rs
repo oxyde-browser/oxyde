@@ -543,6 +543,15 @@ pub(crate) enum Op {
         iter: Reg,
         done: u32,
     },
+    /// Reads the first `count` elements of the array `src` in `first` and the
+    /// registers after it, when going through its iterator would give the same
+    /// without running a script. Jumps to `target` otherwise.
+    Unpack {
+        first: Reg,
+        src: Reg,
+        count: Reg,
+        target: u32,
+    },
     /// Valeur suivante, ou `undefined` quand l'itérateur est épuisé.
     IterNextOrUndefined {
         dst: Reg,
@@ -594,6 +603,7 @@ impl Op {
             | Self::JumpIfNullish { target, .. }
             | Self::JumpIfNotNullish { target, .. }
             | Self::JumpIfNotUndefined { target, .. }
+            | Self::Unpack { target, .. }
             | Self::PushHandler { target, .. }
             | Self::IterNext { done: target, .. } => *target = new_target,
             _ => {}

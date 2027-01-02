@@ -9,7 +9,9 @@
 //   cryptoAesGcm(chiffrer, clé, iv, données, donnéesAssociées)
 //                                              -> résultat, ou null si l'opération échoue ;
 //   cryptoPbkdf2(fonction, motDePasse, sel, itérations, longueur) -> octets, ou null ;
-//   cryptoHkdf(fonction, clé, sel, info, longueur)                -> octets, ou null.
+//   cryptoHkdf(fonction, clé, sel, info, longueur)                -> octets, ou null ;
+//   toBinary(bytes) and fromBinary(text): an `ArrayBuffer` or a view to a
+//       binary string, and a binary string to a `Uint8Array`.
 //
 // Pris en charge : `digest` (SHA-1, SHA-256, SHA-384, SHA-512) ; HMAC
 // (`generateKey`, `importKey`, `exportKey`, `sign`, `verify`) ; AES-GCM à clé
@@ -22,25 +24,14 @@
 // de 12 octets et un sceau de 128 bits ; pas de `wrapKey` ni `unwrapKey` ;
 // `crypto.subtle` existe aussi hors d'un contexte sûr ; une clé n'est pas
 // clonable par `structuredClone`.
-(function (cryptoDigest, cryptoHmac, cryptoEqual, cryptoAesGcm, cryptoPbkdf2, cryptoHkdf) {
+(function (cryptoDigest, cryptoHmac, cryptoEqual, cryptoAesGcm, cryptoPbkdf2, cryptoHkdf,
+  toBinary, fromBinary) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
   const DOMException = global.DOMException;
   const fail = (name, message) => new DOMException(message, name);
 
-  const toBinary = (bytes) => {
-    let out = "";
-    for (let i = 0; i < bytes.length; i += 8192) {
-      out += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
-    }
-    return out;
-  };
-  const fromBinary = (text) => {
-    const bytes = new Uint8Array(text.length);
-    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
-    return bytes;
-  };
   // Copie des octets d'un tampon ou d'une vue.
   const bytesOf = (source, what) => {
     if (source instanceof ArrayBuffer) return new Uint8Array(source.slice(0));
