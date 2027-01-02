@@ -509,21 +509,6 @@ fn paint_layer(list: &mut DisplayList, b: &BoxFragment, layer: &BgLayer<'_>) {
     list.items.push(DisplayItem::PopClip);
 }
 
-/// Peint le fond de `b` : ses ombres portées, sa couleur, puis ses couches
-/// d'images, la dernière d'abord.
-/// Vrai si une couche de `mask-image` peut être dessinée. Une référence à
-/// un élément `<mask>` de SVG (`url(#…)`) n'est pas gérée : elle ne masque
-/// rien, plutôt que de tout cacher.
-pub(crate) fn has_mask(style: &brookite::ComputedStyle) -> bool {
-    style.mask.as_deref().is_some_and(|mask| {
-        mask.images.iter().any(|image| match image {
-            BgImage::None => false,
-            BgImage::Gradient(_) => true,
-            BgImage::Url(url) => !url.starts_with('#'),
-        })
-    })
-}
-
 /// Dessine les couches de `mask-image` de `b` dans un calque de masque : ce
 /// que la boîte a peint jusque-là ne reste visible que là où elles sont
 /// opaques. Une image pas encore chargée, ou qui a échoué, est transparente.
@@ -552,6 +537,8 @@ pub(crate) fn paint_mask(list: &mut DisplayList, b: &BoxFragment) {
     list.items.push(DisplayItem::PopClip);
 }
 
+/// Peint le fond de `b` : ses ombres portées, sa couleur, puis ses couches
+/// d'images, la dernière d'abord.
 pub(crate) fn paint_background(list: &mut DisplayList, b: &BoxFragment) {
     let (r, style) = (b.border_box, &b.style);
     if let Some(shadows) = &style.box_shadow {

@@ -27,6 +27,7 @@ mod grid;
 mod hit;
 mod margins;
 mod selection;
+mod stacking;
 mod sticky;
 mod table;
 mod window;
@@ -35,8 +36,9 @@ pub use cache::LayoutCache;
 pub use controls::{PASSWORD_MASK, area_caret_at, field_caret_at};
 pub use ellipsis::{Cuts, LineCut};
 pub use find::{MAX_MATCHES, TextMatch, clip_around, find_matches, find_text};
-pub use hit::{ScrollOffsets, hit_test, hit_test_scrolled, hits, stacks};
+pub use hit::{ScrollOffsets, hit_test, hit_test_scrolled, hits};
 pub use selection::{TextSelection, select_all, select_between, select_word};
+pub use stacking::{Layer, Order, layers, makes_context, stacks};
 pub use sticky::{Holder, STILL, Sticky, content_box};
 pub use window::window_overflow;
 
@@ -239,7 +241,7 @@ pub struct LayoutTree {
     /// index de nœud ; `u32::MAX` pour un nœud hors du document. La peinture
     /// s'en sert pour ordonner les boîtes positionnées, que la mise en page
     /// range sous leur bloc conteneur et non à leur place dans l'arbre.
-    pub order: Vec<u32>,
+    pub order: Order,
     /// `overflow` of the window, see [`window_overflow`].
     pub overflow: (Overflow, Overflow),
     /// Nodes of the generated content that the document does not know, by
@@ -420,7 +422,7 @@ pub fn layout_document_cached(
     let height = root.as_ref().map_or(0.0, |b| {
         b.border_box.y + b.border_box.h + px(b.style.margin.bottom, viewport.width)
     });
-    let order = document_order(doc, styles);
+    let order = Order::of(doc, styles);
     let reach = root.as_ref().map_or((0.0, 0.0), window::extent);
     LayoutTree {
         order,
@@ -433,36 +435,6 @@ pub fn layout_document_cached(
         viewport: (viewport.width, viewport.height),
         generated: std::collections::HashMap::new(),
     }
-}
-
-/// Rang de chaque nœud dans l'ordre du document, par index de nœud : l'arbre
-/// aplati, les enfants d'un conteneur flexible ou en grille étant pris dans
-/// l'ordre que leur donne `order`.
-fn document_order(doc: &Document, styles: &StyleMap) -> Vec<u32> {
-    let mut order = vec![u32::MAX; doc.len()];
-    let flat = doc.has_shadow_roots();
-    let mut rank = 0u32;
-    let mut pending = vec![doc.root()];
-    while let Some(node) = pending.pop() {
-        if let Some(slot) = order.get_mut(node.index()) {
-            *slot = rank;
-        }
-        rank = rank.saturating_add(1);
-        let mut children: Vec<NodeId> = if flat {
-            doc.flat_children(node)
-        } else {
-            doc.children(node).collect()
-        };
-        let reorders = styles
-            .get(node)
-            .is_some_and(|style| matches!(style.display, Display::Flex | Display::Grid));
-        if reorders {
-            // Tri stable : à `order` égal, l'ordre du source.
-            children.sort_by_key(|child| styles.get(*child).map_or(0, |style| style.order));
-        }
-        pending.extend(children.into_iter().rev());
-    }
-    order
 }
 
 /// Transformation (`transform`) de la boîte `b`, en coordonnées de page ;
@@ -1667,18 +1639,19 @@ impl Engine<'_> {
                 w: border_box.w - bw.left - bw.right,
                 h: border_box.h - bw.top - bw.bottom,
             };
-            let mut waiting = self.out_of_flow.split_off(out_of_flow_start);
-            // Les boîtes fixes remontent jusqu'à la fenêtre.
-            let fixed: Vec<OutOfFlow> = {
-                let (fixed, absolute) = waiting
-                    .drain(..)
-                    .partition(|item| item.style.position == Position::Fixed && !transformed);
-                waiting = absolute;
-                fixed
-            };
-            for item in waiting {
-                let placed = self.layout_out_of_flow(item, padding_box);
-                children.push(placed);
+            // Les boîtes fixes remontent jusqu'à la fenêtre, à moins que la
+            // boîte ne les tienne aussi : alors même celles que contient une
+            // boîte placée ici.
+            let mut fixed = Vec::new();
+            while self.out_of_flow.len() > out_of_flow_start {
+                for item in self.out_of_flow.split_off(out_of_flow_start) {
+                    if item.style.position == Position::Fixed && !transformed {
+                        fixed.push(item);
+                    } else {
+                        let placed = self.layout_out_of_flow(item, padding_box);
+                        children.push(placed);
+                    }
+                }
             }
             self.out_of_flow.extend(fixed);
         }

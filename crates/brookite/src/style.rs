@@ -13,7 +13,7 @@ use std::sync::{Arc, LazyLock};
 use rutilium_dom::{Document, ElementData, NodeId};
 
 use crate::animation::{AnimationStyle, Animator, Direction, FillMode, TransitionStyle};
-use crate::background::{BackgroundStyle, BgPosition, BoxShadow};
+use crate::background::{BackgroundStyle, BgImage, BgPosition, BoxShadow};
 use crate::container::{Asked, Asker, ContainerSizes, ContainerType, Questions};
 use crate::grid::{GridAreas, GridLine, TrackList, TrackSize};
 use crate::invalidation::{Dependencies, Stale, stale_elements};
@@ -871,6 +871,20 @@ impl ComputedStyle {
     #[must_use]
     pub fn is_stacked_item(&self) -> bool {
         self.is_item && self.z_index.is_some()
+    }
+
+    /// Vrai si une couche de `mask-image` peut être dessinée. Une référence à
+    /// un élément `<mask>` de SVG (`url(#…)`) n'est pas gérée : elle ne masque
+    /// rien, plutôt que de tout cacher.
+    #[must_use]
+    pub fn is_masked(&self) -> bool {
+        self.mask.as_deref().is_some_and(|mask| {
+            mask.images.iter().any(|image| match image {
+                BgImage::None => false,
+                BgImage::Gradient(_) => true,
+                BgImage::Url(url) => !url.starts_with('#'),
+            })
+        })
     }
 
     /// Produit des fonctions de `transform`, sans égard pour

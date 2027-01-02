@@ -126,7 +126,7 @@ fn collect(
         Fragment::Box(b) => {
             let (mut matrix, mut shift) = (matrix, shift);
             // Une boîte fixe ne suit pas le défilement de la fenêtre.
-            if b.style.position == brookite::Position::Fixed {
+            if holder.is_fixed(b) {
                 let (x, y) = scroll(rutilium_compositor::ROOT_SCROLLER);
                 if x != 0.0 || y != 0.0 {
                     matrix = compose(matrix, Affine::translate(x, y));
