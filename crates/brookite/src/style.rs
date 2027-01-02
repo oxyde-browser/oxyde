@@ -387,7 +387,7 @@ impl Alignment {
         }
     }
 
-    /// That of `align-self` and `justify-self`: `normal` is not that of the
+    /// That of `align-self`: `normal` is not that of the
     /// container, as `auto` is, and does what `stretch` does.
     fn parse_self(word: &str) -> Self {
         if word == "normal" {
@@ -2434,7 +2434,7 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             }
         }
         Longhand::JustifyItems => style.justify_items = Alignment::parse(ident),
-        Longhand::JustifySelf => style.justify_self = Alignment::parse_self(ident),
+        Longhand::JustifySelf => style.justify_self = Alignment::parse(ident),
         Longhand::BorderSpacingH | Longhand::BorderSpacingV => {
             if let Value::Length(l) = &decl.value
                 && let Size::Px(v) = length_px(*l, fs, cx)

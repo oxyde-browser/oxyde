@@ -632,6 +632,8 @@ struct OutOfFlow {
 struct Settled {
     /// Share of the free space before the box.
     share: f32,
+    /// The box does not go out of its containing block.
+    safe: bool,
     /// Size of the room.
     room: f32,
 }
@@ -641,8 +643,7 @@ impl Settled {
     /// may turn around (see [`brookite::Alignment::along`]).
     fn new(alignment: brookite::Alignment, horizontal: bool, reversed: bool, room: f32) -> Self {
         use brookite::Alignment as A;
-        // `safe` is for the containing block, which is often larger than the
-        // room: it does not count, as in Chromium.
+        let safe = matches!(alignment, A::SafeCenter | A::SafeEnd | A::SafeFlexEnd);
         let share = match alignment.along(horizontal, reversed) {
             A::Center | A::SafeCenter | A::SpaceAround | A::SpaceEvenly => 0.5,
             A::End | A::SafeEnd => 1.0,
@@ -654,12 +655,17 @@ impl Settled {
         } else {
             share
         };
-        Self { share, room }
+        Self { share, safe, room }
     }
 
-    /// Offset of a box that takes `size` of the room, margins included.
-    fn offset(self, size: f32) -> f32 {
-        self.share * (self.room - size)
+    /// Place of a box that takes `size` of the room, margins included; the
+    /// room starts at `start`, and the containing block goes `from` … `to`.
+    fn place(self, size: f32, start: f32, (from, to): (f32, f32)) -> f32 {
+        let place = start + self.share * (self.room - size);
+        if self.safe && (place < from || place + size > to) {
+            return place.min(to - size).max(from);
+        }
+        place
     }
 }
 
@@ -2276,7 +2282,9 @@ impl Engine<'_> {
             }
             (Some(l), None) => cb.x + l + ml,
             (None, Some(r)) => cb.x + cb.w - r - mr - w,
-            (None, None) => item.static_x + ml + item.settled[0].offset(w + ml + mr),
+            (None, None) => {
+                ml + item.settled[0].place(w + ml + mr, item.static_x, (cb.x, cb.x + cb.w))
+            }
         };
         let y = match (top, bottom) {
             (Some(t), Some(b)) => {
@@ -2289,7 +2297,9 @@ impl Engine<'_> {
             }
             (Some(t), None) => cb.y + t + mt,
             (None, Some(b)) => cb.y + cb.h - b - mb - h,
-            (None, None) => item.static_y + mt + item.settled[1].offset(h + mt + mb),
+            (None, None) => {
+                mt + item.settled[1].place(h + mt + mb, item.static_y, (cb.y, cb.y + cb.h))
+            }
         };
         let mut fragment = Fragment::Box(fragment);
         if let Fragment::Box(b) = &fragment {
@@ -4461,6 +4471,8 @@ mod tests {
             place("display:flex;justify-content:center", large),
             (-50.0, 0.0)
         );
+        let safe = "display:flex;justify-content:safe center";
+        assert_eq!(place(safe, large), (0.0, 0.0));
         let grid = "display:grid;grid-template:30px 30px/60px 60px";
         assert_eq!(
             place(grid, "justify-self:end;align-self:center"),
