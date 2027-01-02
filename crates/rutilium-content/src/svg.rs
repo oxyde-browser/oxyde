@@ -410,8 +410,8 @@ fn own_transform(
         width: reference.2,
         height: reference.3,
     };
-    let skia = |matrix: brookite::Affine| {
-        let [a, b, c, d, e, f] = matrix.0;
+    let skia = |matrix: brookite::Solid| {
+        let [a, b, c, d, e, f] = matrix.plane().0;
         Transform::from_row(a, b, c, d, e, f)
     };
     let main = style

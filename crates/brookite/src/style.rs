@@ -23,7 +23,7 @@ use crate::selector::{Around, Names, PseudoElement, Selector, Wanted};
 use crate::stylesheet::{Layer, Stylesheet, Viewport, parse_stylesheet};
 use crate::svg::{SvgLineCap, SvgLineJoin, SvgStyle};
 use crate::syntax::{Token, tokenize};
-use crate::transform::{Affine, TransformFunction};
+use crate::transform::{Affine, Solid, TransformFunction};
 use crate::values::{Color, Length};
 
 /// Valeurs par côté.
@@ -663,6 +663,15 @@ pub struct ComputedStyle {
     pub overscroll_y: Overscroll,
     /// `object-fit`
     pub object_fit: ObjectFit,
+    /// `transform-style: preserve-3d`, as specified: see
+    /// [`Self::keeps_depth`].
+    pub preserves_depth: bool,
+    /// `backface-visibility: hidden`
+    pub hides_back: bool,
+    /// `perspective`, in pixels; `None` for `none`.
+    pub perspective: Option<f32>,
+    /// `perspective-origin`
+    pub perspective_origin: (Size, Size),
     /// `object-position`, across then down.
     pub object_position: (BgPosition<Size>, BgPosition<Size>),
     /// `container-type`
@@ -798,17 +807,27 @@ pub struct ComputedStyle {
 
 /// Matrice d'une fonction de transformation ; les pourcentages se
 /// rapportent à une boîte de bordure `width` × `height`.
-fn function_matrix(function: TransformFunction<Size>, width: f32, height: f32) -> Affine {
-    match function {
-        TransformFunction::Translate(x, y) => Affine::translate(
-            x.resolve(width).unwrap_or(0.0),
-            y.resolve(height).unwrap_or(0.0),
-        ),
+fn function_matrix(function: TransformFunction<Size>, width: f32, height: f32) -> Solid {
+    let length = |size: Size, base: f32| size.resolve(base).unwrap_or(0.0);
+    let plane = match function {
+        TransformFunction::Translate(x, y) => {
+            Affine::translate(length(x, width), length(y, height))
+        }
         TransformFunction::Scale(x, y) => Affine::scale(x, y),
         TransformFunction::Rotate(angle) => Affine::rotate(angle),
         TransformFunction::Skew(x, y) => Affine::skew(x, y),
         TransformFunction::Matrix(m) => Affine(m),
-    }
+        TransformFunction::Translate3(x, y, z) => {
+            return Solid::translate(length(x, width), length(y, height), length(z, 0.0));
+        }
+        TransformFunction::Scale3([x, y, z]) => return Solid::scale(x, y, z),
+        TransformFunction::Turn(axis, angle) => return Solid::turn(axis, angle),
+        TransformFunction::Perspective(distance) => {
+            return Solid::perspective(length(distance, 0.0));
+        }
+        TransformFunction::Solid(m) => return Solid(m),
+    };
+    plane.into()
 }
 
 impl ComputedStyle {
@@ -871,6 +890,10 @@ impl ComputedStyle {
             overscroll_x: Overscroll::Auto,
             overscroll_y: Overscroll::Auto,
             object_fit: ObjectFit::Fill,
+            preserves_depth: false,
+            hides_back: false,
+            perspective: None,
+            perspective_origin: (Size::Percent(50.0), Size::Percent(50.0)),
             object_position: (BgPosition::percent(50.0), BgPosition::percent(50.0)),
             container_type: ContainerType::Normal,
             container_name: None,
@@ -976,9 +999,9 @@ impl ComputedStyle {
     /// `transform-origin` : la valeur calculée de la propriété. Les
     /// pourcentages se rapportent à une boîte de bordure `width` × `height`.
     #[must_use]
-    pub fn transform_functions_matrix(&self, width: f32, height: f32) -> Option<Affine> {
+    pub fn transform_functions_matrix(&self, width: f32, height: f32) -> Option<Solid> {
         let list = self.transform.as_ref()?;
-        let mut matrix = Affine::IDENTITY;
+        let mut matrix = Solid::IDENTITY;
         for function in list.iter() {
             matrix = matrix.then_inner(function_matrix(*function, width, height));
         }
@@ -988,8 +1011,8 @@ impl ComputedStyle {
     /// Produit de `translate`, `rotate` et `scale`, dans cet ordre, sans
     /// égard pour `transform-origin` ; l'identité si aucune n'est donnée.
     #[must_use]
-    pub fn individual_matrix(&self, width: f32, height: f32) -> Affine {
-        let mut matrix = Affine::IDENTITY;
+    pub fn individual_matrix(&self, width: f32, height: f32) -> Solid {
+        let mut matrix = Solid::IDENTITY;
         for function in [self.translate, self.rotate, self.scale]
             .into_iter()
             .flatten()
@@ -1010,10 +1033,14 @@ impl ComputedStyle {
     }
 
     /// True if absolute and fixed descendants are placed in this box even if
-    /// it is not positioned: it has a transform or a filter.
+    /// it is not positioned: it has a transform or a filter, or gives depth
+    /// to its children.
     #[must_use]
     pub fn holds_out_of_flow(&self) -> bool {
-        self.is_transformed() || self.filter.is_some()
+        self.is_transformed()
+            || self.filter.is_some()
+            || self.preserves_depth
+            || self.perspective.is_some()
     }
 
     /// Transformation de la boîte, dans le repère dont l'origine est le coin
@@ -1022,6 +1049,13 @@ impl ComputedStyle {
     /// s'appliquent dans cet ordre, avant `transform` (CSS Transforms 2).
     #[must_use]
     pub fn transform_matrix(&self, width: f32, height: f32) -> Option<Affine> {
+        self.transform_solid(width, height)
+            .map(|m| m.plane_over(0.0, 0.0, width, height))
+    }
+
+    /// The same, before the box is flattened onto the page.
+    #[must_use]
+    pub fn transform_solid(&self, width: f32, height: f32) -> Option<Solid> {
         if !self.is_transformed() {
             return None;
         }
@@ -1031,11 +1065,29 @@ impl ComputedStyle {
         }
         let origin_x = self.transform_origin.0.resolve(width).unwrap_or(0.0);
         let origin_y = self.transform_origin.1.resolve(height).unwrap_or(0.0);
-        Some(
-            Affine::translate(origin_x, origin_y)
-                .then_inner(matrix)
-                .then_inner(Affine::translate(-origin_x, -origin_y)),
-        )
+        Some(matrix.around(origin_x, origin_y))
+    }
+
+    /// `perspective`: how the children of the box of `width` × `height` are
+    /// seen, from the corner of its border box.
+    #[must_use]
+    pub fn perspective_solid(&self, width: f32, height: f32) -> Option<Solid> {
+        let distance = self.perspective?;
+        let x = self.perspective_origin.0.resolve(width).unwrap_or(0.0);
+        let y = self.perspective_origin.1.resolve(height).unwrap_or(0.0);
+        Some(Solid::perspective(distance).around(x, y))
+    }
+
+    /// True if the children of the box turn in space with it
+    /// (`transform-style: preserve-3d`), and are not flattened first.
+    #[must_use]
+    pub fn keeps_depth(&self) -> bool {
+        self.preserves_depth
+            && self.opacity >= 1.0
+            && self.filter.is_none()
+            && !self.is_masked()
+            && self.overflow_x == Overflow::Visible
+            && self.overflow_y == Overflow::Visible
     }
 
     /// Vrai si la boîte sort du flux (`position: absolute` ou `fixed`).
@@ -1575,6 +1627,11 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         Longhand::OverscrollX => style.overscroll_x = from.overscroll_x,
         Longhand::OverscrollY => style.overscroll_y = from.overscroll_y,
         Longhand::ObjectFit => style.object_fit = from.object_fit,
+        Longhand::TransformStyle => style.preserves_depth = from.preserves_depth,
+        Longhand::BackfaceVisibility => style.hides_back = from.hides_back,
+        Longhand::Perspective => style.perspective = from.perspective,
+        Longhand::PerspectiveOriginX => style.perspective_origin.0 = from.perspective_origin.0,
+        Longhand::PerspectiveOriginY => style.perspective_origin.1 = from.perspective_origin.1,
         Longhand::ObjectPosition => style.object_position = from.object_position,
         Longhand::ContainerType => style.container_type = from.container_type,
         Longhand::ContainerName => style.container_name.clone_from(&from.container_name),
@@ -2178,6 +2235,22 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 }
             }
         }
+        Longhand::Perspective => {
+            style.perspective = match &decl.value {
+                Value::Length(l) => length_px(*l, fs, cx).resolve(0.0),
+                _ => None,
+            };
+        }
+        Longhand::PerspectiveOriginX | Longhand::PerspectiveOriginY => {
+            if let Value::Length(l) = &decl.value {
+                let size = length_px(*l, fs, cx);
+                if property == Longhand::PerspectiveOriginX {
+                    style.perspective_origin.0 = size;
+                } else {
+                    style.perspective_origin.1 = size;
+                }
+            }
+        }
         Longhand::AspectRatio => {
             style.aspect_ratio = match &decl.value {
                 Value::Number(ratio) if *ratio > 0.0 => Some(*ratio),
@@ -2263,6 +2336,8 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 }
             }
         }
+        Longhand::TransformStyle => style.preserves_depth = ident == "preserve-3d",
+        Longhand::BackfaceVisibility => style.hides_back = ident == "hidden",
         Longhand::ObjectFit => {
             style.object_fit = match ident {
                 "contain" => ObjectFit::Contain,

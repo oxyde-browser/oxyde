@@ -63,7 +63,7 @@ pub use stylesheet::{
     parse_stylesheet,
 };
 pub use svg::{SvgLineCap, SvgLineJoin, SvgPaint, SvgStyle, TransformBox};
-pub use transform::{Affine, TransformFunction};
+pub use transform::{Affine, Solid, TransformFunction};
 
 /// Vrai si le moteur de style accepte la déclaration `property: value`
 /// (`CSS.supports`).

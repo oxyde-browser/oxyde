@@ -137,6 +137,9 @@ pub struct BoxFragment {
     /// `node` is `None`, see [`LayoutTree::forget_nodes_from`]. It only tells
     /// the place of the box in [`LayoutTree::order`].
     pub forgotten: Option<NodeId>,
+    /// The box is out of the flow, and its fragment is not in that of its
+    /// parent: the depth of what holds it is not for it.
+    pub adrift: bool,
 }
 
 impl BoxFragment {
@@ -334,6 +337,7 @@ fn without_nodes(fragment: &Fragment, len: usize) -> Option<Fragment> {
             }
             Some(Fragment::Box(BoxFragment {
                 forgotten: b.forgotten.or(b.node.filter(|_| foreign(b))),
+                adrift: b.adrift,
                 node: b.node.filter(|_| !foreign(b)),
                 style: Arc::clone(&b.style),
                 border_box: b.border_box,
@@ -462,7 +466,7 @@ pub fn layout_document_cached(
                     break;
                 }
                 for item in pending {
-                    let placed = engine.layout_out_of_flow(item, initial);
+                    let placed = engine.layout_out_of_flow(item, initial, None);
                     Arc::make_mut(&mut root.children).push(placed);
                 }
             }
@@ -1185,6 +1189,7 @@ fn decoration_boxes(
             let (left, right) = ((x + left).round(), (x + right).round());
             Some(BoxFragment {
                 forgotten: None,
+                adrift: false,
                 node: Some(element.node),
                 style,
                 border_box: Rect {
@@ -2056,7 +2061,7 @@ impl Engine<'_> {
                     if item.style.position == Position::Fixed && !transformed {
                         fixed.push(item);
                     } else {
-                        let placed = self.layout_out_of_flow(item, padding_box);
+                        let placed = self.layout_out_of_flow(item, padding_box, Some(node));
                         children.push(placed);
                     }
                 }
@@ -2092,6 +2097,7 @@ impl Engine<'_> {
         };
         BoxFragment {
             forgotten: None,
+            adrift: false,
             node: Some(node),
             style: Arc::clone(style),
             border_box,
@@ -2169,7 +2175,7 @@ impl Engine<'_> {
                 .iter()
                 .position(|element| Some(element.node) == holder);
             if let Some(Some(block)) = rank.and_then(|rank| blocks.get(rank)) {
-                let placed = self.layout_out_of_flow(item, *block);
+                let placed = self.layout_out_of_flow(item, *block, None);
                 boxes.push(placed);
             } else {
                 self.out_of_flow.push(item);
@@ -2188,8 +2194,14 @@ impl Engine<'_> {
     }
 
     /// Met en page une boîte hors flux dans son bloc conteneur `cb` (CSS 2
-    /// §10.3.7 et §10.6.4).
-    fn layout_out_of_flow(&mut self, item: OutOfFlow, cb: Rect) -> Fragment {
+    /// §10.3.7 et §10.6.4). `holder` is the element that holds it, if it is
+    /// not an inline one nor the window.
+    fn layout_out_of_flow(
+        &mut self,
+        item: OutOfFlow,
+        cb: Rect,
+        holder: Option<NodeId>,
+    ) -> Fragment {
         let waiting = self.out_of_flow.len();
         let style = &item.style;
         let inset = style.inset;
@@ -2301,7 +2313,10 @@ impl Engine<'_> {
                 mt + item.settled[1].place(h + mt + mb, item.static_y, (cb.y, cb.y + cb.h))
             }
         };
-        let mut fragment = Fragment::Box(fragment);
+        let mut fragment = Fragment::Box(BoxFragment {
+            adrift: holder.is_none() || self.doc.flat_parent(item.node) != holder,
+            ..fragment
+        });
         if let Fragment::Box(b) = &fragment {
             let (dx, dy) = (x - b.border_box.x, y - b.border_box.y);
             fragment.translate(dx, dy);
@@ -2987,7 +3002,7 @@ impl Engine<'_> {
                         // An element without a line is a point.
                         let (x, y) = (item.static_x, item.static_y);
                         let (w, h) = (0.0, 0.0);
-                        let placed = self.layout_out_of_flow(item, Rect { x, y, w, h });
+                        let placed = self.layout_out_of_flow(item, Rect { x, y, w, h }, None);
                         fragments.push(placed);
                     } else {
                         self.out_of_flow.push(item);
@@ -4483,6 +4498,83 @@ mod tests {
     }
 
     #[test]
+    fn boxes_that_turn_together_keep_their_depth() {
+        let place = |outer: &str, inner: &str, between: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>body{{margin:0}}div,i{{display:block;width:100px;height:100px}}\
+                     </style><div style='{outer}'>{between}<i id=a style='{inner}'></i></div>"
+                ),
+                400.0,
+            );
+            let Some(Fragment::Box(root)) = &tree.root else {
+                panic!("no root")
+            };
+            let is_a = |b: &BoxFragment| {
+                b.node
+                    .and_then(|n| doc.element(n))
+                    .is_some_and(|e| e.attr("id") == Some("a"))
+            };
+            let mut found = None;
+            walk(
+                root,
+                Holder::window((400.0, 300.0)),
+                Affine::IDENTITY,
+                &mut |b, matrix, seen| {
+                    if is_a(b) {
+                        let r = b.border_box;
+                        let (x, _, w, _) = matrix.bounds(r.x, r.y, r.w, r.h);
+                        found = Some((x.round(), w.round(), seen));
+                    }
+                },
+            );
+            found.expect("the box")
+        };
+        fn walk(
+            b: &BoxFragment,
+            holder: Holder,
+            around: Affine,
+            visit: &mut dyn FnMut(&BoxFragment, Affine, bool),
+        ) {
+            let matrix = holder
+                .transform(b)
+                .map_or(around, |own| around.then_inner(own));
+            visit(b, matrix, holder.shows(b));
+            let holder = holder.inside(b);
+            for child in b.children.iter() {
+                if let Fragment::Box(child) = child {
+                    walk(child, holder, matrix, visit);
+                }
+            }
+        }
+        use brookite::Affine;
+        let turn = "transform:rotateY(60deg)";
+        let back = "transform:rotateY(-60deg)";
+        // Each one is flattened before the next…
+        assert_eq!(place(turn, back, ""), (38.0, 25.0, true));
+        // … unless they turn together.
+        let solid = format!("{turn};transform-style:preserve-3d");
+        assert_eq!(place(&solid, back, ""), (0.0, 100.0, true));
+        // Even when the outer one is seen edge on.
+        let edge = "transform:rotateY(90deg);transform-style:preserve-3d";
+        assert_eq!(
+            place(edge, "transform:rotateY(-90deg)", ""),
+            (0.0, 100.0, true)
+        );
+        // The two sides of a card, which has turned.
+        let card = "transform:rotateY(180deg);transform-style:preserve-3d";
+        let side = "backface-visibility:hidden";
+        assert!(!place(card, side, "").2);
+        assert!(place(card, &format!("{side};transform:rotateY(180deg)"), "").2);
+        // What is closer is larger, if it is the child of the box and not
+        // only placed in it.
+        let near = "transform:translateZ(200px);position:absolute;top:0;left:0";
+        let scene = "perspective:400px;position:relative";
+        assert_eq!(place(scene, near, ""), (-50.0, 200.0, true));
+        assert_eq!(place(scene, near, "<b>"), (0.0, 100.0, true));
+    }
+
+    #[test]
     fn reversed_lines_start_from_the_far_side() {
         let place = |container: &str, child: &str| {
             let (doc, tree) = layout(
@@ -5764,10 +5856,13 @@ mod tests {
         let matrix = box_transform(a).expect("transformation");
         assert_eq!(matrix.apply(0.0, 0.0), (220.0, 100.0));
         assert_eq!(matrix.apply(100.0, 50.0), (420.0, 200.0));
-        // Une rotation hors du plan ne déplace rien, mais la boîte reste « transformée ».
+        // Turned to be seen edge on: nothing is left of its height.
         let b = find(&doc, root, "b").expect("fragment");
         assert!(b.style.is_transformed());
-        assert!(box_transform(b).expect("transformation").is_identity());
+        let (_, _, w, h) = box_transform(b)
+            .expect("transformation")
+            .bounds(0.0, 0.0, 10.0, 10.0);
+        assert!((w - 10.0).abs() < 1e-4 && h < 1e-4, "{w} {h}");
         let c = find(&doc, root, "c").expect("fragment");
         assert!(!c.style.is_transformed());
     }

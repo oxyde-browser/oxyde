@@ -1330,6 +1330,7 @@ impl Engine<'_> {
             let h = area_h.unwrap_or_else(|| layout.layout.height());
             item.fragment = Some(BoxFragment {
                 forgotten: None,
+                adrift: false,
                 node: None,
                 style,
                 border_box: Rect {

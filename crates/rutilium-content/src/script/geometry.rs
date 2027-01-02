@@ -147,7 +147,7 @@ fn collect(
                 matrix = compose(matrix, Affine::translate(x, y));
                 shift = (shift.0 + x, shift.1 + y);
             }
-            if let Some(own) = rutilium_layout::box_transform(b) {
+            if let Some(own) = holder.transform(b) {
                 matrix = compose(matrix, own);
             }
             let mut inner = matrix;
@@ -160,6 +160,12 @@ fn collect(
                 if let Some(matrix) = matrix {
                     let r = b.border_box;
                     let (x, y, w, h) = matrix.bounds(r.x, r.y, r.w, r.h);
+                    // Turned one way then back, a box keeps its size.
+                    let whole = |v: f32| {
+                        let near = (v * 64.0).round() / 64.0;
+                        if (v - near).abs() < 1e-4 { near } else { v }
+                    };
+                    let (x, y, w, h) = (whole(x), whole(y), whole(w), whole(h));
                     let bounds = Rect { x, y, w, h };
                     out.transformed
                         .entry(index(node))
@@ -1488,6 +1494,18 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
             .map_or_else(|| "auto".to_owned(), |z| z.to_string()),
         "overflow-x" => format!("{:?}", style.overflow_x).to_ascii_lowercase(),
         "overflow-y" => format!("{:?}", style.overflow_y).to_ascii_lowercase(),
+        "transform-style" => if style.preserves_depth {
+            "preserve-3d"
+        } else {
+            "flat"
+        }
+        .to_owned(),
+        "backface-visibility" | "-webkit-backface-visibility" => if style.hides_back {
+            "hidden"
+        } else {
+            "visible"
+        }
+        .to_owned(),
         "object-fit" => match style.object_fit {
             brookite::ObjectFit::Fill => "fill",
             brookite::ObjectFit::Contain => "contain",
@@ -1610,8 +1628,11 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
         "transform" => {
             let (w, h) = rect.map_or((0.0, 0.0), |r| (r.w, r.h));
             match style.transform_functions_matrix(w, h) {
+                Some(matrix) if !matrix.is_flat() => {
+                    format!("matrix3d({})", matrix.0.map(|v| v.to_string()).join(", "))
+                }
                 Some(matrix) => {
-                    let [a, b, c, d, e, f] = matrix.0;
+                    let [a, b, c, d, e, f] = matrix.plane().0;
                     format!("matrix({a}, {b}, {c}, {d}, {e}, {f})")
                 }
                 None => "none".to_owned(),
@@ -1669,32 +1690,71 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
                     .join(", ")
             }
         }
-        "translate" => match style.translate {
-            Some(brookite::TransformFunction::Translate(x, y)) => {
-                let part = |value: Size| match value {
-                    Size::Percent(p) => format!("{p}%"),
-                    other => px(other.resolve(0.0).unwrap_or(0.0)),
-                };
-                if matches!(y, Size::Px(v) if v == 0.0) {
-                    part(x)
-                } else {
-                    format!("{} {}", part(x), part(y))
+        "translate" => {
+            let part = |value: Size| match value {
+                Size::Percent(p) => format!("{p}%"),
+                other => px(other.resolve(0.0).unwrap_or(0.0)),
+            };
+            match style.translate {
+                Some(brookite::TransformFunction::Translate(x, y)) => {
+                    if matches!(y, Size::Px(v) if v == 0.0) {
+                        part(x)
+                    } else {
+                        format!("{} {}", part(x), part(y))
+                    }
                 }
+                Some(brookite::TransformFunction::Translate3(x, y, z)) => {
+                    if matches!(z, Size::Px(0.0)) {
+                        if matches!(y, Size::Px(0.0)) {
+                            part(x)
+                        } else {
+                            format!("{} {}", part(x), part(y))
+                        }
+                    } else {
+                        format!("{} {} {}", part(x), part(y), part(z))
+                    }
+                }
+                _ => "none".to_owned(),
             }
-            _ => "none".to_owned(),
-        },
-        "rotate" => match style.rotate {
-            Some(brookite::TransformFunction::Rotate(radians)) => {
-                let degrees = (f64::from(radians.to_degrees()) * 1000.0).round() / 1000.0;
-                format!("{degrees}deg")
+        }
+        "rotate" => {
+            let degrees =
+                |radians: f32| (f64::from(radians.to_degrees()) * 1000.0).round() / 1000.0;
+            match style.rotate {
+                Some(brookite::TransformFunction::Rotate(radians)) => {
+                    format!("{}deg", degrees(radians))
+                }
+                Some(brookite::TransformFunction::Turn([x, y, z], radians)) => {
+                    let axis = match (x == 0.0, y == 0.0, z == 0.0) {
+                        (false, true, true) if x > 0.0 => "x".to_owned(),
+                        (true, false, true) if y > 0.0 => "y".to_owned(),
+                        (true, true, false) if z > 0.0 => {
+                            return Some(format!("{}deg", degrees(radians)));
+                        }
+                        _ => format!("{x} {y} {z}"),
+                    };
+                    format!("{axis} {}deg", degrees(radians))
+                }
+                _ => "none".to_owned(),
             }
-            _ => "none".to_owned(),
-        },
+        }
         "scale" => match style.scale {
             Some(brookite::TransformFunction::Scale(x, y)) if x == y => format!("{x}"),
             Some(brookite::TransformFunction::Scale(x, y)) => format!("{x} {y}"),
+            Some(brookite::TransformFunction::Scale3([x, y, 1.0])) if x == y => format!("{x}"),
+            Some(brookite::TransformFunction::Scale3([x, y, 1.0])) => format!("{x} {y}"),
+            Some(brookite::TransformFunction::Scale3([x, y, z])) => format!("{x} {y} {z}"),
             _ => "none".to_owned(),
         },
+        "perspective" | "-webkit-perspective" => style.perspective.map_or("none".to_owned(), px),
+        "perspective-origin" | "-webkit-perspective-origin" => {
+            let (w, h) = rect.map_or((0.0, 0.0), |r| (r.w, r.h));
+            format!(
+                "{} {}",
+                px(style.perspective_origin.0.resolve(w).unwrap_or(0.0)),
+                px(style.perspective_origin.1.resolve(h).unwrap_or(0.0))
+            )
+        }
         "transform-origin" => {
             let (w, h) = rect.map_or((0.0, 0.0), |r| (r.w, r.h));
             format!(
@@ -2031,6 +2091,8 @@ const COMPUTED_NAMES: &[&str] = &[
     "padding-left",
     "padding-right",
     "padding-top",
+    "perspective",
+    "perspective-origin",
     "pointer-events",
     "position",
     "right",
@@ -2054,6 +2116,7 @@ const COMPUTED_NAMES: &[&str] = &[
     "top",
     "transform",
     "transform-origin",
+    "transform-style",
     "transition-behavior",
     "transition-delay",
     "transition-duration",

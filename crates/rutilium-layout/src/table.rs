@@ -1076,6 +1076,7 @@ impl Engine<'_> {
         self.floats = outer_floats;
         BoxFragment {
             forgotten: None,
+            adrift: false,
             node: None,
             style: Arc::clone(style),
             border_box: Rect {
@@ -1138,6 +1139,7 @@ impl Engine<'_> {
         self.floats = floats;
         Some(BoxFragment {
             forgotten: None,
+            adrift: false,
             node: None,
             style,
             border_box: Rect {
@@ -1569,6 +1571,7 @@ impl Engine<'_> {
                         let (dx, dy) = moved(style);
                         children.push(Fragment::Box(BoxFragment {
                             forgotten: None,
+                            adrift: false,
                             node: rows[r].node,
                             style: Arc::clone(style),
                             border_box: Rect {
@@ -1590,6 +1593,7 @@ impl Engine<'_> {
                     let bottom = row_y[last] + row_h[last] + row_border[last].1;
                     fragments.push(Fragment::Box(BoxFragment {
                         forgotten: None,
+                        adrift: false,
                         node: group.node,
                         style: without_borders(style, [true; 4]),
                         border_box: Rect {
