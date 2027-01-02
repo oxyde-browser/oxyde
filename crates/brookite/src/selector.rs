@@ -174,6 +174,8 @@ pub enum PseudoElement {
     After,
     /// `::placeholder`: the hint of an empty field.
     Placeholder,
+    /// `::marker`: the bullet or the number of a list item.
+    Marker,
 }
 
 /// Pseudo-élément nommé `name` (en minuscules), s'il est géré.
@@ -181,6 +183,7 @@ fn pseudo_element(name: &str) -> Option<PseudoElement> {
     match name {
         "before" => Some(PseudoElement::Before),
         "after" => Some(PseudoElement::After),
+        "marker" => Some(PseudoElement::Marker),
         "placeholder" | "-webkit-input-placeholder" => Some(PseudoElement::Placeholder),
         _ => None,
     }
@@ -1478,7 +1481,7 @@ mod tests {
             "a >",
             "> a",
             "a,,b",
-            "a::marker",
+            "a::backdrop",
             "a::before b",
             "a::before::after",
             "a:unknown",

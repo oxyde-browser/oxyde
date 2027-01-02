@@ -995,6 +995,10 @@
     for (let node = this; node !== null && node.nodeType === 1; node = node.parentElement ?? node.getRootNode().host ?? null) {
       const own = node === this ? style : view.getComputedStyle(node);
       if (own.display === "none") return false;
+      // In the closed part of a `<details>`.
+      const around = node.parentElement;
+      if (around?.localName === "details" && !around.hasAttribute("open")
+        && !node.matches("summary:first-of-type")) return false;
       if ((options?.opacityProperty || options?.checkOpacity) && Number(own.opacity) === 0) return false;
     }
     return true;

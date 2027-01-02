@@ -19,7 +19,7 @@
 
 use std::sync::Arc;
 
-use brookite::{ComputedStyle, ContentItem, PseudoElement, StyleMap, Viewport};
+use brookite::{ComputedStyle, ContentItem, ListStyle, PseudoElement, StyleMap, Viewport};
 use rutilium_dom::{Document, ElementData, Namespace, NodeId};
 use rutilium_layout::{IntrinsicSize, LayoutCache, LayoutTree};
 use rutilium_text::TextContext;
@@ -81,12 +81,34 @@ fn materialize(
         if doc.shadow_root(host).is_some() {
             continue;
         }
-        for which in [PseudoElement::Before, PseudoElement::After] {
+        let marker = |which| which == PseudoElement::Marker;
+        // The marker goes before `::before`.
+        for which in [
+            PseudoElement::Before,
+            PseudoElement::Marker,
+            PseudoElement::After,
+        ] {
             let Some(style) = styles.pseudo(host, which) else {
                 continue;
             };
-            let Some(items) = style.content.as_deref() else {
+            let item = styles.get(host).filter(|_| marker(which));
+            if marker(which) && !item.is_some_and(|item| item.has_inner_marker()) {
+                // The layout draws those outside of the text itself.
                 continue;
+            }
+            let number;
+            let items = match style.content.as_deref() {
+                // Hidden.
+                Some([]) if marker(which) => continue,
+                Some(items) => items,
+                None if item.is_some_and(|item| item.list_style == ListStyle::Decimal) => {
+                    let text = format!("{}. ", rutilium_layout::list_number(doc, host));
+                    number = [ContentItem::Text(text)];
+                    &number
+                }
+                // A box that has the shape of the marker.
+                None if marker(which) => &[],
+                None => continue,
             };
             let rank = cache.generated_rank(host, which);
             if texts.len() <= rank {
@@ -124,7 +146,7 @@ fn materialize(
             copy.append_child(node, leaf);
         }
         match which {
-            PseudoElement::Before => {
+            PseudoElement::Before | PseudoElement::Marker => {
                 let first = copy.children(host).next();
                 copy.insert_before(host, node, first);
             }

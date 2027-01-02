@@ -1045,7 +1045,7 @@ mod tests {
         let sheet = parse_stylesheet(
             "@charset 'utf-8'; @import url(x.css);
              a, b > c { color: red }
-             d::marker { color: blue }
+             d::backdrop { color: blue }
              e { }
              f { bogus }
              @font-face { font-family: X }

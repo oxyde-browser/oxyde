@@ -39,6 +39,10 @@ h5 { font-size: 0.83em; margin-top: 1.67em; margin-bottom: 1.67em; font-weight: 
 h6 { font-size: 0.67em; margin-top: 2.33em; margin-bottom: 2.33em; font-weight: bold; }
 
 li { display: list-item; }
+/* A `<details>` shows its summary, and the rest when it is open: see
+   `Document::shown_children`. */
+details > summary:first-of-type { display: list-item; list-style: inside disclosure-closed; }
+details[open] > summary:first-of-type { list-style-type: disclosure-open; }
 ul, menu, dir { list-style-type: disc; }
 ol { list-style-type: decimal; }
 ul ul, ol ul { list-style-type: circle; }

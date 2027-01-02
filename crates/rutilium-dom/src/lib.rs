@@ -36,6 +36,7 @@ impl fmt::Debug for NodeId {
 mod attr_ops;
 mod attrs;
 mod changes;
+mod details;
 mod node_ops;
 mod range_ops;
 mod ranges;
@@ -50,6 +51,7 @@ pub use attr_ops::{
 };
 pub use attrs::{AttrData, HTML_NS, MATHML_NS, SVG_NS, XML_NS, XMLNS_NS};
 pub use changes::{Change, OldValue};
+pub use details::Toggled;
 pub use node_ops::{
     EventPathStep, POSITION_CONTAINED_BY, POSITION_CONTAINS, POSITION_DISCONNECTED,
     POSITION_FOLLOWING, POSITION_IMPLEMENTATION_SPECIFIC, POSITION_PRECEDING, is_xml_name,
@@ -285,6 +287,8 @@ pub struct Document {
     xml_documents: std::collections::HashSet<NodeId>,
     /// Éléments personnalisés et files de réactions.
     custom: reactions::CustomElements,
+    /// See [`Document::take_toggled`].
+    toggled: Vec<details::Toggled>,
     /// Texte des feuilles de style qu'un script a modifiées par le CSSOM
     /// (`insertRule`…), par élément `<style>` : le texte de l'élément au
     /// moment de la modification, et le CSS qui le remplace.
@@ -409,6 +413,7 @@ impl Document {
             namespaces: Vec::new(),
             xml_documents: std::collections::HashSet::new(),
             custom: reactions::CustomElements::default(),
+            toggled: Vec::new(),
             sheet_texts: NodeTable::default(),
             sheet_numbers: NodeTable::default(),
             last_sheet: 0,
@@ -507,6 +512,7 @@ impl Document {
             owner: NodeId(0),
             data,
         });
+        self.details_after_creation(id);
         id
     }
 

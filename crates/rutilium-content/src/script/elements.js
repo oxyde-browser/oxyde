@@ -86,7 +86,7 @@
     ["HTMLTableCaptionElement", ["caption"]],
     ["HTMLFieldSetElement", ["fieldset"]], ["HTMLLegendElement", ["legend"]],
     ["HTMLTemplateElement", ["template"]],
-    ["HTMLPictureElement", ["picture"]], ["HTMLDetailsElement", ["details"]],
+    ["HTMLPictureElement", ["picture"]],
     ["HTMLTimeElement", ["time"]], ["HTMLDataListElement", ["datalist"]],
     ["HTMLMapElement", ["map"]], ["HTMLMenuElement", ["menu"]],
     ["HTMLModElement", ["ins", "del"]], ["HTMLTableColElement", ["col", "colgroup"]],
@@ -154,6 +154,29 @@
     if (!dialog.hasAttribute("open")) return;
     if (dialog.dispatchEvent(new Event("cancel", { cancelable: true }))) closeDialog(dialog, result);
   }
+  // ---- <details> (HTML Standard §4.11.1) ------------------------------------
+  elementInterface("HTMLDetailsElement", ["details"], { open: flag("open"), name: text("name") });
+  // The `toggle` events to come, by element: changes made before one is sent
+  // are told by it alone.
+  const toggles = new Map();
+  function detailsToggled(details, open) {
+    if (open && details.getAttribute("name") && details.isConnected) {
+      // One that the parser opened while another of its name was open.
+      const scope = details.getRootNode();
+      const first = Array.from(scope.querySelectorAll("details[open]"))
+        .find((other) => other.getAttribute("name") === details.getAttribute("name"));
+      if (first !== undefined && first !== details && details.hasAttribute("open")) details.removeAttribute("open");
+    }
+    const waiting = toggles.get(details);
+    if (waiting !== undefined) global.clearTimeout(waiting.timer);
+    const was = waiting?.was ?? (open ? "closed" : "open");
+    const timer = later(() => {
+      toggles.delete(details);
+      fireTrusted(details, new ToggleEvent("toggle", { oldState: was, newState: open ? "open" : "closed" }));
+    });
+    toggles.set(details, { was, timer });
+  }
+
   elementInterface("HTMLDialogElement", ["dialog"], {
     open: flag("open"),
     returnValue: accessor(
@@ -1332,7 +1355,7 @@
   // ---- Activation au clic (HTML Standard §6.5) -----------------------------------------------------------------
   // What does something when clicked: a click acts on the nearest one around
   // its target, and on no other (DOM Standard §2.9).
-  const ACTIVE = "input, button, label, a[href], area[href]";
+  const ACTIVE = "input, button, label, a[href], area[href], details > summary:first-of-type";
   function nearest(target) {
     const element = target.nodeType === 1 ? target : target.parentElement;
     return element ? element.closest(ACTIVE) : null;
@@ -1426,6 +1449,7 @@
     // MouseEvent (DOM Standard, activation behavior).
     // An event that does not bubble only activates the target itself, not
     // an ancestor of it.
+    detailsToggled,
     isActivation(event, target) {
       if (!(event instanceof MouseEvent) || event.type !== "click") return false;
       return event.bubbles || (target.nodeType === 1 && target.matches(ACTIVE));
@@ -1433,6 +1457,8 @@
     before(target) {
       const label = labelOf(target);
       if (label !== null) return { label };
+      const summary = nearest(target);
+      if (summary !== null && summary.localName === "summary") return { summary };
       const control = activated(target);
       if (control === null) return null;
       const type = control.localName === "input" ? inputType(control) : "";
@@ -1472,6 +1498,11 @@
         } finally {
           passing.delete(state.label);
         }
+        return;
+      }
+      if (state.summary !== undefined) {
+        const details = state.summary.parentElement;
+        if (!prevented && details !== null && details.localName === "details") details.toggleAttribute("open");
         return;
       }
       const { control } = state;

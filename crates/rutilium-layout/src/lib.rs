@@ -1697,6 +1697,20 @@ fn text_style<'f>(
     }
 }
 
+/// Number of the list item `node`: how many there are up to it.
+#[must_use]
+pub fn list_number(doc: &Document, node: NodeId) -> usize {
+    let mut index = 1usize;
+    let mut cur = doc.node(node).prev_sibling;
+    while let Some(n) = cur {
+        if doc.element(n).is_some_and(|e| e.is_html("li")) {
+            index += 1;
+        }
+        cur = doc.node(n).prev_sibling;
+    }
+    index
+}
+
 impl Engine<'_> {
     /// Size of the image of `node`, if it has one.
     fn natural_size(&self, node: NodeId) -> Option<(f32, f32)> {
@@ -1726,7 +1740,7 @@ impl Engine<'_> {
             return;
         }
         // L'arbre affiché est l'arbre aplati (arbres fantômes, emplacements).
-        for child in self.doc.flat_children(node) {
+        for child in self.doc.shown_children(node) {
             match &self.doc.node(child).data {
                 NodeData::Text(_) => out.push(child),
                 NodeData::Element(_) => match self.style(child).map(|s| s.display) {
@@ -3184,25 +3198,45 @@ impl Engine<'_> {
         x: f32,
         y: f32,
     ) -> Option<Fragment> {
-        let text = match style.list_style {
-            ListStyle::None => return None,
-            ListStyle::Disc => "\u{2022}".to_owned(),
-            ListStyle::Circle => "\u{25e6}".to_owned(),
-            ListStyle::Square => "\u{25aa}".to_owned(),
-            ListStyle::Decimal => {
-                let mut index = 1usize;
-                let mut cur = self.doc.node(node).prev_sibling;
-                while let Some(n) = cur {
-                    if self.doc.element(n).is_some_and(|e| e.is_html("li")) {
-                        index += 1;
-                    }
-                    cur = self.doc.node(n).prev_sibling;
-                }
-                format!("{index}.")
-            }
+        // One inside is part of the text, as generated content.
+        if style.list_inside {
+            return None;
+        }
+        // What the page says of `::marker`.
+        let own = self.styles.pseudo(node, brookite::PseudoElement::Marker);
+        let words = match own {
+            Some(own) => own.content.as_deref(),
+            None => style.list_text.as_deref(),
         };
+        let text = match words {
+            Some(items) => items
+                .iter()
+                .map(|item| match item {
+                    brookite::ContentItem::Text(text) => text.as_str(),
+                    brookite::ContentItem::Attr(name) => self
+                        .doc
+                        .element(node)
+                        .and_then(|e| e.attr(name))
+                        .unwrap_or_default(),
+                })
+                .collect(),
+            None => match style.list_style {
+                ListStyle::None => return None,
+                ListStyle::Disc => "\u{2022}".to_owned(),
+                ListStyle::Circle => "\u{25e6}".to_owned(),
+                ListStyle::Square => "\u{25aa}".to_owned(),
+                ListStyle::DisclosureOpen => "\u{25be}".to_owned(),
+                ListStyle::DisclosureClosed => "\u{25b8}".to_owned(),
+                ListStyle::Decimal => format!("{}.\u{a0}", list_number(self.doc, node)),
+            },
+        };
+        if text.is_empty() {
+            return None;
+        }
+        let mut style = ComputedStyle::clone(own.unwrap_or(style));
+        style.white_space = brookite::WhiteSpace::Pre;
         let family = css_font_family(&style.font_family);
-        let root = text_style(style, &family, brush(style, node, false));
+        let root = text_style(&style, &family, brush(&style, node, false));
         let mut builder = self
             .text
             .layouts
@@ -3211,7 +3245,13 @@ impl Engine<'_> {
         let (mut layout, _) = builder.build();
         layout.break_all_lines(None);
         layout.align(Alignment::Start, AlignmentOptions::default());
-        let marker_x = x - layout.width() - style.font_size * 0.4;
+        // A text ends with the space that it wants.
+        let gap = if words.is_some() || style.list_style == ListStyle::Decimal {
+            0.0
+        } else {
+            style.font_size * 0.4
+        };
+        let marker_x = x - layout.full_width() - gap;
         Some(Fragment::Text(Box::new(TextFragment {
             x: marker_x,
             y,

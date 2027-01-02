@@ -76,6 +76,7 @@ pub enum Longhand {
     MaxHeight,
     BoxSizing,
     ListStyleType,
+    ListStylePosition,
     Position,
     Inset(Side),
     Float,
@@ -446,6 +447,7 @@ fn list_longhands() -> Vec<Longhand> {
         Longhand::MaxHeight,
         Longhand::BoxSizing,
         Longhand::ListStyleType,
+        Longhand::ListStylePosition,
         Longhand::Position,
         Longhand::Float,
         Longhand::Clear,
@@ -1067,6 +1069,23 @@ fn dash_array(tokens: &[Token]) -> Option<Value> {
 
 /// Analyse `content`. Les compteurs valent un texte vide ; une image
 /// (`url(…)`, dégradé) ne donne aucun contenu.
+/// A value of `list-style-type`: a marker that is drawn, or a text.
+fn list_marker(token: &Token) -> Option<Value> {
+    const NAMES: &[&str] = &[
+        "none",
+        "disc",
+        "circle",
+        "square",
+        "decimal",
+        "disclosure-open",
+        "disclosure-closed",
+    ];
+    if let Token::Str(text) = token {
+        return Some(Value::Content(Some(vec![ContentItem::Text(text.clone())])));
+    }
+    keyword(std::slice::from_ref(token), NAMES)
+}
+
 fn parse_content(tokens: &[Token]) -> Option<Value> {
     if let [Token::Ident(word)] = tokens
         && matches!(word.to_ascii_lowercase().as_str(), "none" | "normal")
@@ -2487,19 +2506,37 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                 _ => None,
             }
         }
-        "list-style-type" | "list-style" => {
+        "list-style-type" => single(Longhand::ListStyleType, one().and_then(list_marker)),
+        "list-style-position" => single(
+            Longhand::ListStylePosition,
+            keyword(tokens, &["inside", "outside"]),
+        ),
+        // LIMIT: images and the names of `@counter-style` are left out: the
+        // items then have the initial bullet.
+        "list-style" => {
+            let both = [Longhand::ListStyleType, Longhand::ListStylePosition];
             if let Some(w) = wide {
-                return Some(vec![(Longhand::ListStyleType, w)]);
+                return Some(both.into_iter().map(|p| (p, w.clone())).collect());
             }
-            let word = components(tokens).into_iter().find_map(|t| {
-                ident_of(t).filter(|w| {
-                    matches!(
-                        w.as_str(),
-                        "none" | "disc" | "circle" | "square" | "decimal"
-                    )
-                })
-            })?;
-            Some(vec![(Longhand::ListStyleType, Value::Ident(word))])
+            let parts = components(tokens);
+            let kind = parts.iter().find_map(|t| list_marker(t));
+            let place = parts
+                .iter()
+                .find_map(|t| keyword(std::slice::from_ref(*t), &["inside", "outside"]));
+            if kind.is_none() && place.is_none() {
+                return None;
+            }
+            let initial = |word: &str| Value::Ident(word.to_owned());
+            Some(vec![
+                (
+                    Longhand::ListStyleType,
+                    kind.unwrap_or_else(|| initial("disc")),
+                ),
+                (
+                    Longhand::ListStylePosition,
+                    place.unwrap_or_else(|| initial("outside")),
+                ),
+            ])
         }
         _ => {
             // margin-top, padding-inline-start, border-left, border-top-width, …
