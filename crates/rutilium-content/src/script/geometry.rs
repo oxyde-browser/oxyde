@@ -441,12 +441,13 @@ pub(super) fn get_client_rects(vm: &mut Vm, this: &Value, _args: &[Value]) -> Js
 fn scroller_of(vm: &mut Vm, node: NodeId) -> Option<u32> {
     let h = host(vm)?;
     h.doc.element(node)?;
-    let is_root = h.doc.node(node).parent == Some(h.doc.root());
-    Some(if is_root {
-        rutilium_compositor::ROOT_SCROLLER
-    } else {
-        crate::scroll_id(node)
-    })
+    let parent = h.doc.node(node).parent;
+    if parent == Some(h.doc.root()) {
+        return Some(rutilium_compositor::ROOT_SCROLLER);
+    }
+    // The root of the document of a frame scrolls the frame.
+    let frame = h.frames.iter().find(|(_, f)| Some(f.document) == parent);
+    Some(frame.map_or_else(|| crate::scroll_id(node), |(element, _)| *element))
 }
 
 /// Défilement de `node`.
@@ -463,6 +464,14 @@ fn scroll_offset(vm: &mut Vm, node: NodeId) -> (f32, f32) {
 /// `None` s'il ne défile pas.
 fn scroll_limit(vm: &mut Vm, node: NodeId) -> Option<(f32, f32)> {
     let id = scroller_of(vm, node)?;
+    if id != rutilium_compositor::ROOT_SCROLLER && id != crate::scroll_id(node) {
+        // LIMIT: the size of the document of a frame is only known once
+        // painted; until then any offset is taken, and the next painting
+        // brings it back within bounds.
+        let env = host(vm)?.layout_env.as_ref()?;
+        let limit = env.scrolling.lock().limit(id);
+        return Some(limit.unwrap_or((f32::MAX, f32::MAX)));
+    }
     let geometry = ensure(vm)?;
     if id == rutilium_compositor::ROOT_SCROLLER {
         return Some((
@@ -526,12 +535,17 @@ fn scroll_arguments(vm: &mut Vm, args: &[Value]) -> JsResult<(Option<f64>, Optio
     }
 }
 
-/// Élément racine du document de la page : il porte le défilement de la
-/// fenêtre.
+/// Élément racine du document de la fenêtre courante, celle de la page ou
+/// d'un cadre : il porte son défilement.
 fn root_element(vm: &mut Vm) -> Option<NodeId> {
     let h = host(vm)?;
+    let document = if h.realm == 0 {
+        h.doc.root()
+    } else {
+        h.frames.values().find(|f| f.realm == h.realm)?.document
+    };
     h.doc
-        .children(h.doc.root())
+        .children(document)
         .find(|n| h.doc.element(*n).is_some())
 }
 

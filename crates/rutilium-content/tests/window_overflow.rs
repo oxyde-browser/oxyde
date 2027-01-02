@@ -114,3 +114,18 @@ fn a_fixed_box_stays_in_place_when_its_frame_scrolls() {
     let mut still = page("", &frame("html { overflow: hidden }"));
     assert!(!still.wheel(10.0, 10.0, 0.0, 50.0));
 }
+
+#[test]
+fn a_frame_scrolls_its_own_window() {
+    let frame =
+        "<iframe style='width:200px;height:100px;border:0' srcdoc=\"<div style='height:900px'>
+        </div><script>scrollTo(0, 30)</script>\"></iframe>";
+    let script = "<script>onload = () => {
+        const inner = document.querySelector('iframe').contentWindow;
+        document.title = scrollY + ' ' + inner.scrollY
+          + ' ' + inner.document.scrollingElement.scrollTop;
+      }</script>";
+    let mut page = page("", &format!("{frame}{LONG}{script}"));
+    page.finish_load();
+    assert_eq!(page.title(), "0 30 30");
+}

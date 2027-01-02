@@ -4057,6 +4057,8 @@ impl ScriptEngine {
                     if *id == rutilium_compositor::ROOT_SCROLLER {
                         let document = h.doc.root();
                         events::dispatch_simple(vm, document, kind, true);
+                    } else if let Some(document) = h.frames.get(id).map(|f| f.document) {
+                        events::dispatch_simple(vm, document, kind, true);
                     } else if let Some(node) = h.doc.id_from_index(*id as usize)
                         // Une zone retirée du document entre-temps ne reçoit rien.
                         && h.doc.is_connected(node)
