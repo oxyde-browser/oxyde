@@ -12,7 +12,6 @@
 //!   partie visible à la composition (`rutilium_paint::Sticky`) ;
 //! - une boîte positionnée est peinte après le contenu de son bloc conteneur,
 //!   sans tenir compte de `z-index` ;
-//! - les marges verticales ne fusionnent qu'entre frères, pas entre parent et enfant ;
 //! - un élément en ligne contenant un bloc est traité comme un bloc ;
 //! - les boîtes en ligne n'ont ni bordure ni marge interne (seul leur fond est peint) ;
 //! - une hauteur en pourcentage n'est résolue que si la hauteur du bloc
@@ -25,6 +24,7 @@ mod find;
 mod flex;
 mod floats;
 mod grid;
+mod margins;
 mod selection;
 mod table;
 
@@ -48,6 +48,8 @@ use rutilium_text::parley::{
     WhiteSpaceCollapse,
 };
 use rutilium_text::{TextBrush, TextContext, TextLayout, css_font_family};
+
+use margins::{Margins, Strut};
 
 /// Profondeur maximale de l'arbre mis en page. Au-delà, les descendants sont
 /// ignorés : la récursion (donc la pile) reste bornée même face à un document
@@ -341,6 +343,10 @@ pub fn layout_document_cached(
         inline_origin: (0.0, 0.0),
         room_h: None,
         awaits_height: false,
+        open: margins::Open::default(),
+        strut: margins::Strut::default(),
+        escaping: margins::Margins::default(),
+        tops: std::collections::HashMap::new(),
         clamp: None,
         grids: std::collections::HashMap::new(),
         floats: Vec::new(),
@@ -758,6 +764,66 @@ enum InlineItem {
     Anchor(usize),
 }
 
+/// Elements that show in a line though they hold nothing.
+const LINE_MAKERS: [&str; 13] = [
+    "br", "wbr", "img", "iframe", "canvas", "video", "input", "select", "textarea", "button",
+    "object", "embed", "audio",
+];
+
+/// Removes from `items` the line break that ends the text, if one does: it
+/// ends the last line and does not open another. Takes away, and returns, the
+/// anchors that come after it: they are on the line below.
+fn drop_last_break(items: &mut Vec<InlineItem>, outer: WhiteSpace) -> Vec<usize> {
+    let mut spaces = vec![outer];
+    let mut last = None;
+    for (index, item) in items.iter().enumerate() {
+        match item {
+            InlineItem::Start { style, .. } => {
+                spaces.push(style.white_space);
+                if inline_edges(style, 0.0) != (0.0, 0.0) {
+                    last = None;
+                }
+            }
+            InlineItem::End => {
+                spaces.pop();
+            }
+            InlineItem::Anchor(_) => {}
+            InlineItem::Box(_) => last = None,
+            InlineItem::Text(text) => {
+                let space = spaces.last().copied().unwrap_or(outer);
+                let breaks = |c: char| c == '\u{2028}' || (c == '\n' && space.preserves_newlines());
+                let text =
+                    text.trim_end_matches(|c| space.collapses() && collapsible_ws(c) && !breaks(c));
+                if text.ends_with(breaks) {
+                    last = Some((index, text.len()));
+                } else if !text.is_empty() {
+                    last = None;
+                }
+            }
+        }
+    }
+    if let Some((index, end)) = last
+        && let Some(InlineItem::Text(text)) = items.get_mut(index)
+    {
+        text.truncate(end);
+        text.pop();
+        let mut below = Vec::new();
+        let mut at = 0;
+        items.retain(|item| {
+            at += 1;
+            match item {
+                InlineItem::Anchor(anchor) if at > index => {
+                    below.push(*anchor);
+                    false
+                }
+                _ => true,
+            }
+        });
+        return below;
+    }
+    Vec::new()
+}
+
 /// Identifiant Parley du premier emplacement de boîte hors flux ; en dessous,
 /// ce sont les boîtes en ligne-bloc.
 const ANCHOR_BASE: u64 = 1 << 40;
@@ -1048,6 +1114,15 @@ struct Engine<'a> {
     room_h: Option<f32>,
     /// Set when the percentage height of a box has nothing to refer to.
     awaits_height: bool,
+    /// Edges of the box being laid out that the margins of its children go
+    /// through, for [`Engine::layout_children`].
+    open: margins::Open,
+    /// Margins above the box being laid out, with it.
+    strut: margins::Strut,
+    /// Margins that go through the bottom of the last box laid out.
+    escaping: margins::Margins,
+    /// Margins above the boxes already looked at.
+    tops: std::collections::HashMap<NodeId, margins::Known>,
     /// Clamp on the lines of the block formatting context laid out.
     clamp: Option<ellipsis::Clamp>,
     /// Pistes des conteneurs en grille déjà mis en page.
@@ -1183,19 +1258,6 @@ fn replaced_width(
         by_height(least).min(content_w(style.max_width).unwrap_or(f32::INFINITY).max(iw))
     } else {
         iw
-    }
-}
-
-/// Marge résultant de la fusion de deux marges adjacentes (CSS 2 §8.3.1) :
-/// la plus grande de deux marges positives, la plus négative de deux marges
-/// négatives, leur somme si elles sont de signes contraires.
-fn collapse(a: f32, b: f32) -> f32 {
-    if a >= 0.0 && b >= 0.0 {
-        a.max(b)
-    } else if a < 0.0 && b < 0.0 {
-        a.min(b)
-    } else {
-        a + b
     }
 }
 
@@ -1564,7 +1626,10 @@ impl Engine<'_> {
             .establishes_bfc(node, style, mode)
             .then(|| std::mem::take(&mut self.floats));
         let floats_start = self.floats.len();
+        let open = self.open_edges(node, style, mode, (cb_w, cb_h));
         self.room_h = room_h;
+        let strut = self.strut;
+        self.open = open;
         let (mut children, mut content_h) = self.layout_children(
             node,
             style,
@@ -1612,6 +1677,8 @@ impl Engine<'_> {
                 self.out_of_flow.truncate(out_of_flow_start);
                 self.floats.truncate(floats_start);
                 self.room_h = room_h;
+                self.open = open;
+                self.strut = strut;
                 (children, content_h) = self.layout_children(
                     node,
                     style,
@@ -1651,6 +1718,8 @@ impl Engine<'_> {
             self.room_h = None;
         }
 
+        // What is laid out from here on, out of flow, has margins of its own.
+        let escaping = std::mem::take(&mut self.escaping);
         if let Some(outer) = outer_floats {
             // La boîte s'étend jusqu'au bas de ses flottants.
             if let Some(bottom) = self.float_bottom() {
@@ -1768,6 +1837,12 @@ impl Engine<'_> {
             self.push_area_caret(node, style, border_box, &mut children);
         }
 
+        // A height that is not that of the content keeps its margins inside.
+        self.escaping = if (height - content_h).abs() < 0.01 {
+            escaping
+        } else {
+            Margins::default()
+        };
         BoxFragment {
             forgotten: None,
             node: Some(node),
@@ -2175,6 +2250,8 @@ impl Engine<'_> {
         height: Option<f32>,
         depth: usize,
     ) -> (Vec<Fragment>, f32) {
+        let open = std::mem::take(&mut self.open);
+        let entering = self.strut;
         if depth > MAX_DEPTH {
             return (Vec::new(), 0.0);
         }
@@ -2193,6 +2270,8 @@ impl Engine<'_> {
         if style.grid_container {
             return self.layout_grid(style, node, &children, x, y, width, height, depth);
         }
+        self.open = open;
+        self.strut = entering;
         self.layout_flow(node, style, children, x, y, width, height, depth)
     }
 
@@ -2209,6 +2288,8 @@ impl Engine<'_> {
         height: Option<f32>,
         depth: usize,
     ) -> (Vec<Fragment>, f32) {
+        let open = std::mem::take(&mut self.open);
+        let entering = self.strut;
         let mut fragments = Vec::new();
         if style.display == Display::ListItem
             && let Some(marker) = self.list_marker(node, style, x, y)
@@ -2221,9 +2302,16 @@ impl Engine<'_> {
             let goes_on = self.clamp.as_ref().is_some_and(|clamp| clamp.goes_on);
             self.clamp = Some(ellipsis::Clamp::new(lines, goes_on));
         }
-        let (waiting, floating) = (self.out_of_flow.len(), self.floats.len());
+        let (waiting, floats) = (self.out_of_flow.len(), self.floats.len());
         let mut cursor = y;
-        let mut pending_margin = 0.0_f32;
+        let mut pending_margin = Margins::default();
+        // True until something in flow separates the margins of the children
+        // from the top of the box: they are above it, already counted.
+        let mut leading = open.top;
+        let mut floating = false;
+        // True while the margins at the end are those of an empty box that
+        // `clear` brought down: they do not go through the bottom.
+        let mut held = false;
         let mut run: Vec<NodeId> = Vec::new();
         for child in children {
             // Une boîte hors flux ne prend pas de place : elle attend son bloc
@@ -2239,7 +2327,7 @@ impl Engine<'_> {
                     node: child,
                     style: Arc::clone(child_style),
                     static_x: x,
-                    static_y: cursor + pending_margin.max(0.0),
+                    static_y: cursor + pending_margin.sum().max(0.0),
                     depth,
                 };
                 self.out_of_flow.push(item);
@@ -2252,7 +2340,8 @@ impl Engine<'_> {
             {
                 // Flottant : placé au niveau du flux en cours — en haut de la
                 // suite en ligne s'il y en a une —, il ne prend pas de place.
-                let top = cursor + pending_margin.max(0.0);
+                let top = cursor + pending_margin.sum().max(0.0);
+                floating = true;
                 let placed = self.place_float(child, &child_style, x, width, top, height, depth);
                 fragments.push(placed);
                 continue;
@@ -2261,7 +2350,7 @@ impl Engine<'_> {
                 run.push(child);
                 continue;
             }
-            self.flush_inline(
+            if self.flush_inline(
                 &mut run,
                 style,
                 node,
@@ -2271,7 +2360,9 @@ impl Engine<'_> {
                 (width, height),
                 depth,
                 &mut fragments,
-            );
+            ) {
+                (leading, held) = (false, false);
+            }
             let Some(mut child_style) = self.style(child).cloned() else {
                 continue;
             };
@@ -2279,36 +2370,62 @@ impl Engine<'_> {
             if through {
                 without_box(&mut child_style);
             }
-            let margin_top = px(child_style.margin.top, width);
             let margin_bottom = px(child_style.margin.bottom, width);
             // Fusion des marges entre frères adjacents.
-            let gap = collapse(pending_margin, margin_top);
-            let mut top = cursor + gap;
-            let (mut band_x, mut band_w) = (x, width);
-            // Vrai si `clear` a fait descendre la boîte : elle a alors un
-            // dégagement, et ses marges ne fusionnent plus à travers elle.
-            let mut cleared = false;
-            if !self.floats.is_empty() {
-                // `clear` : la boîte passe sous les flottants désignés.
-                if let Some(clear) = self.float_clearance(child_style.clear)
-                    && clear > top
-                {
-                    top = clear;
-                    cleared = true;
+            let strut = if leading {
+                entering
+            } else {
+                Strut {
+                    from: cursor,
+                    margins: pending_margin,
                 }
+            };
+            let above = self.margins_above(child, &child_style, (width, height), strut, depth);
+            // A box moved down by `clear` is not against what is above it.
+            leading &= !(floating && child_style.clear != brookite::Clear::None);
+            // `clear` : la boîte passe sous les flottants désignés. Its top
+            // margin then counts for nothing.
+            let under = self.float_clearance(child_style.clear);
+            let clear = under.filter(|clear| *clear > strut.with(above.top).end());
+            leading &= clear.is_none();
+            let mut gap = pending_margin.with(above.margins);
+            let (mut band_x, mut band_w) = (x, width);
+            let avoids = !self.floats.is_empty() && self.avoids_floats(child, &child_style);
+            let needed = match child_style.width {
+                Size::Px(w) => w,
+                _ => 0.0,
+            };
+            if leading {
+                // One that does not fit beside the floats goes under them,
+                // and its margin does not move the box it is in.
+                gap = pending_margin;
+                leading =
+                    !avoids || self.float_fit(cursor, 1.0, needed, x, width).0 - cursor < 0.01;
+            }
+            let mut top = clear.unwrap_or(if above.through {
+                strut.with(above.top).end()
+            } else {
+                cursor + gap.sum()
+            });
+            if avoids {
                 // Une boîte qui établit son propre contexte se range à côté
                 // des flottants, ou dessous si elle n'y tient pas.
-                if self.avoids_floats(child, &child_style) {
-                    let needed = match child_style.width {
-                        Size::Px(w) => w,
-                        _ => 0.0,
-                    };
-                    let (fit_top, left, right) = self.float_fit(top, 1.0, needed, x, width);
-                    top = fit_top;
-                    band_x = left;
-                    band_w = (right - left).max(0.0);
-                }
+                let (fit_top, left, right) = self.float_fit(top, 1.0, needed, x, width);
+                top = fit_top;
+                band_x = left;
+                band_w = (right - left).max(0.0);
             }
+            self.strut = match clear {
+                _ if leading => strut.with(above.top),
+                Some(clear) => Strut {
+                    from: clear - above.top.sum(),
+                    margins: above.top,
+                },
+                None => Strut {
+                    from: cursor,
+                    margins: pending_margin.with(above.top),
+                },
+            };
             let space = Space {
                 cb_w: band_w,
                 cb_x: band_x,
@@ -2321,15 +2438,22 @@ impl Engine<'_> {
             };
             let waiting = self.out_of_flow.len();
             let fragment = self.layout_box(child, &child_style, space, depth);
-            if fragment.border_box.h == 0.0 && fragment.children.is_empty() && !cleared {
+            let escaping = std::mem::take(&mut self.escaping);
+            if above.through && fragment.border_box.h == 0.0 {
                 // Bloc vide de hauteur nulle : ses marges haute et basse se
                 // rejoignent et fusionnent avec celles de ses voisins. Un
                 // bloc vide descendu par `clear` compte, lui : c'est ainsi
                 // qu'un conteneur englobe ses flottants (« clearfix »).
-                pending_margin = collapse(gap, margin_bottom);
+                held |= under.is_some_and(|under| under > cursor);
+                if let Some(clear) = clear {
+                    cursor = clear - above.top.sum();
+                    gap = above.margins;
+                }
+                pending_margin = gap;
             } else {
                 cursor = fragment.border_box.y + fragment.border_box.h;
-                pending_margin = margin_bottom;
+                pending_margin = escaping.and(margin_bottom);
+                (leading, held) = (false, false);
             }
             let mut fragment = Fragment::Box(fragment);
             // Positionnement relatif : la boîte est décalée après coup, sans
@@ -2349,7 +2473,7 @@ impl Engine<'_> {
             }
             fragments.push(fragment);
         }
-        self.flush_inline(
+        if self.flush_inline(
             &mut run,
             style,
             node,
@@ -2359,8 +2483,14 @@ impl Engine<'_> {
             (width, height),
             depth,
             &mut fragments,
-        );
-        cursor += pending_margin;
+        ) {
+            held = false;
+        }
+        if open.bottom && !held {
+            self.escaping = pending_margin;
+        } else {
+            cursor += pending_margin.sum();
+        }
         if clamps.is_some()
             && let Some(clamp) = self.clamp.take()
             && let Some(bottom) = clamp.bottom
@@ -2371,8 +2501,10 @@ impl Engine<'_> {
                 // The last line shown was whole, and other lines follow: it
                 // is laid out again with an ellipsis.
                 self.out_of_flow.truncate(waiting);
-                self.floats.truncate(floating);
+                self.floats.truncate(floats);
                 self.clamp = Some(ellipsis::Clamp::new(0, true));
+                self.open = open;
+                self.strut = entering;
                 return self.layout_children(node, style, x, y, width, height, depth);
             }
         }
@@ -2380,6 +2512,7 @@ impl Engine<'_> {
     }
 
     /// Met en page la suite en ligne accumulée dans `run`, s'il y en a une.
+    /// Returns whether it made lines.
     #[expect(clippy::too_many_arguments, reason = "état du flux de blocs en cours")]
     fn flush_inline(
         &mut self,
@@ -2388,44 +2521,37 @@ impl Engine<'_> {
         parent: NodeId,
         x: f32,
         cursor: &mut f32,
-        pending_margin: &mut f32,
+        pending_margin: &mut Margins,
         (width, height): (f32, Option<f32>),
         depth: usize,
         fragments: &mut Vec<Fragment>,
-    ) {
+    ) -> bool {
         if run.is_empty() {
-            return;
+            return false;
         }
         let nodes = std::mem::take(run);
         // Une suite faite uniquement de blancs fusionnables (et de boîtes
         // hors flux) ne crée aucune ligne.
-        let out_of_flow =
-            |engine: &Self, n: NodeId| engine.style(n).is_some_and(|s| s.is_out_of_flow());
-        let only_ws = style.white_space.collapses()
-            && nodes.iter().all(|n| {
-                out_of_flow(self, *n)
-                    || self
-                        .doc
-                        .text(*n)
-                        .is_some_and(|t| t.chars().all(collapsible_ws))
-            });
-        if only_ws {
+        let mut waiting = Vec::new();
+        let empty = nodes
+            .iter()
+            .all(|n| self.makes_no_line(*n, style.white_space, &mut waiting, depth));
+        if empty {
             // Les boîtes hors flux de la suite se placent comme des blocs.
-            for n in nodes {
+            for n in waiting {
                 if let Some(child_style) = self.style(n).filter(|s| s.is_out_of_flow()).cloned() {
                     self.out_of_flow.push(OutOfFlow {
                         node: n,
                         style: child_style,
                         static_x: x,
-                        static_y: *cursor + pending_margin.max(0.0),
+                        static_y: *cursor + pending_margin.sum().max(0.0),
                         depth,
                     });
                 }
             }
-            return;
+            return false;
         }
-        *cursor += *pending_margin;
-        *pending_margin = 0.0;
+        *cursor += std::mem::take(pending_margin).sum();
         // `text-indent` vaut pour la première ligne du bloc : pas après une
         // boîte de bloc ou une autre suite en ligne, sauf avec `each-line`.
         let first = fragments.iter().all(|fragment| match fragment {
@@ -2456,6 +2582,45 @@ impl Engine<'_> {
             clamp.bottom.get_or_insert(*cursor);
         }
         fragments.push(Fragment::Text(Box::new(fragment)));
+        true
+    }
+
+    /// True if `node`, in the flow of a line, gives no line on its own: a
+    /// space, an inline box without content nor edges, a box out of flow.
+    /// The latter go to `waiting`. `space` is the `white-space` around it.
+    fn makes_no_line(
+        &self,
+        node: NodeId,
+        space: WhiteSpace,
+        waiting: &mut Vec<NodeId>,
+        depth: usize,
+    ) -> bool {
+        if let Some(text) = self.doc.text(node) {
+            return text.is_empty() || (space.collapses() && text.chars().all(collapsible_ws));
+        }
+        let Some(style) = self.style(node) else {
+            return true;
+        };
+        if style.is_out_of_flow() {
+            waiting.push(node);
+            return true;
+        }
+        if style.display != Display::Inline
+            || style.float != brookite::Float::None
+            || inline_edges(style, 0.0) != (0.0, 0.0)
+            || depth > MAX_DEPTH
+            || self.doc.element(node).is_some_and(|e| {
+                e.ns != rutilium_dom::Namespace::Html
+                    || LINE_MAKERS.iter().any(|name| e.is_html(name))
+            })
+        {
+            return false;
+        }
+        let mut children = Vec::new();
+        self.flow_children(node, &mut children, depth);
+        children
+            .into_iter()
+            .all(|child| self.makes_no_line(child, style.white_space, waiting, depth + 1))
     }
 
     /// Puce ou numéro d'un élément de liste, placé à gauche de son contenu.
@@ -2631,6 +2796,16 @@ impl Engine<'_> {
         self.inline_origin = (x, y);
         for node in nodes {
             self.collect_inline(*node, (width, height), &mut items, &mut boxes, depth);
+        }
+
+        // The caret of a text field goes on the line after the last break.
+        let mut below = Vec::new();
+        if !self
+            .doc
+            .element(parent)
+            .is_some_and(|e| e.is_html("textarea"))
+        {
+            below = drop_last_break(&mut items, style.white_space);
         }
 
         // Les chaînes de familles doivent survivre au constructeur Parley.
@@ -2853,6 +3028,12 @@ impl Engine<'_> {
         };
         layout.align(alignment, AlignmentOptions::default());
 
+        for index in below {
+            if let Some(waiting) = self.out_of_flow.get_mut(index) {
+                waiting.static_x = x;
+                waiting.static_y = y + layout.height();
+            }
+        }
         for line in layout.lines() {
             let line_top = line.metrics().block_min_coord;
             for item in line.items() {
@@ -3268,6 +3449,121 @@ mod tests {
         );
         assert_eq!(rect(&doc, &tree, "half").h, 100.0);
         assert_eq!(rect(&doc, &tree, "auto").h, 0.0);
+    }
+
+    #[test]
+    fn margins_go_through_the_edges_of_a_parent() {
+        let (doc, tree) = layout(
+            "<style>body{margin:8px} p{margin:16px 0;height:20px} div{margin:0 0 3px}</style>\
+             <div id=first><section><p id=a></p></section></div>\
+             <div id=line>x<p></p></div>\
+             <div id=border style='border-top:1px solid'><p id=b></p></div>\
+             <div id=root style='display:flow-root'><p></p></div>\
+             <div id=empty><p style='height:auto'> <span></span></p></div>\
+             <div id=tall style='min-height:50px'><p></p></div>\
+             <div id=last></div><div id=negative><p style='margin:-10px 0'></p></div>",
+            400.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.y, r.h)
+        };
+        assert_eq!(at("first"), (16.0, 20.0), "above `body` and `section`");
+        assert_eq!(at("a"), at("first"));
+        let line = at("line");
+        assert_eq!(line.0, 52.0, "one margin between two paragraphs");
+        let border = at("border");
+        assert_eq!(border, (line.0 + line.1 + 16.0, 37.0));
+        assert_eq!(at("b").0, border.0 + 17.0);
+        let root = at("root");
+        assert_eq!(root, (border.0 + 37.0 + 16.0, 52.0), "both margins inside");
+        assert_eq!(at("empty"), (root.0 + 52.0 + 16.0, 0.0));
+        let tall = at("tall");
+        assert_eq!(tall, (root.0 + 52.0 + 16.0, 50.0), "through the empty box");
+        assert_eq!(at("last"), (tall.0 + 53.0, 0.0));
+        assert_eq!(at("negative"), (tall.0 + 53.0 - 10.0, 20.0));
+    }
+
+    #[test]
+    fn clear_keeps_margins_apart() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} section{overflow:hidden;width:100px} .f{float:left;width:20px}\
+             .c{clear:left} .h{height:10px}</style>\
+             <section id=a><div class=f style='height:1px'></div><div class=c></div>\
+             <div style='margin-top:99px'></div></section>\
+             <section><div class=f style='height:70px'></div><div id=b>\
+             <div id=b1 class='c h' style='margin-top:25px'></div></div></section>\
+             <section><div class=f style='height:30px'></div><div id=c>\
+             <div id=c1 class='c h' style='margin-top:45px'></div></div></section>\
+             <section><div id=d><div class=f style='width:100px;height:50px'></div>\
+             <div id=d1 class=h style='margin-top:60px;overflow:hidden;width:90px'></div></div></section>",
+            800.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.y, r.h)
+        };
+        assert_eq!(at("a"), (0.0, 100.0), "the last margin stays inside");
+        assert_eq!((at("b"), at("b1")), ((100.0, 80.0), (170.0, 10.0)));
+        assert_eq!((at("c"), at("c1")), ((225.0, 10.0), (225.0, 10.0)));
+        assert_eq!((at("d"), at("d1")), ((235.0, 60.0), (285.0, 10.0)));
+    }
+
+    #[test]
+    fn a_last_break_and_an_empty_inline_box_give_no_line() {
+        let (doc, tree) = layout(
+            "<div id=one>a</div><div id=end>a<br> </div><div id=bold><b>a<br></b></div>\
+             <div id=alone><br></div><div id=two>a<br><br></div><div id=next>a<br><i>b</i></div>\
+             <pre id=pre>a\n</pre><div id=anchor><a name=x> </a><p style='margin:0'>a</p></div>\
+             <div id=empty><span><b></b></span></div><div id=edge><b style='padding:1px'></b></div>",
+            400.0,
+        );
+        let h = |id: &str| rect(&doc, &tree, id).h;
+        let line = h("one");
+        for id in ["end", "bold", "alone", "anchor", "edge"] {
+            assert_eq!(h(id), line, "{id}");
+        }
+        assert_eq!((h("two"), h("next")), (2.0 * line, 2.0 * line));
+        assert!(h("pre") < 1.5 * line);
+        assert_eq!(h("empty"), 0.0);
+    }
+
+    #[test]
+    fn an_absolute_box_after_the_last_break_is_on_the_line_below() {
+        let (doc, tree) = layout(
+            "<style>a{position:absolute}</style>\
+             <div id=one>a</div><div>a<br><a id=x>x</a></div><div id=same>a<a id=y>y</a></div>",
+            400.0,
+        );
+        let y = |id: &str| rect(&doc, &tree, id).y;
+        let line = rect(&doc, &tree, "one").h;
+        assert!((y("x") - y("one") - 2.0 * line).abs() < 0.5);
+        assert!((y("y") - y("same")).abs() < 0.5);
+    }
+
+    #[test]
+    fn the_clearance_of_an_empty_box_covers_its_margin_before_a_line() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0}</style><div id=a><span style='float:left;height:100px'></span>\
+                 <div style='clear:both;margin-top:50px'></div>x</div><div id=b></div>",
+            400.0,
+        );
+        let end = rect(&doc, &tree, "b").y;
+        assert!((100.0..150.0).contains(&end), "{end}");
+    }
+
+    #[test]
+    fn an_empty_box_is_placed_without_its_bottom_margin() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0}</style><div style='height:10px'></div>\
+             <div id=z style='margin-bottom:5px'></div><section><div id=a style='margin-bottom:15px'></div></section>\
+             <div id=b style='margin:20px 0 30px'></div>\
+             <div id=c style='height:5px;overflow:clip;border-bottom:1px solid'>\
+             <p style='margin:40px 0;height:1px'></p></div>",
+            400.0,
+        );
+        let y = |id: &str| rect(&doc, &tree, id).y;
+        assert_eq!((y("z"), y("a"), y("b"), y("c")), (10.0, 25.0, 30.0, 50.0));
     }
 
     #[test]
