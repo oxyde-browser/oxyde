@@ -482,7 +482,8 @@ pub fn parse_imported(source: &str, import: &Import) -> Stylesheet {
 }
 
 fn parse_sheet(source: &str, around: &Around, mut parsed: Parsed) -> Stylesheet {
-    let tokens = tokenize(source);
+    // What is left of the byte order mark of a file.
+    let tokens = tokenize(source.strip_prefix('\u{feff}').unwrap_or(source));
     let mut sheet = Stylesheet::default();
     parse_rules(&tokens, around, &mut parsed, 0);
     sheet.rules = Arc::new(parsed.rules);
@@ -1151,6 +1152,9 @@ mod tests {
         }
         assert_eq!(count("<!-- a{top:0} --> b{top:0} <!--c{top:0}-->"), 3);
         assert_eq!(count("@nope;a{top:0}"), 1);
+        assert_eq!(count("\u{feff}@charset 'utf-8'; a{top:0}"), 1);
+        // A brace does not close a parenthesis.
+        assert_eq!(count("@nope ( } ; a{top:0} ); a{top:0}"), 1);
     }
 
     #[test]
