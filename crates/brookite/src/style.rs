@@ -238,12 +238,16 @@ pub enum VerticalAlign {
     /// `baseline`
     #[default]
     Baseline,
-    /// `top`, `text-top`
+    /// `top`
     Top,
+    /// `text-top`
+    TextTop,
     /// `middle`
     Middle,
-    /// `bottom`, `text-bottom`
+    /// `bottom`
     Bottom,
+    /// `text-bottom`
+    TextBottom,
     /// `sub`
     Sub,
     /// `super`
@@ -2357,9 +2361,11 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
         Longhand::CaptionSide => style.caption_bottom = ident == "bottom",
         Longhand::VerticalAlign => {
             style.vertical_align = match (ident, &decl.value) {
-                ("top" | "text-top", _) => VerticalAlign::Top,
+                ("top", _) => VerticalAlign::Top,
+                ("text-top", _) => VerticalAlign::TextTop,
                 ("middle", _) => VerticalAlign::Middle,
-                ("bottom" | "text-bottom", _) => VerticalAlign::Bottom,
+                ("bottom", _) => VerticalAlign::Bottom,
+                ("text-bottom", _) => VerticalAlign::TextBottom,
                 ("sub", _) => VerticalAlign::Sub,
                 ("super", _) => VerticalAlign::Super,
                 (_, Value::Length(l)) => match length_px(*l, fs, cx) {

@@ -405,6 +405,8 @@ of the version.
 - An absolute box goes by the inline element in `position: relative` that holds it: the badge of a link or
   the icon of a button stood at the edge of the block around. A bubble hidden under a link no longer
   doubles the height of its line.
+- `vertical-align` applies to what stands in a line (images, icons, inline blocks, `<sub>` and `<sup>`): it
+  only did in the cells of tables.
 - The bottom of an inline block that scrolls or hides what overflows is on the baseline, and a line that
   holds only an empty inline block has its height.
 
