@@ -234,9 +234,14 @@ fn measure(doc: &Document, geometry: &mut Geometry, scroll: &dyn Fn(u32) -> (f32
     // Un élément en ligne n'a pas de boîte : son rectangle est celui de
     // son texte, et celui d'un ancêtre en ligne englobe ses descendants.
     let styles = &geometry.styles;
+    let generated = &geometry.tree.generated;
     let spread =
         |from: HashMap<u32, Rect>, into: &mut HashMap<u32, Rect>, blocks: &HashMap<u32, Rect>| {
             for (node, rect) in from {
+                // Generated content, whose index may since be that of a node.
+                if generated.contains_key(&node) {
+                    continue;
+                }
                 let mut current = doc.id_from_index(node as usize);
                 while let Some(id) = current {
                     let key = index(id);
@@ -269,6 +274,16 @@ fn unchanged_for_rendering(doc: &rutilium_dom::Document, geometry: &Geometry) ->
             .is_some_and(|mut names| names.all(|name| !geometry.attributes.contains(name)))
 }
 
+/// True if `new` is `old` itself, and not a layout that looks like it.
+fn same_layout(old: Option<&Fragment>, new: Option<&Fragment>) -> bool {
+    match (old, new) {
+        (Some(Fragment::Box(old)), Some(Fragment::Box(new))) => {
+            Arc::ptr_eq(&old.children, &new.children) && old.border_box == new.border_box
+        }
+        _ => false,
+    }
+}
+
 /// Géométrie à jour du document de la page, recalculée si besoin.
 fn ensure(vm: &mut Vm) -> Option<&Geometry> {
     let h = host(vm)?;
@@ -287,17 +302,32 @@ fn ensure(vm: &mut Vm) -> Option<&Geometry> {
         let text = h.text.get_or_insert_with(TextContext::new);
         let (styles, tree, time, attributes) =
             crate::layout_snapshot(&h.doc, env, viewport, text, &mut h.layout_cache);
+        // The same layout: what was measured in it still holds.
+        let measured = h
+            .geometry
+            .take()
+            .filter(|old| same_layout(old.tree.root.as_ref(), tree.root.as_ref()));
+        let (boxes, transformed, extents, unstuck, measured) = match measured {
+            Some(old) => (
+                old.boxes,
+                old.transformed,
+                old.extents,
+                old.unstuck,
+                old.measured,
+            ),
+            None => Default::default(),
+        };
         h.geometry = Some(Geometry {
             version,
             render_version: h.doc.render_version(),
             attributes,
             viewport,
             time,
-            boxes: HashMap::new(),
-            transformed: HashMap::new(),
-            extents: HashMap::new(),
-            unstuck: HashMap::new(),
-            measured: None,
+            boxes,
+            transformed,
+            extents,
+            unstuck,
+            measured,
             tree,
             styles,
         });

@@ -63,10 +63,18 @@ pub(crate) fn compose(
             f64::from(pane.rect.x - scroll_x),
             f64::from(pane.rect.y - scroll_y),
         );
+        let pixels = |length: f32| (f64::from(length) * scale) as f32;
+        let shown = rutilium_paint::Rect {
+            x: pixels(pane.rect.x),
+            y: pixels(pane.rect.y),
+            w: pixels(pane.rect.w),
+            h: pixels(pane.rect.h),
+        };
         append_scrolled(
             scene,
             tab.page.display_list(),
             to_device * Transform::translate(offset),
+            shown,
             &|id| tab.page.scroll_of(id),
         );
         pop_clip(scene);

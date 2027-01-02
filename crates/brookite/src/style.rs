@@ -7,10 +7,10 @@
 //! [`compute_styles_cached`] garde les styles d'un calcul à l'autre et ne
 //! refait que ceux qu'un changement du document peut toucher.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{Arc, LazyLock};
 
-use rutilium_dom::{Document, ElementData, NodeId};
+use rutilium_dom::{Change, Document, ElementData, NodeId};
 
 use crate::animation::{AnimationStyle, Animator, Direction, FillMode, TransitionStyle};
 use crate::background::{BackgroundStyle, BgPosition, BoxShadow};
@@ -2856,10 +2856,11 @@ fn collect_matching<'a>(
 /// Styles calculés de tous les éléments d'un document.
 #[derive(Clone, Debug, Default)]
 pub struct StyleMap {
-    styles: Vec<Option<Arc<ComputedStyle>>>,
+    /// By node index. Shared with the map that a cache keeps, as the other.
+    styles: Arc<Vec<Option<Arc<ComputedStyle>>>>,
     /// Style des pseudo-éléments qui ont un contenu, par index de nœud de
     /// leur élément.
-    pseudo: HashMap<(usize, PseudoElement), Arc<ComputedStyle>>,
+    pseudo: Arc<HashMap<(usize, PseudoElement), Arc<ComputedStyle>>>,
 }
 
 impl StyleMap {
@@ -2906,7 +2907,10 @@ impl StyleMap {
                 f(index, None);
             }
         }
-        for (key, style) in &self.pseudo {
+        if Arc::ptr_eq(&self.pseudo, &before.pseudo) {
+            return;
+        }
+        for (key, style) in self.pseudo.iter() {
             if differ(Some(style), before.pseudo.get(key)) {
                 f(key.0, Some(key.1));
             }
@@ -2923,21 +2927,21 @@ impl StyleMap {
     /// page une copie du document où le contenu généré est matérialisé.
     #[must_use]
     pub fn with_nodes(&self, len: usize, added: &[(NodeId, Arc<ComputedStyle>)]) -> Self {
-        let mut styles = self.styles.clone();
+        let mut styles = Vec::clone(&self.styles);
         styles.resize(len.max(styles.len()), None);
         for (node, style) in added {
             if let Some(slot) = styles.get_mut(node.index()) {
                 *slot = Some(Arc::clone(style));
             }
         }
+        let placeholders = self
+            .pseudo
+            .iter()
+            .filter(|((_, which), _)| *which == PseudoElement::Placeholder)
+            .map(|(key, style)| (*key, Arc::clone(style)));
         Self {
-            styles,
-            pseudo: self
-                .pseudo
-                .iter()
-                .filter(|((_, which), _)| *which == PseudoElement::Placeholder)
-                .map(|(key, style)| (*key, Arc::clone(style)))
-                .collect(),
+            styles: Arc::new(styles),
+            pseudo: Arc::new(placeholders.collect()),
         }
     }
 }
@@ -3237,6 +3241,10 @@ impl StyleCache {
     pub fn rewind(&mut self, animator: &mut Animator) {
         if let Some(before) = self.before.take() {
             *animator = before;
+            // The styles kept are no longer those the animations come from.
+            if let Some(kept) = &mut self.kept {
+                kept.last = None;
+            }
         }
     }
 
@@ -3302,6 +3310,8 @@ struct Kept {
     /// page that lives long has many more indexes than elements, and each
     /// computation goes through all of them.
     entries: Vec<Option<Box<Entry>>>,
+    /// The styles computed last, and whether animations were in them.
+    last: Option<(StyleMap, bool)>,
 }
 
 /// The sheets that one computation has and the other has not, by the tree
@@ -3372,6 +3382,7 @@ impl Kept {
             dependencies: None,
             asks: false,
             entries: Vec::new(),
+            last: None,
         }
     }
 
@@ -3601,21 +3612,45 @@ pub fn compute_styles_cached(
             }
         }
     }
+    let last = kept.last.take();
+    let animated = animation.as_ref().map(|(animator, _)| &**animator);
+    let few = last
+        .filter(|(_, with)| same && *with == animated.is_some())
+        .and_then(|(map, _)| Some((map, Few::of(doc, &kept, stale.as_ref()?, animated)?)));
+    let (start, few) = few.unzip();
+    let partial = few.is_some();
+    if partial {
+        kept.entries.resize(doc.len(), None);
+        #[cfg(test)]
+        PARTIAL.with(|count| count.set(count.get() + 1));
+    }
+    let unseen = if partial {
+        Difference::None
+    } else {
+        Difference::Inherited
+    };
     let mut reuse = Reuse {
         old: std::mem::take(&mut kept.entries),
         stale,
         asks: false,
-        new: vec![None; doc.len()],
-        differences: vec![Difference::Inherited; doc.len()],
+        new: (!partial).then(|| vec![None; doc.len()]),
+        differences: vec![unseen; doc.len()],
+        start,
+        few,
     };
     cache.before = None;
+    let with = animation.is_some();
     let map = match animation {
         Some((animator, now)) => {
             cache.before = author_sheets
                 .iter()
                 .any(|sheet| sheet.has_containers)
                 .then(|| animator.clone());
-            animator.begin(doc.len());
+            if partial {
+                animator.begin_again(doc.len());
+            } else {
+                animator.begin(doc.len());
+            }
             let map = cascade(
                 doc,
                 author_sheets,
@@ -3636,7 +3671,8 @@ pub fn compute_styles_cached(
             Some(&mut reuse),
         ),
     };
-    kept.entries = reuse.new;
+    kept.entries = reuse.new.unwrap_or(reuse.old);
+    kept.last = Some((map.clone(), with));
     kept.asks = reuse.asks;
     kept.document = doc.identity();
     kept.version = doc.version();
@@ -3652,12 +3688,121 @@ struct Reuse {
     stale: Option<Stale>,
     /// A style asked something about its containers.
     asks: bool,
-    new: Vec<Option<Box<Entry>>>,
+    /// `None` if only a few elements are computed: each entry goes where the
+    /// one it replaces was.
+    new: Option<Vec<Option<Box<Entry>>>>,
     /// By node index, for the elements already seen.
     differences: Vec<Difference>,
+    /// Styles to start from, and the elements to compute again in them.
+    start: Option<StyleMap>,
+    few: Option<Few>,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Computations that only looked at a few elements.
+    pub(crate) static PARTIAL: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// The few elements whose style may not be what it was, when no node came nor
+/// went: the others are not even looked at.
+struct Few {
+    /// By depth, so that each comes after the one it inherits from.
+    queue: BTreeSet<(usize, usize)>,
+    /// The one given last, with its depth: its children may follow.
+    last: Option<(usize, NodeId)>,
+}
+
+impl Few {
+    /// Elements beyond which going through all of them is not slower.
+    const MAX: usize = 512;
+
+    /// `None` if all the elements are to be looked at.
+    fn of(doc: &Document, kept: &Kept, stale: &Stale, animator: Option<&Animator>) -> Option<Self> {
+        for change in doc.changes_since(kept.version)? {
+            match change {
+                // They can change what a slot shows.
+                Change::Attribute { name, .. } if name == "slot" || name == "name" => {
+                    if doc.has_shadow_roots() {
+                        return None;
+                    }
+                }
+                Change::Attribute { .. } | Change::Text(_) | Change::State(_) => {}
+                // Nothing there has a style, nor gets one from this. With
+                // shadow trees, a slot that leaves lets another one show.
+                Change::Children { parent, .. }
+                    if !doc.has_shadow_roots()
+                        && doc.element(*parent).is_some()
+                        && !matches!(kept.entries.get(parent.index()), Some(Some(_))) => {}
+                Change::Children { .. } | Change::Shadow(_) => return None,
+            }
+        }
+        let moving = animator.into_iter().flat_map(Animator::followed);
+        // Those whose style hangs on a container, which may have changed.
+        let asking = kept
+            .entries
+            .iter()
+            .enumerate()
+            .filter(|(_, entry)| kept.asks && entry.as_ref().is_some_and(|entry| entry.asks()))
+            .filter_map(|(index, _)| doc.id_from_index(index));
+        let mut few = Self {
+            queue: BTreeSet::new(),
+            last: None,
+        };
+        for node in stale.nodes(doc).chain(moving).chain(asking) {
+            let Some(Some(entry)) = kept.entries.get(node.index()) else {
+                continue;
+            };
+            // All the sizes in `rem` hang on a root element.
+            if entry.parent.is_none() || few.queue.len() >= Self::MAX {
+                return None;
+            }
+            let depth = std::iter::successors(Some(node), |node| {
+                kept.entries.get(node.index())?.as_ref()?.parent
+            })
+            .count();
+            few.queue.insert((depth, node.index()));
+        }
+        Some(few)
+    }
+
+    fn next(
+        &mut self,
+        doc: &Document,
+        stale: Option<&Stale>,
+        differences: &[Difference],
+    ) -> Option<NodeId> {
+        if let Some((depth, node)) = self.last.take() {
+            let differs = differences
+                .get(node.index())
+                .is_some_and(|difference| *difference != Difference::None);
+            // What a slot shows also follows the rules of the slot.
+            let slot = || {
+                stale.is_some_and(|stale| stale.contains(node))
+                    && doc.element(node).is_some_and(|e| e.is_html("slot"))
+            };
+            if differs || slot() {
+                let children = doc.flat_children(node);
+                self.queue
+                    .extend(children.into_iter().map(|child| (depth + 1, child.index())));
+            }
+        }
+        let (depth, index) = self.queue.pop_first()?;
+        let node = doc.id_from_index(index)?;
+        self.last = Some((depth, node));
+        Some(node)
+    }
 }
 
 impl Reuse {
+    /// Font size of the root element that the last computation ended with.
+    fn root_font_size(&self, doc: &Document) -> Option<f32> {
+        let root = doc
+            .children(doc.root())
+            .filter_map(|node| self.old.get(node.index())?.as_ref());
+        root.last().map(|entry| entry.base.font_size)
+    }
+
     /// Last entry of `node`, if its rules and those of its generated
     /// content are the same as then.
     fn same_rules(&mut self, node: NodeId) -> Option<Box<Entry>> {
@@ -3683,7 +3828,12 @@ impl Reuse {
             *slot = Difference::None;
         }
         self.asks |= entry.asks();
-        if let Some(slot) = self.new.get_mut(node.index()) {
+        if let Some(slot) = self
+            .new
+            .as_mut()
+            .unwrap_or(&mut self.old)
+            .get_mut(node.index())
+        {
             *slot = Some(entry);
         }
     }
@@ -3703,7 +3853,12 @@ impl Reuse {
             *slot = difference;
         }
         self.asks |= entry.asks();
-        if let Some(slot) = self.new.get_mut(node.index()) {
+        if let Some(slot) = self
+            .new
+            .as_mut()
+            .unwrap_or(&mut self.old)
+            .get_mut(node.index())
+        {
             *slot = Some(Box::new(entry));
         }
     }
@@ -3848,17 +4003,46 @@ fn cascade(
         custom: crate::custom::CustomProperties::registered(prepared.registry.clone()),
         ..ComputedStyle::initial()
     };
-    let mut map = StyleMap {
-        styles: vec![None; doc.len()],
-        pseudo: HashMap::new(),
-    };
-    let mut root_font_size = initial.font_size;
+    let start = reuse.as_mut().and_then(|reuse| reuse.start.take());
+    let mut root_font_size = match &start {
+        // The root elements are not among the few to compute again.
+        Some(_) => reuse.as_ref().and_then(|reuse| reuse.root_font_size(doc)),
+        None => None,
+    }
+    .unwrap_or(initial.font_size);
+    let start = start.map(|mut map| {
+        if map.styles.len() < doc.len() {
+            Arc::make_mut(&mut map.styles).resize(doc.len(), None);
+        }
+        map
+    });
+    let mut map = start.unwrap_or_else(|| StyleMap {
+        styles: Arc::new(vec![None; doc.len()]),
+        pseudo: Arc::default(),
+    });
     let mut candidates = Vec::new();
     let mut above = Above::default();
     let mut trees = Trees::default();
 
     let flat = doc.has_shadow_roots();
-    for node in styled_nodes(doc) {
+    let mut all = match &reuse {
+        Some(Reuse { few: Some(_), .. }) => Vec::new(),
+        _ => styled_nodes(doc),
+    }
+    .into_iter();
+    loop {
+        let next = match reuse.as_deref_mut() {
+            Some(Reuse {
+                few: Some(few),
+                stale,
+                differences,
+                ..
+            }) => few.next(doc, stale.as_ref(), differences),
+            _ => all.next(),
+        };
+        let Some(node) = next else {
+            break;
+        };
         let Some(mut place) = Place::of(doc, node, &mut trees) else {
             continue;
         };
@@ -3971,7 +4155,7 @@ fn cascade(
             None => style,
         };
         let mut asked = questions.finish();
-        if let Some(slot) = map.styles.get_mut(node.index()) {
+        if let Some(slot) = Arc::make_mut(&mut map.styles).get_mut(node.index()) {
             *slot = Some(Arc::clone(&style));
         }
         let asker = Asker {
@@ -4015,9 +4199,16 @@ fn cascade(
             ([None, None, None], false)
         };
         for (which, generated) in GENERATED.into_iter().zip(&generated) {
-            if let Some(generated) = generated {
-                map.pseudo
-                    .insert((node.index(), which), Arc::clone(generated));
+            let key = (node.index(), which);
+            match (generated, map.pseudo.get(&key)) {
+                (Some(new), Some(old)) if Arc::ptr_eq(new, old) => {}
+                (Some(new), _) => {
+                    Arc::make_mut(&mut map.pseudo).insert(key, Arc::clone(new));
+                }
+                (None, Some(_)) => {
+                    Arc::make_mut(&mut map.pseudo).remove(&key);
+                }
+                (None, None) => {}
             }
         }
         // Nothing new: the entry serves again as it is.
