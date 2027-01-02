@@ -755,3 +755,33 @@ fn animated_styles_computed_on_a_few_elements_are_the_full_ones() {
     let partial = PARTIAL.with(std::cell::Cell::get);
     assert!(partial > 2_000, "{partial} computations on a few elements");
 }
+
+#[test]
+fn a_hidden_slot_that_leaves_gives_its_place_to_the_next() {
+    let mut doc = rutilium_html::parse_document("<!doctype html><body><div><p>t</p></div>");
+    let find = |doc: &Document, name: &str| {
+        doc.descendants(doc.root())
+            .find(|n| doc.element(*n).is_some_and(|e| e.is_html(name)))
+            .expect("element")
+    };
+    let (host, shown) = (find(&doc, "div"), find(&doc, "p"));
+    let root = doc.attach_shadow(host, true).expect("shadow tree");
+    let add = |doc: &mut Document, parent, tag| {
+        let node = doc.create_element(tag, Namespace::Html, Vec::new());
+        doc.append_child(parent, node);
+        node
+    };
+    // What this one holds is not shown: its own shadow tree has no slot.
+    let inner = add(&mut doc, root, "section");
+    doc.attach_shadow(inner, true).expect("shadow tree");
+    let held = add(&mut doc, inner, "div");
+    let first = add(&mut doc, held, "slot");
+    add(&mut doc, root, "slot");
+    let mut cache = StyleCache::default();
+    let map = compute_styles_cached(&doc, &[], VIEWPORT, None, &mut cache);
+    assert!(map.get(shown).is_none(), "the first slot takes it, hidden");
+    doc.detach(first);
+    let map = compute_styles_cached(&doc, &[], VIEWPORT, None, &mut cache);
+    assert!(map.get(shown).is_some());
+    assert_same(&doc, &map, &compute_styles(&doc, &[], VIEWPORT), "slot out");
+}

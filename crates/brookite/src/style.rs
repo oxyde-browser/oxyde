@@ -3707,9 +3707,11 @@ impl Few {
                     }
                 }
                 Change::Attribute { .. } | Change::Text(_) | Change::State(_) => {}
-                // Nothing there has a style, nor gets one from this.
+                // Nothing there has a style, nor gets one from this. With
+                // shadow trees, a slot that leaves lets another one show.
                 Change::Children { parent, .. }
-                    if doc.element(*parent).is_some()
+                    if !doc.has_shadow_roots()
+                        && doc.element(*parent).is_some()
                         && !matches!(kept.entries.get(parent.index()), Some(Some(_))) => {}
                 Change::Children { .. } | Change::Shadow(_) => return None,
             }
