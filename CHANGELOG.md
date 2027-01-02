@@ -177,6 +177,7 @@ of the version.
 - Scripts run faster: reading a global variable, a getter or a method of an array or of a string,
   calling a built-in function, `try`, `push`, `apply` and `Array.from` on a list of the page. On the
   recording of the Outlook page of microsoft.com, the content shows about 3 s sooner.
+- Scripts that call a function through `call`, as `hasOwnProperty.call(…)`, run it about 15 % faster.
 - Scripts take less memory. What they no longer use is also freed while they wait for one another
   through `call`, `apply`, `bind`, `new Promise(…)`, `forEach`, `map`, `filter`, `reduce` and the
   like, however deeply these calls nest, and their source is kept in one byte for most characters
