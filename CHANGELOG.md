@@ -55,6 +55,10 @@ of the version.
   and sticky boxes stay in place in a frame that scrolls.
 - Scripts read the sizes, the positions and the computed styles of the elements of a frame, and the
   size of its window: these were zero, empty, or those of the page.
+- Painting order: a float is no longer hidden by the background of the next block, an image or an
+  inline block by that of a block over it; a `z-index` counts through a positioned box that has none;
+  a menu or a dialog in `position: fixed` stays under what covers the box it is written in, and is as
+  translucent as that box. Clicks follow the same order.
 - The pointer reaches what is painted under it: a sticky header that has moved with the scrolling, a
   box above another one (`z-index`), the element that owns a `::before` or `::after`. It goes through
   hidden boxes and those with `pointer-events: none`. Scripts see sticky boxes where they are, and
