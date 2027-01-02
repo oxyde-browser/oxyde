@@ -3,8 +3,6 @@
 //! LIMITE CONNUE : `localeCompare` compare les unités UTF-16 sans tenir
 //! compte de la langue.
 
-use std::sync::Arc;
-
 use crate::object::char_at;
 use crate::value::{
     JsStr, PropertyKey, Symbol, Value, number_to_string, to_int32, to_uint32, utf16_len,
@@ -397,7 +395,7 @@ fn normalize(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     use icu_normalizer::{ComposingNormalizerBorrowed, DecomposingNormalizerBorrowed};
     let text = this_str(vm, this)?;
     let form = match arg(args, 0) {
-        Value::Undefined => Arc::from("NFC"),
+        Value::Undefined => JsStr::from("NFC"),
         other => vm.to_string(&other)?,
     };
     let normalized = match &*form {
@@ -431,7 +429,7 @@ fn pad(vm: &mut Vm, this: &Value, args: &[Value], at_start: bool) -> JsResult {
     let s = this_str(vm, this)?;
     let target = vm.to_number(&arg(args, 0))?;
     let filler = match arg(args, 1) {
-        Value::Undefined => Arc::from(" "),
+        Value::Undefined => JsStr::from(" "),
         other => vm.to_string(&other)?,
     };
     let len = vm.string_units(&s);
@@ -563,10 +561,10 @@ fn invoke_regexp(
     text: JsStr,
 ) -> JsResult {
     let source: JsStr = match pattern {
-        Value::Undefined => Arc::from(""),
+        Value::Undefined => JsStr::from(""),
         other => vm.to_string(other)?,
     };
-    let regexp = vm.new_regexp(&source, &Arc::from(flags))?;
+    let regexp = vm.new_regexp(&source, &JsStr::from(flags))?;
     let method = vm.get_key(&regexp, &PropertyKey::Symbol(symbol.clone()))?;
     vm.call(&method, &regexp, &[Value::String(text)])
 }
@@ -583,7 +581,7 @@ fn split(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         other => to_uint32(vm.to_number(&other)?) as usize,
     };
     let parts: Vec<Value> = match arg(args, 0) {
-        Value::Undefined => vec![Value::String(Arc::clone(&s))],
+        Value::Undefined => vec![Value::String(JsStr::clone(&s))],
         separator => {
             let separator = vm.to_string(&separator)?;
             if separator.is_empty() {
@@ -613,7 +611,7 @@ fn split_text(text: &JsStr, separator: &str, limit: usize) -> Vec<Value> {
         match pieces.next() {
             Some(first) if limit > 0 => {
                 if first.len() == text.len() {
-                    return vec![Value::String(Arc::clone(text))];
+                    return vec![Value::String(JsStr::clone(text))];
                 }
                 std::iter::once(first)
                     .chain(pieces)
@@ -648,7 +646,7 @@ fn replacement(
             &[
                 Value::string(matched),
                 number(position),
-                Value::String(Arc::clone(whole)),
+                Value::String(JsStr::clone(whole)),
             ],
         )?;
         return Ok(vm.to_string(&result)?.to_string());

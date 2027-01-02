@@ -6,11 +6,9 @@
 //! `Symbol.iterator` (le redéfinir est sans effet) ; un itérateur abandonné en
 //! cours de boucle ne reçoit pas d'appel à `return()`.
 
-use std::sync::Arc;
-
 use super::{arg, constructor, getter};
-use crate::heap::{IterState, Kind, Object, Property, Slot};
-use crate::value::{Symbol, Value};
+use crate::heap::{IterState, Kind, Object, Property, Slot, Walk};
+use crate::value::{JsStr, Symbol, Value};
 use crate::vm::{JsResult, NativeFn, Vm};
 
 fn symbol_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
@@ -42,7 +40,9 @@ fn symbol_key_for(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         .symbol_registry
         .iter()
         .find(|(_, s)| **s == symbol)
-        .map_or(Value::Undefined, |(key, _)| Value::String(Arc::clone(key))))
+        .map_or(Value::Undefined, |(key, _)| {
+            Value::String(JsStr::clone(key))
+        }))
 }
 
 /// Symbole désigné par `this` : primitive ou objet enveloppe.
@@ -107,7 +107,7 @@ fn string_iterator(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let proto = Some(vm.intrinsics.string_iterator_proto);
     Ok(Value::Object(vm.heap.alloc(Object::new(
         proto,
-        Kind::Iterator(IterState::Values { values, index: 0 }),
+        Kind::Iterator(IterState::Values(Walk::new(values))),
     ))))
 }
 
@@ -136,7 +136,7 @@ pub(super) fn install(vm: &mut Vm) {
     ] {
         // Les symboles connus sont des propriétés figées de `Symbol`.
         vm.heap.get_mut(ctor).props.insert(
-            Arc::from(name),
+            JsStr::from(name),
             Property {
                 slot: Slot::Data(Value::Symbol(symbol.clone())),
                 writable: false,

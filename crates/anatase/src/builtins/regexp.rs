@@ -122,12 +122,12 @@ impl Vm {
             Some(self.intrinsics.regexp_proto),
             Kind::RegExp {
                 regex,
-                source: Arc::clone(pattern),
+                source: JsStr::clone(pattern),
                 legacy: true,
             },
         );
         object.props.insert(
-            Arc::from("lastIndex"),
+            JsStr::from("lastIndex"),
             Property {
                 slot: Slot::Data(Value::Number(0.0)),
                 writable: true,
@@ -148,7 +148,7 @@ impl Vm {
 
     /// Compile `pattern` avec `flags` ; les motifs compilés sont mis en cache.
     fn compile_regexp(&mut self, pattern: &JsStr, flags: &JsStr) -> JsResult<Arc<Regex>> {
-        let key = (Arc::clone(pattern), Arc::clone(flags));
+        let key = (JsStr::clone(pattern), JsStr::clone(flags));
         Ok(match self.regex_cache.get(&key) {
             Some(regex) => Arc::clone(regex),
             None => {
@@ -183,12 +183,12 @@ impl Vm {
     /// `while (m = re.exec(s))` interrogent sans cesse la même chaîne.
     fn regex_input(&mut self, text: &JsStr) -> Arc<RegexInput> {
         if let Some((cached, input)) = &self.regex_input
-            && Arc::ptr_eq(cached, text)
+            && JsStr::ptr_eq(cached, text)
         {
             return Arc::clone(input);
         }
         let input = Arc::new(RegexInput::new(text));
-        self.regex_input = Some((Arc::clone(text), Arc::clone(&input)));
+        self.regex_input = Some((JsStr::clone(text), Arc::clone(&input)));
         input
     }
 
@@ -209,7 +209,7 @@ impl Vm {
             self.regexp_legacy = LegacyStatics {
                 invalid: false,
                 input: None,
-                last: Some((Arc::clone(text), Arc::clone(prepared), captures.clone())),
+                last: Some((JsStr::clone(text), Arc::clone(prepared), captures.clone())),
             };
         }
         result.map_err(|_| {
@@ -313,7 +313,7 @@ impl Vm {
         let groups = self.groups_object(regex, &items)?;
         let array = self.new_array(items);
         self.define_field(&array, "index", number(input.units_at(start)))?;
-        self.define_field(&array, "input", Value::String(Arc::clone(text)))?;
+        self.define_field(&array, "input", Value::String(JsStr::clone(text)))?;
         self.define_field(&array, "groups", groups)?;
         if regex.flags.indices {
             // Drapeau `d` : bornes de la correspondance et de chaque groupe.
@@ -339,7 +339,7 @@ impl Vm {
     /// ni un accesseur hérité ni `__proto__` ne s'interposent.
     fn define_field(&mut self, target: &Value, name: &str, value: Value) -> JsResult<()> {
         if let Some(id) = target.as_object() {
-            let key = crate::value::PropertyKey::String(Arc::from(name));
+            let key = crate::value::PropertyKey::String(JsStr::from(name));
             self.create_data_property(id, &key, value)?;
         }
         Ok(())
@@ -400,7 +400,7 @@ fn regexp_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         .as_object()
         .and_then(|id| match &vm.heap.get(id).kind {
             Kind::RegExp { regex, source, .. } => {
-                Some((Arc::clone(source), regex.flags.canonical()))
+                Some((JsStr::clone(source), regex.flags.canonical()))
             }
             _ => None,
         });
@@ -422,11 +422,11 @@ fn regexp_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         (pattern, flags)
     };
     let source = match source {
-        Value::Undefined => Arc::from(""),
+        Value::Undefined => JsStr::from(""),
         source => vm.to_string(&source)?,
     };
     let flags = match flags {
-        Value::Undefined => Arc::from(""),
+        Value::Undefined => JsStr::from(""),
         flags => vm.to_string(&flags)?,
     };
     let created = vm.new_regexp(&source, &flags)?;
@@ -503,7 +503,7 @@ fn regexp_compile(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         .as_object()
         .and_then(|other| match &vm.heap.get(other).kind {
             Kind::RegExp { regex, source, .. } => {
-                Some((Arc::clone(source), regex.flags.canonical()))
+                Some((JsStr::clone(source), regex.flags.canonical()))
             }
             _ => None,
         });
@@ -514,15 +514,15 @@ fn regexp_compile(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
                     vm.type_error("compile: no flags when the pattern is a regular expression")
                 );
             }
-            (source, Arc::from(original))
+            (source, JsStr::from(original))
         }
         None => {
             let source = match pattern {
-                Value::Undefined => Arc::from(""),
+                Value::Undefined => JsStr::from(""),
                 pattern => vm.to_string(&pattern)?,
             };
             let flags = match flags {
-                Value::Undefined => Arc::from(""),
+                Value::Undefined => JsStr::from(""),
                 flags => vm.to_string(&flags)?,
             };
             (source, flags)
@@ -555,7 +555,7 @@ fn legacy_get(vm: &mut Vm, this: &Value, what: Legacy) -> JsResult {
         return Err(vm.type_error("the last search did not fill the static properties of RegExp"));
     }
     if let (Legacy::Input, Some(input)) = (what, &statics.input) {
-        return Ok(Value::String(Arc::clone(input)));
+        return Ok(Value::String(JsStr::clone(input)));
     }
     let Some((text, input, captures)) = &statics.last else {
         return Ok(Value::string(""));
@@ -566,7 +566,7 @@ fn legacy_get(vm: &mut Vm, this: &Value, what: Legacy) -> JsResult {
     };
     let (start, end) = captures.first().copied().flatten().unwrap_or((0, 0));
     let value = match what {
-        Legacy::Input => return Ok(Value::String(Arc::clone(text))),
+        Legacy::Input => return Ok(Value::String(JsStr::clone(text))),
         Legacy::Paren(index) => group(index),
         Legacy::LastMatch => group(0),
         Legacy::LastParen if captures.len() > 1 => group(captures.len() - 1),
@@ -926,7 +926,7 @@ pub(super) fn string_replace(
                         .map(|g| g.as_deref().map_or(Value::Undefined, Value::string)),
                 );
                 call_args.push(number(input.units_at(start)));
-                call_args.push(Value::String(Arc::clone(text)));
+                call_args.push(Value::String(JsStr::clone(text)));
                 if !regex.names.is_empty() {
                     let named = vm.groups_object(regex, &call_args[..=regex.groups])?;
                     call_args.push(named);
@@ -954,7 +954,7 @@ pub(super) fn string_split(vm: &mut Vm, text: &JsStr, regex: &Regex, limit: usiz
     if input.len() == 0 {
         // Chaîne vide : aucun morceau si le motif correspond au vide.
         if vm.regex_find(regex, &input, 0, true)?.is_none() {
-            parts.push(Value::String(Arc::clone(text)));
+            parts.push(Value::String(JsStr::clone(text)));
         }
         return Ok(vm.new_array(parts));
     }
@@ -1022,7 +1022,7 @@ pub(super) fn install(vm: &mut Vm) {
             let set =
                 writable.then(|| vm.new_function(&format!("set {name}"), 1, legacy_set_input));
             vm.heap.get_mut(ctor).props.insert(
-                Arc::from(*name),
+                JsStr::from(*name),
                 Property {
                     slot: Slot::Accessor {
                         get: Some(get),

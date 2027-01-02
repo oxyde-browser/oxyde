@@ -129,7 +129,7 @@ fn advance(units: &[u16], index: usize, unicode: bool) -> usize {
 fn regexp_exec(vm: &mut Vm, regexp: &Value, string: &JsStr) -> JsResult {
     let exec = vm.get(regexp, "exec")?;
     if is_callable(vm, &exec) {
-        let result = vm.call(&exec, regexp, &[Value::String(Arc::clone(string))])?;
+        let result = vm.call(&exec, regexp, &[Value::String(JsStr::clone(string))])?;
         if result.as_object().is_none() && result != Value::Null {
             return Err(vm.type_error("'exec' must return an object or null"));
         }
@@ -313,7 +313,7 @@ fn symbol_replace(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let units: Vec<u16> = string.encode_utf16().collect();
     let functional = is_callable(vm, &replace_value);
     let template = if functional {
-        Arc::from("")
+        JsStr::from("")
     } else {
         vm.to_string(&replace_value)?
     };
@@ -366,14 +366,14 @@ fn symbol_replace(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         }
         let named = vm.get(result, "groups")?;
         let replacement = if functional {
-            let mut call_args = vec![Value::String(Arc::clone(&matched))];
+            let mut call_args = vec![Value::String(JsStr::clone(&matched))];
             call_args.extend(
                 captures
                     .iter()
                     .map(|c| c.as_deref().map_or(Value::Undefined, Value::string)),
             );
             call_args.push(number(position));
-            call_args.push(Value::String(Arc::clone(&string)));
+            call_args.push(Value::String(JsStr::clone(&string)));
             if named != Value::Undefined {
                 call_args.push(named);
             }
@@ -441,7 +441,7 @@ fn symbol_split(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let new_flags: JsStr = if flags.contains('y') {
         flags
     } else {
-        Arc::from(format!("{flags}y"))
+        JsStr::from(format!("{flags}y"))
     };
     let splitter = vm.construct(
         &constructor,
@@ -506,7 +506,7 @@ fn symbol_match_all(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let flags = flags_of(vm, this)?;
     let matcher = vm.construct(
         &constructor,
-        &[this.clone(), Value::String(Arc::clone(&flags))],
+        &[this.clone(), Value::String(JsStr::clone(&flags))],
         &constructor,
     )?;
     let last = vm.get(this, "lastIndex")?;
@@ -657,7 +657,7 @@ pub(super) fn install(vm: &mut Vm) {
             _ => None,
         };
         if let Some(original) = original {
-            originals.push((Arc::from(name), original));
+            originals.push((JsStr::from(name), original));
         }
     }
     vm.regexp_originals = originals;

@@ -3,14 +3,12 @@
 //! (`AggregateError`, `SuppressedError`), `Function.prototype[Symbol.hasInstance]`
 //! et `Symbol.prototype[Symbol.toPrimitive]`.
 
-use std::sync::Arc;
-
 use indexmap::IndexMap;
 
 use super::{arg, callable, constructor};
 use crate::heap::{Kind, MapKey, Object, Property, Slot};
 use crate::internal::Descriptor;
-use crate::value::{ObjId, PropertyKey, Value};
+use crate::value::{JsStr, ObjId, PropertyKey, Value};
 use crate::vm::{JsResult, NativeFn, Vm};
 
 // ---- Symbol.species ------------------------------------------------------------
@@ -131,7 +129,7 @@ fn finish_error(vm: &mut Vm, class: &str, message: &Value, options: &Value) -> J
         vm.heap.get_mut(id).props.shift_remove("message");
     }
     if let Some(options_id) = options.as_object() {
-        let key = PropertyKey::String(Arc::from("cause"));
+        let key = PropertyKey::String(JsStr::from("cause"));
         if vm.has_property_op(options_id, &key)? {
             let cause = vm.get(options, "cause")?;
             vm.define_hidden(id, "cause", cause);

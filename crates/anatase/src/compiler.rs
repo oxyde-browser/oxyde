@@ -108,7 +108,7 @@ impl Scope {
 
     fn push(&mut self, binding: Binding) {
         if let Some(index) = &mut self.by_name {
-            index.insert(Arc::clone(&binding.name), self.bindings.len());
+            index.insert(JsStr::clone(&binding.name), self.bindings.len());
         }
         self.bindings.push(binding);
     }
@@ -129,7 +129,7 @@ impl Scope {
             bindings
                 .iter()
                 .enumerate()
-                .map(|(i, b)| (Arc::clone(&b.name), i))
+                .map(|(i, b)| (JsStr::clone(&b.name), i))
                 .collect()
         });
         let position = *index.get(name)?;
@@ -313,9 +313,9 @@ pub(crate) fn compile_again(old: &FunctionProto) -> CResult<FunctionProto> {
         discard: false,
     };
     // Stands for all that was around the function.
-    compiler.push_function(FunctionKind::Normal, Arc::from(""), false);
+    compiler.push_function(FunctionKind::Normal, JsStr::from(""), false);
     compiler.f().known_upvalues = (recipe.captures.iter().zip(0..))
-        .map(|((name, kind), index)| (Arc::clone(name), index, BindKind::from_code(*kind)))
+        .map(|((name, kind), index)| (JsStr::clone(name), index, BindKind::from_code(*kind)))
         .collect();
     compiler.function(&func, old.kind, recipe.bind_self)?;
     let new = compiler.f().functions.pop().and_then(Arc::into_inner);
@@ -329,7 +329,7 @@ pub(crate) fn compile_again(old: &FunctionProto) -> CResult<FunctionProto> {
         return error("function compiled otherwise the second time");
     }
     // The name may come from around the function.
-    new.name = Arc::clone(&old.name);
+    new.name = JsStr::clone(&old.name);
     new.recipe = Some(Arc::clone(recipe));
     // Called again after all: kept longer this time.
     new.patience = old.patience.saturating_mul(2);
@@ -377,7 +377,7 @@ fn compile_script_part(
         field_init_next: false,
         discard: false,
     };
-    compiler.push_function(FunctionKind::Normal, Arc::from("<script>"), true);
+    compiler.push_function(FunctionKind::Normal, JsStr::from("<script>"), true);
     compiler.f().strict = strict;
     compiler.f().is_async = is_async;
     compiler.push_scope();
@@ -451,7 +451,7 @@ fn compile_script_part(
 /// Noms liés par un motif.
 pub(crate) fn pattern_names(pattern: &Pattern, out: &mut Vec<JsStr>) {
     match pattern {
-        Pattern::Ident(name) => out.push(Arc::clone(name)),
+        Pattern::Ident(name) => out.push(JsStr::clone(name)),
         Pattern::Expr(_) => {}
         Pattern::Object { props, rest } => {
             for (_, p, _) in props {
@@ -511,12 +511,12 @@ pub(crate) fn compile_direct_eval(
         discard: false,
     };
     // Appelant synthétique : seules ses liaisons comptent.
-    compiler.push_function(FunctionKind::Normal, Arc::from("<appelant>"), false);
+    compiler.push_function(FunctionKind::Normal, JsStr::from("<appelant>"), false);
     compiler.f().field_init = site.in_field_init;
     compiler.f().known_upvalues = site
         .upvalues
         .iter()
-        .map(|(name, index, kind)| (Arc::clone(name), *index, BindKind::from_code(*kind)))
+        .map(|(name, index, kind)| (JsStr::clone(name), *index, BindKind::from_code(*kind)))
         .collect();
     compiler.push_scope();
     // The caller's bindings in their order of declaration, outermost first
@@ -528,7 +528,7 @@ pub(crate) fn compile_direct_eval(
         let initialized = matches!(kind, BindKind::Var | BindKind::FnName);
         compiler.declare_at(name, kind, initialized, *reg);
     }
-    compiler.push_function(FunctionKind::Arrow, Arc::from("<eval>"), true);
+    compiler.push_function(FunctionKind::Arrow, JsStr::from("<eval>"), true);
     compiler.f().strict = strict;
     compiler.push_scope();
     // Registre 0 : valeur d'achèvement.
@@ -633,7 +633,7 @@ fn check_declarations(body: &[Stmt], top: bool, outer: &[JsStr], strict: bool) -
                     {
                         return error(&format!("'{name}' is already declared"));
                     }
-                    functions.push(Arc::clone(name));
+                    functions.push(JsStr::clone(name));
                     plain.push(ordinary);
                 }
             }
@@ -711,7 +711,7 @@ fn block_functions_in(stmt: &Stmt, nested: bool, shadow: &mut Vec<JsStr>, out: &
                 && !shadow.contains(name)
                 && !out.contains(name)
             {
-                out.push(Arc::clone(name));
+                out.push(JsStr::clone(name));
             }
         }
         Stmt::Block(body) => block(body, shadow, out),
@@ -925,7 +925,7 @@ impl Compiler {
         let recipe = state.bind_self.filter(|_| !pinned).map(|bind_self| {
             Arc::new(Recipe {
                 captures: (state.upvalues.iter())
-                    .map(|(_, kind, name)| (Arc::clone(name), kind.code()))
+                    .map(|(_, kind, name)| (JsStr::clone(name), kind.code()))
                     .collect(),
                 bind_self,
                 module: self.module,
@@ -936,6 +936,24 @@ impl Compiler {
                 .code
                 .iter()
                 .any(|op| matches!(op, Op::Arguments { .. } | Op::RestArgs { .. }));
+        let reads_around = |op: &Op| {
+            matches!(
+                op,
+                Op::LoadThis { .. }
+                    | Op::LoadNewTarget { .. }
+                    | Op::SuperBase { .. }
+                    | Op::GetSuper { .. }
+                    | Op::SetSuper { .. }
+                    | Op::SuperCall { .. }
+                    | Op::DefineField { .. }
+                    | Op::InitPrivate { .. }
+            )
+        };
+        let plain_arrow = state.kind == FunctionKind::Arrow
+            && state.eval_sites.is_empty()
+            && !state.code.iter().any(reads_around)
+            && (state.functions.iter())
+                .all(|inner| inner.kind != FunctionKind::Arrow || inner.plain_arrow);
         // Kept as long as the page: no room for more instructions.
         state.code.shrink_to_fit();
         state.constants.shrink_to_fit();
@@ -959,6 +977,7 @@ impl Compiler {
             strict: state.strict,
             mapped_arguments: state.mapped_arguments,
             arguments_callee: state.arguments_callee,
+            plain_arrow,
             recipe,
             pinned,
             used: AtomicU32::new(0),
@@ -1066,9 +1085,9 @@ impl Compiler {
         if let Some(index) = f.string_constants.get(value) {
             return *index;
         }
-        f.constants.push(Value::String(Arc::clone(value)));
+        f.constants.push(Value::String(JsStr::clone(value)));
         let index = u32::try_from(f.constants.len() - 1).unwrap_or(u32::MAX);
-        f.string_constants.insert(Arc::clone(value), index);
+        f.string_constants.insert(JsStr::clone(value), index);
         index
     }
 
@@ -1111,7 +1130,7 @@ impl Compiler {
     fn declare_at(&mut self, name: &JsStr, kind: BindKind, initialized: bool, reg: Reg) {
         if let Some(scope) = self.f().scopes.last_mut() {
             scope.push(Binding {
-                name: Arc::clone(name),
+                name: JsStr::clone(name),
                 reg,
                 kind,
                 initialized,
@@ -1149,7 +1168,7 @@ impl Compiler {
                     binding.reg,
                     binding.kind,
                     !binding.initialized,
-                    Arc::clone(&binding.name),
+                    JsStr::clone(&binding.name),
                 ));
             }
         }
@@ -1172,7 +1191,7 @@ impl Compiler {
         if state.upvalues.len() >= usize::from(u16::MAX) {
             return error("function too complex: too many captured variables");
         }
-        state.upvalues.push((desc, kind, Arc::clone(name)));
+        state.upvalues.push((desc, kind, JsStr::clone(name)));
         Ok(u16::try_from(state.upvalues.len() - 1).unwrap_or(u16::MAX))
     }
 
@@ -1192,7 +1211,7 @@ impl Compiler {
                     .known_upvalues
                     .iter()
                     .find(|(known, ..)| &**known == name)
-                    .map(|(known, index, kind)| (*index, *kind, Arc::clone(known)))
+                    .map(|(known, index, kind)| (*index, *kind, JsStr::clone(known)))
             }));
         };
         if let Some((reg, kind, _, name)) = self.find_binding(parent, name, true) {
@@ -1242,7 +1261,7 @@ impl Compiler {
             for scope in state.scopes.iter().rev() {
                 for binding in scope.bindings.iter().rev() {
                     if binding.name.starts_with(WITH_PREFIX) {
-                        chain.push(Arc::clone(&binding.name));
+                        chain.push(JsStr::clone(&binding.name));
                     } else if &*binding.name == name {
                         return chain;
                     }
@@ -1256,7 +1275,7 @@ impl Compiler {
                     break;
                 }
                 if known.starts_with(WITH_PREFIX) {
-                    chain.push(Arc::clone(known));
+                    chain.push(JsStr::clone(known));
                 }
             }
         }
@@ -1355,7 +1374,7 @@ impl Compiler {
                 src: flag,
                 target: 0,
             });
-            let message = self.string(&Arc::from(format!("{name} is not defined")));
+            let message = self.string(&JsStr::from(format!("{name} is not defined")));
             self.emit(Op::ThrowReference { message });
             self.patch(present);
             self.free_to(mark);
@@ -1595,7 +1614,7 @@ impl Compiler {
             // Annexe B.3.3 : une fonction déclarée dans un bloc est aussi une
             // variable de la fonction englobante.
             let mut shadow: Vec<JsStr> = params.to_vec();
-            shadow.push(Arc::from("arguments"));
+            shadow.push(JsStr::from("arguments"));
             lexical_names(body, &mut shadow);
             let mut functions = Vec::new();
             block_functions(body, false, &mut shadow, &mut functions);
@@ -1750,7 +1769,7 @@ impl Compiler {
             _ => false,
         };
         if anonymous {
-            self.name_hint = Some(Arc::clone(name));
+            self.name_hint = Some(JsStr::clone(name));
         }
         self.expr(value, dst)
     }
@@ -1779,10 +1798,14 @@ impl Compiler {
     fn function(&mut self, func: &Function, kind: FunctionKind, bind_self: bool) -> CResult<u32> {
         let hint = self.name_hint.take();
         let field_init = std::mem::take(&mut self.field_init_next);
-        let name = func.name.clone().or(hint).unwrap_or_else(|| Arc::from(""));
+        let name = func
+            .name
+            .clone()
+            .or(hint)
+            .unwrap_or_else(|| JsStr::from(""));
         // `export default function () {}` : la fonction se nomme « default ».
         let name = if &*name == crate::parser::DEFAULT_EXPORT {
-            Arc::from("default")
+            JsStr::from("default")
         } else {
             name
         };
@@ -1869,7 +1892,7 @@ impl Compiler {
         if kind != FunctionKind::Arrow && !shadowed {
             let reg = self.alloc()?;
             self.f().arguments_reg = Some(reg);
-            self.declare_at(&Arc::from("arguments"), BindKind::Var, true, reg);
+            self.declare_at(&JsStr::from("arguments"), BindKind::Var, true, reg);
         }
         if bind_self && let Some(name) = &func.name {
             let reg = self.alloc()?;
@@ -1880,7 +1903,7 @@ impl Compiler {
                 .and_then(|i| self.f().scopes.get_mut(i))
             {
                 scope.push(Binding {
-                    name: Arc::clone(name),
+                    name: JsStr::clone(name),
                     reg,
                     kind: BindKind::FnName,
                     initialized: true,
@@ -1899,7 +1922,7 @@ impl Compiler {
                 obj: reg,
                 src: null,
             });
-            let name: JsStr = Arc::from(format!("{EVAL_VARS_PREFIX}{}", self.with_count));
+            let name: JsStr = JsStr::from(format!("{EVAL_VARS_PREFIX}{}", self.with_count));
             self.with_count += 1;
             // Déclarée en tête de portée : les liaisons de la fonction passent avant.
             if let Some(scope) = self.f().scopes.last_mut() {
@@ -1924,7 +1947,7 @@ impl Compiler {
             pattern_names(rest, &mut declared);
         }
         if kind != FunctionKind::Arrow {
-            declared.push(Arc::from("arguments"));
+            declared.push(JsStr::from("arguments"));
         }
         self.f().in_params = declared;
         for (position, reg, param) in complex {
@@ -2063,13 +2086,13 @@ impl Compiler {
             Some(constructor) => constructor.as_ref(),
             None => {
                 // Constructeur implicite : vide, ou `constructor(...args) { super(...args) }`.
-                let args: JsStr = Arc::from(FORWARDED_ARGS);
+                let args: JsStr = JsStr::from(FORWARDED_ARGS);
                 synthesized = Function {
                     is_async: false,
                     is_generator: false,
                     name: class.name.clone(),
                     params: Vec::new(),
-                    rest: derived.then(|| Pattern::Ident(Arc::clone(&args))),
+                    rest: derived.then(|| Pattern::Ident(JsStr::clone(&args))),
                     body: if derived {
                         vec![Stmt::Expr(Expr::SuperCall(vec![Expr::Spread(Box::new(
                             Expr::Ident(args),
@@ -2120,7 +2143,7 @@ impl Compiler {
                     || (matches!(member.kind, ClassMemberKind::Field(_))
                         && matches!(member.key, PropKey::Computed(_))));
             field_keys.push(if kept {
-                let name: JsStr = Arc::from(format!("%champ{}", self.with_count));
+                let name: JsStr = JsStr::from(format!("%champ{}", self.with_count));
                 self.with_count += 1;
                 self.declare(&name, BindKind::Const, true)?;
                 Some(name)
@@ -2160,8 +2183,8 @@ impl Compiler {
                     if let (Some(binding), PropKey::Name(name)) = (field_key, &member.key) {
                         self.store(binding, value, true)?;
                         private_inits.push(Stmt::Expr(Expr::PrivateInit {
-                            key: Arc::clone(name),
-                            binding: Arc::clone(binding),
+                            key: JsStr::clone(name),
+                            binding: JsStr::clone(binding),
                             kind: match member.kind {
                                 ClassMemberKind::Getter(_) => 1,
                                 ClassMemberKind::Setter(_) => 2,
@@ -2238,7 +2261,7 @@ impl Compiler {
                     let field_key = match field_key {
                         Some(name) => {
                             self.store(name, key, true)?;
-                            PropKey::Computed(Box::new(Expr::Ident(Arc::clone(name))))
+                            PropKey::Computed(Box::new(Expr::Ident(JsStr::clone(name))))
                         }
                         None => member.key.clone(),
                     };
@@ -2656,7 +2679,7 @@ impl Compiler {
                 (Pattern::Ident(name), Some(value)) => {
                     // `export default <expression>` : la valeur s'appelle « default ».
                     let reg = if &**name == crate::parser::DEFAULT_EXPORT {
-                        self.expr_named(value, &Arc::from("default"), None)?
+                        self.expr_named(value, &JsStr::from("default"), None)?
                     } else {
                         self.expr_named(value, name, None)?
                     };
@@ -2847,7 +2870,7 @@ impl Compiler {
                 let reg = self.alloc()?;
                 self.expr(object, Some(reg))?;
                 self.emit(Op::ToObject { dst: reg, src: reg });
-                let name: JsStr = Arc::from(format!("{WITH_PREFIX}{}", self.with_count));
+                let name: JsStr = JsStr::from(format!("{WITH_PREFIX}{}", self.with_count));
                 self.with_count += 1;
                 self.declare_at(&name, BindKind::Var, true, reg);
                 self.with_depth += 1;
@@ -2857,7 +2880,7 @@ impl Compiler {
                 result?;
             }
             Stmt::Labeled(label, body) => {
-                self.f().pending_labels.push(Arc::clone(label));
+                self.f().pending_labels.push(JsStr::clone(label));
                 if matches!(
                     **body,
                     Stmt::For { .. }
@@ -3252,7 +3275,7 @@ impl Compiler {
         } else {
             None
         };
-        let name = self.string(&Arc::from("return"));
+        let name = self.string(&JsStr::from("return"));
         self.emit(Op::GetProp {
             dst: method,
             obj: iter,
@@ -3290,7 +3313,7 @@ impl Compiler {
     fn async_iter_next(&mut self, iter: Reg, value: Reg) -> CResult<usize> {
         let mark = self.mark();
         let next = self.alloc()?;
-        let name = self.string(&Arc::from("next"));
+        let name = self.string(&JsStr::from("next"));
         self.emit(Op::GetProp {
             dst: next,
             obj: iter,
@@ -3307,7 +3330,7 @@ impl Compiler {
             dst: value,
             src: value,
         });
-        let done = self.string(&Arc::from("done"));
+        let done = self.string(&JsStr::from("done"));
         self.emit(Op::GetProp {
             dst: next,
             obj: value,
@@ -3317,7 +3340,7 @@ impl Compiler {
             src: next,
             target: 0,
         });
-        let name = self.string(&Arc::from("value"));
+        let name = self.string(&JsStr::from("value"));
         self.emit(Op::GetProp {
             dst: value,
             obj: value,
@@ -3939,7 +3962,7 @@ impl Compiler {
             for scope in state.scopes.iter().rev() {
                 for binding in scope.bindings.iter().rev() {
                     if !names.contains(&binding.name) {
-                        names.push(Arc::clone(&binding.name));
+                        names.push(JsStr::clone(&binding.name));
                     }
                 }
             }
@@ -3947,7 +3970,7 @@ impl Compiler {
             // had captured stays visible to an `eval` nested in this code.
             for (name, ..) in &state.known_upvalues {
                 if !names.contains(name) {
-                    names.push(Arc::clone(name));
+                    names.push(JsStr::clone(name));
                 }
             }
         }
@@ -3992,7 +4015,7 @@ impl Compiler {
                 .filter(|binding| {
                     matches!(binding.kind, BindKind::Let | BindKind::Const) && !binding.catch_param
                 })
-                .map(|binding| Arc::clone(&binding.name))
+                .map(|binding| JsStr::clone(&binding.name))
                 .collect(),
         };
         let index = u16::try_from(self.f().eval_sites.len()).unwrap_or(u16::MAX);
@@ -4127,7 +4150,7 @@ impl Compiler {
                 let dst = self.dst_or_alloc(dst)?;
                 let mark = self.mark();
                 let acc = self.alloc()?;
-                let first = quasis.first().cloned().unwrap_or_else(|| Arc::from(""));
+                let first = quasis.first().cloned().unwrap_or_else(|| JsStr::from(""));
                 let index = self.string(&first);
                 self.emit(Op::LoadConst { dst: acc, index });
                 for (i, part) in exprs.iter().enumerate() {
@@ -4426,7 +4449,7 @@ impl Compiler {
                 let dst = self.dst_or_alloc(dst)?;
                 let mark = self.mark();
                 self.expr(call, None)?;
-                let message = self.string(&Arc::from("invalid assignment target"));
+                let message = self.string(&JsStr::from("invalid assignment target"));
                 self.emit(Op::ThrowReference { message });
                 self.free_to(mark);
                 Ok(dst)
@@ -4840,7 +4863,8 @@ impl Compiler {
                     if let PropKey::Computed(expr) = key {
                         self.expr(expr, None)?;
                     }
-                    let message = self.string(&Arc::from("'delete super.property' is not allowed"));
+                    let message =
+                        self.string(&JsStr::from("'delete super.property' is not allowed"));
                     self.emit(Op::ThrowReference { message });
                 }
                 other => {

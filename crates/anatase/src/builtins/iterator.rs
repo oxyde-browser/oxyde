@@ -6,12 +6,10 @@
 //! Une aide paresseuse rend un objet `Kind::IteratorHelper` qui garde
 //! l'itérateur sous-jacent et avance d'un pas à chaque `next()`.
 
-use std::sync::Arc;
-
 use super::{arg, is_callable};
 use crate::heap::{HelperKind, IteratorHelper, Kind, Object, Property, Slot, ZipMode, ZipState};
 use crate::internal::Descriptor;
-use crate::value::{ObjId, PropertyKey, Value};
+use crate::value::{JsStr, ObjId, PropertyKey, Value};
 use crate::vm::{JsResult, NativeFn, Vm};
 
 /// Longueur maximale de la chaîne que produit `join`.
@@ -681,7 +679,7 @@ fn iterator_includes(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 fn iterator_join(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let iterator = receiver(vm, this, "join")?;
     let separator = match arg(args, 0) {
-        Value::Undefined => Arc::from(","),
+        Value::Undefined => JsStr::from(","),
         other => match vm.to_string(&other) {
             Ok(separator) => separator,
             Err(error) => return fail(vm, &iterator, error),
@@ -1082,7 +1080,7 @@ fn tag_setter(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 }
 
 fn constructor_setter(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
-    let key = PropertyKey::String(Arc::from("constructor"));
+    let key = PropertyKey::String(JsStr::from("constructor"));
     weak_setter(vm, this, &key, arg(args, 0))
 }
 
@@ -1103,7 +1101,7 @@ pub(super) fn install(vm: &mut Vm) {
     let ctor = vm.new_native("Iterator", 0, iterator_ctor, true);
     vm.intrinsics.iterator_ctor = ctor;
     vm.heap.get_mut(ctor).props.insert(
-        Arc::from("prototype"),
+        JsStr::from("prototype"),
         Property {
             slot: Slot::Data(Value::Object(root)),
             writable: false,
@@ -1143,7 +1141,7 @@ pub(super) fn install(vm: &mut Vm) {
     let descriptor = accessor(vm, "constructor", constructor_getter, constructor_setter);
     let _ = vm.define_own_property(
         root,
-        &PropertyKey::String(Arc::from("constructor")),
+        &PropertyKey::String(JsStr::from("constructor")),
         descriptor,
     );
 

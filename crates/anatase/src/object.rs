@@ -1,9 +1,9 @@
 //! Accès aux propriétés, objets exotiques (tableaux, chaînes, fonctions,
 //! objets de l'hôte) et protocole d'itération.
 
-use std::sync::Arc;
-
-use crate::heap::{Heap, IndexedKind, IterState, Kind, Object, Property, Slot, Source};
+use crate::heap::{
+    CUSTOM_PROTO, Heap, IndexedKind, IterState, Kind, Object, Property, Slot, Source, Walk,
+};
 use crate::value::{
     JsStr, ObjId, PropertyKey, Symbol, Value, array_index, canonical_numeric_index,
     number_to_string, utf16_len,
@@ -145,13 +145,13 @@ impl Vm {
             });
         } else {
             self.heap.get_mut(proto).props.insert(
-                Arc::from("constructor"),
+                JsStr::from("constructor"),
                 Property::hidden(Value::Object(func)),
             );
         }
         let value = Value::Object(proto);
         self.heap.get_mut(func).props.insert(
-            Arc::from("prototype"),
+            JsStr::from("prototype"),
             Property {
                 slot: Slot::Data(value.clone()),
                 writable: true,
@@ -194,7 +194,7 @@ impl Vm {
             }
             Kind::Closure(c) => match key {
                 "name" if self.closure_virtual(id, key) => {
-                    Some(Ok(Value::String(Arc::clone(&c.proto.name))))
+                    Some(Ok(Value::String(JsStr::clone(&c.proto.name))))
                 }
                 "length" if self.closure_virtual(id, key) => {
                     Some(Ok(Value::Number(f64::from(c.proto.length))))
@@ -266,7 +266,7 @@ impl Vm {
             }
             if self.is_proxy(obj) {
                 return self
-                    .proxy_get(obj, &PropertyKey::String(Arc::from(key)), receiver)
+                    .proxy_get(obj, &PropertyKey::String(JsStr::from(key)), receiver)
                     .map(Found::Value);
             }
             if let Some(result) = self.exotic_get(obj, key) {
@@ -568,7 +568,7 @@ impl Vm {
     /// Définit une constante : ni inscriptible, ni énumérable, ni configurable.
     pub(crate) fn define_constant(&mut self, target: ObjId, name: &str, value: Value) {
         self.heap.get_mut(target).props.insert(
-            Arc::from(name),
+            JsStr::from(name),
             Property {
                 slot: Slot::Data(value),
                 writable: false,
@@ -663,7 +663,7 @@ impl Vm {
     /// propriété en lecture seule, un accesseur sans mutateur ou un objet non
     /// extensible.
     pub(crate) fn put(&mut self, target: &Value, key: &str, value: Value) -> JsResult<bool> {
-        self.put_shared(target, key, || Arc::from(key), value)
+        self.put_shared(target, key, || JsStr::from(key), value)
     }
 
     /// Same as [`Vm::put`], for a key that is a string of the script: the
@@ -674,7 +674,7 @@ impl Vm {
         key: &JsStr,
         value: Value,
     ) -> JsResult<bool> {
-        self.put_shared(target, key, || Arc::clone(key), value)
+        self.put_shared(target, key, || JsStr::clone(key), value)
     }
 
     fn put_shared(
@@ -822,7 +822,7 @@ impl Vm {
     /// Supprime la propriété `key` ; renvoie `false` si elle n'est pas configurable.
     pub(crate) fn delete(&mut self, target: &Value, key: &str) -> JsResult<bool> {
         match target {
-            Value::Object(id) => self.delete_property(*id, &PropertyKey::String(Arc::from(key))),
+            Value::Object(id) => self.delete_property(*id, &PropertyKey::String(JsStr::from(key))),
             Value::Undefined | Value::Null | Value::Hole => {
                 Err(self.type_error(&format!("cannot delete property '{key}'")))
             }
@@ -844,15 +844,15 @@ impl Vm {
                         .iter()
                         .enumerate()
                         .filter(|(_, v)| **v != Value::Hole)
-                        .map(|(i, _)| (i, Arc::from(i.to_string()))),
+                        .map(|(i, _)| (i, JsStr::from(i.to_string()))),
                 );
             }
             Kind::Primitive(Value::String(s)) => {
-                indices.extend((0..utf16_len(s)).map(|i| (i, Arc::from(i.to_string()))));
+                indices.extend((0..utf16_len(s)).map(|i| (i, JsStr::from(i.to_string()))));
             }
             Kind::TypedArray(_) => {
                 let length = self.typed_length(id).unwrap_or(0);
-                indices.extend((0..length).map(|i| (i, Arc::from(i.to_string()))));
+                indices.extend((0..length).map(|i| (i, JsStr::from(i.to_string()))));
             }
             _ => {}
         }
@@ -867,8 +867,8 @@ impl Vm {
                 continue;
             }
             match array_index(key) {
-                Some(index) => indices.push((index, Arc::clone(key))),
-                None => names.push(Arc::clone(key)),
+                Some(index) => indices.push((index, JsStr::clone(key))),
+                None => names.push(JsStr::clone(key)),
             }
         }
         if indices.len() > dense {
@@ -886,7 +886,7 @@ impl Vm {
             Value::Object(id) => Some(*id),
             Value::String(s) => {
                 return Ok((0..utf16_len(s))
-                    .map(|i| Arc::from(i.to_string()))
+                    .map(|i| JsStr::from(i.to_string()))
                     .collect());
             }
             _ => None,
@@ -950,7 +950,7 @@ impl Vm {
         let keys = match source {
             Value::Object(id) => self.own_keys(*id, true),
             Value::String(s) => (0..utf16_len(s))
-                .map(|i| Arc::from(i.to_string()))
+                .map(|i| JsStr::from(i.to_string()))
                 .collect(),
             _ => return Ok(()),
         };
@@ -985,7 +985,10 @@ impl Vm {
         let object = self.heap.get_mut(id);
         object.proto = proto;
         if matches!(object.kind, Kind::Host { .. }) {
-            object.custom_proto = custom;
+            object.flags &= !CUSTOM_PROTO;
+            if custom {
+                object.flags |= CUSTOM_PROTO;
+            }
         }
         Ok(())
     }
@@ -1002,7 +1005,7 @@ impl Vm {
         self.heap
             .get_mut(target)
             .props
-            .insert(Arc::from(name), Property::hidden(Value::Object(function)));
+            .insert(JsStr::from(name), Property::hidden(Value::Object(function)));
     }
 
     /// Définit une propriété de données non énumérable sur `target`.
@@ -1010,7 +1013,7 @@ impl Vm {
         self.heap
             .get_mut(target)
             .props
-            .insert(Arc::from(name), Property::hidden(value));
+            .insert(JsStr::from(name), Property::hidden(value));
     }
 
     // ---- Itération -----------------------------------------------------------
@@ -1018,13 +1021,11 @@ impl Vm {
     /// Itérateur interne sur les valeurs de `source` (`for…of`, décomposition).
     pub(crate) fn iterator_for(&mut self, source: &Value) -> JsResult {
         let state = match source {
-            Value::String(s) => IterState::Values {
-                values: s
-                    .chars()
+            Value::String(s) => IterState::Values(Walk::new(
+                s.chars()
                     .map(|c| Value::string(c.encode_utf8(&mut [0; 4])))
                     .collect(),
-                index: 0,
-            },
+            )),
             Value::Object(id) => match &self.heap.get(*id).kind {
                 Kind::Array(_) if self.array_iteration_intact(*id) => IterState::Array {
                     target: *id,
@@ -1176,25 +1177,20 @@ impl Vm {
                 // Une clé supprimée avant d'être visitée ne l'est pas
                 // (ECMA-262 §14.7.5.9).
                 loop {
-                    let Kind::Iterator(IterState::Keys { keys, index, .. }) =
+                    let Kind::Iterator(IterState::Keys { keys, .. }) =
                         &mut self.heap.get_mut(id).kind
                     else {
                         return Ok(None);
                     };
-                    let Some(key) = keys.get(*index).cloned() else {
+                    let Some(key) = keys.step() else {
                         return Ok(None);
                     };
-                    *index += 1;
                     if target.is_none_or(|target| self.for_in_key_remains(target, &key)) {
                         return Ok(Some(Value::String(key)));
                     }
                 }
             }
-            IterState::Values { values, index } => {
-                let value = values.get(*index).cloned();
-                *index += 1;
-                Ok(value)
-            }
+            IterState::Values(values) => Ok(values.step()),
             IterState::Collection {
                 target,
                 cursor,
@@ -1235,11 +1231,10 @@ impl Vm {
                 index,
                 kind,
             } => {
-                let (target, i, kind) = (target.clone(), *index, *kind);
+                let (target, i, kind) = (*target, *index, *kind);
                 // La longueur est relue à chaque tour : l'objet peut changer.
-                let typed = target
-                    .as_object()
-                    .filter(|t| self.typed_array(*t).is_some());
+                let typed = Some(target).filter(|t| self.typed_array(*t).is_some());
+                let target = Value::Object(target);
                 let length = match typed {
                     // Itérateur déjà épuisé : il le reste.
                     Some(_) if i == usize::MAX => return Ok(None),
@@ -1322,10 +1317,10 @@ impl Vm {
         let object = self.heap.get_mut(id);
         object
             .props
-            .insert(Arc::from("value"), Property::data(value));
+            .insert(JsStr::from("value"), Property::data(value));
         object
             .props
-            .insert(Arc::from("done"), Property::data(Value::Bool(done)));
+            .insert(JsStr::from("done"), Property::data(Value::Bool(done)));
         Value::Object(id)
     }
 

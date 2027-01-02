@@ -16,8 +16,10 @@ use std::sync::Arc;
 
 use super::{arg, array, callable, constructor, getter, is_callable};
 use crate::bigint::BigInt;
-use crate::heap::{BufferData, ElementKind, IndexedKind, IterState, Kind, Object, TypedArrayData};
-use crate::value::{ObjId, PropertyKey, Value, to_int32, to_uint32};
+use crate::heap::{
+    BufferData, DataViewData, ElementKind, IndexedKind, IterState, Kind, Object, TypedArrayData,
+};
+use crate::value::{JsStr, ObjId, PropertyKey, Value, to_int32, to_uint32};
 use crate::vm::{JsResult, NativeFn, Vm};
 
 /// Taille maximale d'un tampon, en octets.
@@ -339,11 +341,7 @@ impl Vm {
                 let length = view.length.map(|n| n.checked_mul(view.kind.size()));
                 (view.buffer, view.offset, length)
             }
-            Kind::DataView {
-                buffer,
-                offset,
-                length,
-            } => (*buffer, *offset, length.map(Some)),
+            Kind::DataView(view) => (view.buffer, view.offset, view.length.map(Some)),
             _ => return None,
         };
         let left = self.buffer(buffer)?.len().checked_sub(offset);
@@ -423,7 +421,7 @@ impl Vm {
 
     pub(crate) fn typed_array(&self, id: ObjId) -> Option<TypedArrayData> {
         match &self.heap.get(id).kind {
-            Kind::TypedArray(data) => Some(*data),
+            Kind::TypedArray(data) => Some(**data),
             _ => None,
         }
     }
@@ -509,12 +507,12 @@ impl Vm {
         let proto = self.typed_protos.get(kind.index()).copied();
         self.heap.alloc(Object::new(
             proto,
-            Kind::TypedArray(TypedArrayData {
+            Kind::TypedArray(Box::new(TypedArrayData {
                 buffer,
                 kind,
                 offset,
                 length,
-            }),
+            })),
         ))
     }
 }
@@ -798,7 +796,7 @@ fn array_buffer_is_view(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult 
     let is_view = arg(args, 0).as_object().is_some_and(|id| {
         matches!(
             vm.heap.get(id).kind,
-            Kind::TypedArray(_) | Kind::DataView { .. }
+            Kind::TypedArray(_) | Kind::DataView(_)
         )
     });
     Ok(Value::Bool(is_view))
@@ -1325,9 +1323,9 @@ fn typed_to_locale_string(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResul
 }
 
 fn typed_iterator(vm: &mut Vm, this: &Value, kind: IndexedKind) -> JsResult {
-    validate(vm, this)?;
+    let (target, _) = validate(vm, this)?;
     Ok(vm.new_iterator(IterState::Indexed {
-        target: this.clone(),
+        target,
         index: 0,
         kind,
     }))
@@ -1695,11 +1693,11 @@ fn data_view_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     }
     Ok(Value::Object(vm.heap.alloc(Object::new(
         Some(vm.intrinsics.data_view_proto),
-        Kind::DataView {
+        Kind::DataView(Box::new(DataViewData {
             buffer,
             offset,
             length,
-        },
+        })),
     ))))
 }
 
@@ -1707,11 +1705,7 @@ fn data_view_ctor(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
 /// longueur si la vue est hors des bornes de son tampon.
 fn data_view(vm: &mut Vm, this: &Value) -> JsResult<(ObjId, usize, Option<usize>)> {
     let found = this.as_object().and_then(|id| match &vm.heap.get(id).kind {
-        Kind::DataView {
-            buffer,
-            offset,
-            length,
-        } => Some((*buffer, *offset, *length)),
+        Kind::DataView(view) => Some((view.buffer, view.offset, view.length)),
         _ => None,
     });
     let Some((buffer, offset, length)) = found else {
@@ -1872,7 +1866,7 @@ pub(super) fn install(vm: &mut Vm) {
     let typed_proto = vm.new_object();
     let typed_ctor = vm.new_native("TypedArray", 0, typed_array_abstract, true);
     vm.heap.get_mut(typed_ctor).props.insert(
-        Arc::from("prototype"),
+        JsStr::from("prototype"),
         crate::heap::Property {
             slot: crate::heap::Slot::Data(Value::Object(typed_proto)),
             writable: false,
@@ -1961,7 +1955,7 @@ pub(super) fn install(vm: &mut Vm) {
         let size = number(kind.size());
         for target in [ctor, proto] {
             vm.heap.get_mut(target).props.insert(
-                Arc::from("BYTES_PER_ELEMENT"),
+                JsStr::from("BYTES_PER_ELEMENT"),
                 crate::heap::Property {
                     slot: crate::heap::Slot::Data(size.clone()),
                     writable: false,

@@ -1,17 +1,35 @@
 //! Valeurs JavaScript et conversions qui ne dépendent pas du tas.
 //!
-//! LIMITE CONNUE : les chaînes sont stockées en UTF-8 (`Arc<str>`). Les
+//! LIMITE CONNUE : les chaînes sont stockées en UTF-8 (`JsStr`). Les
 //! longueurs et index sont bien comptés en unités UTF-16 comme l'exige le
 //! langage, mais un substitut isolé n'est pas représentable.
 
+use std::num::NonZeroU32;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 /// Chaîne JavaScript immuable et partagée.
-pub type JsStr = Arc<str>;
+pub type JsStr = arcstr::ArcStr;
 
 /// Référence à un objet du tas.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ObjId(pub(crate) u32);
+pub struct ObjId(NonZeroU32);
+
+impl ObjId {
+    /// The object of this rank in the table. What is kept is one more, so that
+    /// an `Option<ObjId>` takes no more room.
+    pub(crate) fn new(rank: u32) -> Self {
+        Self(NonZeroU32::MIN.saturating_add(rank))
+    }
+
+    pub(crate) fn rank(self) -> u32 {
+        self.0.get() - 1
+    }
+
+    /// The same, to read a table.
+    pub(crate) fn index(self) -> usize {
+        self.rank() as usize
+    }
+}
 
 /// Symbole : identité unique et description facultative.
 ///
@@ -93,7 +111,7 @@ impl PropertyKey {
     #[must_use]
     pub fn to_value(&self) -> Value {
         match self {
-            Self::String(s) => Value::String(Arc::clone(s)),
+            Self::String(s) => Value::String(JsStr::clone(s)),
             Self::Symbol(s) => Value::Symbol(s.clone()),
         }
     }
@@ -198,9 +216,9 @@ impl Concat {
 
     /// La chaîne ordinaire, produite au premier appel.
     pub(crate) fn flat(&self) -> JsStr {
-        Arc::clone(self.0.flat.get_or_init(|| {
+        JsStr::clone(self.0.flat.get_or_init(|| {
             let buffer = self.0.buffer.lock().unwrap_or_else(PoisonError::into_inner);
-            Arc::from(buffer.get(..self.0.len).unwrap_or_default())
+            JsStr::from(buffer.get(..self.0.len).unwrap_or_default())
         }))
     }
 
@@ -220,7 +238,7 @@ impl Value {
     /// Chaîne JavaScript à partir d'une chaîne Rust.
     #[must_use]
     pub fn string(s: &str) -> Self {
-        Self::String(Arc::from(s))
+        Self::String(JsStr::from(s))
     }
 
     /// Vrai pour `undefined` et `null`.

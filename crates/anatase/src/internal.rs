@@ -16,20 +16,18 @@
 //! LIMITE CONNUE : les méthodes de `Array.prototype` qui modifient le vecteur
 //! dense directement (`push`, `splice`…) ignorent une longueur figée.
 
-use std::sync::Arc;
-
 use crate::HostKey;
 use crate::builtins::is_callable;
-use crate::heap::{Kind, Property, Slot};
+use crate::heap::{CUSTOM_PROTO, Kind, Property, Slot};
 use crate::object::{MAX_ARRAY_GAP, char_at};
 use crate::value::{
     JsStr, ObjId, PropertyKey, Value, array_index, canonical_numeric_index, to_uint32, utf16_len,
 };
 use crate::vm::{JsResult, Vm};
 
-/// Bit de [`crate::heap::Object::deleted_virtual`] : `name` d'une fonction supprimé.
+/// Bit de [`crate::heap::Object::flags`] : `name` d'une fonction supprimé.
 pub(crate) const DELETED_NAME: u8 = 1;
-/// Bit de [`crate::heap::Object::deleted_virtual`] : `length` d'une fonction supprimé.
+/// Bit de [`crate::heap::Object::flags`] : `length` d'une fonction supprimé.
 pub(crate) const DELETED_LENGTH: u8 = 2;
 
 /// Descripteur de propriété (ECMA-262 §6.2.6). Un champ absent vaut `None`.
@@ -161,7 +159,7 @@ pub(crate) fn same_value(a: &Value, b: &Value) -> bool {
 /// Valeur JavaScript d'une clé de propriété.
 pub(crate) fn key_value(key: &PropertyKey) -> Value {
     match key {
-        PropertyKey::String(s) => Value::String(Arc::clone(s)),
+        PropertyKey::String(s) => Value::String(JsStr::clone(s)),
         PropertyKey::Symbol(s) => Value::Symbol(s.clone()),
     }
 }
@@ -248,7 +246,7 @@ impl Vm {
             if let Some(found) = vm.plain_field(id, name) {
                 return Ok(found);
             }
-            let key = PropertyKey::String(Arc::from(name));
+            let key = PropertyKey::String(JsStr::from(name));
             if vm.has_property_op(id, &key)? {
                 Ok(Some(vm.get(value, name)?))
             } else {
@@ -318,7 +316,7 @@ impl Vm {
         let props = &mut self.heap.get_mut(object).props;
         for (name, value) in fields {
             if let Some(value) = value {
-                props.insert(Arc::from(name), Property::data(value));
+                props.insert(JsStr::from(name), Property::data(value));
             }
         }
         Value::Object(object)
@@ -336,7 +334,7 @@ impl Vm {
             _ => return false,
         };
         matches!(object.kind, Kind::Closure(_))
-            && object.deleted_virtual & bit == 0
+            && object.flags & bit == 0
             && !object.props.contains_key(key)
     }
 
@@ -420,7 +418,7 @@ impl Vm {
     /// l'emporte sur l'attribut `href` que l'hôte refléterait.
     pub(crate) fn host_shadowed(&self, id: ObjId, class: u32, name: &str) -> bool {
         let object = self.heap.get(id);
-        if object.custom_proto {
+        if object.flags & CUSTOM_PROTO != 0 {
             if object.props.contains_key(name) {
                 return true;
             }
@@ -506,7 +504,7 @@ impl Vm {
                 Kind::Closure(c) => {
                     if self.closure_virtual(id, name) {
                         let value = if &**name == "name" {
-                            Value::String(Arc::clone(&c.proto.name))
+                            Value::String(JsStr::clone(&c.proto.name))
                         } else {
                             Value::Number(f64::from(c.proto.length))
                         };
@@ -635,8 +633,8 @@ impl Vm {
         if let PropertyKey::String(name) = key {
             // Une propriété virtuelle redéfinie devient ordinaire.
             match &**name {
-                "name" => object.deleted_virtual &= !DELETED_NAME,
-                "length" => object.deleted_virtual &= !DELETED_LENGTH,
+                "name" => object.flags &= !DELETED_NAME,
+                "length" => object.flags &= !DELETED_LENGTH,
                 _ => {}
             }
         }
@@ -691,7 +689,7 @@ impl Vm {
         if index >= length && frozen_length {
             return Ok(false);
         }
-        let current = self.ordinary_get_own(id, &PropertyKey::String(Arc::clone(name)));
+        let current = self.ordinary_get_own(id, &PropertyKey::String(JsStr::clone(name)));
         let extensible = self.heap.get(id).extensible;
         let Some(property) = validate_descriptor(current.as_ref(), desc, extensible) else {
             return Ok(false);
@@ -715,7 +713,7 @@ impl Vm {
             slot => {
                 items[index] = Value::Hole;
                 object.props.insert(
-                    Arc::clone(name),
+                    JsStr::clone(name),
                     Property {
                         slot,
                         writable: property.writable,
@@ -730,7 +728,7 @@ impl Vm {
 
     /// `ArraySetLength` (ECMA-262 §10.4.2.4).
     fn array_set_length(&mut self, id: ObjId, mut desc: Descriptor) -> JsResult<bool> {
-        let key = PropertyKey::String(Arc::from("length"));
+        let key = PropertyKey::String(JsStr::from("length"));
         let freeze = desc.writable == Some(false);
         let mut new_length = None;
         if let Some(value) = &desc.value {
@@ -776,7 +774,7 @@ impl Vm {
         }
         if freeze {
             self.heap.get_mut(id).props.insert(
-                Arc::from("length"),
+                JsStr::from("length"),
                 Property {
                     slot: Slot::Data(Value::Undefined),
                     writable: false,
@@ -1003,7 +1001,7 @@ impl Vm {
             self.map_argument(id, name, None);
         }
         if self.closure_virtual(id, name) {
-            self.heap.get_mut(id).deleted_virtual |= if &**name == "name" {
+            self.heap.get_mut(id).flags |= if &**name == "name" {
                 DELETED_NAME
             } else {
                 DELETED_LENGTH
@@ -1046,8 +1044,8 @@ impl Vm {
                 // puis supprimés, ne reparaissent pas sous leur forme d'origine.
                 if matches!(object.kind, Kind::Closure(_)) {
                     match &**name {
-                        "name" => object.deleted_virtual |= DELETED_NAME,
-                        "length" => object.deleted_virtual |= DELETED_LENGTH,
+                        "name" => object.flags |= DELETED_NAME,
+                        "length" => object.flags |= DELETED_LENGTH,
                         _ => {}
                     }
                 }
@@ -1073,7 +1071,7 @@ impl Vm {
             if let Some(hooks) = self.host_hooks {
                 let mut keys: Vec<PropertyKey> = (hooks.keys)(self, class, data)
                     .iter()
-                    .map(|name| PropertyKey::String(Arc::from(name.as_str())))
+                    .map(|name| PropertyKey::String(JsStr::from(name.as_str())))
                     .collect();
                 keys.extend(own);
                 return Ok(keys);
@@ -1108,12 +1106,12 @@ impl Vm {
         let mut virtuals: Vec<PropertyKey> = Vec::new();
         match &self.heap.get(id).kind {
             Kind::Array(_) | Kind::Primitive(Value::String(_)) => {
-                virtuals.push(PropertyKey::String(Arc::from("length")));
+                virtuals.push(PropertyKey::String(JsStr::from("length")));
             }
             Kind::Closure(_) => {
                 for name in ["length", "name"] {
                     if self.closure_virtual(id, name) {
-                        virtuals.push(PropertyKey::String(Arc::from(name)));
+                        virtuals.push(PropertyKey::String(JsStr::from(name)));
                     }
                 }
             }
@@ -1146,7 +1144,7 @@ impl Vm {
                     .get_own_property(id, &key)?
                     .is_some_and(|desc| desc.is_enumerable())
             {
-                keys.push(Arc::clone(name));
+                keys.push(JsStr::clone(name));
             }
         }
         Ok(keys)
@@ -1175,8 +1173,8 @@ impl Vm {
                 continue;
             }
             match array_index(key) {
-                Some(index) => indices.push((index, Arc::clone(key), value.clone())),
-                None => entries.push((Arc::clone(key), value.clone())),
+                Some(index) => indices.push((index, JsStr::clone(key), value.clone())),
+                None => entries.push((JsStr::clone(key), value.clone())),
             }
         }
         if indices.is_empty() {
@@ -1231,7 +1229,7 @@ impl Vm {
         // whatever built it, a class, a plain function or an object literal,
         // what it defines goes before what the host serves.
         if matches!(object.kind, Kind::Host { .. }) {
-            object.custom_proto = true;
+            object.flags |= CUSTOM_PROTO;
         }
         Ok(true)
     }

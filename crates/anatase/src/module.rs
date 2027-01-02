@@ -60,7 +60,7 @@ fn import_ready(vm: &mut Vm, data: &[Value], _this: &Value, args: &[Value]) -> J
             vm.settle(promise, true, thrown);
         }
         _ => {
-            let (specifier, referrer) = (Arc::clone(specifier), Arc::clone(referrer));
+            let (specifier, referrer) = (JsStr::clone(specifier), JsStr::clone(referrer));
             vm.run_import_now(promise, &specifier, &referrer, source);
         }
     }
@@ -139,7 +139,7 @@ impl ModuleInfo {
             }
             return index;
         }
-        self.requests.push(Arc::from(specifier));
+        self.requests.push(JsStr::from(specifier));
         self.uses.push(1);
         self.deferred.push(0);
         self.first_use.push(self.sequence);
@@ -279,7 +279,7 @@ pub fn module_requests(source: &str) -> Result<Vec<String>, SyntaxError> {
 /// Identifiant de module porté par une fonction native (`data[at]`).
 fn module_id(data: &[Value], at: usize) -> Option<JsStr> {
     match data.get(at) {
-        Some(Value::String(id)) => Some(Arc::clone(id)),
+        Some(Value::String(id)) => Some(JsStr::clone(id)),
         _ => None,
     }
 }
@@ -378,7 +378,7 @@ impl Vm {
     /// Fixe l'identifiant des scripts classiques : c'est le référent passé au
     /// chargeur de modules pour leurs `import()`.
     pub fn set_script_url(&mut self, url: &str) {
-        self.script_url = Arc::from(url);
+        self.script_url = JsStr::from(url);
     }
 
     /// `import(specifier)` depuis du code dont la portée de module est
@@ -410,11 +410,11 @@ impl Vm {
         };
         let referrer = match url {
             Some(Value::String(url)) => url,
-            _ => Arc::clone(&self.script_url),
+            _ => JsStr::clone(&self.script_url),
         };
         let request = self.to_string(specifier).and_then(|specifier| {
             Ok(match self.import_type(options)? {
-                Some(kind) => Arc::from(typed_request(&specifier, &kind)),
+                Some(kind) => JsStr::from(typed_request(&specifier, &kind)),
                 None => specifier,
             })
         });
@@ -489,8 +489,8 @@ impl Vm {
                 import_ready,
                 vec![
                     Value::Object(promise),
-                    Value::String(Arc::clone(specifier)),
-                    Value::String(Arc::clone(referrer)),
+                    Value::String(JsStr::clone(specifier)),
+                    Value::String(JsStr::clone(referrer)),
                     Value::Number(f64::from(source)),
                 ],
             );
@@ -582,11 +582,11 @@ impl Vm {
             }
         };
         let Some(kind) = kind else {
-            let id: JsStr = Arc::from(id);
+            let id: JsStr = JsStr::from(id);
             self.load_module(&id, &source, depth)?;
             return Ok(id);
         };
-        let key: JsStr = Arc::from(typed_request(&id, kind));
+        let key: JsStr = JsStr::from(typed_request(&id, kind));
         if self.modules.contains_key(&key) {
             return Ok(key);
         }
@@ -605,11 +605,11 @@ impl Vm {
         let scope = self.heap.alloc(Object::new(None, Kind::Ordinary));
         self.define_hidden(scope, parser::DEFAULT_EXPORT, value);
         let info = ModuleInfo {
-            local_exports: vec![(Arc::from("default"), Arc::from(parser::DEFAULT_EXPORT))],
+            local_exports: vec![(JsStr::from("default"), JsStr::from(parser::DEFAULT_EXPORT))],
             ..ModuleInfo::default()
         };
         self.modules.insert(
-            Arc::clone(&key),
+            JsStr::clone(&key),
             ModuleRecord {
                 scope,
                 info: Arc::new(info),
@@ -700,8 +700,8 @@ impl Vm {
         let promise = self.new_promise();
         self.jobs.push_back(crate::builtins::promise::Job::Import {
             promise,
-            specifier: Arc::from(specifier),
-            referrer: Arc::from(referrer),
+            specifier: JsStr::from(specifier),
+            referrer: JsStr::from(referrer),
             source: 0,
             realm: self.realm(),
         });
@@ -722,7 +722,7 @@ impl Vm {
     /// pour toute autre erreur (module introuvable, export manquant,
     /// exception levée par un module).
     pub fn eval_module(&mut self, source: &str, id: &str) -> Result<(), EvalError> {
-        let id: JsStr = Arc::from(id);
+        let id: JsStr = JsStr::from(id);
         if !self.modules.contains_key(&id)
             && let Err(error) = prepared::module(source)
         {
@@ -770,20 +770,20 @@ impl Vm {
             .heap
             .alloc(Object::new(Some(self.global), Kind::Ordinary));
         let meta = Value::Object(self.heap.alloc(Object::new(None, Kind::Ordinary)));
-        self.set(&meta, "url", Value::String(Arc::clone(id)))?;
+        self.set(&meta, "url", Value::String(JsStr::clone(id)))?;
         self.define_hidden(scope, "import.meta", meta);
         let props = &mut self.heap.get_mut(scope).props;
         // Liaisons de premier niveau, créées dès le chargement : les
         // `let`, `const` et classes en zone morte, les `var` à `undefined`.
         for name in &code.vars {
-            props.insert(Arc::clone(name), Property::data(Value::Undefined));
+            props.insert(JsStr::clone(name), Property::data(Value::Undefined));
         }
         for name in &code.lexical {
-            props.insert(Arc::clone(name), Property::data(Value::Hole));
+            props.insert(JsStr::clone(name), Property::data(Value::Hole));
         }
         let info = Arc::clone(&code.info);
         self.modules.insert(
-            Arc::clone(id),
+            JsStr::clone(id),
             ModuleRecord {
                 scope,
                 info: Arc::clone(&info),
@@ -819,7 +819,7 @@ impl Vm {
             .modules
             .iter()
             .filter(|(_, record)| matches!(record.state, ModuleState::Loaded))
-            .map(|(id, _)| Arc::clone(id))
+            .map(|(id, _)| JsStr::clone(id))
             .collect();
         for id in &pending {
             let Some(record) = self.modules.get(id) else {
@@ -864,7 +864,7 @@ impl Vm {
                 self.heap
                     .get_mut(scope)
                     .props
-                    .insert(Arc::clone(&import.local), property);
+                    .insert(JsStr::clone(&import.local), property);
             }
             // Les réexportations doivent aussi désigner un export existant.
             for (exported, _, _) in &info.indirect_exports {
@@ -904,7 +904,7 @@ impl Vm {
     fn live_binding(&mut self, scope: ObjId, local: &JsStr) -> Property {
         let getter = self.new_native_data(
             import_getter,
-            vec![Value::Object(scope), Value::String(Arc::clone(local))],
+            vec![Value::Object(scope), Value::String(JsStr::clone(local))],
         );
         Property {
             slot: Slot::Accessor {
@@ -928,7 +928,7 @@ impl Vm {
         if seen.iter().any(|(i, n)| i == id && n == name) {
             return Ok(Resolved::Missing);
         }
-        seen.push((Arc::clone(id), Arc::clone(name)));
+        seen.push((JsStr::clone(id), JsStr::clone(name)));
         let Some(record) = self.modules.get(id) else {
             return Ok(Resolved::Missing);
         };
@@ -945,7 +945,7 @@ impl Vm {
                     None => self.namespace_binding(dep),
                 };
             }
-            return Ok(Resolved::Binding(scope, Arc::clone(local)));
+            return Ok(Resolved::Binding(scope, JsStr::clone(local)));
         }
         if let Some((_, request, imported)) =
             info.indirect_exports.iter().find(|(n, _, _)| n == name)
@@ -994,7 +994,7 @@ impl Vm {
         let Some(scope) = self.modules.get(id).map(|record| record.scope) else {
             return Ok(Resolved::Missing);
         };
-        let key: JsStr = Arc::from("*ns*");
+        let key: JsStr = JsStr::from("*ns*");
         if !self.heap.get(scope).props.contains_key(&key) {
             self.define_hidden(scope, &key, Value::Object(namespace));
         }
@@ -1006,7 +1006,7 @@ impl Vm {
         if seen.contains(id) {
             return;
         }
-        seen.push(Arc::clone(id));
+        seen.push(JsStr::clone(id));
         let Some(record) = self.modules.get(id) else {
             return;
         };
@@ -1018,7 +1018,7 @@ impl Vm {
             .chain(record.info.indirect_exports.iter().map(|(name, _, _)| name));
         for name in names {
             if !out.contains(name) {
-                out.push(Arc::clone(name));
+                out.push(JsStr::clone(name));
             }
         }
         for request in &record.info.star_exports {
@@ -1063,7 +1063,7 @@ impl Vm {
             None => return Err(self.type_error(&format!("module '{id}' not loaded"))),
         }
         if deferred {
-            self.deferred_namespaces.insert(namespace, Arc::clone(id));
+            self.deferred_namespaces.insert(namespace, JsStr::clone(id));
         }
         let mut names = Vec::new();
         self.export_names(id, &mut Vec::new(), &mut names);
@@ -1106,7 +1106,7 @@ impl Vm {
         if seen.contains(id) {
             return;
         }
-        seen.push(Arc::clone(id));
+        seen.push(JsStr::clone(id));
         let Some(record) = self.modules.get(id) else {
             return;
         };
@@ -1115,7 +1115,7 @@ impl Vm {
         }
         if record.info.has_top_level_await {
             if !out.contains(id) {
-                out.push(Arc::clone(id));
+                out.push(JsStr::clone(id));
             }
             return;
         }
@@ -1132,7 +1132,7 @@ impl Vm {
         if seen.contains(id) {
             return false;
         }
-        seen.push(Arc::clone(id));
+        seen.push(JsStr::clone(id));
         let Some(record) = self.modules.get(id) else {
             return false;
         };
@@ -1197,7 +1197,7 @@ impl Vm {
     /// `id` et rend la promesse de sa fin, tenue aussitôt si rien dans son
     /// graphe n'attend.
     pub(crate) fn evaluate_module(&mut self, id: &JsStr) -> ObjId {
-        let mut id = Arc::clone(id);
+        let mut id = JsStr::clone(id);
         if let Some(record) = self.modules.get(&id)
             && matches!(
                 record.state,
@@ -1205,7 +1205,7 @@ impl Vm {
             )
             && let Some(root) = &record.cycle_root
         {
-            id = Arc::clone(root);
+            id = JsStr::clone(root);
         }
         if let Some(known) = self.modules.get(&id).and_then(|record| record.capability) {
             return known;
@@ -1226,11 +1226,11 @@ impl Vm {
                 }
             }
             Err(thrown) => {
-                stack.push(Arc::clone(&id));
+                stack.push(JsStr::clone(&id));
                 for failed in stack {
                     if let Some(record) = self.modules.get_mut(&failed) {
                         record.state = ModuleState::Failed(thrown.clone());
-                        record.cycle_root = Some(Arc::clone(&failed));
+                        record.cycle_root = Some(JsStr::clone(&failed));
                     }
                 }
                 self.settle(capability, true, thrown);
@@ -1269,7 +1269,7 @@ impl Vm {
         record.pending_async = 0;
         index += 1;
         let (info, deps) = (Arc::clone(&record.info), record.deps.clone());
-        stack.push(Arc::clone(id));
+        stack.push(JsStr::clone(id));
         // Une dépendance demandée seulement par `import defer` s'évalue à
         // son premier usage, sauf ce qui, dans son graphe, doit attendre.
         let mut required: Vec<JsStr> = Vec::new();
@@ -1280,7 +1280,7 @@ impl Vm {
             if info.defer_only(at) {
                 self.async_dependencies(dep, &mut Vec::new(), &mut required);
             } else if !required.contains(dep) {
-                required.push(Arc::clone(dep));
+                required.push(JsStr::clone(dep));
             }
         }
         for dep in &required {
@@ -1291,10 +1291,13 @@ impl Vm {
             // Dans le cycle en cours, la dépendance compte elle-même ;
             // sinon c'est la racine de son cycle qui dit où elle en est.
             let (awaited, ancestor) = if matches!(found.state, ModuleState::Evaluating) {
-                (Arc::clone(dep), Some(found.dfs_ancestor))
+                (JsStr::clone(dep), Some(found.dfs_ancestor))
             } else {
                 (
-                    found.cycle_root.clone().unwrap_or_else(|| Arc::clone(dep)),
+                    found
+                        .cycle_root
+                        .clone()
+                        .unwrap_or_else(|| JsStr::clone(dep)),
                     None,
                 )
             };
@@ -1306,7 +1309,7 @@ impl Vm {
             }
             let waits = matches!(awaited_record.async_rank, AsyncRank::Rank(_));
             if waits {
-                awaited_record.async_parents.push(Arc::clone(id));
+                awaited_record.async_parents.push(JsStr::clone(id));
             }
             if let Some(record) = self.modules.get_mut(id) {
                 if let Some(ancestor) = ancestor {
@@ -1345,7 +1348,7 @@ impl Vm {
                     } else {
                         ModuleState::Evaluated
                     };
-                    record.cycle_root = Some(Arc::clone(id));
+                    record.cycle_root = Some(JsStr::clone(id));
                 }
                 if member == *id {
                     break;
@@ -1387,7 +1390,7 @@ impl Vm {
                 promise
             }
         };
-        let key = Value::String(Arc::clone(id));
+        let key = Value::String(JsStr::clone(id));
         let fulfilled = self.new_native_data(module_body_fulfilled, vec![key.clone()]);
         let rejected = self.new_native_data(module_body_rejected, vec![key]);
         self.promise_then(promise, fulfilled, rejected, None);
@@ -1454,7 +1457,7 @@ impl Vm {
                 .modules
                 .get(&parent)
                 .and_then(|record| record.cycle_root.clone())
-                .unwrap_or_else(|| Arc::clone(&parent));
+                .unwrap_or_else(|| JsStr::clone(&parent));
             let root_failed = self
                 .modules
                 .get(&root)
@@ -1474,7 +1477,7 @@ impl Vm {
                 AsyncRank::Unset | AsyncRank::Done => 0,
             };
             let synchronous = !record.info.has_top_level_await;
-            ready.push((rank, Arc::clone(&parent)));
+            ready.push((rank, JsStr::clone(&parent)));
             if synchronous {
                 self.gather_ancestors(&parent, ready);
             }

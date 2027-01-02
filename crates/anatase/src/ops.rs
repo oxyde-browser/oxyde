@@ -156,16 +156,16 @@ impl Vm {
     /// Toute valeur levée par `toString` ou `valueOf` d'un objet.
     pub fn to_string(&mut self, value: &Value) -> JsResult<JsStr> {
         Ok(match value {
-            Value::Undefined | Value::Hole => Arc::from("undefined"),
-            Value::Null => Arc::from("null"),
-            Value::Bool(b) => Arc::from(if *b { "true" } else { "false" }),
-            Value::Number(n) => Arc::from(number_to_string(*n)),
-            Value::String(s) => Arc::clone(s),
+            Value::Undefined | Value::Hole => JsStr::from("undefined"),
+            Value::Null => JsStr::from("null"),
+            Value::Bool(b) => JsStr::from(if *b { "true" } else { "false" }),
+            Value::Number(n) => JsStr::from(number_to_string(*n)),
+            Value::String(s) => JsStr::clone(s),
             Value::Concat(c) => c.flat(),
             Value::Symbol(_) => {
                 return Err(self.type_error("cannot convert a symbol to a string"));
             }
-            Value::BigInt(b) => Arc::from(b.to_string()),
+            Value::BigInt(b) => JsStr::from(b.to_string()),
             Value::Object(_) => {
                 let primitive = self.to_primitive(value, true)?;
                 return self.to_string(&primitive);
@@ -192,7 +192,7 @@ impl Vm {
     /// `ToPropertyKey` restreint aux clés chaînes (un symbole lève `TypeError`).
     pub(crate) fn to_property_key(&mut self, value: &Value) -> JsResult<JsStr> {
         match value {
-            Value::String(s) => Ok(Arc::clone(s)),
+            Value::String(s) => Ok(JsStr::clone(s)),
             // Chemin rapide : petits entiers (index de tableau).
             Value::Number(n) if *n >= 0.0 && n.fract() == 0.0 && *n < 1e15 => {
                 #[expect(
@@ -201,7 +201,7 @@ impl Vm {
                     reason = "entier positif borné"
                 )]
                 let index = *n as u64;
-                Ok(Arc::from(index.to_string()))
+                Ok(JsStr::from(index.to_string()))
             }
             other => self.to_string(other),
         }
@@ -547,7 +547,7 @@ impl Vm {
                 let mut out = String::with_capacity(x.len() + y.len());
                 out.push_str(&x);
                 out.push_str(&y);
-                return Ok(Value::String(Arc::from(out)));
+                return Ok(Value::String(JsStr::from(out)));
             }
             let (x, y) = (self.to_numeric(&x)?, self.to_numeric(&y)?);
             return match (&x, &y) {
@@ -575,7 +575,7 @@ impl Vm {
                     let mut out = String::with_capacity(x.len() + y.len());
                     out.push_str(&x);
                     out.push_str(&y);
-                    Ok(Value::String(Arc::from(out)))
+                    Ok(Value::String(JsStr::from(out)))
                 } else {
                     Ok(Value::Number(self.to_number(&x)? + self.to_number(&y)?))
                 }

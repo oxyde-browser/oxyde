@@ -7,8 +7,6 @@
 //! LIMITE CONNUE : `await` attache ses réactions directement à une promesse
 //! ordinaire, sans consulter sa propriété `constructor` ni sa méthode `then`.
 
-use std::sync::Arc;
-
 use super::{arg, constructor, is_callable};
 use crate::heap::{Derived, Kind, Object, PromiseData, PromiseState, Property, Reaction, Slot};
 use crate::internal::{key_value, same_value};
@@ -516,7 +514,7 @@ fn anonymous(vm: &mut Vm, func: NativeDataFn, data: Vec<Value>, length: f64) -> 
             ("name", Value::string("")),
         ] {
             vm.heap.get_mut(id).props.insert(
-                Arc::from(key),
+                JsStr::from(key),
                 Property {
                     slot: Slot::Data(value),
                     writable: false,
@@ -753,7 +751,7 @@ fn promise_with_resolvers(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResul
         ("resolve", capability.resolve),
         ("reject", capability.reject),
     ] {
-        vm.create_data_property(object, &PropertyKey::String(Arc::from(name)), value)?;
+        vm.create_data_property(object, &PropertyKey::String(JsStr::from(name)), value)?;
     }
     Ok(Value::Object(object))
 }
@@ -909,10 +907,10 @@ fn combine_element(vm: &mut Vm, data: &[Value], _this: &Value, args: &[Value]) -
             };
             vm.create_data_property(
                 entry,
-                &PropertyKey::String(Arc::from("status")),
+                &PropertyKey::String(JsStr::from("status")),
                 Value::string(status),
             )?;
-            vm.create_data_property(entry, &PropertyKey::String(Arc::from(key)), value)?;
+            vm.create_data_property(entry, &PropertyKey::String(JsStr::from(key)), value)?;
             Value::Object(entry)
         }
     };

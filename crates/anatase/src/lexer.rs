@@ -7,9 +7,9 @@
 //! LIMITES CONNUES : pas de commentaires HTML (`<!--`) ; les débuts et suites
 //! d'identifiants Unicode sont reconnus par approximation (pas de table).
 
+use crate::value::JsStr;
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
 
 use crate::ast::SourceText;
 
@@ -42,11 +42,11 @@ pub(crate) enum Tok {
     /// Littéral `BigInt` (`123n`).
     BigInt(std::sync::Arc<crate::bigint::BigInt>),
     /// Identifiant ou mot-clé.
-    Ident(Arc<str>),
+    Ident(JsStr),
     /// Nom privé (`#x`).
     Private(String),
     Num(f64),
-    Str(Arc<str>),
+    Str(JsStr),
     /// Morceau de gabarit ; `tail` est vrai pour le dernier. `cooked` vaut
     /// `None` si le morceau contient un échappement invalide, ce qui n'est
     /// permis que dans un gabarit étiqueté ; `raw` est le texte du source.
@@ -174,7 +174,7 @@ fn is_line_terminator(c: char) -> bool {
 /// the source, its code and the objects made from it.
 #[derive(Default)]
 struct Names {
-    known: std::collections::HashSet<Arc<str>, foldhash::fast::RandomState>,
+    known: std::collections::HashSet<JsStr, foldhash::fast::RandomState>,
     /// Where the next one is put together.
     buffer: String,
 }
@@ -184,13 +184,13 @@ const MAX_SHARED: usize = 64;
 
 impl Names {
     /// Shares `text`, and keeps its buffer for the next.
-    fn share(&mut self, mut text: String) -> Arc<str> {
+    fn share(&mut self, mut text: String) -> JsStr {
         let shared = match self.known.get(text.as_str()) {
-            Some(known) => Arc::clone(known),
+            Some(known) => JsStr::clone(known),
             None => {
-                let name: Arc<str> = Arc::from(text.as_str());
+                let name: JsStr = JsStr::from(text.as_str());
                 if text.len() <= MAX_SHARED {
-                    self.known.insert(Arc::clone(&name));
+                    self.known.insert(JsStr::clone(&name));
                 }
                 name
             }
@@ -395,7 +395,7 @@ impl Lexer {
     ///
     /// Un mot écrit avec un échappement (`l\u0065t`) est signalé par
     /// [`Token::escaped`] : l'analyseur ne le prend jamais pour un mot-clé.
-    fn identifier(&mut self) -> Result<Arc<str>, SyntaxError> {
+    fn identifier(&mut self) -> Result<JsStr, SyntaxError> {
         let mut out = std::mem::take(&mut self.names.borrow_mut().buffer);
         // Most are in ASCII without escapes: copied at once.
         if self.peek(0).is_some_and(is_id_start) {
@@ -713,7 +713,7 @@ impl Lexer {
         }
     }
 
-    fn string(&mut self, quote: char, start: usize) -> Result<Arc<str>, SyntaxError> {
+    fn string(&mut self, quote: char, start: usize) -> Result<JsStr, SyntaxError> {
         let mut out = std::mem::take(&mut self.names.borrow_mut().buffer);
         loop {
             self.plain(&mut out, |c| {
@@ -905,7 +905,7 @@ mod tests {
     }
 
     fn id(s: &str) -> Tok {
-        Tok::Ident(Arc::from(s))
+        Tok::Ident(JsStr::from(s))
     }
 
     #[test]
@@ -1069,7 +1069,7 @@ c" '😀'"#
         else {
             panic!("{read:?}");
         };
-        assert!(Arc::ptr_eq(a, b) && Arc::ptr_eq(a, c));
+        assert!(JsStr::ptr_eq(a, b) && JsStr::ptr_eq(a, c));
         assert_eq!(&**d, "été\u{200c}");
     }
 }

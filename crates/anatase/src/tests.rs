@@ -4775,10 +4775,43 @@ fn entries_and_copies_of_ordinary_objects() {
 }
 
 #[test]
+fn an_arrow_function_reads_what_surrounds_it_at_any_depth() {
+    assert_eq!(
+        eval(
+            r#"
+        class Base { name() { return 'base'; } }
+        class Point extends Base {
+            field = (() => () => typeof this)()();
+            constructor() {
+                const early = () => () => this;
+                const done = (() => () => super())();
+                done();
+                this.same = early()() === this;
+            }
+            name() { return (() => () => super.name() + this.field)()(); }
+        }
+        function target() { return (() => () => new.target === target)()(); }
+        function evaluated() { return (() => () => eval('this.x'))()(); }
+        function loose() { return [1].map(n => n + this.x).concat([2].map(n => typeof n))  }
+        const p = new Point();
+        [p.same, p.name(), !!new (function () { this.t = target(); })().t,
+            evaluated.call({ x: 5 }), loose.call({ x: 2 }),
+            (() => typeof this).call(3), Reflect.construct(function () {
+                this.ok = (() => () => new.target === Date)()();
+            }, [], Date).ok].join('|')
+        "#
+        ),
+        "true|baseobject|false|5|3,number|object|true"
+    );
+}
+
+#[test]
 fn an_object_takes_no_more_room_than_expected() {
     // A page has up to a million of them.
-    assert!(size_of::<crate::heap::Object>() <= 96);
-    assert!(size_of::<Option<crate::heap::Object>>() <= 96);
+    assert!(size_of::<crate::heap::Object>() <= 80);
+    assert!(size_of::<crate::heap::Property>() <= 24);
+    assert!(size_of::<Value>() <= 16);
+    assert!(size_of::<Option<crate::heap::Object>>() <= 80);
 }
 
 #[test]
