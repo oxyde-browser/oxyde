@@ -272,7 +272,7 @@ pub struct Client {
     /// Connexions HTTP/2 ouvertes, par hôte et port : une connexion porte
     /// plusieurs requêtes à la fois, ce qui épargne à chaque ressource
     /// d'une page une poignée de main TCP et TLS.
-    connections: std::sync::Mutex<std::collections::HashMap<(String, u16), Http2Sender>>,
+    connections: std::sync::Mutex<std::collections::HashMap<(String, u16), Pooled>>,
     /// Réponses gardées pour être resservies (cache HTTP).
     cache: std::sync::Mutex<cache::Cache>,
     /// Connexions HTTP/1.1 au repos, par hôte : la suivante vers le même
@@ -280,6 +280,8 @@ pub struct Client {
     idle: std::sync::Mutex<std::collections::HashMap<Http1Key, Vec<Idle>>>,
     /// Connections being opened or in use, by host.
     gates: gate::Gates,
+    /// HTTP/2 connections opened so far.
+    opened: std::sync::atomic::AtomicU64,
 }
 
 /// Extrémité d'émission d'une connexion HTTP/1.1 : une requête à la fois.
@@ -304,6 +306,18 @@ const IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Extrémité d'émission d'une connexion HTTP/2.
 type Http2Sender = hyper::client::conn::http2::SendRequest<Full<Bytes>>;
+
+/// An open HTTP/2 connection, and its number: a request that fails on an
+/// old one must not put away the one that took its place.
+#[derive(Clone)]
+struct Pooled {
+    number: u64,
+    sender: Http2Sender,
+}
+
+/// HTTP/2 connections that one request tries in turn, when each closes before
+/// it answers, before it opens one of its own.
+const MAX_TURNS: usize = 8;
 
 /// Nombre maximal de connexions HTTP/2 gardées ouvertes.
 const MAX_CONNECTIONS: usize = 64;
@@ -350,6 +364,7 @@ impl Client {
             cache: std::sync::Mutex::new(cache::Cache::default()),
             idle: std::sync::Mutex::new(std::collections::HashMap::new()),
             gates: gate::Gates::default(),
+            opened: std::sync::atomic::AtomicU64::new(0),
         })
     }
 
@@ -487,10 +502,10 @@ impl Client {
     }
 
     /// Connexion HTTP/2 encore ouverte vers `key`, s'il y en a une.
-    fn pooled(&self, key: &(String, u16)) -> Option<Http2Sender> {
+    fn pooled(&self, key: &(String, u16)) -> Option<Pooled> {
         let mut connections = self.connections.lock().ok()?;
         match connections.get(key) {
-            Some(sender) if !sender.is_closed() => Some(sender.clone()),
+            Some(pooled) if !pooled.sender.is_closed() => Some(pooled.clone()),
             Some(_) => {
                 connections.remove(key);
                 None
@@ -502,11 +517,14 @@ impl Client {
     /// Garde la connexion HTTP/2 `sender` pour les requêtes suivantes vers `key`.
     fn keep(&self, key: (String, u16), sender: Http2Sender) {
         if let Ok(mut connections) = self.connections.lock() {
-            connections.retain(|_, kept| !kept.is_closed());
+            connections.retain(|_, kept| !kept.sender.is_closed());
             if connections.len() >= MAX_CONNECTIONS {
                 connections.clear();
             }
-            connections.insert(key, sender);
+            let number = self
+                .opened
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            connections.insert(key, Pooled { number, sender });
         }
     }
 
@@ -548,9 +566,14 @@ impl Client {
         }
     }
 
-    /// Oublie la connexion vers `key` : elle ne sert plus.
-    fn forget(&self, key: &(String, u16)) {
-        if let Ok(mut connections) = self.connections.lock() {
+    /// Puts away the connection to `key` if it is still the one of that
+    /// `number`.
+    fn forget(&self, key: &(String, u16), number: u64) {
+        if let Ok(mut connections) = self.connections.lock()
+            && connections
+                .get(key)
+                .is_some_and(|pooled| pooled.number == number)
+        {
             connections.remove(key);
         }
     }
@@ -639,13 +662,13 @@ impl Client {
         request: &HttpRequest,
         build: impl Fn() -> Result<Request<Full<Bytes>>, NetError>,
     ) -> Result<Option<hyper::Response<hyper::body::Incoming>>, NetError> {
-        let Some(mut sender) = self.pooled(key) else {
+        let Some(Pooled { number, mut sender }) = self.pooled(key) else {
             return Ok(None);
         };
         match sender.send_request(build()?).await {
             Ok(answer) => Ok(Some(answer)),
             Err(error) => {
-                self.forget(key);
+                self.forget(key, number);
                 // The connection closed in the meantime: a request without
                 // side effects starts again on a new one.
                 if matches!(request.method.as_str(), "GET" | "HEAD") {
@@ -785,15 +808,23 @@ impl Client {
         let http1_key: Http1Key = (host.clone(), port, secure);
         let gate = self.gates.of(&http1_key);
         let mut first = None;
-        if secure && response.is_none() {
-            first = gate.first().await;
-            if self.pooled(&key).is_some() {
+        if secure {
+            // A connection found open may close before it serves this request,
+            // and another take its place.
+            for _ in 0..MAX_TURNS {
+                if response.is_some() {
+                    break;
+                }
+                first = gate.first().await;
+                if self.pooled(&key).is_none() {
+                    break;
+                }
                 // Found out while waiting: the next in line may go too.
                 first = None;
+                response = self
+                    .over_http2(&key, request, || build(&h2_target, false))
+                    .await?;
             }
-            response = self
-                .over_http2(&key, request, || build(&h2_target, false))
-                .await?;
         }
         let mut slot = None;
         if response.is_none() {
@@ -850,11 +881,14 @@ impl Client {
                         let (mut sender, connection) =
                             hyper::client::conn::http2::handshake(TokioExecutor::new(), io).await?;
                         tokio::spawn(connection);
+                        // HTTP/2 exige une cible absolue (schéma et autorité).
+                        // This request goes first: those that share the
+                        // connection may use up what the server allows on it.
+                        let answer = sender.send_request(build(&h2_target, false)?);
                         self.keep(key, sender.clone());
                         drop(first);
                         slot = None;
-                        // HTTP/2 exige une cible absolue (schéma et autorité).
-                        sender.send_request(build(&h2_target, false)?).await?
+                        answer.await?
                     } else {
                         drop(first);
                         let (mut sender, connection) =
@@ -1029,6 +1063,31 @@ mod tests {
     use super::*;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+
+    #[test]
+    fn a_failed_connection_leaves_the_one_that_replaced_it() {
+        let client = Client::new().expect("client");
+        let key = ("example.test".to_owned(), 443);
+        client.runtime.block_on(async {
+            // The other ends stay open, so neither connection closes.
+            let mut ends = Vec::new();
+            for _ in 0..2 {
+                let (ours, theirs) = tokio::io::duplex(1024);
+                ends.push(theirs);
+                let (sender, connection) =
+                    hyper::client::conn::http2::handshake(TokioExecutor::new(), TokioIo::new(ours))
+                        .await
+                        .expect("handshake");
+                tokio::spawn(connection);
+                client.keep(key.clone(), sender);
+            }
+            let number = |kept: Option<Pooled>| kept.map(|pooled| pooled.number);
+            client.forget(&key, 0);
+            assert_eq!(number(client.pooled(&key)), Some(1));
+            client.forget(&key, 1);
+            assert_eq!(number(client.pooled(&key)), None);
+        });
+    }
 
     /// Petit serveur HTTP/1.1 local : répond aux `count` premières connexions.
     fn serve(count: usize, respond: fn(&str) -> String) -> u16 {

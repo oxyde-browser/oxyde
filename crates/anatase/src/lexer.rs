@@ -7,6 +7,10 @@
 //! LIMITES CONNUES : pas de commentaires HTML (`<!--`) ; les débuts et suites
 //! d'identifiants Unicode sont reconnus par approximation (pas de table).
 
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
 /// Erreur de syntaxe, avec sa position dans le source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyntaxError {
@@ -36,11 +40,11 @@ pub(crate) enum Tok {
     /// Littéral `BigInt` (`123n`).
     BigInt(std::sync::Arc<crate::bigint::BigInt>),
     /// Identifiant ou mot-clé.
-    Ident(String),
+    Ident(Arc<str>),
     /// Nom privé (`#x`).
     Private(String),
     Num(f64),
-    Str(String),
+    Str(Arc<str>),
     /// Morceau de gabarit ; `tail` est vrai pour le dernier. `cooked` vaut
     /// `None` si le morceau contient un échappement invalide, ce qui n'est
     /// permis que dans un gabarit étiqueté ; `raw` est le texte du source.
@@ -72,13 +76,37 @@ pub(crate) struct Token {
     pub(crate) legacy_octal: bool,
 }
 
-/// Ponctuations, de la plus longue à la plus courte.
-const PUNCTUATORS: &[&str] = &[
-    ">>>=", "...", "===", "!==", "**=", "<<=", ">>=", ">>>", "&&=", "||=", "??=", "=>", "==", "!=",
-    "<=", ">=", "&&", "||", "??", "?.", "++", "--", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^=",
-    "<<", ">>", "**", "{", "}", "(", ")", "[", "]", ";", ",", "<", ">", "+", "-", "*", "/", "%",
-    "&", "|", "^", "!", "~", "?", ":", "=", ".", "@",
-];
+/// Punctuators that start with `c`, from the longest to the shortest.
+fn punctuators(c: char) -> &'static [&'static str] {
+    match c {
+        '(' => &["("],
+        ')' => &[")"],
+        ',' => &[","],
+        '.' => &["...", "."],
+        ';' => &[";"],
+        '=' => &["===", "=>", "==", "="],
+        '{' => &["{"],
+        '}' => &["}"],
+        '[' => &["["],
+        ']' => &["]"],
+        ':' => &[":"],
+        '?' => &["??=", "??", "?.", "?"],
+        '!' => &["!==", "!=", "!"],
+        '&' => &["&&=", "&&", "&=", "&"],
+        '|' => &["||=", "||", "|=", "|"],
+        '+' => &["++", "+=", "+"],
+        '-' => &["--", "-=", "-"],
+        '*' => &["**=", "**", "*=", "*"],
+        '/' => &["/=", "/"],
+        '%' => &["%=", "%"],
+        '<' => &["<<=", "<=", "<<", "<"],
+        '>' => &[">>>=", ">>=", ">>>", ">=", ">>", ">"],
+        '^' => &["^=", "^"],
+        '~' => &["~"],
+        '@' => &["@"],
+        _ => &[],
+    }
+}
 
 /// Caractères de `ID_Start` et `ID_Continue` absents de `XID_Start` et
 /// `XID_Continue` (UAX #31, modifications pour la normalisation NFKC).
@@ -100,14 +128,38 @@ fn nfkc_exception(c: char, start: bool) -> bool {
     ) || (start && matches!(c, '\u{e33}' | '\u{eb3}' | '\u{ff9e}' | '\u{ff9f}'))
 }
 
+/// ASCII characters that start or continue an identifier, one bit each.
+const fn ascii_set(start: bool) -> u128 {
+    let mut set = 1 << b'$' | 1 << b'_';
+    let mut c = 0_u8;
+    while c < 128 {
+        if c.is_ascii_alphabetic() || (!start && c.is_ascii_digit()) {
+            set |= 1 << c;
+        }
+        c += 1;
+    }
+    set
+}
+
+const ASCII_START: u128 = ascii_set(true);
+const ASCII_PART: u128 = ascii_set(false);
+
 /// Début d'identifiant (`ID_Start`, plus `$` et `_`).
+#[inline]
 fn is_id_start(c: char) -> bool {
-    c == '$' || c == '_' || unicode_ident::is_xid_start(c) || nfkc_exception(c, true)
+    if c.is_ascii() {
+        return ASCII_START >> u32::from(c) & 1 == 1;
+    }
+    unicode_ident::is_xid_start(c) || nfkc_exception(c, true)
 }
 
 /// Suite d'identifiant (`ID_Continue`, plus `$`, ZWNJ et ZWJ).
+#[inline]
 fn is_id_part(c: char) -> bool {
-    matches!(c, '$' | '\u{200c}' | '\u{200d}')
+    if c.is_ascii() {
+        return ASCII_PART >> u32::from(c) & 1 == 1;
+    }
+    matches!(c, '\u{200c}' | '\u{200d}')
         || unicode_ident::is_xid_continue(c)
         || nfkc_exception(c, false)
 }
@@ -116,8 +168,41 @@ fn is_line_terminator(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}')
 }
 
+/// Names and short strings already read: each is held once by the tree of
+/// the source, its code and the objects made from it.
+#[derive(Default)]
+struct Names {
+    known: std::collections::HashSet<Arc<str>, foldhash::fast::RandomState>,
+    /// Where the next one is put together.
+    buffer: String,
+}
+
+/// Longest text held once, in bytes: the long ones seldom come back.
+const MAX_SHARED: usize = 64;
+
+impl Names {
+    /// Shares `text`, and keeps its buffer for the next.
+    fn share(&mut self, mut text: String) -> Arc<str> {
+        let shared = match self.known.get(text.as_str()) {
+            Some(known) => Arc::clone(known),
+            None => {
+                let name: Arc<str> = Arc::from(text.as_str());
+                if text.len() <= MAX_SHARED {
+                    self.known.insert(Arc::clone(&name));
+                }
+                name
+            }
+        };
+        text.clear();
+        self.buffer = text;
+        shared
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Lexer {
+    /// Shared by the copies made to read ahead.
+    names: Rc<RefCell<Names>>,
     src: std::sync::Arc<[char]>,
     /// Index of the first character of each line, built at the first error
     /// and shared by the copies made to read ahead.
@@ -135,8 +220,15 @@ pub(crate) struct Lexer {
 
 impl Lexer {
     pub(crate) fn new(source: &str) -> Self {
+        // Of known length: written where it stays, without a copy.
+        let count = source.chars().count();
+        let mut chars = source.chars();
+        let src = (0..count)
+            .map(|_| chars.next().unwrap_or_default())
+            .collect();
         Self {
-            src: source.chars().collect::<Vec<char>>().into(),
+            names: Rc::default(),
+            src,
             line_starts: std::sync::Arc::default(),
             pos: 0,
             escaped: false,
@@ -185,6 +277,14 @@ impl Lexer {
 
     fn peek(&self, offset: usize) -> Option<char> {
         self.src.get(self.pos + offset).copied()
+    }
+
+    /// Whether the next token is surely not the punctuator `p`, from its
+    /// first character alone. `false` if a blank or a comment may come first.
+    pub(crate) fn cannot_start(&self, p: &str) -> bool {
+        self.peek(0).is_some_and(|c| {
+            c.is_ascii_graphic() && !matches!(c, '/' | '<' | '-') && !p.starts_with(c)
+        })
     }
 
     /// Saute blancs et commentaires ; renvoie vrai si un saut de ligne a été franchi.
@@ -263,7 +363,7 @@ impl Lexer {
             Some(c) if is_id_start(c) || c == '\\' => Tok::Ident(self.identifier()?),
             Some('#') if self.peek(1).is_some_and(|c| is_id_start(c) || c == '\\') => {
                 self.pos += 1;
-                Tok::Private(self.identifier()?)
+                Tok::Private(self.identifier()?.to_string())
             }
             Some(c) if c.is_ascii_digit() => self.number()?,
             Some('.') if self.peek(1).is_some_and(|c| c.is_ascii_digit()) => self.number()?,
@@ -290,8 +390,12 @@ impl Lexer {
     ///
     /// Un mot écrit avec un échappement (`l\u0065t`) est signalé par
     /// [`Token::escaped`] : l'analyseur ne le prend jamais pour un mot-clé.
-    fn identifier(&mut self) -> Result<String, SyntaxError> {
-        let mut out = String::new();
+    fn identifier(&mut self) -> Result<Arc<str>, SyntaxError> {
+        let mut out = std::mem::take(&mut self.names.borrow_mut().buffer);
+        // Most are in ASCII without escapes: copied at once.
+        if self.peek(0).is_some_and(is_id_start) {
+            self.plain(&mut out, |c| c.is_ascii() && is_id_part(c));
+        }
         loop {
             let c = match self.peek(0) {
                 Some('\\') => {
@@ -343,7 +447,18 @@ impl Lexer {
             };
             out.push(c);
         }
-        Ok(out)
+        Ok(self.names.borrow_mut().share(out))
+    }
+
+    /// Copies to `out` the characters that follow as long as `keep` holds,
+    /// which must only accept ASCII.
+    #[inline]
+    fn plain(&mut self, out: &mut String, keep: impl Fn(char) -> bool) {
+        let rest = self.src.get(self.pos..).unwrap_or_default();
+        let length = rest.iter().take_while(|c| keep(**c)).count();
+        out.reserve(length);
+        out.extend(&rest[..length]);
+        self.pos += length;
     }
 
     /// Lettres et chiffres qui suivent (drapeaux d'une expression rationnelle).
@@ -356,8 +471,11 @@ impl Lexer {
     }
 
     fn punctuator(&mut self, start: usize) -> Result<Tok, SyntaxError> {
-        for p in PUNCTUATORS {
-            let matches = p.chars().enumerate().all(|(i, c)| self.peek(i) == Some(c));
+        let first = self.peek(0).unwrap_or_default();
+        for p in punctuators(first) {
+            // They are all in ASCII.
+            let mut rest = p.bytes().enumerate().skip(1);
+            let matches = rest.all(|(i, c)| self.peek(i) == Some(char::from(c)));
             if !matches {
                 continue;
             }
@@ -365,7 +483,7 @@ impl Lexer {
             if *p == "?." && self.peek(2).is_some_and(|c| c.is_ascii_digit()) {
                 continue;
             }
-            self.pos += p.chars().count();
+            self.pos += p.len();
             return Ok(Tok::Punct(p));
         }
         Err(self.error_at(start, format!("unexpected character '{}'", self.src[start])))
@@ -590,14 +708,17 @@ impl Lexer {
         }
     }
 
-    fn string(&mut self, quote: char, start: usize) -> Result<String, SyntaxError> {
-        let mut out = String::new();
+    fn string(&mut self, quote: char, start: usize) -> Result<Arc<str>, SyntaxError> {
+        let mut out = std::mem::take(&mut self.names.borrow_mut().buffer);
         loop {
+            self.plain(&mut out, |c| {
+                c.is_ascii() && c != quote && !matches!(c, '\\' | '\n' | '\r')
+            });
             match self.peek(0) {
                 None => return Err(self.error_at(start, "unterminated string")),
                 Some(c) if c == quote => {
                     self.pos += 1;
-                    return Ok(out);
+                    return Ok(self.names.borrow_mut().share(out));
                 }
                 Some('\n' | '\r') => return Err(self.error_at(start, "unterminated string")),
                 Some('\\') => {
@@ -779,7 +900,7 @@ mod tests {
     }
 
     fn id(s: &str) -> Tok {
-        Tok::Ident(s.to_owned())
+        Tok::Ident(Arc::from(s))
     }
 
     #[test]
@@ -906,5 +1027,44 @@ c" '😀'"#
                 }
             }
         }
+    }
+
+    #[test]
+    fn every_punctuator_is_read_whole() {
+        let all = ">>>= ... === !== **= <<= >>= >>> &&= ||= ??= => == != <= >= && || ?? ?. ++ -- += \
+                   -= *= /= %= &= |= ^= << >> ** { } ( ) [ ] ; , < > + - * / % & | ^ ! ~ ? : = . @";
+        let read: Vec<Tok> = all.split_whitespace().flat_map(toks).collect();
+        let expected: Vec<Tok> = all.split_whitespace().map(Tok::Punct).collect();
+        assert_eq!(read, expected);
+        // The longest first, and `?.` is not read before a digit.
+        assert_eq!(
+            toks(">>>>=a?.1"),
+            [
+                Tok::Punct(">>>"),
+                Tok::Punct(">="),
+                id("a"),
+                Tok::Punct("?"),
+                Tok::Num(0.1)
+            ]
+        );
+    }
+
+    #[test]
+    fn a_name_is_held_once() {
+        let read = toks("été = 'été'; \\u{e9}té; été\u{200c}");
+        let [
+            Tok::Ident(a),
+            _,
+            Tok::Str(b),
+            _,
+            Tok::Ident(c),
+            _,
+            Tok::Ident(d),
+        ] = &read[..]
+        else {
+            panic!("{read:?}");
+        };
+        assert!(Arc::ptr_eq(a, b) && Arc::ptr_eq(a, c));
+        assert_eq!(&**d, "été\u{200c}");
     }
 }
