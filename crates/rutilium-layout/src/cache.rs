@@ -27,8 +27,8 @@ use rutilium_text::TextContext;
 use crate::margins::Margins;
 use crate::window::{body_of, window_overflow};
 use crate::{
-    BoxFragment, Engine, GridTracks, IntrinsicSize, LayoutTree, MAX_DEPTH, MAX_SHRINK_DEPTH,
-    OutOfFlow, Space, Width,
+    BoxFragment, Engine, Fragment, GridTracks, IntrinsicSize, LayoutTree, MAX_DEPTH,
+    MAX_SHRINK_DEPTH, OutOfFlow, Space, Width,
 };
 
 /// Most fragments kept for one node, unless the current layout made them.
@@ -112,6 +112,91 @@ pub struct LayoutCache {
     /// The last answer of [`window_overflow`]: what it was asked for, and
     /// the styles and the `overflow` it gave.
     window: Option<Window>,
+    settled: Settled,
+}
+
+/// Contents of boxes of the last layout at their final place, by the address
+/// of what they come from and how far it moved: a box that did not change, nor
+/// move, keeps the same.
+#[derive(Default)]
+struct Settled {
+    before: HashMap<Place, Moved>,
+    now: HashMap<Place, Moved>,
+}
+
+/// Address of the content of a box, and how far it moves, to the bit.
+type Place = (usize, u32, u32);
+
+/// A content, which has to live as long as its address is used, and the same
+/// at its place.
+struct Moved {
+    _from: Arc<Vec<Fragment>>,
+    to: Arc<Vec<Fragment>>,
+}
+
+impl Settled {
+    /// `children`, moved by (`dx`, `dy`), with all they lead to at its place.
+    fn content(&mut self, children: &Arc<Vec<Fragment>>, dx: f32, dy: f32) -> Arc<Vec<Fragment>> {
+        if children.is_empty() {
+            return Arc::clone(children);
+        }
+        let place = (Arc::as_ptr(children).addr(), dx.to_bits(), dy.to_bits());
+        if let Some(known) = self.now.get(&place) {
+            return Arc::clone(&known.to);
+        }
+        let to = if let Some(known) = self.before.remove(&place) {
+            known.to
+        } else {
+            self.fragments(children, dx, dy)
+                .map_or_else(|| Arc::clone(children), Arc::new)
+        };
+        let moved = Moved {
+            _from: Arc::clone(children),
+            to: Arc::clone(&to),
+        };
+        self.now.insert(place, moved);
+        to
+    }
+
+    /// The same for a list; `None` if it stays as it is.
+    fn fragments(&mut self, list: &[Fragment], dx: f32, dy: f32) -> Option<Vec<Fragment>> {
+        let mut new: Option<Vec<Fragment>> = None;
+        for (at, fragment) in list.iter().enumerate() {
+            let changed = match fragment {
+                Fragment::Box(b) => {
+                    let (x, y) = (b.moved.0 + dx, b.moved.1 + dy);
+                    let children = self.content(&b.children, x, y);
+                    let still = (x, y, dx, dy) == (0.0, 0.0, 0.0, 0.0);
+                    (!still || !Arc::ptr_eq(&children, &b.children)).then(|| {
+                        let mut copy = b.clone();
+                        copy.translate(dx, dy);
+                        copy.moved = (0.0, 0.0);
+                        copy.children = children;
+                        Fragment::Box(copy)
+                    })
+                }
+                Fragment::Text(t) => {
+                    let boxes = self.fragments(&t.boxes, dx, dy);
+                    (boxes.is_some() || (dx, dy) != (0.0, 0.0)).then(|| {
+                        let mut copy = t.clone();
+                        copy.boxes.clear();
+                        let mut copy = Fragment::Text(copy);
+                        copy.translate(dx, dy);
+                        if let Fragment::Text(text) = &mut copy {
+                            text.boxes = boxes.unwrap_or_default();
+                        }
+                        copy
+                    })
+                }
+            };
+            if let Some(changed) = changed
+                && let Some(slot) = new.get_or_insert_with(|| list.to_vec()).get_mut(at)
+            {
+                *slot = changed;
+            }
+        }
+        new
+    }
 }
 
 /// See [`LayoutCache::window_overflow`].
@@ -138,6 +223,18 @@ impl LayoutCache {
         self.generated_base = 0;
         self.last = None;
         self.unchanged = false;
+        self.settled = Settled::default();
+    }
+
+    /// Puts all that the box leads to at its place.
+    pub(crate) fn settle(&mut self, root: &mut BoxFragment) {
+        let (dx, dy) = std::mem::take(&mut root.moved);
+        root.children = self.settled.content(&root.children, dx, dy);
+    }
+
+    /// Ends a layout: gives back what only the one before led to.
+    pub(crate) fn end(&mut self) {
+        self.settled.before = HashMap::new();
     }
 
     /// [`window_overflow`], kept as long as the styles are the same ones: they
@@ -357,6 +454,7 @@ impl LayoutCache {
     /// Starts a layout of a document of `len` nodes.
     pub(crate) fn begin(&mut self, len: usize) {
         self.pass += 1;
+        self.settled.before = std::mem::take(&mut self.settled.now);
         self.boxes.resize_with(len, Vec::new);
     }
 

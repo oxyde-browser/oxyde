@@ -155,7 +155,7 @@ fn first_baseline(fragments: &[Fragment]) -> Option<f32> {
             .lines()
             .next()
             .map(|line| t.y + line.metrics().baseline),
-        Fragment::Box(b) => first_baseline(&b.children),
+        Fragment::Box(b) => first_baseline(&b.children).map(|line| line + b.moved.1),
     })
 }
 
@@ -227,15 +227,6 @@ fn without_borders(style: &Arc<ComputedStyle>, drop: [bool; 4]) -> Arc<ComputedS
         copy.border_style.left = BorderStyle::None;
     }
     Arc::new(copy)
-}
-
-/// Déplace une boîte et son contenu.
-fn shift(fragment: &mut BoxFragment, dx: f32, dy: f32) {
-    fragment.border_box.x += dx;
-    fragment.border_box.y += dy;
-    for child in Arc::make_mut(&mut fragment.children) {
-        child.translate(dx, dy);
-    }
 }
 
 /// Largeur des colonnes d'un tableau automatique de largeur de grille
@@ -1077,6 +1068,7 @@ impl Engine<'_> {
         BoxFragment {
             forgotten: None,
             adrift: false,
+            moved: (0.0, 0.0),
             node: None,
             style: Arc::clone(style),
             border_box: Rect {
@@ -1140,6 +1132,7 @@ impl Engine<'_> {
         Some(BoxFragment {
             forgotten: None,
             adrift: false,
+            moved: (0.0, 0.0),
             node: None,
             style,
             border_box: Rect {
@@ -1316,7 +1309,7 @@ impl Engine<'_> {
             let mut out_of_flow = self.out_of_flow.split_off(waiting);
             // Une cellule n'a pas de marge : elle occupe toute sa case.
             let dx = column_x[cell.col] - fragment.border_box.x;
-            shift(&mut fragment, dx, 0.0);
+            fragment.translate(dx, 0.0);
             for waiting in &mut out_of_flow {
                 waiting.static_x += dx;
             }
@@ -1331,7 +1324,7 @@ impl Engine<'_> {
             ))
             .then(|| {
                 first_baseline(&fragment.children)
-                    .map(|line| line - fragment.border_box.y)
+                    .map(|line| line + fragment.moved.1 - fragment.border_box.y)
                     .or_else(|| (content_h > 0.0).then_some(natural - pad.bottom - bw.bottom))
             })
             .flatten();
@@ -1498,7 +1491,7 @@ impl Engine<'_> {
                 self.awaits_height = outer_awaits;
                 item.out_of_flow = self.out_of_flow.split_off(waiting);
                 let dx = dx - item.fragment.border_box.x;
-                shift(&mut item.fragment, dx, 0.0);
+                item.fragment.translate(dx, 0.0);
                 for waiting in &mut item.out_of_flow {
                     waiting.static_x += dx;
                 }
@@ -1513,6 +1506,7 @@ impl Engine<'_> {
                         }
                         Fragment::Text(text) => text.y + text.layout.height(),
                     })
+                    .map(|bottom| bottom + item.fragment.moved.1)
                     .fold(0.0, f32::max);
                 item.natural = content + pad.bottom + bw.bottom;
             }
@@ -1530,10 +1524,9 @@ impl Engine<'_> {
                 .chain(moved_groups[cell.row].as_ref())
                 .map(|style| relative_offset(style, (width, height)))
                 .fold((0.0, 0.0), |sum, own| (sum.0 + own.0, sum.1 + own.1));
-            shift(&mut item.fragment, dx, top + dy);
-            for child in Arc::make_mut(&mut item.fragment.children) {
-                child.translate(0.0, offset);
-            }
+            item.fragment.translate(dx, top + dy);
+            // The content alone goes down.
+            item.fragment.moved.1 += offset;
             item.fragment.border_box.h = total.max(item.natural);
             for mut waiting in item.out_of_flow {
                 waiting.static_x += dx;
@@ -1572,6 +1565,7 @@ impl Engine<'_> {
                         children.push(Fragment::Box(BoxFragment {
                             forgotten: None,
                             adrift: false,
+                            moved: (0.0, 0.0),
                             node: rows[r].node,
                             style: Arc::clone(style),
                             border_box: Rect {
@@ -1594,6 +1588,7 @@ impl Engine<'_> {
                     fragments.push(Fragment::Box(BoxFragment {
                         forgotten: None,
                         adrift: false,
+                        moved: (0.0, 0.0),
                         node: group.node,
                         style: without_borders(style, [true; 4]),
                         border_box: Rect {
