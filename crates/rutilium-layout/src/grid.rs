@@ -774,7 +774,9 @@ impl Engine<'_> {
         let area_rows = i32::try_from(areas.rows.len()).unwrap_or(0);
         let area_columns = i32::try_from(areas.rows.first().map_or(0, Vec::len)).unwrap_or(0);
 
+        let waiting = self.out_of_flow.len();
         let mut items = self.grid_items(style, parent, children, x, y, depth);
+        let waiting = waiting..self.out_of_flow.len();
         items.sort_by_key(|item| item.style.order);
         for item in &mut items {
             let s = Arc::clone(&item.style);
@@ -1107,7 +1109,22 @@ impl Engine<'_> {
                 min_content,
             },
         );
-        (fragments, height.unwrap_or(natural).max(0.0))
+        let content_height = height.unwrap_or(natural).max(0.0);
+        for waiting in &mut self.out_of_flow[waiting] {
+            let justify = match waiting.style.justify_self {
+                Alignment::Normal => style.justify_items,
+                own => own,
+            };
+            let align = match waiting.style.align_self {
+                Alignment::Normal => style.align_items,
+                own => own,
+            };
+            waiting.settled = [
+                crate::Settled::new(justify, false, width),
+                crate::Settled::new(align, false, content_height),
+            ];
+        }
+        (fragments, content_height)
     }
 
     /// Éléments de grille de `children` ; les boîtes hors flux sont mises en
@@ -1166,6 +1183,7 @@ impl Engine<'_> {
                     style: child_style,
                     static_x: x,
                     static_y: y,
+                    settled: Default::default(),
                     depth,
                 });
                 continue;

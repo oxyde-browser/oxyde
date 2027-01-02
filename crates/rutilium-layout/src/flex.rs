@@ -130,7 +130,9 @@ impl Engine<'_> {
             .resolve(width)
             .unwrap_or(0.0);
 
+        let waiting = self.out_of_flow.len();
         let mut items = self.flex_items(style, parent, children, x, y, depth);
+        let waiting = waiting..self.out_of_flow.len();
         items.sort_by_key(|item| item.style.order);
         for item in &mut items {
             // On the only line of a row whose height is set, a stretched
@@ -439,6 +441,20 @@ impl Engine<'_> {
         fragments.extend(placed.into_iter().map(|(_, fragment)| fragment));
 
         let content_height = if row { content_cross } else { content_main };
+        for waiting in &mut self.out_of_flow[waiting] {
+            let alignment = match waiting.style.align_self {
+                Alignment::Normal => style.align_items,
+                own => own,
+            };
+            let (main_room, cross_room) = if row {
+                (width, content_height)
+            } else {
+                (content_height, width)
+            };
+            let main = crate::Settled::new(style.justify_content, reverse, main_room);
+            let cross = crate::Settled::new(alignment, wrap_reverse, cross_room);
+            waiting.settled = if row { [main, cross] } else { [cross, main] };
+        }
         (fragments, content_height.max(0.0))
     }
 
@@ -533,6 +549,7 @@ impl Engine<'_> {
                     style: child_style,
                     static_x: x,
                     static_y: y,
+                    settled: Default::default(),
                     depth,
                 });
                 continue;

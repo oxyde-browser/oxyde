@@ -620,7 +620,50 @@ struct OutOfFlow {
     /// Position statique : celle qu'aurait la boîte dans le flux.
     static_x: f32,
     static_y: f32,
+    /// Where the box stands in the room that its parent gives it, along each
+    /// axis: the static position is the start of that room.
+    settled: [Settled; 2],
     depth: usize,
+}
+
+/// Static alignment of a box out of flow in a flex or grid container: as if it
+/// were the only item there (CSS Flexbox §4.1, CSS Grid §9.2).
+#[derive(Clone, Copy, Default)]
+struct Settled {
+    /// Share of the free space before the box.
+    share: f32,
+    /// The box does not go past the start when it is larger than the room.
+    safe: bool,
+    /// Size of the room.
+    room: f32,
+}
+
+impl Settled {
+    /// Alignment in a room of size `room`; `reversed`: its start is the far
+    /// edge.
+    fn new(alignment: brookite::Alignment, reversed: bool, room: f32) -> Self {
+        use brookite::Alignment as A;
+        let (share, safe) = match alignment {
+            A::Center => (0.5, false),
+            A::SafeCenter | A::SpaceAround | A::SpaceEvenly => (0.5, true),
+            A::End => (1.0, false),
+            A::SafeEnd => (1.0, true),
+            _ => (0.0, false),
+        };
+        // LIMIT: `start`, `end`, `left` and `right` turn around too.
+        let share = if reversed && alignment != A::Baseline {
+            1.0 - share
+        } else {
+            share
+        };
+        Self { share, safe, room }
+    }
+
+    /// Offset of a box that takes `size` of the room, margins included.
+    fn offset(self, size: f32) -> f32 {
+        let free = self.room - size;
+        self.share * if self.safe { free.max(0.0) } else { free }
+    }
 }
 
 /// Résout une hauteur : un pourcentage n'a de sens que si la hauteur du bloc
@@ -1595,6 +1638,10 @@ impl Engine<'_> {
         let Some(style) = self.style(node) else {
             return false;
         };
+        if style.is_out_of_flow() {
+            // It does not break the line that it is in.
+            return false;
+        }
         match style.display {
             Display::Inline => self.has_block_child(node, depth),
             d => is_block_display(d),
@@ -2232,7 +2279,7 @@ impl Engine<'_> {
             }
             (Some(l), None) => cb.x + l + ml,
             (None, Some(r)) => cb.x + cb.w - r - mr - w,
-            (None, None) => item.static_x + ml,
+            (None, None) => item.static_x + ml + item.settled[0].offset(w + ml + mr),
         };
         let y = match (top, bottom) {
             (Some(t), Some(b)) => {
@@ -2245,7 +2292,7 @@ impl Engine<'_> {
             }
             (Some(t), None) => cb.y + t + mt,
             (None, Some(b)) => cb.y + cb.h - b - mb - h,
-            (None, None) => item.static_y + mt,
+            (None, None) => item.static_y + mt + item.settled[1].offset(h + mt + mb),
         };
         let mut fragment = Fragment::Box(fragment);
         if let Fragment::Box(b) = &fragment {
@@ -2659,7 +2706,10 @@ impl Engine<'_> {
             if let Some(child_style) = self.style(child).filter(|s| s.is_out_of_flow()) {
                 // Boîte en ligne à l'origine : sa position statique est dans
                 // la ligne en cours, elle suit donc le texte qui l'entoure.
-                if matches!(child_style.display, Display::Inline | Display::InlineBlock) {
+                // A block is under that line.
+                if !run.is_empty()
+                    || matches!(child_style.display, Display::Inline | Display::InlineBlock)
+                {
                     run.push(child);
                     continue;
                 }
@@ -2668,6 +2718,7 @@ impl Engine<'_> {
                     style: Arc::clone(child_style),
                     static_x: x,
                     static_y: cursor + pending_margin.sum().max(0.0),
+                    settled: Default::default(),
                     depth,
                 };
                 self.out_of_flow.push(item);
@@ -2916,6 +2967,7 @@ impl Engine<'_> {
                         style: child_style,
                         static_x: x + start + dx,
                         static_y: *cursor + pending_margin.sum().max(0.0) + dy,
+                        settled: Default::default(),
                         depth,
                     };
                     if self.inline_holder(&item, parent).is_some() {
@@ -3093,6 +3145,7 @@ impl Engine<'_> {
                 style,
                 static_x,
                 static_y,
+                settled: Default::default(),
                 depth,
             });
             return;
@@ -3489,10 +3542,17 @@ impl Engine<'_> {
             .collect();
         for line in layout.lines() {
             let line_top = line.metrics().block_min_coord;
+            // Whether the line holds something, up to there.
+            let mut begun = false;
             for item in line.items() {
-                let PositionedLayoutItem::InlineBox(placed) = item else {
-                    continue;
+                let placed = match item {
+                    PositionedLayoutItem::InlineBox(placed) => placed,
+                    PositionedLayoutItem::GlyphRun(run) => {
+                        begun |= run.advance() > 0.0;
+                        continue;
+                    }
                 };
+                begun |= placed.id < ANCHOR_BASE || placed.width > 0.0;
                 if placed.id >= ANCHOR_BASE {
                     // Position statique : ce point de la ligne, en haut de sa boîte.
                     let Ok(rank) = usize::try_from(placed.id - ANCHOR_BASE) else {
@@ -3500,8 +3560,18 @@ impl Engine<'_> {
                     };
                     let (dx, dy) = moved.anchors.get(&rank).copied().unwrap_or_default();
                     if let Some(waiting) = self.out_of_flow.get_mut(rank) {
-                        waiting.static_x = x + placed.x + dx;
-                        waiting.static_y = y + line_top + dy;
+                        let inline = matches!(
+                            waiting.style.display,
+                            Display::Inline | Display::InlineBlock
+                        );
+                        (waiting.static_x, waiting.static_y) = if inline {
+                            (x + placed.x + dx, y + line_top + dy)
+                        } else if begun {
+                            // A block would open a line of its own.
+                            (x + dx, y + line.metrics().block_max_coord + dy)
+                        } else {
+                            (x + dx, y + line_top + dy)
+                        };
                     }
                 } else if let Ok(rank) = usize::try_from(placed.id)
                     && let Some(fragment) = boxes.get_mut(rank)
