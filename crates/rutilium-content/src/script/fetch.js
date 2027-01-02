@@ -8,18 +8,21 @@
 //   blobUrlGet(adresse)    -> [octets, type], ou null ;
 //   blobUrlDelete(adresse) ;
 //   toBinary(bytes) and fromBinary(text): an `ArrayBuffer` or a view to a
-//       binary string, and a binary string to a `Uint8Array`.
-// `nativeFetchNow` is the `fetch` of the engine that waits for the answer.
+//       binary string, and a binary string to a `Uint8Array` ;
+// then `isDisturbed` of `streams.js`, and `nativeFetchNow`, the `fetch` of
+// the engine that waits for the answer.
 //
 // Les octets voyagent entre le moteur et ce script sous forme de « chaînes
 // binaires » : un caractère de code 0 à 255 par octet.
 //
-// LIMITES CONNUES : pas de flux (`body` vaut toujours `null`, `Blob.stream`
-// manque) ; `Response.formData()` ne lit que les formulaires encodés dans
+// LIMITES CONNUES : `Response.body` gives its bytes in pieces once all have
+// come, not as they come; `Request.body` is always `null`, and a request
+// cannot send a stream ; `Response.formData()` ne lit que les formulaires encodés dans
 // l'adresse ; les requêtes ne sont pas mises en cache ; `Request.signal`
 // n'interrompt pas une requête déjà partie ; une adresse `blob:` ne se lit
 // que par `fetch`, `XMLHttpRequest` et `Worker` (pas par `<img src>`).
-(function (nativeFetch, blobUrlPut, blobUrlGet, blobUrlDelete, toBinary, fromBinary, nativeFetchNow) {
+(function (nativeFetch, blobUrlPut, blobUrlGet, blobUrlDelete, toBinary, fromBinary,
+  isDisturbed, nativeFetchNow) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -28,6 +31,19 @@
   };
   const tag = (ctor, name) => {
     define(ctor.prototype, Symbol.toStringTag, { value: name, configurable: true });
+  };
+  // Kept from a page that would replace it.
+  const ReadableStream = global.ReadableStream;
+  const PIECE = 65536;
+  const streamOf = (bytes) => {
+    let at = 0;
+    return new ReadableStream({
+      pull(controller) {
+        if (at >= bytes.length) return controller.close();
+        controller.enqueue(bytes.slice(at, at + PIECE));
+        at += PIECE;
+      },
+    });
   };
   const encoder = new global.TextEncoder();
   const decoder = new global.TextDecoder();
@@ -94,6 +110,7 @@
     text() { return Promise.resolve(decoder.decode(blobBytes(this))); }
     arrayBuffer() { return Promise.resolve(blobBytes(this).slice().buffer); }
     bytes() { return Promise.resolve(blobBytes(this).slice()); }
+    stream() { return streamOf(blobBytes(this)); }
   }
   tag(Blob, "Blob");
   expose("Blob", Blob);
@@ -241,17 +258,50 @@
   }
 
   // Méthodes de lecture du corps, communes à `Request` et à `Response`.
+  // `bytes` is null for an empty body, or for that of a response made from a
+  // stream; `stream` is that stream, or the one made when `body` is read.
   const bodies = new WeakMap();
   const bodyOf = (object) => {
     const body = bodies.get(object);
     if (!body) throw new TypeError("receiver expected: a request or a response");
     return body;
   };
+  const isUsed = (body) => body.used || isDisturbed(body.stream) === true;
+  const isTaken = (body) => isUsed(body) || (body.stream !== undefined && body.stream.locked);
+  async function readAll(stream) {
+    const reader = stream.getReader();
+    const pieces = [];
+    let size = 0;
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (!(value instanceof Uint8Array)) {
+        const error = new TypeError("the stream of a body must give Uint8Array chunks");
+        reader.cancel(error).catch(() => {});
+        throw error;
+      }
+      pieces.push(value);
+      size += value.length;
+    }
+    const bytes = new Uint8Array(size);
+    let at = 0;
+    for (const piece of pieces) {
+      bytes.set(piece, at);
+      at += piece.length;
+    }
+    return bytes;
+  }
   function consume(object) {
     const body = bodyOf(object);
-    if (body.used) return Promise.reject(new TypeError("the body has already been read"));
-    if (body.bytes !== null) body.used = true;
-    return Promise.resolve(body.bytes ?? new Uint8Array(0));
+    if (isTaken(body)) return Promise.reject(new TypeError("the body has already been read"));
+    if (body.bytes === null) {
+      if (body.stream === undefined) return Promise.resolve(new Uint8Array(0));
+      body.used = true;
+      return readAll(body.stream);
+    }
+    body.used = true;
+    body.stream?.cancel();
+    return Promise.resolve(body.bytes);
   }
   const bodyMixin = {
     text() { return consume(this).then((bytes) => decoder.decode(bytes)); },
@@ -281,10 +331,18 @@
       define(ctor.prototype, name, { value, writable: true, enumerable: true, configurable: true });
     }
     define(ctor.prototype, "bodyUsed", {
-      get() { return bodyOf(this).used; }, enumerable: true, configurable: true,
+      get() { return isUsed(bodyOf(this)); }, enumerable: true, configurable: true,
     });
     define(ctor.prototype, "body", {
-      get() { bodyOf(this); return null; }, enumerable: true, configurable: true,
+      get() {
+        const body = bodyOf(this);
+        if (ctor === Request) return null;
+        if (body.stream === undefined && body.bytes !== null) {
+          body.stream = streamOf(body.used ? new Uint8Array(0) : body.bytes);
+        }
+        return body.stream ?? null;
+      },
+      enumerable: true, configurable: true,
     });
   };
 
@@ -416,15 +474,19 @@
         throw new TypeError("invalid status text");
       }
       const headers = new global.Headers(init.headers);
-      const extracted = extractBody(body);
-      if (extracted.bytes !== null && NULL_BODY.includes(status)) {
+      const stream = isDisturbed(body) === undefined ? undefined : body;
+      if (stream !== undefined && (stream.locked || isDisturbed(stream))) {
+        throw new TypeError("the stream is locked, or something has read it");
+      }
+      const extracted = stream === undefined ? extractBody(body) : { bytes: null, type: null };
+      if ((extracted.bytes !== null || stream !== undefined) && NULL_BODY.includes(status)) {
         throw new TypeError("a " + status + " response has no body");
       }
       if (extracted.type !== null && !headers.has("content-type")) {
         headers.set("content-type", extracted.type);
       }
       responses.set(this, { status, statusText, headers, type: "default", url: "", redirected: false });
-      bodies.set(this, { bytes: extracted.bytes, used: false });
+      bodies.set(this, { bytes: extracted.bytes, used: false, stream });
     }
     static error() {
       const response = new Response(null);
@@ -457,10 +519,12 @@
     clone() {
       const state = stateOf(this);
       const body = bodyOf(this);
-      if (body.used) throw new TypeError("the body of the response has already been read");
+      if (isTaken(body)) throw new TypeError("the body of the response has already been read");
       const copy = new Response(null, { status: 200 });
+      let stream;
+      if (body.bytes === null && body.stream !== undefined) [body.stream, stream] = body.stream.tee();
       responses.set(copy, { ...state, headers: new global.Headers(state.headers) });
-      bodies.set(copy, { bytes: body.bytes, used: false });
+      bodies.set(copy, { bytes: body.bytes, used: false, stream });
       return copy;
     }
   }
@@ -508,7 +572,8 @@
         status: raw.status, statusText: raw.statusText, headers, type: raw.type, url: raw.url,
         redirected: raw.redirected,
       });
-      bodies.set(response, { bytes: fromBinary(raw.binary()), used: false });
+      const empty = NULL_BODY.includes(raw.status) || raw.type === "opaque";
+      bodies.set(response, { bytes: empty ? null : fromBinary(raw.binary()), used: false });
       return response;
     });
     return new Promise((resolve, reject) => {

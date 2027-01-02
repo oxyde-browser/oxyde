@@ -51,6 +51,7 @@ mod tasks;
 mod tokens;
 mod traversal;
 mod tree;
+mod webgl;
 mod workers;
 
 pub use events::{EventReply, HostEvent};
@@ -213,6 +214,10 @@ struct DomHost {
     frames_scanned: Option<u64>,
     /// Surfaces de dessin des canevas, par index de leur nœud.
     canvases: HashMap<u32, canvas::Surface>,
+    /// WebGL contexts, by surface of their canvas.
+    webgl: HashMap<u32, Box<rutilium_webgl::Context>>,
+    /// Memory that they share.
+    webgl_pool: rutilium_webgl::Pool,
     /// Connexions WebSocket en cours : le rappel du script, par identifiant.
     sockets: HashMap<u64, Value>,
     /// Ordres WebSocket à exécuter par l'embarqueur.
@@ -3049,6 +3054,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             remote_messages: Vec::new(),
             frames_scanned: None,
             canvases: HashMap::new(),
+            webgl: HashMap::new(),
+            webgl_pool: rutilium_webgl::Pool::default(),
             sockets: HashMap::new(),
             socket_commands: Vec::new(),
             workers: 0,
@@ -3223,7 +3230,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     // `Intl` : mise en forme des nombres et des dates selon la langue.
     vm.eval_shared_script(include_str!("script/intl.js"))?;
     // Flux : `ReadableStream`, `WritableStream`, `TransformStream`.
-    vm.eval_shared_script(include_str!("script/streams.js"))?;
+    let is_disturbed = vm.eval_shared_script(include_str!("script/streams.js"))?;
+    vm.add_root(is_disturbed.clone());
     // IndexedDB, kept in memory.
     let factory = vm.eval_shared_script(include_str!("script/indexeddb.js"))?;
     let task = Value::Object(vm.new_function("task", 0, task_serial));
@@ -3312,6 +3320,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("blobUrlDelete", 1, workers::blob_url_delete)),
         bytes_to_text.clone(),
         text_to_bytes.clone(),
+        is_disturbed,
         Value::Object(vm.new_function("fetchNow", 2, fetch_now)),
     ];
     let made = vm.call(&factory, &Value::Undefined, &helpers)?;
@@ -3373,6 +3382,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("canvasMeasure", 2, canvas::measure)),
         bytes_to_text.clone(),
         text_to_bytes.clone(),
+        Value::Object(vm.new_function("loadWebgl", 1, load_webgl)),
     ];
     vm.call(&canvas_script, &Value::Undefined, &helpers)?;
     // `Worker` : son script se lit par le `fetch` du standard.
@@ -3380,6 +3390,14 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
     let create = Value::Object(vm.new_function("createWorker", 4, workers::create_worker));
     vm.call(&workers, &Value::Undefined, &[create])?;
     Ok(())
+}
+
+/// `loadWebgl(tools)`: runs the script of WebGL, which most pages never
+/// need. `tools` is what `canvas.js` lends to it.
+fn load_webgl(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let script = vm.eval_shared_script(include_str!("script/webgl.js"))?;
+    let natives = webgl::natives(vm);
+    vm.call(&script, &Value::Undefined, &[natives, arg(args, 0)])
 }
 
 pub(crate) use frames::FrameDocument;
@@ -3683,6 +3701,7 @@ impl ScriptEngine {
             .chain(h.frames.keys())
             .chain(h.frame_sources.keys())
             .chain(h.canvases.keys())
+            .chain(h.webgl.keys())
             .copied()
             .chain(events::host_listener_nodes(&h.listeners))
             .chain(mutation::observed_nodes(&h.observers));

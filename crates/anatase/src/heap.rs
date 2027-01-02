@@ -8,6 +8,7 @@
 //! emplacement occupé. Un identifiant périmé ne peut pas provoquer d'accès
 //! mémoire invalide : il désigne au pire un autre objet ou l'objet vide.
 
+use std::borrow::Cow;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
@@ -808,6 +809,17 @@ impl BufferData {
                 .map(<[u8]>::to_vec)
                 .unwrap_or_default(),
         }
+    }
+
+    /// The `count` bytes from `start` on, without a copy if they are not
+    /// shared with another agent.
+    pub(crate) fn bytes_at(&self, start: usize, count: usize) -> Option<Cow<'_, [u8]>> {
+        if self.shared.is_some() {
+            let out = self.copy_range(start, count);
+            return (out.len() == count).then_some(Cow::Owned(out));
+        }
+        let end = start.checked_add(count)?;
+        self.bytes.get(start..end).map(Cow::Borrowed)
     }
 
     /// Change la longueur d'un tampon ordinaire ; les octets ajoutés sont
