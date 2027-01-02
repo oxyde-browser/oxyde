@@ -12,6 +12,8 @@
 mod cors;
 #[path = "generated/dom.rs"]
 mod dom_idl;
+#[cfg(test)]
+mod pointer_tests;
 mod pseudo;
 mod sandbox;
 mod script;
@@ -683,6 +685,7 @@ fn same_sheet_sources(doc: &Document, version: u64) -> bool {
         changes.all(|change| match change {
             // A script that edits a sheet changes the state of its element.
             Change::Attribute { node, .. } | Change::State(node) => !source(*node),
+            Change::StyleState(..) => true,
             Change::Text(node) => !in_source(*node),
             Change::Children {
                 parent,
@@ -865,6 +868,11 @@ impl Animations {
         (styles, time)
     }
 
+    /// True if the changes of `doc` may give another style to an element.
+    fn outdated(&self, doc: &Document) -> bool {
+        self.lock().cache.is_outdated(doc)
+    }
+
     /// True if the last styles hang on the size of a container.
     fn asks_containers(&self) -> bool {
         self.lock().cache.asks_containers()
@@ -1006,7 +1014,7 @@ fn fingerprint(doc: &Document, viewport: Viewport) -> u64 {
         doc.node(node).parent.map(NodeId::index).hash(&mut hasher);
         match &doc.node(node).data {
             rutilium_dom::NodeData::Element(element) => {
-                (0u8, &element.name, &element.prefix).hash(&mut hasher);
+                (doc.states(node), &element.name, &element.prefix).hash(&mut hasher);
                 for attribute in &element.attrs {
                     (&attribute.name, &attribute.value).hash(&mut hasher);
                 }
@@ -1018,6 +1026,14 @@ fn fingerprint(doc: &Document, viewport: Viewport) -> u64 {
         }
     }
     hasher.finish()
+}
+
+/// `node` and what is around it as it is shown, shadow trees included, up to
+/// its document.
+fn shown_around(doc: &Document, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    std::iter::successors(Some(node), |node| {
+        doc.flat_parent(*node).or(doc.node(*node).parent)
+    })
 }
 
 /// Feuilles de style utilisables parmi `slots`.
@@ -1812,6 +1828,9 @@ pub struct Page {
     /// Element of a frame's document that the pointer is over, when it is
     /// over a frame drawn by the page.
     hovered_in_frame: Option<NodeId>,
+    /// The elements that match `:hover`, and those that match `:active`.
+    under_pointer: Vec<NodeId>,
+    pressed: Vec<NodeId>,
     /// Nombre de nœuds vivants à partir duquel la page cherche des nœuds
     /// détachés à libérer (voir [`Page::free_detached_nodes`]).
     next_node_sweep: usize,
@@ -1821,6 +1840,9 @@ pub struct Page {
     /// The scripts of the document ran, and the window has not fired `load`
     /// yet.
     load_waits: bool,
+    /// The element that the address names is still to be brought into view;
+    /// where the window was scrolled for it, if it was.
+    reveal: Option<Option<(f32, f32)>>,
     /// Number of the sheet each `<link>` last heard of, by `load` or `error`.
     sheets_told: HashMap<NodeId, u64>,
     /// `<link rel=preload>` elements already told `load`, with the address
@@ -2400,6 +2422,7 @@ impl Page {
             }
         }
         let fonts = collect_fonts(&sheets, &base, Vec::new());
+        let names_a_place = url.fragment().is_some_and(|name| !name.is_empty());
         Self {
             url,
             base,
@@ -2446,9 +2469,12 @@ impl Page {
             copied: None,
             hovered: None,
             hovered_in_frame: None,
+            under_pointer: Vec::new(),
+            pressed: Vec::new(),
             next_node_sweep: NODE_SWEEP_MIN,
             link_events: Vec::new(),
             load_waits: false,
+            reveal: names_a_place.then_some(None),
             sheets_told: HashMap::new(),
             preloads_told: std::collections::HashSet::new(),
             preloads_scanned: None,
@@ -3438,7 +3464,10 @@ impl Page {
     /// page qui n'a aucun script.
     fn ensure_engine(&mut self) {
         if self.engine.is_none() {
-            self.engine = Some(self.new_engine());
+            let mut engine = self.new_engine();
+            engine.set_viewport(self.viewport.width, self.viewport.height);
+            engine.set_layout_env(self.layout_env());
+            self.engine = Some(engine);
         }
     }
 
@@ -3900,6 +3929,8 @@ impl Page {
             .chain(self.script_nodes.iter())
             .chain(self.hovered.iter())
             .chain(self.hovered_in_frame.iter())
+            .chain(&self.under_pointer)
+            .chain(&self.pressed)
             .copied()
             .chain(self.frames.iter().map(|frame| frame.element))
             .collect();
@@ -4171,7 +4202,11 @@ impl Page {
     /// Élément visé par un événement de souris au point (`x`, `y`) de la
     /// page : celui sous le pointeur, ou celui qui contient le texte visé.
     fn mouse_target(&self, x: f32, y: f32) -> Option<NodeId> {
-        let node = self.node_at(x, y)?;
+        self.element_around(self.node_at(x, y)?)
+    }
+
+    /// `node` if it is an element, or the one around it.
+    fn element_around(&self, node: NodeId) -> Option<NodeId> {
         std::iter::once(node)
             .chain(self.doc.ancestors(node))
             .find(|n| self.doc.element(*n).is_some())
@@ -4206,29 +4241,92 @@ impl Page {
     /// sont rejoints (et de leurs équivalents `pointer…`). Renvoie `true`
     /// si la page doit être redessinée.
     ///
-    /// Une page sans script ne reçoit rien : personne n'écoute.
+    /// Une page sans script ne reçoit rien : personne n'écoute. The elements
+    /// under the pointer match `:hover`.
     ///
-    /// LIMITES : `:hover` ne suit pas le pointeur ; la sortie du pointeur
-    /// hors de la page n'est pas signalée ; `offsetX` et `offsetY` valent
-    /// `pageX` et `pageY` au lieu d'être relatifs à la cible.
+    /// LIMITES : `offsetX` et `offsetY` valent `pageX` et `pageY` au lieu
+    /// d'être relatifs à la cible ; `:hover` does not follow the content that
+    /// moves under a pointer that stays still.
     pub fn mouse_move(&mut self, input: &MouseInput) -> bool {
-        if self.engine.is_none() {
-            return false;
+        self.pointer_to(Some((input.x, input.y)), input)
+    }
+
+    /// The pointer left the page: what it was on hears `mouseout` and
+    /// `mouseleave`, and no longer matches `:hover`. Returns `true` if the page
+    /// is to be drawn again.
+    pub fn mouse_leave(&mut self, input: &MouseInput) -> bool {
+        self.pointer_to(None, input)
+    }
+
+    /// The elements that match `:hover` when the pointer is on `target`: this
+    /// one and those around it, as they are shown, with the control of a label.
+    fn pointed_chain(&self, target: Option<NodeId>) -> Vec<NodeId> {
+        let doc = &self.doc;
+        let mut chain: Vec<NodeId> = target
+            .into_iter()
+            .flat_map(|node| shown_around(doc, node))
+            .filter(|node| doc.element(*node).is_some())
+            .collect();
+        let control = (chain.iter())
+            .find(|node| doc.element(**node).is_some_and(|e| e.is_html("label")))
+            .and_then(|label| script::labeled_control(doc, *label))
+            .filter(|control| !chain.contains(control));
+        chain.extend(control);
+        chain
+    }
+
+    /// Gives the state `flag`, `:hover` or `:active`, to the elements of `new`
+    /// and takes it from the others. The page is only styled again if one of
+    /// its rules looks at that.
+    fn set_pointed(&mut self, flag: u8, new: Vec<NodeId>) {
+        let held = if flag == rutilium_dom::STATE_HOVER {
+            &mut self.under_pointer
+        } else {
+            &mut self.pressed
+        };
+        if *held == new {
+            return;
         }
-        let target = self.mouse_target(input.x, input.y);
+        let old = std::mem::replace(held, new.clone());
+        for node in old.iter().filter(|node| !new.contains(node)) {
+            self.doc.set_state(*node, flag, false);
+        }
+        for node in &new {
+            self.doc.set_state(*node, flag, true);
+        }
+        // The documents of the frames are styled apart.
+        let framed = |list: &[NodeId]| {
+            let root = Some(self.doc.root());
+            (list.iter()).any(|node| shown_around(&self.doc, *node).last() != root)
+        };
+        if !self.dirty && (self.animations.outdated(&self.doc) || framed(&old) || framed(&new)) {
+            self.dirty = true;
+        }
+    }
+
+    /// The pointer goes to the point `at` of the page, or out of it.
+    fn pointer_to(&mut self, at: Option<(f32, f32)>, input: &MouseInput) -> bool {
+        let before = self.dirty;
+        let under = at.and_then(|at| Some((self.node_at(at.0, at.1)?, at)));
+        let target = under.and_then(|(node, _)| self.element_around(node));
+        let inner = under.and_then(|(node, at)| self.frame_target(node, at));
+        let mut chain = self.pointed_chain(target);
+        chain.extend(self.pointed_chain(inner.map(|(node, _)| node)));
+        self.set_pointed(rutilium_dom::STATE_HOVER, chain);
+        if self.engine.is_none() {
+            return self.dirty && !before;
+        }
         let pointer = MouseInput {
             buttons: self.buttons,
             detail: 0,
             ..self.client_input(input)
         };
-        let before = self.dirty;
         let old = self.hovered;
         self.hover(old, target, &pointer);
         self.hovered = target;
         // Over a frame drawn by the page, the pointer moves in the frame's
         // document: its elements are entered and left there, at the point
         // of the frame's own viewport, and the page hears no move.
-        let inner = self.frame_target(input.x, input.y);
         let in_frame = inner.map_or(pointer, |(_, local)| MouseInput {
             x: local.0,
             y: local.1,
@@ -4238,6 +4336,7 @@ impl Page {
         self.hover(old, new, &in_frame);
         self.hovered_in_frame = new;
         match new {
+            _ if at.is_none() => false,
             Some(node) => {
                 self.fire_mouse(&["pointermove", "mousemove"], Some(node), None, &in_frame)
             }
@@ -4284,13 +4383,10 @@ impl Page {
 
     /// Element of the document of a frame under the point (`x`, `y`) of
     /// the page, and that point in the frame's own viewport.
-    fn frame_target(&self, x: f32, y: f32) -> Option<(NodeId, (f32, f32))> {
-        let element = self.node_at(x, y)?;
+    /// `element` is what the page has there.
+    fn frame_target(&self, element: NodeId, (x, y): (f32, f32)) -> Option<(NodeId, (f32, f32))> {
         let (inner, local) = self.frame_node_at(element, x, y)?;
-        let inner = std::iter::once(inner)
-            .chain(self.doc.ancestors(inner))
-            .find(|n| self.doc.element(*n).is_some())?;
-        Some((inner, local))
+        Some((self.element_around(inner)?, local))
     }
 
     /// Bouton `input.button` enfoncé (`down`) ou relâché au point
@@ -4313,21 +4409,31 @@ impl Page {
             self.buttons &= !bit;
             self.released = *input;
         }
-        if self.engine.is_none() {
-            return false;
+        let before = self.dirty;
+        let under = self.node_at(input.x, input.y);
+        let mut target = under.and_then(|node| self.element_around(node));
+        let inner = under.and_then(|node| self.frame_target(node, (input.x, input.y)));
+        if input.button == 0 {
+            let mut chain = Vec::new();
+            if down {
+                chain = self.pointed_chain(target);
+                chain.extend(self.pointed_chain(inner.map(|(node, _)| node)));
+            }
+            self.set_pointed(rutilium_dom::STATE_ACTIVE, chain);
         }
-        let mut target = self.mouse_target(input.x, input.y);
+        if self.engine.is_none() {
+            return self.dirty && !before;
+        }
         let mut pointer = MouseInput {
             buttons: self.buttons,
             ..self.client_input(input)
         };
         // Over a frame drawn by the page, the button is pressed in the
         // frame's document.
-        if let Some((inner, local)) = self.frame_target(input.x, input.y) {
+        if let Some((inner, local)) = inner {
             target = Some(inner);
             (pointer.x, pointer.y) = local;
         }
-        let before = self.dirty;
         let kinds: &[&str] = if down {
             &["pointerdown", "mousedown"]
         } else {
@@ -4633,7 +4739,21 @@ impl Page {
         if engine.take_dirty() {
             self.dom_changed();
         }
-        if prevented { None } else { link }
+        if prevented {
+            return None;
+        }
+        let link = link?;
+        if !script::same_document(&self.url, &link) {
+            return Some(link);
+        }
+        // The link leads to another place of this page.
+        let engine = self.engine.as_mut()?;
+        engine.go_to_fragment(&mut self.doc, &link);
+        self.reveal = None;
+        if engine.take_dirty() {
+            self.dom_changed();
+        }
+        None
     }
 
     /// Titre du document (contenu de `<title>`, blancs normalisés).
@@ -4791,7 +4911,33 @@ impl Page {
         // La sélection aussi : ses points sont ceux de la page.
         self.refresh_selection();
         self.paint_find();
+        self.reveal_fragment();
         true
+    }
+
+    /// Scrolls to the element that the address names, while the page loads and
+    /// what comes moves it, unless the page was scrolled since.
+    fn reveal_fragment(&mut self) {
+        // The scripts still to run come with their own engine.
+        let (Some(last), true) = (self.reveal, self.scripts.is_empty()) else {
+            return;
+        };
+        if last.is_some_and(|last| last != self.scroll_offset()) {
+            self.reveal = None;
+            return;
+        }
+        self.ensure_engine();
+        let env = self.layout_env();
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_viewport(self.viewport.width, self.viewport.height);
+            engine.set_layout_env(env);
+            if engine.scroll_to_fragment(&mut self.doc) {
+                self.reveal = Some(Some(self.scroll_offset()));
+            }
+        }
+        if !self.load_waits && !self.load_is_held() {
+            self.reveal = None;
+        }
     }
 
     /// Rend les éléments `<svg>` de `roots` à la taille de leur boîte de
@@ -6501,6 +6647,55 @@ mod tests {
         assert_eq!(
             body_text(&p),
             "7|text/plain|4|POST|true|text/plain;charset=UTF-8|201|true|1|bonjour|2|[1]|true|TypeError"
+        );
+    }
+
+    #[test]
+    fn bodies_are_read_as_streams_and_made_from_them() {
+        let mut p = page(
+            "<script>
+               const out = [];
+               const name = (e) => e.name;
+               (async () => {
+                 const size = 65536 + 10;
+                 const big = new Response(new Uint8Array(size).fill(7));
+                 out.push(big.body instanceof ReadableStream, big.body === big.body, big.bodyUsed, big.body.locked);
+                 const reader = big.body.getReader();
+                 out.push(big.bodyUsed, await big.text().catch(name));
+                 let read = 0;
+                 for (;;) {
+                   const { done, value } = await reader.read();
+                   if (done) break;
+                   read += value.length;
+                 }
+                 out.push(read === size, big.bodyUsed);
+                 // As the loader of three.js does.
+                 const passed = new Response(new ReadableStream({
+                   start(controller) {
+                     controller.enqueue(new Uint8Array([104, 101]));
+                     controller.enqueue(new Uint8Array([121]));
+                     controller.close();
+                   },
+                 }));
+                 const copy = passed.clone();
+                 out.push(await passed.text(), await copy.text(), passed.bodyUsed, await passed.text().catch(name));
+                 // Looking at `body` does not consume it.
+                 const seen = new Response('seen');
+                 void seen.body;
+                 out.push(await seen.text(), seen.bodyUsed);
+                 const wrong = new Response(new ReadableStream({ start(c) { c.enqueue('text'); c.close(); } }));
+                 out.push(await wrong.text().catch(name));
+                 out.push(new Response(null).body, new Response(null, { status: 204 }).body);
+                 out.push(await new Response(new Blob(['blob']).stream()).text());
+                 document.body.textContent = out.join('|');
+               })();
+             </script>",
+        );
+        p.run_scripts();
+        assert_eq!(
+            body_text(&p),
+            "true|true|false|false|false|TypeError|true|true|hey|hey|true|TypeError|seen|true|\
+             TypeError|||blob"
         );
     }
 
@@ -9849,6 +10044,62 @@ mod tests {
     }
 
     #[test]
+    fn scripts_read_backgrounds_shadows_and_spacing() {
+        let mut p = page(
+            "<body><div id=a style='background:linear-gradient(red,blue) no-repeat 50% 10px / cover;
+               box-shadow:1px 2px red;letter-spacing:2px;text-indent:10%'></div><p id=b></p>
+             <script>
+               const read = (id, names) => {
+                 const style = getComputedStyle(document.getElementById(id));
+                 return names.map((name) => style[name]).join('|');
+               };
+               document.body.setAttribute('data-out', read('a', ['backgroundImage',
+                 'backgroundPosition', 'backgroundSize', 'backgroundRepeat', 'boxShadow',
+                 'letterSpacing', 'textIndent']));
+               document.body.setAttribute('data-none', read('b', ['backgroundImage', 'boxShadow',
+                 'letterSpacing', 'verticalAlign']));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        let attribute = |name| doc.element(body).and_then(|body| body.attr(name));
+        assert_eq!(
+            attribute("data-out"),
+            Some(
+                "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))|50% 10px|cover|no-repeat|\
+                 rgb(255, 0, 0) 1px 2px 0px 0px|2px|10%"
+            )
+        );
+        assert_eq!(attribute("data-none"), Some("none|none|normal|baseline"));
+    }
+
+    #[test]
+    fn a_style_read_before_an_animation_is_read_again_after() {
+        let mut p = page(
+            "<body><div id=a></div><script>
+               const a = document.getElementById('a');
+               const out = [getComputedStyle(a).opacity, a.offsetWidth >= 0];
+               const anim = a.animate({ opacity: [0, 1] }, { duration: 100, fill: 'both' });
+               for (const time of [50, 25]) {
+                 anim.currentTime = time;
+                 out.push(getComputedStyle(a).opacity);
+               }
+               anim.cancel();
+               out.push(getComputedStyle(a).opacity);
+               document.body.setAttribute('data-out', out.join(' '));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some("1 true 0.5 0.25 1")
+        );
+    }
+
+    #[test]
     fn svg_paint_properties_cascade_and_are_read_back() {
         let mut p = page(
             "<body><style>.i { fill: currentColor; stroke: url(#g) red; stroke-width: 2px }</style>
@@ -11331,6 +11582,101 @@ mod tests {
                 .get(&canvas)
                 .is_some_and(|image| image.width() == 40)
         );
+    }
+
+    #[test]
+    fn webgl_draws_reads_back_and_shows_in_the_page() {
+        let mut text = TextContext::new();
+        let mut p = page(
+            "<body style='margin:0'><canvas id=c width=40 height=20></canvas>
+             <canvas id=d width=8 height=8></canvas><script>
+               const out = [];
+               const c = document.getElementById('c');
+               const gl = c.getContext('webgl', { antialias: false, preserveDrawingBuffer: true });
+               out.push(gl instanceof WebGLRenderingContext, gl === c.getContext('webgl'),
+                 c.getContext('2d'), c.getContext('webgl2'), gl.canvas === c);
+               const build = (gl, vertex, fragment) => {
+                 const program = gl.createProgram();
+                 for (const [kind, text] of [[gl.VERTEX_SHADER, vertex], [gl.FRAGMENT_SHADER, fragment]]) {
+                   const shader = gl.createShader(kind);
+                   gl.shaderSource(shader, text);
+                   gl.compileShader(shader);
+                   gl.attachShader(program, shader);
+                 }
+                 gl.linkProgram(program);
+                 return program;
+               };
+               const program = build(gl, 'attribute vec2 p; varying vec2 at; void main() { at = p; gl_Position = vec4(p, 0, 1); }',
+                 'precision mediump float; uniform vec4 tint; uniform sampler2D map; varying vec2 at; void main() { gl_FragColor = at.x < 0.0 ? tint : texture2D(map, vec2(0.5)); }');
+               out.push(gl.getProgramParameter(program, gl.LINK_STATUS));
+               gl.useProgram(program);
+               gl.bindBuffer(gl.ARRAY_BUFFER, gl.createBuffer());
+               gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 3, -1, -1, 3]), gl.STATIC_DRAW);
+               const place = gl.getAttribLocation(program, 'p');
+               gl.enableVertexAttribArray(place);
+               gl.vertexAttribPointer(place, 2, gl.FLOAT, false, 0, 0);
+               gl.uniform4f(gl.getUniformLocation(program, 'tint'), 1, 0, 0, 1);
+               // A 2D canvas as a texture.
+               const d = document.getElementById('d');
+               const ctx = d.getContext('2d');
+               ctx.fillStyle = '#00f';
+               ctx.fillRect(0, 0, 8, 8);
+               gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+               gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, d);
+               gl.generateMipmap(gl.TEXTURE_2D);
+               gl.drawArrays(gl.TRIANGLES, 0, 3);
+               const read = (gl, x, y) => {
+                 const pixel = new Uint8Array(4);
+                 gl.readPixels(x, y, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, pixel);
+                 return pixel.join(',');
+               };
+               out.push(read(gl, 5, 5), read(gl, 30, 5), gl.getError());
+               // A WebGL canvas in a 2D canvas.
+               ctx.drawImage(c, 0, 0);
+               out.push([...ctx.getImageData(3, 3, 1, 1).data].join(','), c.toDataURL().length > 100);
+               // Wrong uses: an error, or an exception, and nothing else.
+               gl.bufferData(gl.ARRAY_BUFFER, 4, 1234);
+               out.push(gl.getError() === gl.INVALID_ENUM, gl.getError());
+               try { gl.useProgram({}); } catch (e) { out.push(e.name); }
+               const other = new OffscreenCanvas(4, 4).getContext('webgl2');
+               other.useProgram(program);
+               out.push(other.getError() === gl.INVALID_OPERATION, other instanceof WebGL2RenderingContext);
+               // Vertex array and uniform block of WebGL 2.
+               const second = build(other, `#version 300 es
+                 void main() { gl_Position = vec4(gl_VertexID == 1 ? 3 : -1, gl_VertexID == 2 ? 3 : -1, 0, 1); }`,
+                 `#version 300 es
+                 precision highp float; layout(std140) uniform Look { vec4 color; }; out vec4 o; void main() { o = color; }`);
+               other.useProgram(second);
+               other.bindVertexArray(other.createVertexArray());
+               other.bindBufferBase(other.UNIFORM_BUFFER, 0, other.createBuffer());
+               other.bufferData(other.UNIFORM_BUFFER, new Float32Array([0, 1, 0, 1]), other.STATIC_DRAW);
+               other.uniformBlockBinding(second, other.getUniformBlockIndex(second, 'Look'), 0);
+               other.drawArrays(other.TRIANGLES, 0, 3);
+               out.push(read(other, 2, 2), other.getError());
+               // A lost context.
+               const loss = other.getExtension('WEBGL_lose_context');
+               loss.loseContext();
+               out.push(other.isContextLost(), other.getError() === other.CONTEXT_LOST_WEBGL, other.createBuffer() === null);
+               // A new size clears the image.
+               d.width = 8;
+               document.body.setAttribute('data-out', out.join(' '));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some(
+                "true true   true true 255,0,0,255 0,0,255,255 0 255,0,0,255 true true 0 \
+                 TypeError true true 0,255,0,255 0 true true true"
+            )
+        );
+        // Its image reaches the page.
+        p.update(&mut text, VIEWPORT);
+        let canvas = doc_node(&p, "c");
+        let image = p.canvas_images.get(&canvas).expect("image of the canvas");
+        assert_eq!((image.width(), image.height()), (40, 20));
     }
 
     #[test]

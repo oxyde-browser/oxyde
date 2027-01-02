@@ -3575,11 +3575,25 @@ impl StyleCache {
         self.kept.as_ref().is_some_and(|kept| kept.asks)
     }
 
+    /// Whether the changes of `doc` since the last computation can give
+    /// another style to one of the elements that had one then.
+    pub fn is_outdated(&mut self, doc: &Document) -> bool {
+        let Some(kept) = (self.kept.as_mut()).filter(|kept| kept.document == doc.identity()) else {
+            return true;
+        };
+        kept.stale(doc).is_none_or(|stale| {
+            stale
+                .nodes(doc)
+                .any(|node| matches!(kept.entries.get(node.index()), Some(Some(_))))
+        })
+    }
+
     /// Puts `animator` back to what it was before the last computation, if the
     /// answers of that one are not known to hold.
     pub fn rewind(&mut self, animator: &mut Animator) {
         if let Some(before) = self.before.take() {
             *animator = before;
+            animator.distrust();
             // The styles kept are no longer those the animations come from.
             if let Some(kept) = &mut self.kept {
                 kept.last = None;
@@ -3713,6 +3727,18 @@ impl ChangedSheets {
 }
 
 impl Kept {
+    /// What the changes of `doc`, which is the document of this computation,
+    /// touch since then.
+    fn stale(&mut self, doc: &Document) -> Option<Stale> {
+        let (sheets, viewport) = (&self.sheets, self.prepared.viewport);
+        let dependencies = self
+            .dependencies
+            .get_or_insert_with(|| dependencies_of(sheets, viewport));
+        let entries = &self.entries;
+        let known = |node: NodeId| entries.get(node.index()).is_some_and(Option::is_some);
+        stale_elements(doc, self.version, dependencies, entries.len(), known)
+    }
+
     /// Nothing computed yet with `sheets`.
     fn new(sheets: &[Stylesheet], viewport: Viewport) -> Self {
         Self {
@@ -3888,7 +3914,7 @@ pub fn compute_styles_at(
         Some((animator, now)),
         None,
     );
-    animator.end();
+    animator.end(now);
     map
 }
 
@@ -3927,16 +3953,9 @@ pub fn compute_styles_cached(
     // What the document changed is read with the sheets of the last
     // computation: an element that a sheet since removed no longer reaches
     // is then told by that change.
-    let mut stale = if kept.document == doc.identity() {
-        let entries = &kept.entries;
-        let known = |node: NodeId| entries.get(node.index()).is_some_and(Option::is_some);
-        let dependencies = kept
-            .dependencies
-            .get_or_insert_with(|| dependencies_of(&kept.sheets, viewport));
-        stale_elements(doc, kept.version, dependencies, entries.len(), known)
-    } else {
-        None
-    };
+    let mut stale = (kept.document == doc.identity())
+        .then(|| kept.stale(doc))
+        .flatten();
     if let Some(copies) = copies {
         let changed = kept.change_sheets(author_sheets, &copies);
         if let Some(stale) = &mut stale {
@@ -3953,7 +3972,9 @@ pub fn compute_styles_cached(
         }
     }
     let last = kept.last.take();
-    let animated = animation.as_ref().map(|(animator, _)| &**animator);
+    let animated = animation
+        .as_ref()
+        .map(|(animator, now)| (&**animator, *now));
     let few = last
         .filter(|(_, with)| same && *with == animated.is_some())
         .and_then(|(map, _)| Some((map, Few::of(doc, &kept, stale.as_ref()?, animated)?)));
@@ -3987,7 +4008,7 @@ pub fn compute_styles_cached(
                 .any(|sheet| sheet.has_containers)
                 .then(|| animator.clone());
             if partial {
-                animator.begin_again(doc.len());
+                animator.begin_again(doc.len(), now);
             } else {
                 animator.begin(doc.len());
             }
@@ -3999,7 +4020,7 @@ pub fn compute_styles_cached(
                 Some((&mut *animator, now)),
                 Some(&mut reuse),
             );
-            animator.end();
+            animator.end(now);
             map
         }
         None => cascade(
@@ -4058,7 +4079,12 @@ impl Few {
     const MAX: usize = 512;
 
     /// `None` if all the elements are to be looked at.
-    fn of(doc: &Document, kept: &Kept, stale: &Stale, animator: Option<&Animator>) -> Option<Self> {
+    fn of(
+        doc: &Document,
+        kept: &Kept,
+        stale: &Stale,
+        animation: Option<(&Animator, f64)>,
+    ) -> Option<Self> {
         for change in doc.changes_since(kept.version)? {
             match change {
                 // They can change what a slot shows.
@@ -4067,7 +4093,10 @@ impl Few {
                         return None;
                     }
                 }
-                Change::Attribute { .. } | Change::Text(_) | Change::State(_) => {}
+                Change::Attribute { .. }
+                | Change::Text(_)
+                | Change::State(_)
+                | Change::StyleState(..) => {}
                 // Nothing there has a style, nor gets one from this. With
                 // shadow trees, a slot that leaves lets another one show.
                 Change::Children { parent, .. }
@@ -4077,7 +4106,9 @@ impl Few {
                 Change::Children { .. } | Change::Shadow(_) => return None,
             }
         }
-        let moving = animator.into_iter().flat_map(Animator::followed);
+        let moving = animation
+            .into_iter()
+            .flat_map(|(animator, now)| animator.followed(now));
         // Those whose style hangs on a container, which may have changed.
         let asking = kept
             .entries

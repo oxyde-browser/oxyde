@@ -96,6 +96,8 @@ pub(crate) struct RemotePage {
     /// For a page: the frame of another process whose document holds the
     /// text selection, if it is not the page's own.
     selecting: Option<u32>,
+    /// The frame of another process that the pointer is on.
+    pointed: Option<u32>,
     /// For a page: where the window of that frame is in the page's, as it
     /// was when the selection started.
     select_shift: (f32, f32),
@@ -485,6 +487,7 @@ impl RemotePage {
             copied: None,
             context_expected: false,
             selecting: None,
+            pointed: None,
             select_shift: (0.0, 0.0),
             context_frame: None,
             context: None,
@@ -1280,7 +1283,19 @@ impl RemotePage {
     /// under it: that of a frame of another process, however deep, at the
     /// point of its own window, or this page's.
     fn mouse(&mut self, kind: MouseKind, input: &MouseInput) {
-        if let Some((frame, x, y)) = self.frame_under(input.x, input.y) {
+        let under = match kind {
+            MouseKind::Leave => None,
+            _ => self.frame_under(input.x, input.y),
+        };
+        if matches!(kind, MouseKind::Move | MouseKind::Leave) {
+            // LIMIT: what is around the frame stays under the pointer.
+            let now = under.map(|(frame, ..)| frame);
+            let left = std::mem::replace(&mut self.pointed, now).filter(|old| Some(*old) != now);
+            if let Some(frame) = left.and_then(|frame| self.frames.get_mut(&frame)) {
+                frame.page.mouse(MouseKind::Leave, input);
+            }
+        }
+        if let Some((frame, x, y)) = under {
             if let Some(frame) = self.frames.get_mut(&frame) {
                 frame.page.mouse(kind, &MouseInput { x, y, ..*input });
             }
@@ -1288,7 +1303,7 @@ impl RemotePage {
         }
         // While the page loads, its process reads nothing: the positions
         // the pointer goes through would wait there by the thousand.
-        if kind == MouseKind::Move && !self.loaded {
+        if matches!(kind, MouseKind::Move | MouseKind::Leave) && !self.loaded {
             return;
         }
         self.send(&ToRenderer::Mouse {

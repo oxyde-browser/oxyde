@@ -5,6 +5,7 @@ version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
 publish.workspace = true
 
 [dependencies]
@@ -25,11 +26,13 @@ rutilium-layout.workspace = true
 rutilium-compositor.workspace = true
 rutilium-paint.workspace = true
 rutilium-text.workspace = true
+rutilium-webgl.workspace = true
 sha2 = "0.11"
 # Contours des glyphes, pour le texte du canevas.
 skrifa = "0.44"
 # Dessin du canevas 2D sur le processeur (tout en Rust).
 tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+percent-encoding = "2"
 url = "2"
 
 [dev-dependencies]

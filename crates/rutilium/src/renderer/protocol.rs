@@ -255,6 +255,8 @@ pub(crate) enum MouseKind {
     Down,
     /// Un bouton est relâché.
     Up,
+    /// The pointer left the page.
+    Leave,
 }
 
 impl MouseKind {
@@ -264,6 +266,7 @@ impl MouseKind {
             Self::Move => 0,
             Self::Down => 1,
             Self::Up => 2,
+            Self::Leave => 3,
         }
     }
 
@@ -273,6 +276,7 @@ impl MouseKind {
             0 => Some(Self::Move),
             1 => Some(Self::Down),
             2 => Some(Self::Up),
+            3 => Some(Self::Leave),
             _ => None,
         }
     }
@@ -284,6 +288,7 @@ impl MouseKind {
             Self::Move => page.mouse_move(input),
             Self::Down => page.mouse_button(true, input),
             Self::Up => page.mouse_button(false, input),
+            Self::Leave => page.mouse_leave(input),
         }
     }
 }
@@ -399,7 +404,7 @@ pub(crate) enum ToRenderer {
     /// [`EditAction`] (0 copier, 1 tout sélectionner).
     Edit { action: u8 },
     /// Événement de souris au point (`x`, `y`) de la page : `kind` est un
-    /// [`MouseKind`] (0 déplacement, 1 bouton enfoncé, 2 relâché),
+    /// [`MouseKind`] (0 déplacement, 1 bouton enfoncé, 2 relâché, 3 sortie),
     /// `modifiers` les touches tenues (voir [`pack_modifiers`]).
     Mouse {
         kind: u8,

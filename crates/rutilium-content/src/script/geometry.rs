@@ -43,6 +43,9 @@ pub(super) struct Geometry {
     /// Instant du calcul, si une animation ou une transition y contribuait :
     /// la géométrie ne vaut alors que pour cet instant.
     time: Option<f64>,
+    /// Elements whose animations changed since, which the version of the
+    /// document does not tell.
+    animated: HashSet<NodeId>,
     /// Boîte de bordure de chaque nœud mis en page, en coordonnées de page.
     boxes: HashMap<u32, Rect>,
     /// Rectangle englobant, tel qu'il apparaît dans la fenêtre, de chaque
@@ -298,7 +301,10 @@ fn ensure(vm: &mut Vm) -> Option<&Geometry> {
         if g.version != version && unchanged_for_rendering(doc, g) {
             g.version = version;
         }
-        g.version == version && g.viewport == viewport && (g.time.is_none() || g.time == now)
+        g.version == version
+            && g.viewport == viewport
+            && (g.time.is_none() || g.time == now)
+            && g.animated.is_empty()
     });
     if !fresh {
         let env = h.layout_env.as_ref()?;
@@ -326,6 +332,7 @@ fn ensure(vm: &mut Vm) -> Option<&Geometry> {
             attributes,
             viewport,
             time,
+            animated: HashSet::new(),
             boxes,
             transformed,
             extents,
@@ -514,6 +521,7 @@ fn ensure_frame(vm: &mut Vm, document: NodeId) -> Option<()> {
                 render_version: 0,
                 attributes: Arc::default(),
                 viewport,
+                animated: HashSet::new(),
                 time: None,
                 boxes: HashMap::new(),
                 transformed: HashMap::new(),
@@ -839,6 +847,56 @@ pub(super) fn window_scroll_y(vm: &mut Vm, _this: &Value, _args: &[Value]) -> Js
     Ok(Value::Number(f64::from(y)))
 }
 
+/// `scrollToFragment()`: brings into view the element that the fragment of the
+/// address names, by its `id` or as the `name` of a link; the top of the page
+/// for an empty fragment or `#top`. `true` if there is such a place.
+pub(super) fn scroll_to_fragment(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
+    let (Some(root), Some(h)) = (root_element(vm), host(vm)) else {
+        return Ok(Value::Bool(false));
+    };
+    let fragment = h.url.fragment().unwrap_or_default().to_owned();
+    let decoded = percent_encoding::percent_decode_str(&fragment)
+        .decode_utf8_lossy()
+        .into_owned();
+    let doc = &h.doc;
+    let named = |name: &str| {
+        let all = || std::iter::once(root).chain(doc.descendants(root));
+        let attribute = |node: &NodeId, key: &str| {
+            doc.element(*node).and_then(|element| element.attr(key)) == Some(name)
+        };
+        all().find(|node| attribute(node, "id")).or_else(|| {
+            all().find(|node| {
+                doc.element(*node).is_some_and(|e| e.is_html("a")) && attribute(node, "name")
+            })
+        })
+    };
+    let found = (!fragment.is_empty())
+        .then(|| named(&fragment).or_else(|| named(&decoded)))
+        .flatten();
+    if h.target != found {
+        for (node, on) in h
+            .target
+            .map(|n| (n, false))
+            .into_iter()
+            .chain(found.map(|n| (n, true)))
+        {
+            h.doc.set_state(node, rutilium_dom::STATE_TARGET, on);
+        }
+        h.target = found;
+        h.dirty = true;
+    }
+    if let Some(node) = found {
+        let element = wrap(vm, node);
+        scroll_into_view(vm, &element, &[])?;
+        return Ok(Value::Bool(true));
+    }
+    let top = fragment.is_empty() || decoded.eq_ignore_ascii_case("top");
+    if top {
+        scroll_node(vm, root, Some(0.0), Some(0.0), false);
+    }
+    Ok(Value::Bool(top))
+}
+
 /// `scrollIntoView` : chaque zone défilante qui contient l'élément, puis la
 /// fenêtre, défile pour l'amener en vue — en haut par défaut, en bas avec
 /// `false` ou `{ block: "end" }`, au milieu avec `{ block: "center" }`, et
@@ -1070,17 +1128,30 @@ pub(super) fn property(vm: &mut Vm, node: NodeId, key: &str) -> Option<JsResult>
 
 // ---- getComputedStyle ---------------------------------------------------------------------
 
-fn px(value: f32) -> String {
+pub(super) fn px(value: f32) -> String {
     // Jusqu'à trois décimales, sans zéros inutiles.
     let rounded = (f64::from(value) * 1000.0).round() / 1000.0;
     format!("{rounded}px")
 }
 
-fn color(value: Color) -> String {
+/// A number, to six digits after the point.
+fn plain_number(value: f32) -> String {
+    format!("{}", (f64::from(value) * 1e6).round() / 1e6)
+}
+
+pub(super) fn color(value: Color) -> String {
     if value.a == 255 {
         format!("rgb({}, {}, {})", value.r, value.g, value.b)
     } else {
-        let alpha = (f64::from(value.a) / 255.0 * 1000.0).round() / 1000.0;
+        // Two decimals if they give the same byte, else three (CSSOM).
+        let exact = f64::from(value.a) / 255.0;
+        let short = (exact * 100.0).round() / 100.0;
+        let same = ((short - exact) * 255.0).abs() < 0.5;
+        let alpha = if same {
+            short
+        } else {
+            (exact * 1000.0).round() / 1000.0
+        };
         format!("rgba({}, {}, {}, {alpha})", value.r, value.g, value.b)
     }
 }
@@ -1093,7 +1164,7 @@ fn size(value: Size, base: f32, auto: &str) -> String {
 }
 
 /// Computed value of a radius: a percentage stays one.
-fn radius_text(value: Size) -> String {
+pub(super) fn radius_text(value: Size) -> String {
     match value {
         Size::Percent(percent) => format!("{percent}%"),
         Size::Calc { px, percent } => format!("calc({percent}% + {px}px)"),
@@ -1232,7 +1303,7 @@ fn easings(list: Option<&[brookite::Easing]>) -> String {
 }
 
 /// Text of a position on one axis.
-fn position_text(position: brookite::BgPosition<Size>) -> String {
+pub(super) fn position_text(position: brookite::BgPosition<Size>) -> String {
     let Some(offset) = position.offset else {
         return format!("{}%", position.percent);
     };
@@ -1243,9 +1314,9 @@ fn position_text(position: brookite::BgPosition<Size>) -> String {
         other => (other.resolve(0.0).unwrap_or(0.0), 0.0),
     };
     let (px, percent) = if position.from_end {
-        (-px, 100.0 - percent)
+        (-px, position.percent - percent)
     } else {
-        (px, percent)
+        (px, position.percent + percent)
     };
     if px == 0.0 && percent != 0.0 || matches!(offset, Size::Percent(_)) {
         format!("{percent}%")
@@ -1282,7 +1353,7 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
         "color" => color(style.color),
         "background-color" => color(style.background_color),
         "stop-color" => color(style.stop_color),
-        "stop-opacity" => format!("{}", style.stop_opacity),
+        "stop-opacity" => plain_number(style.stop_opacity),
         "font-size" => px(style.font_size),
         "font-weight" => format!("{}", style.font_weight),
         "font-style" => if style.italic { "italic" } else { "normal" }.to_owned(),
@@ -1450,7 +1521,7 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
         "overscroll-behavior-y" => format!("{:?}", style.overscroll_y).to_ascii_lowercase(),
         "visibility" => format!("{:?}", style.visibility).to_ascii_lowercase(),
         "pointer-events" => if style.pointer_events { "auto" } else { "none" }.to_owned(),
-        "opacity" => format!("{}", style.opacity),
+        "opacity" => plain_number(style.opacity),
         "animation-name" => names(style.animation.as_ref().map(|a| a.names.as_slice()), "none"),
         "animation-duration" => times(style.animation.as_ref().map(|a| a.durations.as_slice())),
         "animation-delay" => times(style.animation.as_ref().map(|a| a.delays.as_slice())),
@@ -1564,9 +1635,9 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
         }
         "stroke-width" => px(style.svg.stroke_width),
         "stroke-dashoffset" => px(style.svg.dash_offset),
-        "fill-opacity" => format!("{}", style.svg.fill_opacity),
-        "stroke-opacity" => format!("{}", style.svg.stroke_opacity),
-        "stroke-miterlimit" => format!("{}", style.svg.miter_limit),
+        "fill-opacity" => plain_number(style.svg.fill_opacity),
+        "stroke-opacity" => plain_number(style.svg.stroke_opacity),
+        "stroke-miterlimit" => plain_number(style.svg.miter_limit),
         "fill-rule" => if style.svg.even_odd {
             "evenodd"
         } else {
@@ -1726,6 +1797,7 @@ fn style_only(vm: &mut Vm, node: NodeId) -> Option<Arc<ComputedStyle>> {
         && geometry.version == version
         && geometry.viewport == viewport
         && (geometry.time.is_none() || geometry.time == now)
+        && holds_for(&h.doc, node, &geometry.animated)
     {
         return geometry.styles.get(node).cloned();
     }
@@ -1733,6 +1805,7 @@ fn style_only(vm: &mut Vm, node: NodeId) -> Option<Arc<ComputedStyle>> {
         cached.version == version
             && cached.viewport == viewport
             && (cached.time.is_none() || cached.time == now)
+            && holds_for(&h.doc, node, &cached.animated)
     });
     if !fresh {
         let env = h.layout_env.as_ref()?;
@@ -1743,10 +1816,32 @@ fn style_only(vm: &mut Vm, node: NodeId) -> Option<Arc<ComputedStyle>> {
             version,
             viewport,
             time,
+            animated: HashSet::new(),
             styles,
         });
     }
     h.styles_only.as_ref()?.styles.get(node).cloned()
+}
+
+/// Whether styles computed before the animations of the elements `animated`
+/// changed are still those of `node`: it is not one of them, nor inside one.
+fn holds_for(doc: &Document, node: NodeId, animated: &HashSet<NodeId>) -> bool {
+    animated.is_empty()
+        || !std::iter::successors(Some(node), |node| {
+            doc.flat_parent(*node).or(doc.node(*node).parent)
+        })
+        .any(|node| animated.contains(&node))
+}
+
+/// The animations of `node` changed: what was computed for it and for what is
+/// inside it no longer holds.
+pub(super) fn forget_style(h: &mut super::DomHost, node: NodeId) {
+    if let Some(styles) = h.styles_only.as_mut() {
+        styles.animated.insert(node);
+    }
+    if let Some(geometry) = h.geometry.as_mut() {
+        geometry.animated.insert(node);
+    }
 }
 
 /// Styles calculés sans mise en page (voir [`style_only`]).
@@ -1754,6 +1849,8 @@ pub(super) struct StylesOnly {
     version: u64,
     viewport: (f32, f32),
     time: Option<f64>,
+    /// As in [`Geometry`].
+    animated: HashSet<NodeId>,
     styles: StyleMap,
 }
 
@@ -1769,6 +1866,16 @@ fn computed_value(vm: &mut Vm, data: u64, name: &str) -> Option<String> {
                 .map(|tokens| brookite::custom::serialize(tokens))
                 .unwrap_or_default(),
         );
+    }
+    if super::backgrounds::NAMES.contains(&name) {
+        let style = style_only(vm, node)?;
+        let h = host(vm)?;
+        let base = url::Url::parse(&super::document_base(&h.doc, &h.url)).ok();
+        let absolute = |raw: &str| {
+            let url = base.as_ref().and_then(|b| crate::style_image_url(raw, b));
+            url.map_or_else(|| raw.to_owned(), |url| url.to_string())
+        };
+        return super::backgrounds::value(&style, name, &absolute);
     }
     if STYLE_ONLY.contains(&name) {
         let style = style_only(vm, node)?;
@@ -1848,7 +1955,15 @@ const COMPUTED_NAMES: &[&str] = &[
     "animation-play-state",
     "animation-timing-function",
     "aspect-ratio",
+    "background-attachment",
+    "background-clip",
     "background-color",
+    "background-image",
+    "background-origin",
+    "background-position-x",
+    "background-position-y",
+    "background-repeat",
+    "background-size",
     "border-bottom-color",
     "border-bottom-left-radius",
     "border-bottom-right-radius",
@@ -1866,6 +1981,7 @@ const COMPUTED_NAMES: &[&str] = &[
     "border-top-style",
     "border-top-width",
     "bottom",
+    "box-shadow",
     "box-sizing",
     "clear",
     "color",
@@ -1889,11 +2005,15 @@ const COMPUTED_NAMES: &[&str] = &[
     "font-weight",
     "height",
     "left",
+    "letter-spacing",
     "line-height",
     "margin-bottom",
     "margin-left",
     "margin-right",
     "margin-top",
+    "mask-image",
+    "mask-position",
+    "mask-size",
     "max-height",
     "max-width",
     "min-height",
@@ -1902,6 +2022,7 @@ const COMPUTED_NAMES: &[&str] = &[
     "object-position",
     "opacity",
     "order",
+    "overflow-wrap",
     "overflow-x",
     "overflow-y",
     "overscroll-behavior-x",
@@ -1927,7 +2048,9 @@ const COMPUTED_NAMES: &[&str] = &[
     "stroke-opacity",
     "stroke-width",
     "text-align",
+    "text-indent",
     "text-overflow",
+    "text-transform",
     "top",
     "transform",
     "transform-origin",
@@ -1937,9 +2060,12 @@ const COMPUTED_NAMES: &[&str] = &[
     "transition-property",
     "transition-timing-function",
     "translate",
+    "vertical-align",
     "visibility",
     "white-space",
     "width",
+    "word-break",
+    "word-spacing",
     "z-index",
     "-webkit-box-orient",
     "-webkit-line-clamp",
