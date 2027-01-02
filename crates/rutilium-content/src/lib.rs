@@ -608,6 +608,7 @@ fn sheet_sources(doc: &Document, base: &Url) -> u64 {
                 doc.sheet_text(node).hash(&mut hasher);
             } else {
                 el.attr("rel").hash(&mut hasher);
+                (el.has_attr("disabled"), is_sheet_off(doc, node)).hash(&mut hasher);
                 el.attr("href")
                     .and_then(|h| base.join(h).ok())
                     .map(|url| url.as_str().to_owned())
@@ -616,6 +617,12 @@ fn sheet_sources(doc: &Document, base: &Url) -> u64 {
         }
     }
     hasher.finish()
+}
+
+/// True if a script turned off the sheet of the `<link>` element `node`, by
+/// `sheet.disabled`: the text it is then given stands for that.
+fn is_sheet_off(doc: &Document, node: NodeId) -> bool {
+    !doc.sheet_text(node).is_empty()
 }
 
 /// The usable style sheets of `doc` and the attributes they read, parsed
@@ -2087,6 +2094,7 @@ fn collect_sheets(
             sheets.push(SheetSlot::Inline(sheet));
         } else if scope.is_none()
             && el.is_html("link")
+            && !el.has_attr("disabled")
             && el
                 .attr("rel")
                 .is_some_and(|r| attr_has_token(r, "stylesheet"))
@@ -2096,7 +2104,12 @@ fn collect_sheets(
             && let Some(target) = el.attr("href").and_then(|h| base.join(h).ok())
         {
             let sheet = take_loaded(&mut loaded, &target, None);
-            let media = brookite::media_attribute(el);
+            let media = if is_sheet_off(doc, node) {
+                // Kept, for a script to turn it on again at once.
+                brookite::MediaList::never()
+            } else {
+                brookite::media_attribute(el)
+            };
             if let Some(sheet) = &sheet {
                 let chain = std::slice::from_ref(&target);
                 let owner = (scope, &media);

@@ -43,6 +43,8 @@ of the version.
 - Cascade layers: `@layer` blocks and statements are sorted by the order in which the sheets first
   name them, whatever the specificity of their rules, and `revert-layer` goes back to the layer
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
+- `disabled` on `<link rel=stylesheet>`, `<style>` and style sheets: a sheet turned off no longer
+  applies. Style sheets wrapped in `<!-- -->` keep their first rule.
 - `text-overflow: ellipsis` and `-webkit-line-clamp`: a title too long for its box, or for the
   lines it is given, ends with “…” instead of being sliced or taking all the room it wants.
   `display: -webkit-box` is understood.

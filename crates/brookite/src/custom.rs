@@ -462,6 +462,8 @@ pub fn serialize(tokens: &[Token]) -> String {
             Token::CloseParen => write!(out, ")"),
             Token::OpenBracket => write!(out, "["),
             Token::CloseBracket => write!(out, "]"),
+            Token::Cdo => write!(out, "<!--"),
+            Token::Cdc => write!(out, "-->"),
             Token::Delim(c) => write!(out, "{c}"),
             // Un `calc()` déjà évalué n'a plus son texte : rien à écrire.
             Token::Calc(_) | Token::Math(_) => Ok(()),

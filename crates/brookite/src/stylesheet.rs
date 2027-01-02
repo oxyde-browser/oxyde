@@ -51,6 +51,16 @@ pub struct MediaQuery {
 pub struct MediaList(Vec<MediaQuery>);
 
 impl MediaList {
+    /// A list that matches no window: that of a sheet turned off.
+    #[must_use]
+    pub fn never() -> Self {
+        Self(vec![MediaQuery {
+            negated: false,
+            type_matches: false,
+            features: Vec::new(),
+        }])
+    }
+
     /// Vrai si la liste s'applique à `viewport`.
     #[must_use]
     pub fn matches(&self, viewport: Viewport) -> bool {
@@ -756,7 +766,8 @@ fn parse_rules(tokens: &[Token], around: &Around, out: &mut Parsed, depth: usize
     let mut i = 0;
     while i < tokens.len() {
         match &tokens[i] {
-            Token::Whitespace | Token::Semicolon | Token::CloseBrace => i += 1,
+            Token::Whitespace => i += 1,
+            Token::Cdo | Token::Cdc if depth == 0 => i += 1,
             Token::AtKeyword(name) => {
                 let end = prelude_end(tokens, i + 1);
                 let prelude = tokens.get(i + 1..end).unwrap_or(&[]);
@@ -804,7 +815,12 @@ fn parse_rules(tokens: &[Token], around: &Around, out: &mut Parsed, depth: usize
                 i = close + 1;
             }
             _ => {
-                let end = prelude_end(tokens, i);
+                let mut end = prelude_end(tokens, i);
+                // Between rules, a `;` does not end a selector: it makes it
+                // invalid, with the block that follows.
+                while tokens.get(end) == Some(&Token::Semicolon) {
+                    end = prelude_end(tokens, end + 1);
+                }
                 if tokens.get(end) != Some(&Token::OpenBrace) {
                     i = end + 1;
                     continue;
@@ -1110,6 +1126,22 @@ mod tests {
         let sheet =
             parse_stylesheet("a { b & & { color: red } c::nope { color: red } d { color: red } }");
         assert_eq!(sheet.rules.len(), 2);
+    }
+
+    #[test]
+    fn a_stray_semicolon_drops_the_next_rule_and_comment_marks_do_not() {
+        let count = |source: &str| parse_stylesheet(source).rules.len();
+        for source in [
+            ";a{top:0}",
+            "x;a{top:0}",
+            "b{};a{top:0}",
+            "@media all{;a{top:0}}",
+        ] {
+            assert_eq!(count(&format!("{source} c{{top:0}}")), count(source) + 1);
+            assert_eq!(count(source), 0, "{source}");
+        }
+        assert_eq!(count("<!-- a{top:0} --> b{top:0} <!--c{top:0}-->"), 3);
+        assert_eq!(count("@nope;a{top:0}"), 1);
     }
 
     #[test]

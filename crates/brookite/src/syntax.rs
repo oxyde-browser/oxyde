@@ -44,6 +44,10 @@ pub enum Token {
     OpenBracket,
     /// `]`
     CloseBracket,
+    /// `<!--`, ignored between rules.
+    Cdo,
+    /// `-->`, ignored between rules.
+    Cdc,
     /// Tout autre caractère.
     Delim(char),
     /// Expression `calc(…)` déjà évaluée : elle remplace, dans la valeur
@@ -274,6 +278,16 @@ impl Lexer<'_> {
                 return Some(Token::Percentage(value));
             }
             return Some(Token::Number(value));
+        }
+        for (mark, token) in [("<!--", Token::Cdo), ("-->", Token::Cdc)] {
+            if mark
+                .chars()
+                .enumerate()
+                .all(|(i, c)| self.peek(i) == Some(c))
+            {
+                self.pos += mark.len();
+                return Some(token);
+            }
         }
         if self.starts_ident() {
             return Some(self.consume_ident_like());
