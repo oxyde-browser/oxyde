@@ -214,6 +214,11 @@ impl Engine<'_> {
                 above.through = false;
                 return;
             }
+            if self.is_table_part(child) {
+                // In an anonymous table, which has no margins.
+                above.through = false;
+                return;
+            }
             if child_style.display == Display::Inline {
                 without_box(&mut child_style);
             }

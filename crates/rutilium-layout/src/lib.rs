@@ -1939,22 +1939,44 @@ impl Engine<'_> {
                 .sum::<f32>()
                 + gaps
         } else {
-            // Les flottants se rangent côte à côte, à côté du reste.
-            let is_float = |c: &Fragment| {
-                matches!(c, Fragment::Box(b)
-                    if b.style.float != brookite::Float::None && !b.style.is_out_of_flow())
-            };
-            let floats: f32 = children
-                .iter()
-                .filter(|c| is_float(c))
-                .map(|c| self.max_content(c, available))
-                .sum();
-            let others = children
-                .iter()
-                .filter(|c| !is_float(c))
-                .map(|c| self.max_content(c, available))
-                .fold(0.0_f32, f32::max);
-            floats + others
+            // Floats stand side by side, and beside the lines and the boxes
+            // that come next, if these do not let them in.
+            let mut widest = 0.0_f32;
+            let (mut left, mut right) = (0.0_f32, 0.0_f32);
+            for child in children {
+                let width = self.max_content(child, available);
+                let Fragment::Box(b) = child else {
+                    widest = widest.max(left + width + right);
+                    (left, right) = (0.0, 0.0);
+                    continue;
+                };
+                if b.style.is_out_of_flow() {
+                    continue;
+                }
+                widest = widest.max(left + right);
+                if matches!(b.style.clear, brookite::Clear::Left | brookite::Clear::Both) {
+                    left = 0.0;
+                }
+                if matches!(
+                    b.style.clear,
+                    brookite::Clear::Right | brookite::Clear::Both
+                ) {
+                    right = 0.0;
+                }
+                match b.style.float {
+                    brookite::Float::Left => left += width,
+                    brookite::Float::Right => right += width,
+                    brookite::Float::None => {
+                        let beside = match b.node {
+                            Some(node) => self.avoids_floats(node, &b.style),
+                            None => b.style.display == Display::Table,
+                        };
+                        widest = widest.max(if beside { left + width + right } else { width });
+                        (left, right) = (0.0, 0.0);
+                    }
+                }
+            }
+            widest.max(left + right)
         }
     }
 
@@ -2158,14 +2180,10 @@ impl Engine<'_> {
                     .node
                     .filter(|_| b.style.grid_container)
                     .and_then(|n| self.grids.get(&n));
-                let table = b
-                    .node
-                    .filter(|_| b.style.display == Display::Table)
-                    .and_then(|n| self.table_sizes.get(&n));
-                let inner = match (grid, table) {
+                let inner = match (grid, self.table_widths(b)) {
                     _ if b.style.contains_width() => 0.0,
                     (Some(tracks), _) => tracks.max_content,
-                    (None, Some((_, max))) => *max,
+                    (None, Some((_, max))) => max,
                     (None, None) => self.max_content_of(&b.style, &b.children, available),
                 };
                 // Le contenu ne descend pas sous `min-width` ni ne dépasse
@@ -2253,7 +2271,34 @@ impl Engine<'_> {
         // `clear` brought down: they do not go through the bottom.
         let mut held = false;
         let mut run: Vec<NodeId> = Vec::new();
-        for child in children {
+        let mut next = 0;
+        while let Some(&child) = children.get(next) {
+            let parts = self.stray_table_parts(&children[next..]);
+            if parts > 0 {
+                self.flush_inline(
+                    &mut run,
+                    style,
+                    node,
+                    x,
+                    &mut cursor,
+                    &mut pending_margin,
+                    (width, height),
+                    depth,
+                    &mut fragments,
+                );
+                (leading, held) = (false, false);
+                let top = cursor + std::mem::take(&mut pending_margin).sum();
+                let parts = children[next..next + parts].to_vec();
+                next += parts.len();
+                if let Some(table) =
+                    self.layout_anonymous_table(style, parts, (x, width), top, depth)
+                {
+                    cursor = table.border_box.y + table.border_box.h;
+                    fragments.push(Fragment::Box(table));
+                }
+                continue;
+            }
+            next += 1;
             // Une boîte hors flux ne prend pas de place : elle attend son bloc
             // conteneur, avec pour position statique le point où elle serait.
             if let Some(child_style) = self.style(child).filter(|s| s.is_out_of_flow()) {
@@ -3901,6 +3946,37 @@ mod tests {
             height("<textarea placeholder=hint></textarea>"),
             height("<textarea></textarea>")
         );
+    }
+
+    #[test]
+    fn cells_without_a_table_stand_side_by_side() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;font-size:0} .c{display:table-cell} .r{display:table-row}
+               u{display:block;width:20px;height:10px} .f{float:left;width:50px;height:5px}</style>
+             <div> <div class=c id=a><u></u></div> <div class=c id=b><u></u><u></u></div> </div>
+             <div><u></u><div class=r id=row><div class=c><u></u></div></div>
+               <div class=c id=under><u></u></div><u id=after></u></div>
+             <div style='float:left;clear:both' id=fitted><div class=f></div>
+               <div class=c><u></u></div><div class=c id=second><u></u></div></div>
+             <div style='float:left;clear:both' id=share>
+               <div class=c style='width:40%'><u></u></div></div>",
+            400.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.x, r.y, r.w, r.h)
+        };
+        assert_eq!(at("a"), (0.0, 0.0, 20.0, 20.0));
+        assert_eq!(at("b"), (20.0, 0.0, 20.0, 20.0));
+        // Two rows of one table, between two blocks.
+        assert_eq!(at("row"), (0.0, 30.0, 20.0, 10.0));
+        assert_eq!(at("under"), (0.0, 40.0, 20.0, 10.0));
+        assert_eq!(at("after"), (0.0, 50.0, 20.0, 10.0));
+        // The table stands beside the float, and both count in the width.
+        assert_eq!(at("fitted"), (0.0, 60.0, 90.0, 10.0));
+        assert_eq!(at("second"), (70.0, 60.0, 20.0, 10.0));
+        // 20 pixels are 40 % of the table.
+        assert_eq!(rect(&doc, &tree, "share").w, 50.0);
     }
 
     #[test]

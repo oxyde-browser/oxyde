@@ -18,7 +18,7 @@
 use std::ops::Range;
 use std::sync::Arc;
 
-use brookite::{BorderStyle, ComputedStyle, Display, Edges, Size, VerticalAlign};
+use brookite::{BorderStyle, ComputedStyle, Display, Edges, Float, Size, VerticalAlign};
 use rutilium_dom::NodeId;
 
 use crate::{BoxFragment, Engine, Fragment, OutOfFlow, Rect, Space, Width, edges_px, fitting, px};
@@ -114,6 +114,33 @@ struct ColumnSizes {
     percent: Vec<f32>,
     /// Vrai si une cellule de la colonne impose une largeur en pixels.
     fixed: Vec<bool>,
+}
+
+impl ColumnSizes {
+    /// Width of a table that has all the room that it wants, with `gaps`
+    /// between its columns: a column in percentage widens the table until its
+    /// content holds in the share that it asks for.
+    fn natural_width(&self, gaps: f32) -> f32 {
+        let mut natural = self.max.iter().sum::<f32>() + gaps;
+        let mut percent_sum = 0.0_f32;
+        let mut rest = 0.0_f32;
+        for (max, percent) in self.max.iter().zip(&self.percent) {
+            if *percent > 0.0 {
+                percent_sum += percent;
+                natural = natural.max(max * 100.0 / percent + gaps);
+            } else {
+                rest += max;
+            }
+        }
+        if percent_sum > 0.0 && rest > 0.0 {
+            natural = natural.max(if percent_sum < 100.0 {
+                rest * 100.0 / (100.0 - percent_sum) + gaps
+            } else {
+                f32::INFINITY
+            });
+        }
+        natural
+    }
 }
 
 /// Ordonnée de la ligne de base de la première ligne de texte de `fragments`.
@@ -282,6 +309,14 @@ fn distribute(sizes: &ColumnSizes, target: f32) -> Vec<f32> {
     widths
 }
 
+/// Whether a box of this kind only stands in a table.
+fn is_table_part(display: Display) -> bool {
+    matches!(
+        display,
+        Display::TableRowGroup | Display::TableRow | Display::TableCell | Display::TableCaption
+    )
+}
+
 impl Engine<'_> {
     /// Children of `node` that have a box, text included.
     fn table_boxes(&self, node: NodeId, depth: usize) -> Vec<NodeId> {
@@ -299,8 +334,7 @@ impl Engine<'_> {
         };
         let mut loose = Vec::new();
         for child in children {
-            let style = self.style(child);
-            if style.is_some_and(|s| s.display == Display::TableCell && !s.is_out_of_flow()) {
+            if self.display_of(child) == Display::TableCell {
                 self.flush_loose(&mut loose, &mut row);
                 row.cells.push(CellSource::Cell(child));
             } else {
@@ -342,8 +376,54 @@ impl Engine<'_> {
         }
     }
 
+    /// `display` of `node` in a table: what floats or is out of flow is not
+    /// a part of it, nor is a `<fieldset>` (HTML §15.3.13).
     fn display_of(&self, node: NodeId) -> Display {
-        self.style(node).map_or(Display::None, |s| s.display)
+        self.style(node).map_or(Display::None, |s| {
+            let fieldset = || {
+                self.doc
+                    .element(node)
+                    .is_some_and(|e| e.is_html("fieldset"))
+            };
+            let outside = s.float != Float::None || s.is_out_of_flow();
+            if is_table_part(s.display) && (outside || fieldset()) {
+                Display::Block
+            } else {
+                s.display
+            }
+        })
+    }
+
+    /// Whether `node` is a part of a table: a cell, a row, a group of them or
+    /// a caption.
+    pub(crate) fn is_table_part(&self, node: NodeId) -> bool {
+        is_table_part(self.display_of(node))
+    }
+
+    /// Whether the percentages of the columns of the table of `node` do not
+    /// widen it: in the cell of a table or in an item of a flex or grid
+    /// container, of automatic width, they would widen the container.
+    fn ignores_percentages(&self, node: NodeId) -> bool {
+        let mut node = node;
+        for _ in 0..crate::MAX_DEPTH {
+            let Some(parent) = self.doc.flat_parent(node) else {
+                return false;
+            };
+            let Some(style) = self.style(parent) else {
+                return false;
+            };
+            if style.flex_container || style.grid_container {
+                return true;
+            }
+            if style.width != Size::Auto || style.is_out_of_flow() {
+                return false;
+            }
+            if self.display_of(parent) == Display::TableCell {
+                return true;
+            }
+            node = parent;
+        }
+        false
     }
 
     /// Rangée faite des enfants de `node`.
@@ -371,6 +451,11 @@ impl Engine<'_> {
     /// Structure du tableau `node` : légendes, puis groupes de rangées avec
     /// l'en-tête (`<thead>`) en premier et le pied (`<tfoot>`) en dernier.
     fn table_source(&self, node: NodeId, depth: usize) -> TableSource {
+        self.table_source_of(self.table_boxes(node, depth), depth)
+    }
+
+    /// Structure of the table made of the boxes `children`.
+    fn table_source_of(&self, children: Vec<NodeId>, depth: usize) -> TableSource {
         fn flush_rows(rows: &mut Vec<RowSource>, groups: &mut Vec<GroupSource>) {
             if !rows.is_empty() {
                 groups.push(GroupSource {
@@ -385,7 +470,7 @@ impl Engine<'_> {
         let mut bodies = Vec::new();
         let mut loose_rows = Vec::new();
         let mut loose_cells = Vec::new();
-        for child in self.table_boxes(node, depth) {
+        for child in children {
             match self.display_of(child) {
                 Display::TableCaption => captions.push(child),
                 Display::TableRowGroup => {
@@ -681,31 +766,16 @@ impl Engine<'_> {
                 let sizes = self.measure_columns(node, &cells, &declared, count, spacing.0, depth);
                 let min_total = sizes.min.iter().sum::<f32>() + gaps;
                 let max_total = sizes.max.iter().sum::<f32>() + gaps;
-                self.table_sizes.insert(node, (min_total, max_total));
+                let natural = sizes.natural_width(gaps);
+                let wished = if natural > max_total && self.ignores_percentages(node) {
+                    max_total
+                } else {
+                    natural
+                };
+                self.table_sizes
+                    .insert(node, (min_total, wished.min(crate::UNLIMITED)));
                 self.table_log.push(node);
-                let width = wanted.unwrap_or_else(|| {
-                    // Une colonne en pourcentage élargit le tableau jusqu'à
-                    // ce que son contenu tienne dans la part demandée.
-                    let mut natural = max_total;
-                    let mut percent_sum = 0.0_f32;
-                    let mut rest = 0.0_f32;
-                    for i in 0..count {
-                        if sizes.percent[i] > 0.0 {
-                            percent_sum += sizes.percent[i];
-                            natural = natural.max(sizes.max[i] * 100.0 / sizes.percent[i] + gaps);
-                        } else {
-                            rest += sizes.max[i];
-                        }
-                    }
-                    if percent_sum > 0.0 && rest > 0.0 {
-                        natural = natural.max(if percent_sum < 100.0 {
-                            rest * 100.0 / (100.0 - percent_sum) + gaps
-                        } else {
-                            f32::INFINITY
-                        });
-                    }
-                    natural.min(available).max(floor)
-                });
+                let width = wanted.unwrap_or_else(|| natural.min(available).max(floor));
                 let width = width.max(min_total).max(floor);
                 (distribute(&sizes, (width - gaps).max(0.0)), width)
             }
@@ -867,6 +937,10 @@ impl Engine<'_> {
                 Size::Percent(p) => percent = p.max(0.0),
                 _ => {}
             }
+            if let Size::Px(v) = style.max_width {
+                let most = outer_width(style, v, extras);
+                (min, max) = (min.min(most), max.min(most));
+            }
             if let Size::Px(v) = style.min_width {
                 min = min.max(outer_width(style, v, extras));
             }
@@ -959,8 +1033,18 @@ impl Engine<'_> {
             host.or_else(|| self.doc.flat_parent(*node))
         });
         let is_table = |node: NodeId| {
-            self.style(node)
-                .is_some_and(|style| style.display == Display::Table)
+            match self.display_of(node) {
+                Display::Table => true,
+                // In an anonymous table.
+                Display::TableCell => {
+                    let parent = self.doc.flat_parent(node);
+                    parent.is_none_or(|parent| {
+                        let display = self.display_of(parent);
+                        display != Display::Table && !is_table_part(display)
+                    })
+                }
+                _ => false,
+            }
         };
         around
             .by_ref()
@@ -999,6 +1083,97 @@ impl Engine<'_> {
             },
             children: Arc::new(children),
         }
+    }
+
+    /// Number of the first boxes of `children` that go in one anonymous table
+    /// (CSS 2 §17.2.1): parts of a table that are not in one, whatever spaces
+    /// and boxes out of flow there are between them.
+    pub(crate) fn stray_table_parts(&self, children: &[NodeId]) -> usize {
+        let mut count = 0;
+        for (i, child) in children.iter().enumerate() {
+            match self.style(*child) {
+                // The first one is a part of the table.
+                style if count == 0 && style.is_none_or(|s| s.is_out_of_flow()) => break,
+                Some(style) if style.is_out_of_flow() => {}
+                Some(_) if self.is_table_part(*child) => count = i + 1,
+                None if self.is_blank(*child) => {}
+                _ => break,
+            }
+        }
+        count
+    }
+
+    /// Lays out `parts` in an anonymous table, in a container of style
+    /// `style`, at `top` or under the floats that leave it too little room.
+    pub(crate) fn layout_anonymous_table(
+        &mut self,
+        style: &ComputedStyle,
+        parts: Vec<NodeId>,
+        (x, width): (f32, f32),
+        top: f32,
+        depth: usize,
+    ) -> Option<BoxFragment> {
+        // The table is known by its first part: see `table_widths`.
+        let node = *parts.first()?;
+        let mut style = ComputedStyle::inherit_from(style);
+        style.display = Display::Table;
+        let style = Arc::new(style);
+        let (mut top, mut left, mut right) = self.float_fit(top, 1.0, 0.0, x, width);
+        let source = self.table_source_of(parts.clone(), depth);
+        let mut inner = self.plan_table(node, &style, source, None, right - left, 0.0, depth);
+        if inner > right - left {
+            let room = right - left;
+            (top, left, right) = self.float_fit(top, 1.0, inner, x, width);
+            if right - left > room {
+                let source = self.table_source_of(parts, depth);
+                inner = self.plan_table(node, &style, source, None, right - left, 0.0, depth);
+            }
+        }
+        // The cells have a context of their own.
+        let floats = std::mem::take(&mut self.floats);
+        let (children, height) = self.layout_table(node, left, top, inner, None, depth);
+        self.floats = floats;
+        Some(BoxFragment {
+            forgotten: None,
+            node: None,
+            style,
+            border_box: Rect {
+                x: left,
+                y: top,
+                w: inner,
+                h: height,
+            },
+            children: Arc::new(children),
+        })
+    }
+
+    /// Smallest and largest widths of the content of the table `b`; `None`
+    /// for another box.
+    pub(crate) fn table_widths(&self, b: &BoxFragment) -> Option<(f32, f32)> {
+        if b.style.display != Display::Table {
+            return None;
+        }
+        let Some(node) = b.node else {
+            return self.anonymous_table_widths(&b.children);
+        };
+        self.table_sizes.get(&node).copied()
+    }
+
+    /// The same for an anonymous table of which these are groups, rows or
+    /// cells.
+    fn anonymous_table_widths(&self, parts: &[Fragment]) -> Option<(f32, f32)> {
+        parts.iter().find_map(|part| {
+            let Fragment::Box(b) = part else {
+                return None;
+            };
+            let known = b.node.and_then(|node| self.table_sizes.get(&node).copied());
+            known.or_else(|| match b.style.display {
+                Display::TableRowGroup | Display::TableRow => {
+                    self.anonymous_table_widths(&b.children)
+                }
+                _ => None,
+            })
+        })
     }
 
     /// Rangée hors de tout tableau : elle forme un tableau anonyme.

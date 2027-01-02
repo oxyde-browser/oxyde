@@ -1039,12 +1039,8 @@ impl Engine<'_> {
                 }
                 let pad = edges_px(b.style.padding, 0.0);
                 let bw = b.style.border_widths();
-                let table = b
-                    .node
-                    .filter(|_| b.style.display == brookite::Display::Table)
-                    .and_then(|n| self.table_sizes.get(&n));
-                let inner = match table {
-                    Some((min, _)) => *min,
+                let inner = match self.table_widths(b) {
+                    Some((min, _)) => min,
                     None => self.min_content_of(b.node, &b.style, &b.children),
                 };
                 let extras = pad.left + pad.right + bw.left + bw.right;
