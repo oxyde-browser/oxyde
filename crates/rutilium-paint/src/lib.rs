@@ -1399,9 +1399,10 @@ fn paint_flow(
                 list.holders.push(inner);
                 paint_flow(list, &b.children, phase, images, frames);
                 list.holders.pop();
+                // Nothing inside, and no scrollbar: only what closes the rest.
                 let empty = list.items.len() == open;
                 close_content(list, b, phase == Phase::Foreground);
-                if empty && (phase != Phase::Foreground || scroller_of(b).is_none()) {
+                if empty && list.items.len() - open == open - start {
                     list.items.truncate(start);
                 }
             }
@@ -2411,6 +2412,63 @@ mod tests {
     }
 
     #[test]
+    fn boxes_are_painted_in_the_phases_of_their_stacking_context() {
+        for (body, expected) in [
+            // A float over the blocks that follow, even nested.
+            (
+                "<i class=f><b class=c1></b></i><div><b class=c2></b></div>",
+                "21",
+            ),
+            // Items and inline blocks over the blocks and the floats.
+            (
+                "<div style='display:flex'><b class=c1></b></div><i class='f c2'></i>\
+                 <i class=c3></i>",
+                "321",
+            ),
+            // `z-index: auto` does not hold the boxes inside.
+            (
+                "<div class='r c1'><b class='r c2' style='z-index:-1'></b></div>\
+                 <i class=c3></i>",
+                "231",
+            ),
+            (
+                "<div class='r c1' style='z-index:0'><b class='r c2' style='z-index:-1'></b></div>\
+                 <i class=c3></i>",
+                "312",
+            ),
+            // A translucent box is a stacking context.
+            ("<i class=c1 style='opacity:.5'></i><i class=c2></i>", "21"),
+            // A fixed box stays in the order of the context of its element.
+            (
+                "<div class='r c1' style='z-index:1'><b class=c2 style='position:fixed;z-index:9'></b>\
+                 </div><i class='r c3' style='z-index:2'></i>",
+                "123",
+            ),
+            // Unseen with the box around its element.
+            (
+                "<div style='opacity:0'><b class='a c1'></b></div><i class=c2></i>",
+                "2",
+            ),
+        ] {
+            let list = paint_html(&format!(
+                "<style>body{{margin:0}} i,b{{display:block;width:20px;height:20px}}\
+                 .f{{float:left}} .r{{position:relative}} .a{{position:absolute}}\
+                 .c1{{background:#010101}} .c2{{background:#020202}} .c3{{background:#030303}}\
+                 </style>{body}"
+            ));
+            let order: String = list
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    DisplayItem::Rect { color, .. } if color.r < 9 => Some(color.r.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(order, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn a_mask_is_painted_in_its_own_layer() {
         let list = paint_html(
             "<style>body{margin:0} i{display:block;width:20px;height:20px;background:#010101}
@@ -2431,10 +2489,12 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // Le second élément vise un `<mask>` de SVG, non géré : il reste peint.
+        // Le second élément vise un `<mask>` de SVG, non géré : il reste peint,
+        // before the first one, which is a stacking context.
         assert_eq!(
             order,
             [
+                "fond",
                 "calque",
                 "fond",
                 "masque",
@@ -2442,8 +2502,7 @@ mod tests {
                 "dégradé",
                 "fin",
                 "fin",
-                "fin",
-                "fond"
+                "fin"
             ]
         );
     }
