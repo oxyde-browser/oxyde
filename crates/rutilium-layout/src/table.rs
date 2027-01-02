@@ -1552,6 +1552,7 @@ impl Engine<'_> {
                     style,
                     static_x: grid_x,
                     static_y: *top,
+                    settled: Default::default(),
                     depth,
                 });
             }

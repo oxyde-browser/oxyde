@@ -327,14 +327,25 @@ pub enum Alignment {
     Normal,
     /// `stretch`
     Stretch,
-    /// `flex-start`, `start`, `self-start`, `left`
+    /// `start`, `self-start`
     Start,
-    /// `flex-end`, `end`, `self-end`, `right`
+    /// `end`, `self-end`
     End,
+    /// `flex-start`: the start, or the end where the flex container turns
+    /// that axis around.
+    FlexStart,
+    /// `flex-end`
+    FlexEnd,
+    /// `left`
+    Left,
+    /// `right`
+    Right,
     /// `center`
     Center,
     /// `safe end`: the end, or the start if the content would overflow.
     SafeEnd,
+    /// `safe flex-end`
+    SafeFlexEnd,
     /// `safe center`
     SafeCenter,
     /// `baseline`
@@ -352,6 +363,7 @@ impl Alignment {
         if let Some(position) = word.strip_prefix("safe ") {
             return match Self::parse(position) {
                 Self::End => Self::SafeEnd,
+                Self::FlexEnd => Self::SafeFlexEnd,
                 Self::Center => Self::SafeCenter,
                 other => other,
             };
@@ -360,14 +372,46 @@ impl Alignment {
             // LIMIT: baselines are not aligned with one another.
             "last baseline" => Self::End,
             "stretch" => Self::Stretch,
-            "flex-start" | "start" | "self-start" | "left" => Self::Start,
-            "flex-end" | "end" | "self-end" | "right" => Self::End,
+            "start" | "self-start" => Self::Start,
+            "end" | "self-end" => Self::End,
+            "flex-start" => Self::FlexStart,
+            "flex-end" => Self::FlexEnd,
+            "left" => Self::Left,
+            "right" => Self::Right,
             "center" => Self::Center,
             "baseline" => Self::Baseline,
             "space-between" => Self::SpaceBetween,
             "space-around" => Self::SpaceAround,
             "space-evenly" => Self::SpaceEvenly,
             _ => Self::Normal,
+        }
+    }
+
+    /// That of `align-self`: `normal` is not that of the
+    /// container, as `auto` is, and does what `stretch` does.
+    fn parse_self(word: &str) -> Self {
+        if word == "normal" {
+            Self::Stretch
+        } else {
+            Self::parse(word)
+        }
+    }
+
+    /// The same alignment with [`Self::Start`] and [`Self::End`] as the only
+    /// sides, along an axis that is `horizontal` or not. `reversed`: the flex
+    /// container turns the axis around, and its start is the far side.
+    #[must_use]
+    pub fn along(self, horizontal: bool, reversed: bool) -> Self {
+        match self {
+            Self::FlexStart => Self::Start,
+            Self::FlexEnd => Self::End,
+            Self::SafeFlexEnd => Self::SafeEnd,
+            // Across the other axis, both mean the start.
+            Self::Right if horizontal => Self::End.along(horizontal, reversed),
+            Self::Left | Self::Right => Self::Start.along(horizontal, reversed),
+            Self::Start if reversed => Self::End,
+            Self::End | Self::SafeEnd if reversed => Self::Start,
+            other => other,
         }
     }
 }
@@ -2322,7 +2366,7 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
         }
         Longhand::JustifyContent => style.justify_content = Alignment::parse(ident),
         Longhand::AlignItems => style.align_items = Alignment::parse(ident),
-        Longhand::AlignSelf => style.align_self = Alignment::parse(ident),
+        Longhand::AlignSelf => style.align_self = Alignment::parse_self(ident),
         Longhand::AlignContent => {
             // As in Chromium, whole lines or rows do not go to the end.
             style.align_content = match ident {

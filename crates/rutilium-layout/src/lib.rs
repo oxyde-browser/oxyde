@@ -620,7 +620,53 @@ struct OutOfFlow {
     /// Position statique : celle qu'aurait la boîte dans le flux.
     static_x: f32,
     static_y: f32,
+    /// Where the box stands in the room that its parent gives it, along each
+    /// axis: the static position is the start of that room.
+    settled: [Settled; 2],
     depth: usize,
+}
+
+/// Static alignment of a box out of flow in a flex or grid container: as if it
+/// were the only item there (CSS Flexbox §4.1, CSS Grid §9.2).
+#[derive(Clone, Copy, Default)]
+struct Settled {
+    /// Share of the free space before the box.
+    share: f32,
+    /// The box does not go out of its containing block.
+    safe: bool,
+    /// Size of the room.
+    room: f32,
+}
+
+impl Settled {
+    /// Alignment in a room of size `room`, along an axis that the container
+    /// may turn around (see [`brookite::Alignment::along`]).
+    fn new(alignment: brookite::Alignment, horizontal: bool, reversed: bool, room: f32) -> Self {
+        use brookite::Alignment as A;
+        let safe = matches!(alignment, A::SafeCenter | A::SafeEnd | A::SafeFlexEnd);
+        let share = match alignment.along(horizontal, reversed) {
+            A::Center | A::SafeCenter | A::SpaceAround | A::SpaceEvenly => 0.5,
+            A::End | A::SafeEnd => 1.0,
+            _ => 0.0,
+        };
+        // A lone baseline is at the top, whatever the direction.
+        let share = if reversed && alignment != A::Baseline {
+            1.0 - share
+        } else {
+            share
+        };
+        Self { share, safe, room }
+    }
+
+    /// Place of a box that takes `size` of the room, margins included; the
+    /// room starts at `start`, and the containing block goes `from` … `to`.
+    fn place(self, size: f32, start: f32, (from, to): (f32, f32)) -> f32 {
+        let place = start + self.share * (self.room - size);
+        if self.safe && (place < from || place + size > to) {
+            return place.min(to - size).max(from);
+        }
+        place
+    }
 }
 
 /// Résout une hauteur : un pourcentage n'a de sens que si la hauteur du bloc
@@ -1595,6 +1641,10 @@ impl Engine<'_> {
         let Some(style) = self.style(node) else {
             return false;
         };
+        if style.is_out_of_flow() {
+            // It does not break the line that it is in.
+            return false;
+        }
         match style.display {
             Display::Inline => self.has_block_child(node, depth),
             d => is_block_display(d),
@@ -2052,16 +2102,16 @@ impl Engine<'_> {
     /// Inline element, in the lines of the block `parent`, that is the
     /// containing block of the box out of flow `item` (CSS 2 §10.1).
     fn inline_holder(&self, item: &OutOfFlow, parent: NodeId) -> Option<NodeId> {
-        if item.style.position == Position::Fixed {
-            return None;
-        }
+        let fixed = item.style.position == Position::Fixed;
         std::iter::successors(self.doc.flat_parent(item.node), |around| {
             self.doc.flat_parent(*around)
         })
         .take_while(|around| *around != parent)
         .find(|around| {
-            self.style(*around)
-                .is_some_and(|style| style.display == Display::Inline && style.is_positioned())
+            self.style(*around).is_some_and(|style| {
+                style.display == Display::Inline
+                    && (style.is_positioned() && !fixed || style.filter.is_some())
+            })
         })
     }
 
@@ -2232,7 +2282,9 @@ impl Engine<'_> {
             }
             (Some(l), None) => cb.x + l + ml,
             (None, Some(r)) => cb.x + cb.w - r - mr - w,
-            (None, None) => item.static_x + ml,
+            (None, None) => {
+                ml + item.settled[0].place(w + ml + mr, item.static_x, (cb.x, cb.x + cb.w))
+            }
         };
         let y = match (top, bottom) {
             (Some(t), Some(b)) => {
@@ -2245,7 +2297,9 @@ impl Engine<'_> {
             }
             (Some(t), None) => cb.y + t + mt,
             (None, Some(b)) => cb.y + cb.h - b - mb - h,
-            (None, None) => item.static_y + mt,
+            (None, None) => {
+                mt + item.settled[1].place(h + mt + mb, item.static_y, (cb.y, cb.y + cb.h))
+            }
         };
         let mut fragment = Fragment::Box(fragment);
         if let Fragment::Box(b) = &fragment {
@@ -2659,7 +2713,10 @@ impl Engine<'_> {
             if let Some(child_style) = self.style(child).filter(|s| s.is_out_of_flow()) {
                 // Boîte en ligne à l'origine : sa position statique est dans
                 // la ligne en cours, elle suit donc le texte qui l'entoure.
-                if matches!(child_style.display, Display::Inline | Display::InlineBlock) {
+                // A block is under that line.
+                if !run.is_empty()
+                    || matches!(child_style.display, Display::Inline | Display::InlineBlock)
+                {
                     run.push(child);
                     continue;
                 }
@@ -2668,6 +2725,7 @@ impl Engine<'_> {
                     style: Arc::clone(child_style),
                     static_x: x,
                     static_y: cursor + pending_margin.sum().max(0.0),
+                    settled: Default::default(),
                     depth,
                 };
                 self.out_of_flow.push(item);
@@ -2904,18 +2962,25 @@ impl Engine<'_> {
                     // It would be on a line of its own, if it is inline.
                     let inline =
                         matches!(child_style.display, Display::Inline | Display::InlineBlock);
-                    let start = match style.text_align {
-                        TextAlign::Center | TextAlign::WebkitCenter if inline => width / 2.0,
-                        TextAlign::Right | TextAlign::WebkitRight | TextAlign::End if inline => {
-                            width
+                    let top = *cursor + pending_margin.sum().max(0.0);
+                    let static_x = if inline {
+                        let (left, right) = self.float_band(top, top + 1.0, x, width);
+                        match style.text_align {
+                            TextAlign::Center | TextAlign::WebkitCenter => {
+                                f32::midpoint(left, right)
+                            }
+                            TextAlign::Right | TextAlign::WebkitRight | TextAlign::End => right,
+                            _ => left,
                         }
-                        _ => 0.0,
+                    } else {
+                        x
                     };
                     let item = OutOfFlow {
                         node: n,
                         style: child_style,
-                        static_x: x + start + dx,
-                        static_y: *cursor + pending_margin.sum().max(0.0) + dy,
+                        static_x: static_x + dx,
+                        static_y: top + dy,
+                        settled: Default::default(),
                         depth,
                     };
                     if self.inline_holder(&item, parent).is_some() {
@@ -3093,6 +3158,7 @@ impl Engine<'_> {
                 style,
                 static_x,
                 static_y,
+                settled: Default::default(),
                 depth,
             });
             return;
@@ -3489,10 +3555,17 @@ impl Engine<'_> {
             .collect();
         for line in layout.lines() {
             let line_top = line.metrics().block_min_coord;
+            // Whether the line holds something, up to there.
+            let mut begun = false;
             for item in line.items() {
-                let PositionedLayoutItem::InlineBox(placed) = item else {
-                    continue;
+                let placed = match item {
+                    PositionedLayoutItem::InlineBox(placed) => placed,
+                    PositionedLayoutItem::GlyphRun(run) => {
+                        begun |= run.advance() > 0.0;
+                        continue;
+                    }
                 };
+                begun |= placed.id < ANCHOR_BASE || placed.width > 0.0;
                 if placed.id >= ANCHOR_BASE {
                     // Position statique : ce point de la ligne, en haut de sa boîte.
                     let Ok(rank) = usize::try_from(placed.id - ANCHOR_BASE) else {
@@ -3500,8 +3573,18 @@ impl Engine<'_> {
                     };
                     let (dx, dy) = moved.anchors.get(&rank).copied().unwrap_or_default();
                     if let Some(waiting) = self.out_of_flow.get_mut(rank) {
-                        waiting.static_x = x + placed.x + dx;
-                        waiting.static_y = y + line_top + dy;
+                        let inline = matches!(
+                            waiting.style.display,
+                            Display::Inline | Display::InlineBlock
+                        );
+                        (waiting.static_x, waiting.static_y) = if inline {
+                            (x + placed.x + dx, y + line_top + dy)
+                        } else if begun {
+                            // A block would open a line of its own.
+                            (x + dx, y + line.metrics().block_max_coord + dy)
+                        } else {
+                            (x + dx, y + line_top + dy)
+                        };
                     }
                 } else if let Ok(rank) = usize::try_from(placed.id)
                     && let Some(fragment) = boxes.get_mut(rank)
@@ -4337,6 +4420,93 @@ mod tests {
         let line = rect(&doc, &tree, "one").h;
         assert!((y("x") - y("one") - 2.0 * line).abs() < 0.5);
         assert!((y("y") - y("same")).abs() < 0.5);
+    }
+
+    #[test]
+    fn an_absolute_block_is_under_the_line_before_it_and_does_not_break_it() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0}p{margin:0;line-height:20px;position:relative}\
+                 i{position:absolute;display:block;width:9px;height:9px}</style>\
+             <p>text<i id=a></i></p><p><span>text<i id=b></i></span> tail</p>\
+             <p style='text-align:center'><i id=c></i>text</p><p>text<br><i id=d></i></p>",
+            400.0,
+        );
+        let place = |id: &str| (rect(&doc, &tree, id).x, rect(&doc, &tree, id).y);
+        assert_eq!(place("a"), (0.0, 20.0));
+        assert_eq!(place("b"), (0.0, 40.0));
+        assert_eq!(place("c"), (0.0, 40.0));
+        assert_eq!(place("d"), (0.0, 80.0));
+    }
+
+    #[test]
+    fn absolute_children_of_flex_and_grid_containers_are_aligned() {
+        let place = |container: &str, child: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>body{{margin:0}}div{{width:200px;height:100px;{container}}}\
+                     i{{position:absolute;width:20px;height:10px;{child}}}</style><div><i id=a></i></div>"
+                ),
+                400.0,
+            );
+            (rect(&doc, &tree, "a").x, rect(&doc, &tree, "a").y)
+        };
+        let center = "justify-content:center;align-items:center";
+        assert_eq!(place(&format!("display:flex;{center}"), ""), (90.0, 45.0));
+        let margins = place(&format!("display:flex;{center}"), "margin:0 0 20px 10px");
+        assert_eq!(margins, (95.0, 35.0));
+        let beside = place(&format!("display:flex;{center}"), "left:0");
+        assert_eq!(beside, (0.0, 45.0));
+        let column = "display:flex;flex-direction:column;justify-content:flex-end";
+        assert_eq!(place(column, "align-self:center"), (90.0, 90.0));
+        assert_eq!(
+            place("display:flex;flex-direction:row-reverse", ""),
+            (180.0, 0.0)
+        );
+        assert_eq!(
+            place("display:flex;flex-wrap:wrap-reverse", ""),
+            (0.0, 90.0)
+        );
+        let large = "width:300px;height:10px";
+        assert_eq!(
+            place("display:flex;justify-content:center", large),
+            (-50.0, 0.0)
+        );
+        let safe = "display:flex;justify-content:safe center";
+        assert_eq!(place(safe, large), (0.0, 0.0));
+        let grid = "display:grid;grid-template:30px 30px/60px 60px";
+        assert_eq!(
+            place(grid, "justify-self:end;align-self:center"),
+            (180.0, 45.0)
+        );
+        let holder = format!("{grid};padding:0 0 0 20px;position:relative");
+        assert_eq!(place(&holder, "justify-self:center"), (100.0, 0.0));
+    }
+
+    #[test]
+    fn reversed_lines_start_from_the_far_side() {
+        let place = |container: &str, child: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>body{{margin:0}}div{{display:flex;width:200px;height:100px;{container}}}\
+                     i{{width:20px;height:10px;{child}}}</style><div><i id=a></i></div>"
+                ),
+                400.0,
+            );
+            (rect(&doc, &tree, "a").x, rect(&doc, &tree, "a").y)
+        };
+        let wrap = "flex-wrap:wrap-reverse";
+        assert_eq!(place(wrap, ""), (0.0, 90.0));
+        assert_eq!(place(wrap, "align-self:flex-end"), (0.0, 0.0));
+        assert_eq!(place(wrap, "align-self:end;margin-bottom:5px"), (0.0, 85.0));
+        let row = "flex-direction:row-reverse";
+        assert_eq!(place(row, "margin:0 10px 0 30px"), (170.0, 0.0));
+        let end = format!("{row};justify-content:end");
+        assert_eq!(place(&end, ""), (180.0, 0.0));
+        let left = format!("{row};justify-content:left");
+        assert_eq!(place(&left, ""), (0.0, 0.0));
+        let center = "align-items:center";
+        assert_eq!(place(center, "align-self:auto"), (0.0, 45.0));
+        assert_eq!(place(center, "align-self:normal"), (0.0, 0.0));
     }
 
     #[test]

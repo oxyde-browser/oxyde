@@ -730,10 +730,11 @@ fn track_offsets(
     gap: f32,
     available: Option<f32>,
     alignment: Alignment,
+    horizontal: bool,
 ) -> Vec<f32> {
     let used = total_size(sizes, gap);
     let free = available.map_or(0.0, |space| space - used);
-    let (mut cursor, spacing) = distribute(alignment, free, sizes.len());
+    let (mut cursor, spacing) = distribute(alignment.along(horizontal, false), free, sizes.len());
     let mut offsets = Vec::with_capacity(sizes.len());
     for size in sizes {
         offsets.push(cursor);
@@ -774,7 +775,9 @@ impl Engine<'_> {
         let area_rows = i32::try_from(areas.rows.len()).unwrap_or(0);
         let area_columns = i32::try_from(areas.rows.first().map_or(0, Vec::len)).unwrap_or(0);
 
+        let waiting = self.out_of_flow.len();
         let mut items = self.grid_items(style, parent, children, x, y, depth);
+        let waiting = waiting..self.out_of_flow.len();
         items.sort_by_key(|item| item.style.order);
         for item in &mut items {
             let s = Arc::clone(&item.style);
@@ -957,6 +960,7 @@ impl Engine<'_> {
             column_gap,
             Some(width),
             style.justify_content,
+            true,
         );
         let span_size = |sizes: &[f32], offsets: &[f32], start: usize, end: usize| {
             let end = end.min(sizes.len());
@@ -1024,6 +1028,7 @@ impl Engine<'_> {
             row_gap,
             room_h.or(sized_h),
             style.align_content,
+            false,
         );
 
         // Placement final : chaque élément dans sa zone, étiré ou aligné.
@@ -1063,7 +1068,7 @@ impl Engine<'_> {
                 (true, true) => free.max(0.0) / 2.0,
                 (true, false) => free.max(0.0),
                 (false, true) => 0.0,
-                (false, false) => match alignment {
+                (false, false) => match alignment.along(true, false) {
                     Alignment::End => free,
                     Alignment::Center => free / 2.0,
                     Alignment::SafeEnd => free.max(0.0),
@@ -1107,7 +1112,35 @@ impl Engine<'_> {
                 min_content,
             },
         );
-        (fragments, height.unwrap_or(natural).max(0.0))
+        let content_height = height.unwrap_or(natural).max(0.0);
+        // A grid that is also the containing block gives its padding too.
+        // LIMIT: the area that the box names (`grid-area`) is not used.
+        let padding = crate::edges_px(style.padding, width);
+        for waiting in &mut self.out_of_flow[waiting] {
+            let justify = match waiting.style.justify_self {
+                Alignment::Normal => style.justify_items,
+                own => own,
+            };
+            let align = match waiting.style.align_self {
+                Alignment::Normal => style.align_items,
+                own => own,
+            };
+            let fixed = waiting.style.position == brookite::Position::Fixed;
+            let around = if style.is_positioned() && !fixed || style.holds_out_of_flow() {
+                padding
+            } else {
+                crate::Edges::default()
+            };
+            let room_width = width + around.left + around.right;
+            let room_height = content_height + around.top + around.bottom;
+            waiting.settled = [
+                crate::Settled::new(justify, true, false, room_width),
+                crate::Settled::new(align, false, false, room_height),
+            ];
+            waiting.static_x -= around.left;
+            waiting.static_y -= around.top;
+        }
+        (fragments, content_height)
     }
 
     /// Éléments de grille de `children` ; les boîtes hors flux sont mises en
@@ -1166,6 +1199,7 @@ impl Engine<'_> {
                     style: child_style,
                     static_x: x,
                     static_y: y,
+                    settled: Default::default(),
                     depth,
                 });
                 continue;
