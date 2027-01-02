@@ -14,6 +14,14 @@ use crate::{DisplayItem, DisplayList};
 /// Dashes of one side, beyond which it is painted solid.
 const MAX_DASHES: f64 = 4096.0;
 
+/// Colour of a carved border without any.
+pub(crate) const LIGHT_GRAY: Color = Color {
+    r: 238,
+    g: 238,
+    b: 238,
+    a: 255,
+};
+
 /// The four sides of a border, clockwise from the top.
 #[derive(Clone, Copy)]
 pub(crate) struct Border {
@@ -92,6 +100,8 @@ fn shade(color: Color, side: usize, sunk: bool) -> Color {
     let top = base.into_iter().fold(0.0, f32::max);
     let [r, g, b] = if (side == 0 || side == 3) == sunk {
         dark
+    } else if color == LIGHT_GRAY {
+        base
     } else {
         scaled(base, (top + 0.33).min(1.0))
     };

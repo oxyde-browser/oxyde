@@ -26,7 +26,9 @@ pub use rutilium_layout::{Rect, Sticky};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use brookite::{Color, Float, Overflow, Overscroll, Side, Viewport, Visibility};
+use brookite::{
+    BorderStyle, Color, ComputedStyle, Float, Overflow, Overscroll, Side, Viewport, Visibility,
+};
 use rutilium_dom::NodeId;
 use rutilium_layout::{
     Adopted, BoxFragment, Cuts, Fragment, Holder, Layer, LayoutTree, Order, TextFragment,
@@ -1578,10 +1580,23 @@ fn paint_decorations(list: &mut DisplayList, b: &BoxFragment) {
     let sides = [Side::Top, Side::Right, Side::Bottom, Side::Left];
     let border = borders::Border {
         widths: [bw.top, bw.right, bw.bottom, bw.left],
-        colors: sides.map(|side| style.border_color_of(side)),
+        colors: sides.map(|side| border_color(style, side)),
         styles: sides.map(|side| style.border_style.get(side)),
     };
     borders::paint(list, r, Radii::of(&style.border_radius, r), border);
+}
+
+/// Colour of a border. One that seems carved is light gray if the page gives
+/// it no colour.
+fn border_color(style: &ComputedStyle, side: Side) -> Color {
+    let carved = matches!(
+        style.border_style.get(side),
+        BorderStyle::Groove | BorderStyle::Ridge | BorderStyle::Inset | BorderStyle::Outset
+    );
+    if carved && style.border_color.get(side).is_none() {
+        return borders::LIGHT_GRAY;
+    }
+    style.border_color_of(side)
 }
 
 /// Image or frame that a box shows.
