@@ -680,6 +680,10 @@ fn embed_frame(list: &mut DisplayList, frame: &DisplayList, rect: Rect, id: u32)
     let content = (frame.extent.0.max(rect.w), frame.extent.1.max(rect.h));
     let wheel = (content.0 > rect.w + 0.5, content.1 > rect.h + 0.5);
     let scrolls = wheel.0 || wheel.1;
+    // Its own document may hold its scrolling: see `DisplayList::scrollers`.
+    let window = frame.scrollers.last().filter(|s| s.id == ROOT_SCROLLER);
+    let by_user = window.map_or((true, true), |window| window.wheel);
+    let wheel = (wheel.0 && by_user.0, wheel.1 && by_user.1);
     list.items.push(DisplayItem::PushClip {
         rect,
         radius: Radii::default(),
@@ -701,12 +705,40 @@ fn embed_frame(list: &mut DisplayList, frame: &DisplayList, rect: Rect, id: u32)
     for item in &frame.items {
         match item {
             // Leur fin est un `PopTransform`, qui reste en place.
-            DisplayItem::PushScroll { .. }
-            | DisplayItem::PushFixed
-            | DisplayItem::PushSticky(_) => {
+            DisplayItem::PushScroll { .. } => {
                 list.items
                     .push(DisplayItem::PushTransform { matrix: IDENTITY });
             }
+            // A fixed box sticks to the corner of the frame, without end.
+            DisplayItem::PushFixed => list.items.push(DisplayItem::PushSticky(Sticky {
+                scroller: id,
+                rect: Rect::default(),
+                limits: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: f32::MAX,
+                    h: f32::MAX,
+                },
+                port: Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    w: rect.w,
+                    h: rect.h,
+                },
+                top: Some(0.0),
+                right: None,
+                bottom: None,
+                left: Some(0.0),
+            })),
+            // LIMIT: the zones that scroll inside the frame do not.
+            DisplayItem::PushSticky(sticky) => list.items.push(DisplayItem::PushSticky(Sticky {
+                scroller: if sticky.scroller == ROOT_SCROLLER {
+                    id
+                } else {
+                    rutilium_layout::STILL
+                },
+                ..*sticky
+            })),
             DisplayItem::Scrollbar { .. } => {}
             other => list.items.push(other.clone()),
         }

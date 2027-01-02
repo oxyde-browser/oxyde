@@ -37,7 +37,7 @@ pub use ellipsis::{Cuts, LineCut};
 pub use find::{MAX_MATCHES, TextMatch, clip_around, find_matches, find_text};
 pub use hit::{ScrollOffsets, hit_test, hit_test_scrolled, hits, stacks};
 pub use selection::{TextSelection, select_all, select_between, select_word};
-pub use sticky::{Holder, Sticky, content_box};
+pub use sticky::{Holder, STILL, Sticky, content_box};
 pub use window::window_overflow;
 
 use std::fmt::Write as _;
