@@ -922,6 +922,160 @@ struct LinePiece {
     inner: Option<(f32, f32)>,
 }
 
+/// Ascent and descent of the text of each font size, in the order found.
+#[derive(Default)]
+struct FontSizes(Vec<(f32, (f32, f32))>);
+
+impl FontSizes {
+    fn of(&self, size: f32) -> Option<(f32, f32)> {
+        self.0
+            .iter()
+            .find(|(known, _)| (known - size).abs() < 0.01)
+            .map(|(_, extent)| *extent)
+    }
+
+    fn add(&mut self, size: f32, extent: (f32, f32)) {
+        if !self.0.iter().any(|(known, _)| *known == size) {
+            self.0.push((size, extent));
+        }
+    }
+}
+
+/// The pieces of each of the elements `decorated`, which are all inside
+/// `parent`, on the lines of `layout`: in one pass, for a paragraph may have
+/// thousands of them.
+fn line_pieces(
+    doc: &Document,
+    parent: NodeId,
+    layout: &TextLayout,
+    text: &str,
+    decorated: &[Decorated],
+    boxes: &[Fragment],
+) -> Vec<Vec<LinePiece>> {
+    let mut pieces: Vec<Vec<LinePiece>> = decorated.iter().map(|_| Vec::new()).collect();
+    if decorated.is_empty() {
+        return pieces;
+    }
+    let ranks: std::collections::HashMap<NodeId, usize> = decorated
+        .iter()
+        .enumerate()
+        .map(|(rank, element)| (element.node, rank))
+        .collect();
+    let higher = |a: Option<(f32, f32)>, b: (f32, f32)| {
+        let (up, down) = a.unwrap_or(b);
+        Some((up.max(b.0), down.max(b.1)))
+    };
+    let mut all_sizes = FontSizes::default();
+    // Pieces that no text of their line gives a height, by rank and place.
+    let mut bare: Vec<(usize, usize)> = Vec::new();
+    for line in layout.lines() {
+        let baseline = line.metrics().baseline;
+        let mut sizes = FontSizes::default();
+        let mut line_end = f32::MIN;
+        // The elements with something on this line, each with its piece.
+        let mut here: Vec<(usize, LinePiece)> = Vec::new();
+        let mut places: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
+        // Widens to `left`..`right` the piece of each element that holds
+        // `node`, with `extent` the ascent and descent of the text.
+        let mut cover = |node: Option<NodeId>, left: f32, right: f32, extent| {
+            let Some(node) = node else {
+                return;
+            };
+            let around = doc
+                .ancestors(node)
+                .take_while(|ancestor| *ancestor != parent);
+            for holder in std::iter::once(node).chain(around) {
+                let Some(rank) = ranks.get(&holder) else {
+                    continue;
+                };
+                let place = *places.entry(*rank).or_insert_with(|| {
+                    let piece = LinePiece {
+                        left,
+                        right,
+                        baseline,
+                        own: None,
+                        inner: None,
+                    };
+                    here.push((*rank, piece));
+                    here.len() - 1
+                });
+                let Some((_, piece)) = here.get_mut(place) else {
+                    continue;
+                };
+                piece.left = piece.left.min(left);
+                piece.right = piece.right.max(right);
+                match extent {
+                    Some(extent) if holder == node => piece.own = higher(piece.own, extent),
+                    Some(extent) => piece.inner = higher(piece.inner, extent),
+                    None => {}
+                }
+            }
+        };
+        for item in line.items() {
+            match item {
+                PositionedLayoutItem::GlyphRun(run) => {
+                    let inner = run.run();
+                    let metrics = inner.font_metrics();
+                    let extent = (metrics.ascent, metrics.descent);
+                    sizes.add(inner.font_size(), extent);
+                    all_sizes.add(inner.font_size(), extent);
+                    let (left, right) = (run.offset(), run.offset() + run.advance());
+                    line_end = line_end.max(right);
+                    let node = usize::try_from(run.style().brush.node)
+                        .ok()
+                        .and_then(|index| doc.id_from_index(index));
+                    let extent = (inner.font_size() > 0.0).then_some(extent);
+                    cover(node, left, right, extent);
+                }
+                PositionedLayoutItem::InlineBox(placed) => {
+                    let (left, right) = (placed.x, placed.x + placed.width);
+                    line_end = line_end.max(right);
+                    let node = usize::try_from(placed.id)
+                        .ok()
+                        .and_then(|index| boxes.get(index))
+                        .and_then(|fragment| match fragment {
+                            Fragment::Box(b) => b.node,
+                            Fragment::Text(_) => None,
+                        });
+                    cover(node, left, right, None);
+                }
+            }
+        }
+        if here.is_empty() {
+            continue;
+        }
+        let end = line_end - trailing_collapsible(&line, text);
+        for (rank, mut piece) in here {
+            let (Some(element), Some(list)) = (decorated.get(rank), pieces.get_mut(rank)) else {
+                continue;
+            };
+            // White space that ends a line hangs out of it: it is not in
+            // the box.
+            if element.style.white_space.collapses() {
+                piece.right = piece.right.min(end.max(piece.left));
+            }
+            // An element without text of its own on a line (an empty
+            // element, or one that holds only boxes) takes the ascent and
+            // descent of text of its font size, from the same line if there
+            // is some.
+            if piece.own.is_none() && piece.inner.is_none() {
+                piece.inner = sizes.of(element.style.font_size);
+                if piece.inner.is_none() {
+                    bare.push((rank, list.len()));
+                }
+            }
+            list.push(piece);
+        }
+    }
+    for (rank, place) in bare {
+        let size = decorated.get(rank).map(|element| element.style.font_size);
+        if let Some(piece) = pieces.get_mut(rank).and_then(|list| list.get_mut(place)) {
+            piece.inner = size.and_then(|size| all_sizes.of(size));
+        }
+    }
+    pieces
+}
+
 /// Border boxes of the inline element `element` in `layout`, placed at
 /// (`x`, `y`): one per line it occupies. `inside` tells whether a node is
 /// the element or one of its descendants; `boxes` are the inline-level
@@ -941,11 +1095,8 @@ struct LinePiece {
 /// height from the font size; with text in both directions the box runs
 /// from the leftmost to the rightmost piece of the line.
 fn decoration_boxes(
-    layout: &TextLayout,
-    text: &str,
     element: &Decorated,
-    inside: &dyn Fn(u32) -> Option<bool>,
-    boxes: &[Fragment],
+    pieces: Vec<LinePiece>,
     (x, y): (f32, f32),
     cb_w: f32,
 ) -> Vec<BoxFragment> {
@@ -953,96 +1104,6 @@ fn decoration_boxes(
     let margin = edges_px(style.margin, cb_w);
     let padding = edges_px(style.padding, cb_w);
     let bw = style.border_widths();
-    let higher = |a: Option<(f32, f32)>, b: (f32, f32)| {
-        let (up, down) = a.unwrap_or(b);
-        Some((up.max(b.0), down.max(b.1)))
-    };
-    // An element without text of its own on a line (an empty element, or
-    // one that holds only boxes) takes the ascent and descent of text of
-    // its font size, from the same line if there is some.
-    let same_size = |line: &rutilium_text::parley::Line<'_, TextBrush>| {
-        line.items().find_map(|item| match item {
-            PositionedLayoutItem::GlyphRun(run)
-                if (run.run().font_size() - style.font_size).abs() < 0.01 =>
-            {
-                let metrics = run.run().font_metrics();
-                Some((metrics.ascent, metrics.descent))
-            }
-            _ => None,
-        })
-    };
-    let strut = layout.lines().find_map(|line| same_size(&line));
-    let collapses = style.white_space.collapses();
-    let mut pieces: Vec<LinePiece> = Vec::new();
-    for line in layout.lines() {
-        let baseline = line.metrics().baseline;
-        let mut piece: Option<LinePiece> = None;
-        // Widens the piece of this line to `left`..`right`, with `extent`
-        // the ascent and descent of own (`true`) or inner text.
-        let mut cover = |left: f32, right: f32, extent: Option<(bool, (f32, f32))>| {
-            let piece = piece.get_or_insert(LinePiece {
-                left,
-                right,
-                baseline,
-                own: None,
-                inner: None,
-            });
-            piece.left = piece.left.min(left);
-            piece.right = piece.right.max(right);
-            match extent {
-                Some((true, extent)) => piece.own = higher(piece.own, extent),
-                Some((false, extent)) => piece.inner = higher(piece.inner, extent),
-                None => {}
-            }
-        };
-        for item in line.items() {
-            match item {
-                PositionedLayoutItem::GlyphRun(run) => {
-                    let Some(own) = inside(run.style().brush.node) else {
-                        continue;
-                    };
-                    let inner = run.run();
-                    let extent = (inner.font_size() > 0.0).then(|| {
-                        let metrics = inner.font_metrics();
-                        (own, (metrics.ascent, metrics.descent))
-                    });
-                    cover(run.offset(), run.offset() + run.advance(), extent);
-                }
-                PositionedLayoutItem::InlineBox(placed) => {
-                    let node = usize::try_from(placed.id)
-                        .ok()
-                        .and_then(|index| boxes.get(index))
-                        .and_then(|fragment| match fragment {
-                            Fragment::Box(b) => b.node,
-                            Fragment::Text(_) => None,
-                        })
-                        .and_then(|node| u32::try_from(node.index()).ok());
-                    if node.and_then(inside).is_some() {
-                        cover(placed.x, placed.x + placed.width, None);
-                    }
-                }
-            }
-        }
-        if let Some(piece) = &mut piece {
-            // White space that ends a line hangs out of it: it is not in
-            // the box.
-            if collapses {
-                let line_end = line
-                    .items()
-                    .map(|item| match item {
-                        PositionedLayoutItem::GlyphRun(run) => run.offset() + run.advance(),
-                        PositionedLayoutItem::InlineBox(placed) => placed.x + placed.width,
-                    })
-                    .fold(f32::MIN, f32::max);
-                let end = line_end - trailing_collapsible(&line, text);
-                piece.right = piece.right.min(end.max(piece.left));
-            }
-            if piece.own.is_none() && piece.inner.is_none() {
-                piece.inner = same_size(&line).or(strut);
-            }
-        }
-        pieces.extend(piece);
-    }
     let count = pieces.len();
     pieces
         .into_iter()
@@ -3070,26 +3131,11 @@ impl Engine<'_> {
                 }
             }
         }
+        let pieces = line_pieces(self.doc, parent, &layout, &built, &decorated, &boxes);
         let decorations = decorated
             .iter()
-            .flat_map(|element| {
-                // `Some(true)` for the element itself, `Some(false)` for a
-                // node it contains.
-                let inside = |index: u32| {
-                    let node = usize::try_from(index)
-                        .ok()
-                        .and_then(|index| self.doc.id_from_index(index))?;
-                    if node == element.node {
-                        return Some(true);
-                    }
-                    self.doc
-                        .ancestors(node)
-                        .take_while(|ancestor| *ancestor != parent)
-                        .any(|ancestor| ancestor == element.node)
-                        .then_some(false)
-                };
-                decoration_boxes(&layout, &built, element, &inside, &boxes, (x, y), width)
-            })
+            .zip(pieces)
+            .flat_map(|(element, pieces)| decoration_boxes(element, pieces, (x, y), width))
             .collect();
         TextFragment {
             x,
