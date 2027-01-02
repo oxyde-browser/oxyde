@@ -1587,7 +1587,8 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
     match &decl.value {
         Value::Inherit => return copy_property(style, cx.parent, property),
         Value::Initial => return copy_property(style, &ComputedStyle::initial(), property),
-        Value::Unset => {
+        // The cascade knows `revert`: this one is in a key frame.
+        Value::Unset | Value::Revert => {
             let from = if is_inherited(property) {
                 cx.parent.clone()
             } else {
@@ -1595,7 +1596,7 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             };
             return copy_property(style, &from, property);
         }
-        Value::RevertLayer | Value::Revert => return,
+        Value::RevertLayer => return,
         _ => {}
     }
     let fs = style.font_size;
