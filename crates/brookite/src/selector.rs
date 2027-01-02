@@ -26,7 +26,7 @@ pub enum Combinator {
 }
 
 /// Opérateur d'un sélecteur d'attribut.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AttrOp {
     /// `[a]`
     Exists,
@@ -210,8 +210,30 @@ pub struct Selector {
     specificity: u32,
     /// Pseudo-élément désigné, à la place du sujet.
     pseudo_element: Option<PseudoElement>,
-    /// Names that the ancestors of the element must have between them.
+    wanted: Wanted,
+}
+
+/// The names that a selector asks for, as far as there is room for them;
+/// [`ALWAYS`] in the places left over.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Wanted {
+    /// Of the element.
+    own: [NameBit; 4],
+    /// Of its parent.
+    parent: [NameBit; 2],
+    /// Of its ancestors, between them.
     above: [NameBit; 4],
+}
+
+impl Wanted {
+    /// False if no element with the names `around` it can match the selector,
+    /// nor its pseudo-elements. What a shadow tree says of its host and of
+    /// what it slots is not read from the tree of the element: not for these.
+    pub(crate) fn can_be(&self, around: &Around) -> bool {
+        self.parent.iter().all(|bit| around.parent.has(*bit))
+            && self.own.iter().all(|bit| around.own.has(*bit))
+            && self.above.iter().all(|bit| around.above.has(*bit))
+    }
 }
 
 /// Place of a name in [`Names`].
@@ -271,6 +293,14 @@ impl Names {
             .is_none_or(|word| word & (1 << (bit % 64)) != 0)
     }
 
+    /// The names of these and of `others`.
+    pub(crate) fn with(mut self, others: &Self) -> Self {
+        for (word, other) in self.0.iter_mut().zip(&others.0) {
+            *word |= other;
+        }
+        self
+    }
+
     /// Adds the names of `el`.
     pub(crate) fn add(&mut self, el: &ElementData) {
         self.insert(Self::bit(NameKind::Tag, &el.name));
@@ -290,22 +320,40 @@ impl Names {
     }
 }
 
-/// Names that `ancestors`, the left of a selector, asks of the ancestors of
-/// the element, at most four; [`ALWAYS`] in the places left over.
-fn names_above(ancestors: &[(Combinator, Compound)]) -> [NameBit; 4] {
-    let mut out = [ALWAYS; 4];
-    let bits = ancestors
-        .iter()
-        // A sibling is not an ancestor, but what is above it is. `:host` is
-        // not in the tree of the element.
-        .filter(|(combinator, compound)| {
-            matches!(combinator, Combinator::Descendant | Combinator::Child)
-                && !compound
-                    .pseudos
-                    .iter()
-                    .any(|p| matches!(p, Pseudo::Host(_)))
+/// The names around an element: what its rules are sorted by before any is
+/// tried.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Around {
+    /// Its own.
+    pub(crate) own: Names,
+    /// Those of its parent element; none if it has none.
+    pub(crate) parent: Names,
+    /// Those of all its ancestors in its tree.
+    pub(crate) above: Names,
+}
+
+impl Around {
+    /// Nothing is known of these elements.
+    pub(crate) const UNKNOWN: Self = Self {
+        own: Names::ANY,
+        parent: Names::ANY,
+        above: Names::ANY,
+    };
+}
+
+/// Names that `compounds` ask for between them, as many as `N`; [`ALWAYS`] in
+/// the places left over. `:host` is left out: it is not in the tree of the
+/// element, which has no name of it.
+fn names_of<'a, const N: usize>(compounds: impl Iterator<Item = &'a Compound>) -> [NameBit; N] {
+    let mut out = [ALWAYS; N];
+    let bits = compounds
+        .filter(|compound| {
+            !compound
+                .pseudos
+                .iter()
+                .any(|p| matches!(p, Pseudo::Host(_)))
         })
-        .flat_map(|(_, compound)| {
+        .flat_map(|compound| {
             let id = compound.id.iter().map(|id| Names::bit(NameKind::Id, id));
             let classes = compound.classes.iter();
             let attrs = compound.attrs.iter();
@@ -318,6 +366,30 @@ fn names_above(ancestors: &[(Combinator, Compound)]) -> [NameBit; 4] {
         *slot = bit;
     }
     out
+}
+
+/// Names that `ancestors`, the left of a selector, asks of the ancestors of
+/// the element. A sibling is not an ancestor, but what is above it is.
+fn names_above(ancestors: &[(Combinator, Compound)]) -> [NameBit; 4] {
+    names_of(
+        ancestors
+            .iter()
+            .filter(|(combinator, _)| {
+                matches!(combinator, Combinator::Descendant | Combinator::Child)
+            })
+            .map(|(_, compound)| compound),
+    )
+}
+
+/// Names that `ancestors` asks of the parent of the element.
+fn names_of_parent(ancestors: &[(Combinator, Compound)]) -> [NameBit; 2] {
+    names_of(
+        ancestors
+            .first()
+            .filter(|(combinator, _)| *combinator == Combinator::Child)
+            .map(|(_, compound)| compound)
+            .into_iter(),
+    )
 }
 
 /// Out of the places of [`Names`]: it counts as there.
@@ -392,10 +464,25 @@ impl Selector {
         }
     }
 
-    /// False if no element whose ancestors have the names `above` between
-    /// them can match, nor its pseudo-elements.
-    pub(crate) fn can_match_under(&self, above: &Names) -> bool {
-        self.above.iter().all(|bit| above.has(*bit))
+    /// The names it asks for.
+    pub(crate) fn wanted(&self) -> Wanted {
+        self.wanted
+    }
+
+    /// True if only the host of a shadow tree can match, from inside it.
+    pub(crate) fn is_of_host(&self) -> bool {
+        self.subject
+            .pseudos
+            .iter()
+            .any(|p| matches!(p, Pseudo::Host(_)))
+    }
+
+    /// True if only what a slot receives can match, from its tree.
+    pub(crate) fn is_of_slotted(&self) -> bool {
+        self.subject
+            .pseudos
+            .iter()
+            .any(|p| matches!(p, Pseudo::Slotted(_)))
     }
 
     /// The rightmost compound: what the selected element must be.
@@ -611,26 +698,27 @@ fn attr_matches(sel: &AttrSelector, el: &ElementData) -> bool {
     if sel.op == AttrOp::Exists {
         return true;
     }
-    let (actual, expected) = if sel.case_insensitive {
-        (actual.to_ascii_lowercase(), sel.value.to_ascii_lowercase())
+    if sel.case_insensitive {
+        let (actual, expected) = (actual.to_ascii_lowercase(), sel.value.to_ascii_lowercase());
+        value_matches(sel.op, &actual, &expected)
     } else {
-        (actual.to_owned(), sel.value.clone())
-    };
-    match sel.op {
+        value_matches(sel.op, actual, &sel.value)
+    }
+}
+
+fn value_matches(op: AttrOp, actual: &str, expected: &str) -> bool {
+    match op {
         AttrOp::Exists => true,
         AttrOp::Equals => actual == expected,
         AttrOp::Includes => {
             !expected.is_empty() && actual.split_ascii_whitespace().any(|w| w == expected)
         }
-        AttrOp::DashMatch => {
-            actual == expected
-                || actual
-                    .strip_prefix(&expected)
-                    .is_some_and(|rest| rest.starts_with('-'))
-        }
-        AttrOp::Prefix => !expected.is_empty() && actual.starts_with(&expected),
-        AttrOp::Suffix => !expected.is_empty() && actual.ends_with(&expected),
-        AttrOp::Substring => !expected.is_empty() && actual.contains(&expected),
+        AttrOp::DashMatch => actual
+            .strip_prefix(expected)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-')),
+        AttrOp::Prefix => !expected.is_empty() && actual.starts_with(expected),
+        AttrOp::Suffix => !expected.is_empty() && actual.ends_with(expected),
+        AttrOp::Substring => !expected.is_empty() && actual.contains(expected),
     }
 }
 
@@ -1010,7 +1098,11 @@ fn parse_selector(tokens: &[Token]) -> Option<Selector> {
         combinator = prev_combinator;
     }
     Some(Selector {
-        above: names_above(&ancestors),
+        wanted: Wanted {
+            own: names_of(std::iter::once(&subject)),
+            parent: names_of_parent(&ancestors),
+            above: names_above(&ancestors),
+        },
         subject,
         ancestors,
         specificity,
@@ -1412,10 +1504,10 @@ mod tests {
         assert_eq!(first_match(html, "p:hover"), Vec::<String>::new());
     }
 
-    /// A rule put aside for what is above an element must be one that does
-    /// not match it.
+    /// A rule put aside for the names of an element, of its parent or of its
+    /// ancestors must be one that does not match it.
     #[test]
-    fn names_above_never_put_a_match_aside() {
+    fn names_around_never_put_a_match_aside() {
         const PARTS: [&str; 21] = [
             "div",
             "LI",
@@ -1455,7 +1547,14 @@ mod tests {
         for node in inner {
             doc.append_child(shadow, node);
         }
-        let mut names: Vec<(NodeId, Names)> = Vec::new();
+        let own = |node: Option<NodeId>| {
+            let mut names = Names::NONE;
+            if let Some(el) = node.and_then(|node| doc.element(node)) {
+                names.add(el);
+            }
+            names
+        };
+        let mut names: Vec<(NodeId, Around)> = Vec::new();
         for root in std::iter::once(doc.root()).chain(doc.shadow_root_list()) {
             for node in doc.descendants(root).filter(|n| doc.element(*n).is_some()) {
                 let mut above = Names::NONE;
@@ -1464,7 +1563,12 @@ mod tests {
                 parents
                     .filter_map(|n| doc.element(n))
                     .for_each(|el| above.add(el));
-                names.push((node, above));
+                let around = Around {
+                    own: own(Some(node)),
+                    parent: own(parent_element(&doc, node)),
+                    above,
+                };
+                names.push((node, around));
             }
         }
         let (mut matched, mut aside, mut hosts) = (0, 0, 0);
@@ -1476,9 +1580,9 @@ mod tests {
                         let Some(list) = sel(&text) else {
                             continue;
                         };
-                        for (node, above) in &names {
+                        for (node, around) in &names {
                             let matches = list[0].matches(&doc, *node);
-                            let possible = list[0].can_match_under(above);
+                            let possible = list[0].wanted().can_be(around);
                             assert!(possible || !matches, "{text} on {node:?}");
                             matched += u32::from(matches);
                             hosts += u32::from(matches && first == "section:host");

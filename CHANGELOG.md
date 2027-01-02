@@ -176,6 +176,10 @@ of the version.
   once, and the elements that did not change are left alone. On recordings, the Outlook page of
   microsoft.com shows its content after about 25 s instead of 29 s, and GitHub after 3.2 s instead
   of 3.8 s.
+- Styles are computed about 20% faster on large pages: the names that a selector asks of an element
+  and of its parent are compared before the selector is read, and an attribute is compared in place.
+- Scripts run faster where they walk the whole page, as tests of components do: `instanceof`, lists
+  of nodes, and the way from a node to its object.
 - A script that takes less than 15 seconds may run five times more instructions, and comparing
   strings with `===` is about four times faster. Pages that check their visitor first, such as
   Stack Overflow or Amazon, were cut short and stayed blank.

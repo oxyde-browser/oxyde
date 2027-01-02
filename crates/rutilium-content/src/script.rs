@@ -82,6 +82,11 @@ const MAX_TIMERS: usize = 10_000;
 /// Délai minimal d'un minuteur répété, pour ne pas monopoliser le fil.
 const MIN_INTERVAL: Duration = Duration::from_millis(4);
 
+/// Table read at each access to a node. Hashing is the one of `foldhash`:
+/// much faster than SipHash on such short keys, with a seed drawn at random
+/// at each run.
+type Table<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
+
 struct Timer {
     id: u32,
     due: Instant,
@@ -100,12 +105,12 @@ struct DomHost {
     /// Enveloppes des nœuds, par index : des références faibles, pour que
     /// le ramasse-miettes reprenne celles que plus rien ne retient
     /// (voir [`wrap`]).
-    wrappers: HashMap<u32, anatase::WeakObject>,
+    wrappers: Table<u32, anatase::WeakObject>,
     /// Objet JavaScript qui tient en vie les enveloppes remises pendant la
     /// tâche en cours : du code Rust peut les garder le temps de la tâche.
     pins: Option<ObjId>,
     /// Index des nœuds dont l'enveloppe est déjà épinglée pour cette tâche.
-    pinned: std::collections::HashSet<u32>,
+    pinned: std::collections::HashSet<u32, foldhash::fast::RandomState>,
     /// Profondeur des tâches en cours ([`ScriptEngine::run`]).
     task_depth: u32,
     /// Number of the running task: a transaction of IndexedDB is active
@@ -114,7 +119,7 @@ struct DomHost {
     /// Taille de la table des enveloppes qui déclenche son ménage.
     prune_at: usize,
     /// Nature des documents autres que celui de la page, par index de nœud.
-    kinds: HashMap<u32, documents::DocumentKind>,
+    kinds: Table<u32, documents::DocumentKind>,
     /// Collections vivantes créées par les scripts.
     lists: Vec<lists::LiveList>,
     node_proto: ObjId,
@@ -185,7 +190,7 @@ struct DomHost {
     /// État des autres royaumes, par numéro.
     parked: HashMap<usize, RealmHost>,
     /// Royaume des documents qui ne sont pas ceux du royaume 0.
-    doc_realms: HashMap<u32, usize>,
+    doc_realms: Table<u32, usize>,
     /// Contexte de chaque cadre, par index de son élément `<iframe>`.
     frames: HashMap<u32, frames::FrameContext>,
     /// Source déjà prise en compte pour chaque `<iframe>` (voir
@@ -224,7 +229,7 @@ struct DomHost {
     /// Boxes kept from one of those layouts to the next.
     layout_cache: rutilium_layout::LayoutCache,
     /// Selectors read from the texts that scripts gave (see [`selectors`]).
-    selectors: HashMap<String, std::sync::Arc<Vec<Selector>>>,
+    selectors: Table<String, std::sync::Arc<Vec<Selector>>>,
     /// Polices et tampons de texte de ces mises en page.
     text: Option<rutilium_text::TextContext>,
     /// Prototype des objets rendus par `getComputedStyle`.
@@ -2990,13 +2995,13 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         vm.host = Some(Box::new(DomHost {
             doc: blank,
             url: fresh.url,
-            wrappers: HashMap::new(),
+            wrappers: Table::default(),
             pins: None,
-            pinned: std::collections::HashSet::new(),
+            pinned: std::collections::HashSet::default(),
             task_depth: 0,
             task_serial: 0,
             prune_at: 1024,
-            kinds: HashMap::new(),
+            kinds: Table::default(),
             lists: Vec::new(),
             node_proto: fresh.node_proto,
             style_proto: fresh.style_proto,
@@ -3021,7 +3026,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             sandbox: fresh.sandbox,
             realm,
             parked: HashMap::new(),
-            doc_realms: HashMap::new(),
+            doc_realms: Table::default(),
             frames: HashMap::new(),
             frame_sources: HashMap::new(),
             frame_requests: Vec::new(),
@@ -3037,8 +3042,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             named: NamedElements::default(),
             layout_env: None,
             geometry: None,
+            selectors: Table::default(),
             layout_cache: rutilium_layout::LayoutCache::default(),
-            selectors: HashMap::new(),
             text: None,
             computed_proto: None,
             cookies: String::new(),

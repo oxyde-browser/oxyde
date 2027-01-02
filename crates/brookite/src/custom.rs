@@ -34,7 +34,7 @@ const MAX_TOKENS: usize = 65_536;
 
 /// Hashing of the names: fast on short texts, with a seed drawn at random at
 /// each run, out of the reach of an attack by collisions.
-type Table<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
+pub(crate) type Table<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
 
 /// Custom properties that an element has and passes on.
 ///
@@ -575,7 +575,7 @@ pub struct Registration {
 
 /// The `@property` rules of a document, by name.
 #[derive(Debug, Default, PartialEq)]
-pub(crate) struct Registry(HashMap<Arc<str>, Registration>);
+pub(crate) struct Registry(Table<Arc<str>, Registration>);
 
 impl Registry {
     /// `None` without any rule. The last rule of a name wins.
@@ -583,7 +583,7 @@ impl Registry {
         rules: impl Iterator<Item = &'a Registration>,
         viewport: Viewport,
     ) -> Option<Arc<Self>> {
-        let table: HashMap<_, _> = rules
+        let table: Table<_, _> = rules
             .filter(|rule| rule.media.iter().all(|media| media.matches(viewport)))
             .map(|rule| (Arc::clone(&rule.name), rule.clone()))
             .collect();
