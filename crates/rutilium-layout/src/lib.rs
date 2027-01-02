@@ -53,9 +53,9 @@ use brookite::{
 };
 use rutilium_dom::{Document, NodeData, NodeId};
 use rutilium_text::parley::{
-    Alignment, AlignmentOptions, FontFamily, FontStyle, FontWeight, InlineBox, InlineBoxKind,
-    LineHeight as ParleyLineHeight, PositionedLayoutItem, TextStyle, TextWrapMode, VerticalAlign,
-    WhiteSpaceCollapse,
+    Alignment, AlignmentOptions, BreakReason, FontFamily, FontStyle, FontWeight, InlineBox,
+    InlineBoxKind, LineHeight as ParleyLineHeight, PositionedLayoutItem, TextStyle, TextWrapMode,
+    VerticalAlign, WhiteSpaceCollapse,
 };
 use rutilium_text::{TextBrush, TextContext, TextLayout, css_font_family};
 
@@ -412,6 +412,8 @@ pub fn layout_document_cached(
         clamp: None,
         grids: std::collections::HashMap::new(),
         floats: Vec::new(),
+        line_trials: 0,
+        line_start: None,
         tables: std::collections::HashMap::new(),
         table_sizes: std::collections::HashMap::new(),
         cell_sizes: std::collections::HashMap::new(),
@@ -1216,6 +1218,10 @@ struct Engine<'a> {
     grids: std::collections::HashMap<NodeId, GridTracks>,
     /// Flottants du contexte de formatage de blocs en cours.
     floats: Vec<floats::FloatBox>,
+    /// Lines being laid out only to place a float that comes after them.
+    line_trials: usize,
+    /// What the first line of the next inline content holds before it.
+    line_start: Option<floats::LineBefore>,
     /// Tableaux planifiés, en attente de leur mise en page.
     tables: std::collections::HashMap<NodeId, table::TablePlan>,
     /// Largeurs de contenu minimale et maximale des tableaux planifiés.
@@ -1300,6 +1306,26 @@ fn last_baseline(fragments: &[Fragment], items: bool) -> Option<f32> {
             Some(b.border_box.y + b.border_box.h + margin)
         }
         Fragment::Box(b) => last_baseline(&b.children, holds_items(&b.style)),
+    })
+}
+
+/// The rank of the line before the last, if it ends with a box too wide for it
+/// and the last one is only there because of that.
+fn box_past_the_end(layout: &TextLayout) -> Option<usize> {
+    let last = layout.len().checked_sub(1)?;
+    let rank = last.checked_sub(1)?;
+    let forced = layout.get(rank)?.break_reason() == BreakReason::Explicit;
+    (!forced && layout.get(last)?.items().next().is_none()).then_some(rank)
+}
+
+/// True if no line nor box in flow comes before in `fragments`, the content of
+/// a block at the abscissa `x`.
+fn first_line_of_block(fragments: &[Fragment], x: f32) -> bool {
+    fragments.iter().all(|fragment| match fragment {
+        Fragment::Box(b) => b.style.float != brookite::Float::None || b.style.is_out_of_flow(),
+        // Le marqueur d'un élément de liste, posé à gauche du contenu, n'est
+        // pas une ligne du bloc.
+        Fragment::Text(text) => text.x < x,
     })
 }
 
@@ -2598,6 +2624,8 @@ impl Engine<'_> {
         // `clear` brought down: they do not go through the bottom.
         let mut held = false;
         let mut run: Vec<NodeId> = Vec::new();
+        // What the lines of `run` are known to hold before a float.
+        let mut run_lines = floats::RunLines::default();
         let mut next = 0;
         while let Some(&child) = children.get(next) {
             let parts = self.stray_table_parts(&children[next..]);
@@ -2654,7 +2682,18 @@ impl Engine<'_> {
                 // suite en ligne s'il y en a une —, il ne prend pas de place.
                 let top = cursor + pending_margin.sum().max(0.0);
                 floating = true;
-                let placed = self.place_float(child, &child_style, x, width, top, height, depth);
+                let line = self.line_before_float(
+                    &run,
+                    &mut run_lines,
+                    style,
+                    node,
+                    (x, top),
+                    (width, height),
+                    first_line_of_block(&fragments, x),
+                    depth,
+                );
+                let placed =
+                    self.place_float(child, &child_style, x, width, (top, line), height, depth);
                 fragments.push(placed);
                 continue;
             }
@@ -2681,6 +2720,16 @@ impl Engine<'_> {
             let through = child_style.display == Display::Inline;
             if through {
                 without_box(&mut child_style);
+            }
+            if child_style.width == Size::Auto
+                && child_style.width_keyword == SizeKeyword::None
+                && self
+                    .doc
+                    .element(child)
+                    .is_some_and(|element| element.is_html("button"))
+            {
+                // A button never fills the width, even as a block.
+                Arc::make_mut(&mut child_style).width_keyword = SizeKeyword::FitContent;
             }
             let margin_bottom = px(child_style.margin.bottom, width);
             // Fusion des marges entre frères adjacents.
@@ -2885,12 +2934,7 @@ impl Engine<'_> {
         *cursor += std::mem::take(pending_margin).sum();
         // `text-indent` vaut pour la première ligne du bloc : pas après une
         // boîte de bloc ou une autre suite en ligne, sauf avec `each-line`.
-        let first = fragments.iter().all(|fragment| match fragment {
-            Fragment::Box(b) => b.style.float != brookite::Float::None || b.style.is_out_of_flow(),
-            // Le marqueur d'un élément de liste, posé à gauche du contenu,
-            // n'est pas une ligne du bloc.
-            Fragment::Text(text) => text.x < x,
-        });
+        let first = first_line_of_block(fragments, x);
         let indent = if first || style.text_indent_each_line {
             first_line_indent(style, width)
         } else {
@@ -3118,6 +3162,7 @@ impl Engine<'_> {
     ) -> TextFragment {
         let mut items = Vec::new();
         let mut boxes = Vec::new();
+        let line_start = self.line_start.take();
         let out_of_flow_start = self.out_of_flow.len();
         self.inline_origin = (x, y);
         for node in nodes {
@@ -3223,7 +3268,23 @@ impl Engine<'_> {
             }};
         }
         let root_wraps = style.white_space.wraps();
-        if indent > 0.0 && !items.is_empty() {
+        if let Some((held, spaced)) = line_start.as_ref().map(floats::LineBefore::start) {
+            if !root_wraps {
+                spacer!(0.0, false, SPACER_START);
+            }
+            let _ = write!(key, "\u{5}{held:?}");
+            builder.push_inline_box(held);
+            if spaced {
+                let _ = write!(key, "\u{2}1: \u{3}");
+                builder.push_text(" ");
+                source.push(' ');
+            } else {
+                after_space = false;
+            }
+            if !(spaced && root_wraps) {
+                spacer!(0.0, root_wraps, SPACER_START);
+            }
+        } else if indent > 0.0 && !items.is_empty() {
             spacer!(indent, root_wraps);
         }
         // Font size of each open element, and whether its own height is still
@@ -3386,7 +3447,19 @@ impl Engine<'_> {
                 layout.break_all_lines(Some(width + SLACK));
             }
         } else {
-            self.break_lines_around_floats(&mut layout, x, y, width, style.line_height_px());
+            let height = style.line_height_px();
+            self.break_lines_around_floats(&mut layout, x, y, width, (height, root_wraps), None);
+        }
+        if let Some(last) = box_past_the_end(&layout) {
+            let height = style.line_height_px();
+            self.break_lines_around_floats(
+                &mut layout,
+                x,
+                y,
+                width,
+                (height, root_wraps),
+                Some(last),
+            );
         }
         let alignment = match style.text_align {
             TextAlign::Start => Alignment::Start,
@@ -3978,6 +4051,136 @@ mod tests {
         assert_eq!(size(standard, bare, failed), (100.0, 50.0));
         assert_eq!(size("", sized, failed), (100.0, 50.0));
         assert_eq!(size(standard, "alt='some words'", None).0, 0.0);
+    }
+
+    #[test]
+    fn a_float_after_content_is_beside_or_under_its_line() {
+        let places = |html: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<!doctype html><style>body{{margin:0;font:10px/20px monospace}}\
+                     #w{{display:flow-root;width:200px}} i{{float:left;width:60px;height:30px}}\
+                     b{{display:inline-block;width:150px;height:40px;vertical-align:top}}</style>\
+                     <div id=w>{html}</div>"
+                ),
+                800.0,
+            );
+            let (float, around) = (rect(&doc, &tree, "a"), rect(&doc, &tree, "w"));
+            (float.x, float.y, around.h)
+        };
+        assert_eq!(places("ab <i id=a></i>"), (0.0, 0.0, 30.0));
+        assert_eq!(places("<b></b><i id=a></i>"), (0.0, 40.0, 70.0));
+        assert_eq!(places("ab<br><i id=a></i>"), (0.0, 20.0, 50.0));
+        assert_eq!(places("<br>ab<i id=a></i>"), (0.0, 20.0, 50.0));
+        // The photo of a profile, then its name that fills the width.
+        let name = "<b style='width:100%'></b><i id=a style='width:100%'></i>";
+        assert_eq!(places(name), (0.0, 40.0, 70.0));
+        // A line that goes under a float counts in the height.
+        assert_eq!(
+            places("<i id=a style='width:100%'></i>ab"),
+            (0.0, 0.0, 50.0)
+        );
+    }
+
+    #[test]
+    fn text_that_does_not_wrap_stays_beside_a_float() {
+        let sizes = |style: &str, html: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<!doctype html><style>body{{margin:0;font:10px/20px monospace}}\
+                     #w{{display:flow-root;width:40px;{style}}}\
+                     i{{float:left;width:10px;height:10px}}</style><div id=w>{html}</div>"
+                ),
+                800.0,
+            );
+            (rect(&doc, &tree, "a").y, rect(&doc, &tree, "w").h)
+        };
+        let nowrap = "white-space:nowrap";
+        assert_eq!(sizes(nowrap, "<i id=a></i>abcd efgh ijkl"), (0.0, 20.0));
+        assert_eq!(sizes(nowrap, "a <i id=a></i>abcd efgh ijkl"), (0.0, 20.0));
+        assert_eq!(sizes("", "<i id=a></i>abcdefghij"), (0.0, 30.0));
+        // The line is already full: the float goes under it.
+        assert_eq!(
+            sizes(nowrap, "abcd efgh <i></i>ij <i id=a></i>"),
+            (20.0, 30.0)
+        );
+    }
+
+    #[test]
+    fn a_line_goes_on_from_one_float_to_the_next() {
+        // Each of these floats, without a size, is where it would be if it were
+        // the only one.
+        let bits = [
+            "ab <i></i>",
+            "cd<i></i>",
+            "<i></i>",
+            " <i></i>",
+            "<b>ef </b><i></i>",
+            "<u></u><i></i>",
+            "gh<br><i></i>",
+        ];
+        for start in 0..bits.len() {
+            for step in 1..bits.len() {
+                let html: String = (0..24)
+                    .map(|at| bits[(start + at * step) % bits.len()])
+                    .collect();
+                let places = |html: &str| {
+                    let (_, tree) = layout(
+                        &format!(
+                            "<!doctype html><style>body{{margin:0;font:10px/20px monospace}}\
+                             u{{display:inline-block;width:9px;height:30px}}\
+                             i{{float:right;width:0;height:0}}</style>\
+                             <div style='width:80px'>{html}</div>"
+                        ),
+                        800.0,
+                    );
+                    let mut floats = Vec::new();
+                    fn walk(fragment: &Fragment, out: &mut Vec<(f32, f32)>) {
+                        if let Fragment::Box(b) = fragment {
+                            if b.style.float != brookite::Float::None {
+                                out.push((b.border_box.x, b.border_box.y));
+                            }
+                            b.children.iter().for_each(|child| walk(child, out));
+                        }
+                    }
+                    walk(tree.root.as_ref().expect("a root"), &mut floats);
+                    floats
+                };
+                let (all, cut) = (places(&html), html.rfind("<i>").expect("a float"));
+                let alone = format!("{}{}", html[..cut].replace("<i></i>", ""), &html[cut..]);
+                assert_eq!(all.last(), places(&alone).last(), "{html}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_box_too_wide_for_its_line_adds_no_line_after_it() {
+        let height = |html: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<!doctype html><style>div{{width:24px;font:14px/21px monospace}}\
+                     b{{display:inline-block;width:32px;height:32px;vertical-align:top}}</style>\
+                     <div id=a>{html}</div>"
+                ),
+                800.0,
+            );
+            rect(&doc, &tree, "a").h
+        };
+        assert_eq!(height("<b></b>"), 32.0);
+        assert_eq!(height("<b></b><b></b>"), 64.0);
+        assert_eq!(height("<b></b>ab"), 53.0);
+    }
+
+    #[test]
+    fn a_button_is_as_wide_as_its_content() {
+        let (doc, tree) = layout(
+            "<!doctype html><style>button{display:block;padding:0;border:0;margin:0 auto}\
+             b{display:block;width:40px;height:10px}</style>\
+             <div style='width:200px'><button id=a><b></b></button></div>",
+            800.0,
+        );
+        let button = rect(&doc, &tree, "a");
+        assert_eq!((button.x, button.w), (88.0, 40.0));
     }
 
     #[test]
