@@ -32,6 +32,25 @@ pub(crate) struct FloatBox {
 }
 
 impl Engine<'_> {
+    /// Whether what goes out of the box of `node` is hidden or scrolled;
+    /// `clip` is for the painting only.
+    /// The `overflow` of `<body>` is that of the window, unless the root
+    /// element has one.
+    fn hides_overflow(&self, node: NodeId, style: &ComputedStyle) -> bool {
+        let clips = |style: &ComputedStyle| {
+            style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible
+        };
+        let hides = [style.overflow_x, style.overflow_y]
+            .iter()
+            .any(|way| !matches!(way, Overflow::Visible | Overflow::Clip));
+        let body = || {
+            let root = self.doc.node(node).parent?;
+            (self.doc.element(node)?.is_html("body") && self.doc.element(root)?.is_html("html"))
+                .then(|| self.style(root))?
+        };
+        hides && body().is_none_or(|root| clips(root))
+    }
+
     /// Vrai si la boîte établit un contexte de formatage de blocs : ses
     /// flottants ne débordent pas d'elle et ceux de l'extérieur ne
     /// l'atteignent pas.
@@ -41,9 +60,10 @@ impl Engine<'_> {
             || style.is_out_of_flow()
             || style.flex_container
             || style.grid_container
+            || style.flow_root
+            || style.align_content != brookite::Alignment::Normal
+            || self.hides_overflow(node, style)
             || style.clamped_lines().is_some()
-            || style.overflow_x != Overflow::Visible
-            || style.overflow_y != Overflow::Visible
             || style.contains_width()
             || matches!(
                 style.display,
@@ -66,8 +86,7 @@ impl Engine<'_> {
         style.flex_container
             || style.grid_container
             || style.display == Display::Table
-            || style.overflow_x != Overflow::Visible
-            || style.overflow_y != Overflow::Visible
+            || self.hides_overflow(node, style)
             || style.contains_width()
             || self.intrinsic_size(node, style).is_some()
     }
