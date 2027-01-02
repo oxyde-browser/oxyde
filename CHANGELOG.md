@@ -169,6 +169,11 @@ of the version.
 
 ### Changed
 
+- Requests that scripts send to other origins follow the rules of the Fetch standard at every step. A
+  redirection through another origin is no longer forgotten, and the preflight is asked again after it;
+  cookies go to another origin only if the script asks for it, and the server must then accept this
+  origin by name; scripts see only the headers that the server exposes. `mode`, `credentials` and
+  `redirect` of `fetch`, and `withCredentials`, have an effect.
 - A page no longer stops while its images, or the style sheets, fonts and frames its scripts add, are on
   their way: its timers, its requests and your clicks go on. The window fires `load` once they are in,
   those added by scripts included.
@@ -200,6 +205,9 @@ of the version.
   like, however deeply these calls nest, and their source is kept in one byte for most characters
   instead of four. On the recording of the Outlook page of microsoft.com, the browser takes about
   160 MB less before the page is drawn.
+- Pages with many script objects take less memory: what their scripts no longer use is freed sooner,
+  and compiled scripts take no more room than they need. On recordings, before the page is drawn,
+  Vimeo takes about 50 MB less, Twitch 40 and Outlook 20.
 - Pages receive the data they ask the network for much faster: texts and bytes were converted one
   character at a time by a script, in `fetch`, `TextEncoder`, `TextDecoder`, `btoa`, `atob`,
   `WebSocket`, `crypto.subtle` and canvases. The memory of scripts is freed without going through the whole

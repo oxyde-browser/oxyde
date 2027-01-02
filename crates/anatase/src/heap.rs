@@ -11,6 +11,7 @@
 use std::borrow::Cow;
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant};
 
 use indexmap::IndexMap;
 
@@ -1119,6 +1120,18 @@ impl Object {
 /// Nombre d'allocations entre deux passages du ramasse-miettes, au minimum.
 const GC_MIN_THRESHOLD: usize = 4096;
 
+/// Objects a heap may always gain before the next full collection, up to
+/// twice what it holds: about 16 MB.
+const GC_LARGE_GROWTH: usize = 65_536;
+
+/// The scripts must have this many times what full collections take: beyond,
+/// the next one waits for a heap three times as large.
+const GC_WORK: u32 = 16;
+
+/// Time set aside for full collections while there are few of them, at most:
+/// a page that loads needs several in a row, and frees much.
+const GC_SPARE: Duration = Duration::from_millis(500);
+
 /// Objects that a nested run creates, at least, before what it left behind is
 /// looked for.
 const YOUNG_MIN_THRESHOLD: usize = 16_384;
@@ -1153,6 +1166,12 @@ pub(crate) struct Heap {
     scratch: Object,
     /// Number of live objects at which a full collection is due.
     full_at: usize,
+    /// End of the last full collection.
+    full_end: Instant,
+    /// Time that full collections may still take (see [`GC_SPARE`]).
+    spare: Duration,
+    /// See [`Heap::young_due`].
+    nursery: usize,
     /// Nombre de passages du ramasse-miettes (pour les tests et le diagnostic).
     pub(crate) collections: usize,
     /// Royaume courant, inscrit dans chaque objet créé.
@@ -1193,6 +1212,24 @@ struct Young {
     compact_at: usize,
 }
 
+impl Young {
+    /// Empties the lists, and keeps their room unless it is large: most runs
+    /// are short, and there are many.
+    fn restart(&mut self) {
+        for list in [
+            &mut self.objects,
+            &mut self.upvalues,
+            &mut self.changed,
+            &mut self.changed_upvalues,
+        ] {
+            list.clear();
+            list.shrink_to(2 * YOUNG_MIN_THRESHOLD);
+        }
+        self.start = RunStart::default();
+        self.compact_at = 0;
+    }
+}
+
 /// Place of the start of a nested run in the lists of [`Young`].
 #[derive(Clone, Copy, Debug, Default)]
 pub(crate) struct RunStart {
@@ -1223,6 +1260,9 @@ impl Heap {
             empty: Object::new(None, Kind::Ordinary),
             scratch: Object::new(None, Kind::Ordinary),
             full_at: GC_MIN_THRESHOLD,
+            full_end: Instant::now(),
+            spare: Duration::ZERO,
+            nursery: YOUNG_MIN_THRESHOLD,
             upvalue_epochs: Vec::new(),
             collections: 0,
             realm: 0,
@@ -1391,15 +1431,32 @@ impl Heap {
     pub(crate) fn enter_run(&mut self) -> RunStart {
         self.young.runs += 1;
         self.next_epoch();
+        let due = if self.young.runs == 1 {
+            self.young_due()
+        } else {
+            YOUNG_MIN_THRESHOLD.max(self.objects.len() / 16)
+        };
         let young = &mut self.young;
         let start = RunStart {
             objects: young.objects.len(),
             upvalues: young.upvalues.len(),
             changed: young.changed.len(),
             changed_upvalues: young.changed_upvalues.len(),
-            due: young.objects.len() + YOUNG_MIN_THRESHOLD.max(self.objects.len() / 16),
+            due: young.objects.len() + due,
         };
         std::mem::replace(&mut young.start, start)
+    }
+
+    /// True if most of what scripts made lately was still in use when it was
+    /// looked at.
+    pub(crate) fn keeps_most(&self) -> bool {
+        self.nursery > YOUNG_MIN_THRESHOLD
+    }
+
+    /// Objects made by a run nothing waits around for, before what it left
+    /// behind is looked for.
+    fn young_due(&self) -> usize {
+        self.nursery.max(self.live_objects() / 16)
     }
 
     /// Notes that the innermost nested run ends. What it created may now be
@@ -1410,10 +1467,7 @@ impl Heap {
         young.start = around;
         young.runs = young.runs.saturating_sub(1);
         if young.runs == 0 {
-            *young = Young {
-                epoch: young.epoch,
-                ..Young::default()
-            };
+            young.restart();
             return;
         }
         // A long run around many short ones lists the same objects again for
@@ -1468,6 +1522,9 @@ impl Heap {
         upvalue_roots: &[UpId],
         young_only: bool,
     ) {
+        let began = Instant::now();
+        // The host may also ask for one.
+        let due = self.should_collect_all();
         let Young {
             objects,
             upvalues,
@@ -1476,6 +1533,7 @@ impl Heap {
             start,
             ..
         } = &self.young;
+        let created = objects.len().saturating_sub(start.objects);
         let listed = young_only.then(|| objects.get(start.objects..).unwrap_or_default());
         let mut marks = Self::unmarked(self.objects.len(), listed);
         let listed = young_only.then(|| upvalues.get(start.upvalues..).unwrap_or_default());
@@ -1527,10 +1585,42 @@ impl Heap {
             }
         }
         self.sweep(&marks, &upvalue_marks, young_only);
-        // Prochaine collecte quand le tas aura doublé, pour amortir le coût du marquage.
+        // The next one comes once the heap has grown in proportion, which
+        // spreads the cost of looking at all of it. A large heap is allowed
+        // less, for what it lets lie is megabytes of objects nobody uses:
+        // as long as the scripts have most of the time.
         if !young_only {
             let live = self.live_objects();
-            self.full_at = live + (live * 2).max(GC_MIN_THRESHOLD);
+            let worked = began.saturating_duration_since(self.full_end);
+            self.full_end = Instant::now();
+            let spent = self.full_end.saturating_duration_since(began);
+            self.spare = (self.spare + worked / GC_WORK).min(GC_SPARE);
+            let hurried = due && spent > self.spare;
+            if due {
+                self.spare = self.spare.saturating_sub(spent);
+            }
+            self.full_at = live
+                + (if hurried { live * 2 } else { live / 2 })
+                    .max((live * 2).min(GC_LARGE_GROWTH))
+                    .max(GC_MIN_THRESHOLD);
+        }
+        if self.young.runs == 1 {
+            // Nothing waits around for what this run made. What is left
+            // counts as old from now on, and only the whole heap tells when
+            // it goes: looking at it each time would cost a script that keeps
+            // what it makes far more. When most of it is kept, there is little
+            // to find, and less often is enough.
+            if 2 * self.young.objects.len() <= created {
+                self.nursery = (self.nursery / 4).max(YOUNG_MIN_THRESHOLD);
+            } else if young_only {
+                let most = GC_LARGE_GROWTH.max(self.live_objects() / 2);
+                self.nursery = (4 * self.nursery).min(most);
+            }
+            self.next_epoch();
+            self.young.restart();
+            self.young.start.due = self.young_due();
+            self.collections += 1;
+            return;
         }
         let young = &mut self.young;
         let survivors = young.objects.len().saturating_sub(young.start.objects);

@@ -54,6 +54,7 @@ fn a_computed_address_is_read_on_the_spot() {
             status: 200,
             headers: Vec::new(),
             body: b"function double(n) { return n * 2; }".to_vec(),
+            kind: rutilium_content::ResponseKind::Basic,
         })
     }));
     p.run_scripts();
@@ -69,6 +70,7 @@ fn an_error_answer_is_a_network_error() {
             status: 404,
             headers: Vec::new(),
             body: b"<html>absent</html>".to_vec(),
+            kind: rutilium_content::ResponseKind::Basic,
         })
     }));
     p.run_scripts();

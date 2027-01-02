@@ -27,6 +27,9 @@ pub enum StreamEvent {
     Head {
         /// Adresse finale.
         url: Url,
+        /// True if a redirection went through another origin than that of
+        /// the address asked for, even to come back to it.
+        crossed: bool,
         /// Code d'état.
         status: u16,
         /// En-têtes (sans `Set-Cookie`).
@@ -102,6 +105,7 @@ impl Client {
         let outcome = self.runtime.block_on(async {
             let mut current = request.clone();
             let mut hops = 0;
+            let mut crossed = false;
             let (head, mut body) = loop {
                 let step = tokio::time::timeout(REQUEST_TIMEOUT, self.send_head(&current))
                     .await
@@ -124,6 +128,7 @@ impl Client {
                             current.method = "GET".to_owned();
                             current.body.clear();
                         }
+                        crossed |= next.origin() != current.url.origin();
                         if next.origin() != current.url.origin() {
                             current
                                 .headers
@@ -141,6 +146,7 @@ impl Client {
             }
             on_event(StreamEvent::Head {
                 url: current.url.clone(),
+                crossed,
                 status: head.status,
                 headers: head.headers,
             });

@@ -104,9 +104,10 @@ fn read_script(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         method: "GET".to_owned(),
         headers: Vec::new(),
         body: Vec::new(),
-        origin: None,
         initiator: h.initiator(),
-        needs_preflight: false,
+        mode: crate::FetchMode::NoCors,
+        credentials: crate::Credentials::Include,
+        redirect: crate::RedirectMode::Follow,
     };
     Ok(match fetcher(&request) {
         Ok(response) if (200..300).contains(&response.status) => {

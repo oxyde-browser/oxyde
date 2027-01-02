@@ -285,8 +285,9 @@ fn start(vm: &mut Vm, node: NodeId, checkpoint: bool) {
                 method: "GET".to_owned(),
                 headers: Vec::new(),
                 body: Vec::new(),
-                origin: None,
-                needs_preflight: false,
+                mode: crate::FetchMode::NoCors,
+                credentials: crate::Credentials::Include,
+                redirect: crate::RedirectMode::Follow,
             });
             h.fetches.insert(
                 id,
@@ -297,6 +298,8 @@ fn start(vm: &mut Vm, node: NodeId, checkpoint: bool) {
                     script: Some(node),
                     module: None,
                     realm: h.realm,
+                    mode: crate::FetchMode::NoCors,
+                    credentials: crate::Credentials::Include,
                 },
             );
         }

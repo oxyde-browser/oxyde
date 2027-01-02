@@ -47,6 +47,7 @@ fn load(html: &str, frames: &[(&str, &str)]) -> Page {
                 status: 200,
                 headers: Vec::new(),
                 body: format!("body of {}", request.url.path()).into_bytes(),
+                kind: rutilium_content::ResponseKind::Basic,
             };
             page.complete_fetch(request.id, Ok(response));
         }
