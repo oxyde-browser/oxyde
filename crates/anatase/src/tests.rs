@@ -4625,3 +4625,151 @@ fn instanceof_follows_what_scripts_change() {
         "false,false,true"
     );
 }
+
+#[test]
+fn a_collection_limited_to_a_call_keeps_what_older_objects_lead_to() {
+    // Inside the callbacks of a native function, only what was made since the
+    // call may be freed. Each object made here hangs on one older than the
+    // call, changed in one of the ways a script has.
+    let mut vm = Vm::new();
+    let kept = vm
+        .eval(
+            "const made = (n) => ({ n, more: [n, { n }] });
+             const holder = {}, list = [], map = new Map(), set = new Set();
+             const symbol = Symbol(), bag = { inner: { deep: null } };
+             class Cell { #value = null; set(v) { this.#value = v; } get() { return this.#value; } }
+             const cell = new Cell();
+             const [write, read] = (() => { let captured = null; return [(v) => { captured = v; }, () => captured]; })();
+             function* pausing() { let held = null; while (true) { const next = yield held; if (next) held = next; } }
+             const paused = pausing(); paused.next();
+             const proto = Object.create(null);
+             const turn = (i) => {
+               holder['k' + i % 7] = made(i);
+               list[i % 5] = made(i);
+               map.set(i % 3, made(i));
+               if (set.size < 4) set.add(made(i));
+               bag.inner.deep = made(i);
+               bag[symbol] = made(i);
+               cell.set(made(i));
+               write(made(i));
+               paused.next(made(i));
+               Object.setPrototypeOf(holder, Object.assign(Object.create(proto), { above: made(i) }));
+               for (let j = 0; j < 40; j++) made(j);
+             };
+             const indices = Array.from({ length: 60 }, (_, i) => i);
+             const ok = (o, n) => o.n === n && o.more[0] === n && o.more[1].n === n;
+             const seen = [];
+             [0].forEach(() => {
+               for (let round = 0; round < 20; round++) {
+                 indices.forEach((i) => [i].map(turn));
+                 seen.push(
+                   Object.keys(holder).every((k) => ok(holder[k], holder[k].n)) && ok(holder.above, 59),
+                   list.every((o) => ok(o, o.n)), [...map.values()].every((o) => ok(o, o.n)),
+                   [...set].every((o, at) => ok(o, at)), ok(bag.inner.deep, 59), ok(bag[symbol], 59),
+                   ok(cell.get(), 59), ok(read(), 59), ok(paused.next(null).value, 59));
+               }
+             });
+             seen.length + ' ' + seen.every(Boolean)",
+        )
+        .expect("a valid script");
+    assert_eq!(vm.display(&kept), "180 true");
+    assert!(vm.collections() > 3, "{} collections", vm.collections());
+    assert!(vm.live_objects() < 200_000, "{} objects", vm.live_objects());
+}
+
+#[test]
+fn names_taken_out_of_an_array_follow_its_iterator() {
+    assert_eq!(
+        eval(
+            "const [a, , b, c] = [1, 2, 3]; let [d] = [[4]]; var [e] = [5, 6];
+             const f = ([x, y]) => x + '-' + y;
+             const hole = (() => { Array.prototype[1] = 'up'; const [, h] = [1, , 3]; delete Array.prototype[1]; return h; })();
+             [a, b, c, d[0], e, f([7]), f('xy'), f(new Set([8, 9])), hole].join()"
+        ),
+        "1,3,,4,5,7-undefined,x-y,8-9,up"
+    );
+    assert_eq!(
+        eval(
+            "const log = [];
+             const mine = [1, 2]; mine[Symbol.iterator] = function* () { try { yield 'own'; yield 2; } finally { log.push('closed'); } };
+             const [a] = mine;
+             const next = Object.getPrototypeOf([][Symbol.iterator]());
+             const original = next.next;
+             next.next = function () { log.push('next'); return original.call(this); };
+             const [b, c] = [3, 4];
+             next.next = original;
+             const all = Array.prototype[Symbol.iterator];
+             Array.prototype[Symbol.iterator] = function* () { yield 'all'; };
+             const [d, e] = [5, 6];
+             Array.prototype[Symbol.iterator] = all;
+             class Sub extends Array { *[Symbol.iterator]() { yield 'sub'; } }
+             const [f] = Sub.of(1);
+             let failed = '';
+             try { const [g] = {}; } catch (error) { failed = error.name; }
+             try { const [g] = null; } catch (error) { failed += error.name; }
+             [a, b, c, d, e, f, failed, log].join()"
+        ),
+        "own,3,4,all,,sub,TypeErrorTypeError,closed,next,next"
+    );
+    // A name used before its element is read, and one captured.
+    assert_eq!(
+        eval(
+            "let out = []; try { const [x] = [x]; } catch (e) { out.push(e.name); }
+             const fs = []; for (const [i, j] of [[1, 2], [3, 4]]) fs.push(() => i + j);
+             out.push(fs.map((f) => f())); out.join()"
+        ),
+        "ReferenceError,3,7"
+    );
+}
+
+#[test]
+fn properties_written_by_name_meet_what_stands_in_the_way() {
+    assert_eq!(
+        eval(
+            "'use strict'; const log = [];
+             const fails = (f) => { try { f(); log.push('no'); } catch (e) { log.push(e.name); } };
+             const key = 'k';
+             const withSetter = { set k(v) { log.push('set' + v); } };
+             Object.create(withSetter)[key] = 1; withSetter.k = 2;
+             fails(() => { Object.create(Object.freeze({ k: 1 }))[key] = 1; });
+             fails(() => { Object.freeze({})[key] = 1; });
+             fails(() => { Object.freeze({ k: 1 }).k = 2; });
+             fails(() => { ({ get k() { return 1; } }).k = 2; });
+             const proxied = Object.create(new Proxy({}, { set(t, k, v) { log.push('trap' + String(k) + v); return true; } }));
+             proxied[key] = 3;
+             const plain = Object.create({ k: 'under' }); plain[key] = 4; log.push(plain.k, Object.keys(plain).length);
+             const o = {}; o['__proto__'] = { inherited: 5 }; log.push(o.inherited, Object.keys(o).length);
+             const list = [1, 2]; list['0'] = 6; list[1] = 7; list['length'] = 1; log.push(list.join('+'), list[key]);
+             const same = {}; same.b = 1; same[2] = 1; same.a = 1; same[1] = 1; log.push(Object.keys(same).join(''));
+             log.join()"
+        ),
+        "set1,set2,TypeError,TypeError,TypeError,TypeError,trapk3,4,1,5,0,6,,12ba"
+    );
+}
+
+#[test]
+fn entries_and_copies_of_ordinary_objects() {
+    assert_eq!(
+        eval(
+            "const o = { b: 1, 3: 2, a: 3, 1: 4 }; Object.defineProperty(o, 'hidden', { value: 5 });
+             const text = (x) => JSON.stringify(x);
+             const log = [text(Object.entries(o)), text(Object.values(o)), text({ ...o, c: 1 }),
+               text(Object.assign({ a: 0, z: 0 }, o)), text(Object.fromEntries(Object.entries(o)))];
+             const seen = [];
+             const reader = { get x() { seen.push('get'); delete this.y; return 1; }, y: 2 };
+             log.push(text(Object.entries(reader)), seen.join());
+             const target = { set b(v) { seen.push('b' + v); } };
+             Object.assign(target, o); log.push(seen.join(), text(Object.keys(target)));
+             try { Object.assign(Object.freeze({}), o); } catch (e) { log.push(e.name); }
+             const own = Object.fromEntries([['__proto__', 1], ['k', 1], ['k', 2], [1, 2], 'xy'.split('')]);
+             log.push(Object.keys(own).join(), own.k);
+             const s = Symbol('s'); log.push(Object.assign({}, { [s]: 7 })[s], { ...{ [s]: 8 } }[s]);
+             log.join('|')"
+        ),
+        concat!(
+            r#"[["1",4],["3",2],["b",1],["a",3]]|[4,2,1,3]|{"1":4,"3":2,"b":1,"a":3,"c":1}|"#,
+            r#"{"1":4,"3":2,"a":3,"z":0,"b":1}|{"1":4,"3":2,"b":1,"a":3}|[["x",1]]|get|"#,
+            r#"get,b1|["1","3","b","a"]|TypeError|1,__proto__,k,x|2|7|8"#
+        )
+    );
+}

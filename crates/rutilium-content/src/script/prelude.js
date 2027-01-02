@@ -15,6 +15,11 @@
 //                                   number of its browsing context (see `frames.rs`) ;
 //   decodeBytes(nom, octets, strict) -> texte décodé (`octets` : une chaîne, un
 //                                   caractère par octet), ou null si `strict` et invalide.
+//   bytesToText(bytes)           -> binary string (one character per byte) of an `ArrayBuffer` or of a
+//                                   view, or null for anything else ;
+//   textToBytes(text)            -> `Uint8Array` of a binary string ;
+//   utf8Bytes(text)              -> `Uint8Array` of the text in UTF-8 ;
+//   base64Encode(binary), base64Decode(text) -> text, binary string, or null if the input is not valid.
 // Elle rend les fonctions que le moteur appelle en retour (`traverse`, `key`).
 // Les composants sont, dans l'ordre : href, protocol, username, password,
 // host, hostname, port, pathname, search, hash, origin.
@@ -23,7 +28,8 @@
 // les `MessagePort`, et rend un `Blob` tel quel au lieu de le copier ; `matchMedia` ne comprend
 // que les largeurs, les hauteurs et `prefers-color-scheme`.
 (function (parseUrl, changeUrl, observe, disconnect, takeRecords, locationHref, navigate, focusedElement, randomBytes,
-  fireTrusted, encodingName, decodeBytes, callerWindow, foreign) {
+  fireTrusted, encodingName, decodeBytes, callerWindow, foreign,
+  bytesToText, textToBytes, utf8Bytes, base64Encode, base64Decode) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -414,94 +420,44 @@
   });
 
   // ---- Base64 (HTML Standard §8.3) -----------------------------------------------------------------------
-  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
   function invalidCharacter(what) {
     return new DOMException(what, "InvalidCharacterError");
   }
   expose("btoa", function btoa(data) {
-    const text = String(data);
-    let out = "";
-    for (let i = 0; i < text.length; i += 3) {
-      const codes = [text.charCodeAt(i), text.charCodeAt(i + 1), text.charCodeAt(i + 2)];
-      for (const code of codes) {
-        if (code > 255) throw invalidCharacter("btoa: character outside the Latin-1 range");
-      }
-      const [a, b, c] = codes;
-      out += alphabet[a >> 2];
-      out += alphabet[((a & 3) << 4) | (b >> 4 || 0)];
-      out += i + 1 < text.length ? alphabet[((b & 15) << 2) | (c >> 6 || 0)] : "=";
-      out += i + 2 < text.length ? alphabet[c & 63] : "=";
-    }
-    return out;
+    const text = base64Encode(String(data));
+    if (text === null) throw invalidCharacter("btoa: character outside the Latin-1 range");
+    return text;
   });
   expose("atob", function atob(data) {
-    let text = String(data).replace(/[\t\n\f\r ]/g, "");
-    if (text.length % 4 === 0) text = text.replace(/={1,2}$/, "");
-    if (text.length % 4 === 1 || /[^A-Za-z0-9+/]/.test(text)) {
-      throw invalidCharacter("atob: the string is not valid base64");
-    }
-    let out = "";
-    let buffer = 0;
-    let bits = 0;
-    for (const char of text) {
-      buffer = (buffer << 6) | alphabet.indexOf(char);
-      bits += 6;
-      if (bits >= 8) {
-        bits -= 8;
-        out += String.fromCharCode((buffer >> bits) & 255);
-      }
-    }
-    return out;
+    const text = base64Decode(String(data));
+    if (text === null) throw invalidCharacter("atob: the string is not valid base64");
+    return text;
   });
 
   // ---- TextEncoder et TextDecoder (Encoding Standard, UTF-8 seulement) -----------------------------------------
-  function utf8Bytes(text) {
-    const bytes = [];
-    for (const char of text) {
-      const code = char.codePointAt(0);
-      if (code < 0x80) {
-        bytes.push(code);
-      } else if (code < 0x800) {
-        bytes.push(0xc0 | (code >> 6), 0x80 | (code & 63));
-      } else if (code < 0x10000) {
-        bytes.push(0xe0 | (code >> 12), 0x80 | ((code >> 6) & 63), 0x80 | (code & 63));
-      } else {
-        bytes.push(
-          0xf0 | (code >> 18),
-          0x80 | ((code >> 12) & 63),
-          0x80 | ((code >> 6) & 63),
-          0x80 | (code & 63),
-        );
-      }
-    }
-    return bytes;
-  }
+  // Kept from a page that changes the prototypes.
+  const setBytes = Function.prototype.call.bind(Object.getPrototypeOf(Uint8Array.prototype).set);
   class TextEncoder {
     get encoding() { return "utf-8"; }
-    encode(input = "") { return new Uint8Array(utf8Bytes(String(input))); }
+    encode(input = "") { return utf8Bytes(String(input)); }
     encodeInto(source, destination) {
-      let read = 0;
-      let written = 0;
-      for (const char of String(source)) {
-        const bytes = utf8Bytes(char);
-        if (written + bytes.length > destination.length) break;
-        for (const byte of bytes) destination[written++] = byte;
-        read += char.length;
+      const text = String(source);
+      let bytes = utf8Bytes(text);
+      let read = text.length;
+      if (bytes.length > destination.length) {
+        // Only whole characters are written.
+        let end = destination.length;
+        while (end > 0 && (bytes[end] & 0xc0) === 0x80) end--;
+        bytes = new Uint8Array(bytes.buffer, 0, end);
+        read = decodeBytes("UTF-8", bytesToText(bytes), false, false).length;
       }
-      return { read, written };
+      setBytes(destination, bytes);
+      return { read, written: bytes.length };
     }
   }
   tag(TextEncoder, "TextEncoder");
   expose("TextEncoder", TextEncoder);
 
-  function bytesOf(input) {
-    if (input === undefined) return new Uint8Array(0);
-    if (input instanceof ArrayBuffer) return new Uint8Array(input);
-    if (ArrayBuffer.isView(input)) {
-      return new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
-    }
-    throw new TypeError("TextDecoder.decode: a byte buffer is expected");
-  }
   // Marque d'ordre d'octets des encodages qui en ont une.
   const BOMS = { "UTF-8": "\xef\xbb\xbf", "UTF-16LE": "\xff\xfe", "UTF-16BE": "\xfe\xff" };
   class TextDecoder {
@@ -536,10 +492,9 @@
     // caractère coupé entre deux morceaux d'un flux, gardés pour la suite.
     decode(input = undefined, options = undefined) {
       const stream = Boolean(options?.stream);
-      const bytes = bytesOf(input);
-      const parts = [];
-      for (let i = 0; i < bytes.length; i++) parts.push(String.fromCharCode(bytes[i]));
-      let data = this.#pending + parts.join("");
+      const received = input === undefined ? "" : bytesToText(input);
+      if (received === null) throw new TypeError("TextDecoder.decode: a byte buffer is expected");
+      let data = this.#pending + received;
       const bom = BOMS[this.#name];
       if (bom !== undefined && !this.#started) {
         // Une marque peut arriver en plusieurs morceaux.
@@ -1610,18 +1565,6 @@
   // crosses as text: packed in the realm that sends it, rebuilt in the one
   // that receives it.
   const dataCloneError = (what) => new DOMException(what + " cannot be cloned", "DataCloneError");
-  const bytesToText = (bytes) => {
-    let text = "";
-    for (let i = 0; i < bytes.length; i += 4096) {
-      text += String.fromCharCode.apply(null, Array.from(bytes.subarray(i, i + 4096)));
-    }
-    return text;
-  };
-  const textToBuffer = (text) => {
-    const bytes = new Uint8Array(text.length);
-    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
-    return bytes.buffer;
-  };
   // The message as JSON text: `[root, table]`. A value is itself (null,
   // boolean, string, finite number) or a tagged array: ["u"] undefined,
   // ["n", text] a number JSON cannot write, ["b", text] a BigInt, ["r", id]
@@ -1659,7 +1602,7 @@
         Set.prototype.forEach.call(item, (entry) => { entries.push(pack(entry)); });
         node = ["s", entries];
       } else if (brand === "ArrayBuffer") {
-        node = ["B", bytesToText(new Uint8Array(item))];
+        node = ["B", bytesToText(item)];
       } else if (ArrayBuffer.isView(item)) {
         node = ["v", brand, pack(item.buffer), item.byteOffset,
           brand === "DataView" ? item.byteLength : item.length];
@@ -1710,7 +1653,7 @@
           for (const entry of node[1]) set.add(unpack(entry));
           return set;
         }
-        case "B": return keep(textToBuffer(node[1]));
+        case "B": return keep(textToBytes(node[1]).buffer);
         case "v": {
           const buffer = unpack(node[2]);
           const View = node[1] === "DataView" ? DataView : VIEWS.has(node[1]) ? global[node[1]] : Uint8Array;

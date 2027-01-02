@@ -3501,6 +3501,7 @@ impl Compiler {
                 }
             }
             Pattern::Array { elements, rest } => {
+                let unpacked = self.unpack_names(elements, rest.is_some(), src, init)?;
                 let iter = self.alloc()?;
                 self.emit(Op::IterStart { dst: iter, src });
                 // Une exception pendant la déstructuration ferme l'itérateur.
@@ -3563,10 +3564,57 @@ impl Compiler {
                 self.emit(Op::IterClose { iter, quiet: true });
                 self.emit(Op::Throw { src: exception });
                 self.patch(done);
+                if let Some(unpacked) = unpacked {
+                    self.patch(unpacked);
+                }
             }
         }
         self.free_to(mark);
         Ok(())
+    }
+
+    /// Short way for `const [a, b] = src`, when `src` is a plain array: no
+    /// iterator, and nothing to close. Nothing but names is declared, so no
+    /// script runs between two elements. Gives the jump that ends it, over the
+    /// general way that the caller emits next.
+    fn unpack_names(
+        &mut self,
+        elements: &[Option<(Pattern, Option<Expr>)>],
+        rest: bool,
+        src: Reg,
+        init: bool,
+    ) -> CResult<Option<usize>> {
+        let plain = init
+            && !rest
+            && elements
+                .iter()
+                .all(|element| matches!(element, None | Some((Pattern::Ident(_), None))));
+        let Some(count) = Reg::try_from(elements.len())
+            .ok()
+            .filter(|count| plain && *count > 0)
+        else {
+            return Ok(None);
+        };
+        let mark = self.mark();
+        let first = self.alloc()?;
+        for _ in 1..count {
+            self.alloc()?;
+        }
+        let general = self.emit(Op::Unpack {
+            first,
+            src,
+            count,
+            target: 0,
+        });
+        for (value, element) in (first..).zip(elements) {
+            if let Some((target, _)) = element {
+                self.assign_pattern(target, value, init)?;
+            }
+        }
+        let done = self.emit(Op::Jump { target: 0 });
+        self.patch(general);
+        self.free_to(mark);
+        Ok(Some(done))
     }
 
     /// Évalue la référence d'une cible d'affectation `obj.x`, `obj[k]` ou
