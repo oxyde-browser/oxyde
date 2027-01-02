@@ -1,5 +1,7 @@
 //! A page is shown while it loads, before and between its scripts.
 
+use std::time::Instant;
+
 use brookite::Viewport;
 use rutilium_content::{Page, Progress};
 use rutilium_text::TextContext;
@@ -87,8 +89,8 @@ fn a_page_shown_while_it_loads_ends_up_the_same() {
     assert_eq!(shown.content_size(), other.content_size());
 }
 
-/// The images of the page, which arrive after its scripts.
-struct Late(Vec<Url>);
+/// Brings the images of the page after its scripts.
+struct Late;
 
 impl Progress for Late {
     fn is_due(&mut self) -> bool {
@@ -97,14 +99,8 @@ impl Progress for Late {
 
     fn show(&mut self, _page: &mut Page) {}
 
-    fn holds_load(&self) -> bool {
-        !self.0.is_empty()
-    }
-
-    fn bring_images(&mut self, page: &mut Page) {
-        for url in std::mem::take(&mut self.0) {
-            page.set_image(&url, None);
-        }
+    fn finishes_load(&self) -> bool {
+        true
     }
 }
 
@@ -113,21 +109,36 @@ fn the_window_waits_for_the_images_and_the_scripts_do_not() {
     let url = Url::parse("https://example.test/").expect("address");
     let mut page = Page::from_html(
         url,
-        "<!doctype html><img src=a.png><script>
+        "<!doctype html><img src=a.png><img loading=lazy src=lazy.png><script>
            const image = document.querySelector('img');
            const note = (what) => document.title += `${what} ${image.complete};`;
            note('script');
-           image.onerror = () => note('image');
+           image.onerror = () => {
+             note('image');
+             const other = new Image;
+             other.onerror = () => note('other');
+             other.src = 'b.png';
+           };
            document.addEventListener('DOMContentLoaded', () => note('ready'));
-           addEventListener('load', () => note('window'));
+           addEventListener('load', () => note('window ' + document.readyState));
+           setTimeout(() => note('timer'), 0);
          </script>",
     );
     page.set_viewport(VIEWPORT);
-    let mut late = Late(page.pending_images());
-    assert_eq!(late.0.len(), 1);
-    page.run_scripts_showing(&mut late);
+    let image = |name: &str| Url::parse("https://example.test/").and_then(|url| url.join(name));
+    page.run_scripts_showing(&mut Late);
+    assert!(!page.finish_load());
+    // The page lives on while it waits.
+    page.tick(Instant::now());
+    assert_eq!(page.title(), "script false;ready false;timer false;");
+    page.set_image(&image("a.png").expect("address"), None);
+    // The listener of the first image asked for another one.
+    assert!(!page.finish_load());
+    page.set_image(&image("b.png").expect("address"), None);
+    assert!(page.finish_load());
+    assert!(!page.finish_load());
     assert_eq!(
         page.title(),
-        "script false;ready false;image true;window true;"
+        "script false;ready false;timer false;image true;other true;window complete true;"
     );
 }

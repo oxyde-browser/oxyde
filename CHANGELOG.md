@@ -122,6 +122,9 @@ of the version.
 
 ### Changed
 
+- A page no longer stops while its images, or the style sheets, fonts and frames its scripts add, are on
+  their way: its timers, its requests and your clicks go on. The window fires `load` once they are in,
+  those added by scripts included.
 - Scripts are ready to run sooner: the ten megabytes of YouTube's main script take about a third less
   time to read and compile.
 - A server that closes its HTTP/2 connections every few requests no longer makes Rutilium open more of

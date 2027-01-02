@@ -8,6 +8,7 @@ use rutilium_content::{Page, Progress as _, Url, decode_image};
 
 use crate::downloads::Downloads;
 use crate::lang::{Lang, tr};
+use crate::late::LivePage;
 use crate::network::{self, FailureClass, NetFailure};
 
 /// Taille maximale d'une ressource locale chargée en mémoire (64 Mio).
@@ -95,7 +96,7 @@ impl LoadError {
 /// alors vide et porte l'adresse demandée, pour que « Réessayer » fonctionne).
 #[derive(Debug)]
 pub(crate) struct Loaded {
-    pub(crate) page: Page,
+    pub(crate) page: LivePage,
     pub(crate) error: Option<LoadError>,
 }
 
@@ -562,42 +563,6 @@ pub(crate) fn fetch_for_script(
     send(&request.method, headers, request.body.clone())
 }
 
-/// Loads the frames a script created, or pointed elsewhere, after the page
-/// was loaded: their documents, then the scripts of those documents, which
-/// run before the frame gets its `load` event. Returns `true` if a frame
-/// was asked for.
-///
-/// LIMIT: a frame without a declared encoding does not inherit the page's
-/// here, unlike a frame present in the page's own markup.
-fn load_late_frames(page: &mut Page, downloads: &mut Downloads) -> bool {
-    let frames = page.pending_frames();
-    if frames.is_empty() {
-        return false;
-    }
-    for (frame_url, fetched) in frames.iter().zip(downloads.take(&frames, Resource::Frame)) {
-        // A frame that cannot be fetched stays empty.
-        let xml = xml_type_of(frame_url);
-        let html = fetched.ok().map(|(_, bytes)| {
-            if xml.is_some() {
-                rutilium_content::encoding::sniff_xml(&bytes).decode(&bytes)
-            } else {
-                rutilium_content::encoding::sniff_document_in(&bytes, None).decode(&bytes)
-            }
-        });
-        page.set_frame_typed(frame_url, html.as_deref(), xml);
-    }
-    let scripts = page.pending_scripts();
-    for (script_url, fetched) in scripts
-        .iter()
-        .zip(downloads.take(&scripts, Resource::Script))
-    {
-        let source = fetched.ok().map(|(_, bytes)| decode(&bytes));
-        page.set_script(script_url, source);
-    }
-    page.load_ready_frames();
-    true
-}
-
 /// Loads the style sheets that `page` awaits, then what they import
 /// (`@import`), until nothing is awaited. Returns `true` if there were any.
 /// A sheet that cannot be had is ignored: the page shows without it.
@@ -610,42 +575,9 @@ fn load_stylesheets(page: &mut Page, downloads: &mut Downloads) -> bool {
         }
         any = true;
         for (sheet_url, fetched) in sheets.iter().zip(downloads.take(&sheets, Resource::Style)) {
-            match fetched {
-                Ok((_, bytes)) => page.set_stylesheet(sheet_url, &decode(&bytes)),
-                Err(_) => page.fail_stylesheet(sheet_url),
-            };
+            place_stylesheet(page, sheet_url, fetched);
         }
     }
-}
-
-/// Charge les feuilles de style, les polices et les images apparues dans `page` après
-/// son chargement (ajoutées par ses scripts). Renvoie `true` s'il y en avait.
-///
-/// LIMITE : la page attend pendant que ses ressources arrivent.
-pub(crate) fn load_late_resources(page: &mut Page) -> bool {
-    let document = page.url().clone();
-    let mut downloads = Downloads::new(&document);
-    let framed = load_late_frames(page, &mut downloads);
-    let styled = load_stylesheets(page, &mut downloads);
-    // Asked after the style sheets are in: a sheet that has just arrived
-    // may declare fonts or name background images, and nothing else would
-    // bring the page back here to ask for them.
-    let fonts = page.pending_fonts();
-    let images = page.pending_images();
-    if !styled && fonts.is_empty() && images.is_empty() {
-        return framed;
-    }
-    downloads.ask(&fonts, Resource::Font);
-    downloads.ask(&images, Resource::Image);
-    for (font_url, fetched) in fonts.iter().zip(downloads.take(&fonts, Resource::Font)) {
-        // A font that cannot be had leaves its place to the system's.
-        page.set_font(font_url, fetched.ok().map(|(_, bytes)| bytes));
-    }
-    for (image_url, fetched) in images.iter().zip(downloads.take(&images, Resource::Image)) {
-        let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
-        page.set_image(image_url, image);
-    }
-    true
 }
 
 /// Journal des étapes d'un chargement, écrit sur la sortie d'erreur quand la
@@ -667,7 +599,7 @@ pub(crate) fn journal(step: &str, since: Instant) {
 /// Une requête à laquelle le serveur ne répond pas ne retient donc pas la
 /// page : passé le délai, elle est abandonnée et la page est rendue telle
 /// quelle.
-pub(crate) fn settle_fetches(page: &mut Page) {
+pub(crate) fn settle_fetches(page: &mut LivePage) {
     /// Borne le nombre de vagues : une page qui relance sans fin est abandonnée.
     const MAX_ROUNDS: u32 = 400;
     /// Temps virtuel écoulé entre deux vagues, et attente réelle d'une
@@ -744,12 +676,21 @@ pub(crate) fn settle_fetches(page: &mut Page) {
         }
         active |= ticked && counted;
         let before = Instant::now();
-        active |= load_late_resources(page);
+        active |= page.bring();
+        // What the page waits for alone: a short wait too.
+        let until = Instant::now() + STEP;
+        while outstanding == 0 && page.waits() {
+            let left = until.saturating_duration_since(Instant::now());
+            if left.is_zero() || !page.wait(left) {
+                break;
+            }
+            active |= page.bring();
+        }
         if before.elapsed() > SLOW {
             journal("resources added by the scripts (slow)", before);
         }
         quiet = if active { 0 } else { quiet + 1 };
-        let waiting = outstanding > 0 && last_answer.elapsed() < STALLED;
+        let waiting = page.waits() || (outstanding > 0 && last_answer.elapsed() < STALLED);
         // A page is not settled before the virtual time is spent: a timer
         // set for one second ahead must still fire, even though nothing
         // happens in the meantime. Virtual rounds cost no real waiting.
@@ -1072,12 +1013,12 @@ pub(crate) fn viewport_size() -> (f32, f32) {
 pub(crate) fn placeholder(input: &str) -> Loaded {
     match resolve_input(input) {
         Ok(url) if crate::renderer::host::is_remote(&url) => Loaded {
-            page: Page::from_html(url, ""),
+            page: Page::from_html(url, "").into(),
             error: None,
         },
         Ok(url) => load(url),
         Err(error) => Loaded {
-            page: blank_page(),
+            page: blank_page().into(),
             error: Some(error),
         },
     }
@@ -1118,7 +1059,7 @@ pub(crate) fn load_showing(
     if url.as_str() == "about:crash" {
         return Loaded {
             error: Some(LoadError::crashed(&url)),
-            page: Page::from_html(url, ""),
+            page: Page::from_html(url, "").into(),
         };
     }
     let started = Instant::now();
@@ -1137,7 +1078,7 @@ pub(crate) fn load_showing(
         }
         Err(error) => {
             return Loaded {
-                page: Page::from_html(url, ""),
+                page: Page::from_html(url, "").into(),
                 error: Some(error),
             };
         }
@@ -1187,18 +1128,10 @@ pub(crate) fn load_showing(
         .iter()
         .zip(arriving.downloads.take(&frames, Resource::Frame))
     {
-        // Un cadre indisponible reste vide. Sans encodage déclaré, un cadre
-        // de même origine hérite de celui de la page.
+        // Sans encodage déclaré, un cadre de même origine hérite de celui de
+        // la page.
         let parent = (frame_url.origin() == document.origin()).then_some(encoding);
-        let xml = xml_type_of(frame_url);
-        let html = fetched.ok().map(|(_, bytes)| {
-            if xml.is_some() {
-                rutilium_content::encoding::sniff_xml(&bytes).decode(&bytes)
-            } else {
-                rutilium_content::encoding::sniff_document_in(&bytes, parent).decode(&bytes)
-            }
-        });
-        page.set_frame_typed(frame_url, html.as_deref(), xml);
+        place_frame(&mut page, frame_url, fetched, parent);
     }
     let scripts = page.pending_scripts();
     arriving.downloads.ask(&scripts, Resource::Script);
@@ -1235,14 +1168,19 @@ pub(crate) fn load_showing(
     show_if_due(&mut page, arriving.progress);
     let before = Instant::now();
     page.run_scripts_showing(&mut arriving);
-    // A page without scripts did not ask for them.
-    arriving.bring_images(&mut page);
     journal("document scripts run", before);
     report_console(&mut page);
-    Loaded { page, error: None }
+    let Arriving {
+        downloads, images, ..
+    } = arriving;
+    Loaded {
+        page: LivePage::new(page, downloads, images),
+        error: None,
+    }
 }
 
-/// Images of a page on their way while its scripts are fetched and run.
+/// Images of a page on their way while its scripts are fetched and run. Those
+/// still missing then come later ([`LivePage::bring`]).
 struct Arriving<'a> {
     downloads: Downloads,
     /// Images asked for and not placed yet.
@@ -1252,9 +1190,41 @@ struct Arriving<'a> {
 
 /// Gives `page` the image at `url`; one that cannot be had or read leaves
 /// its place to its alternative text.
-fn place_image(page: &mut Page, url: &Url, fetched: Result<(Url, Vec<u8>), LoadError>) {
+pub(crate) fn place_image(page: &mut Page, url: &Url, fetched: Result<(Url, Vec<u8>), LoadError>) {
     let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
     page.set_image(url, image);
+}
+
+/// Gives `page` the document of a frame at `url`; one that cannot be had
+/// stays empty. `parent`: encoding of the page, if the frame inherits it.
+pub(crate) fn place_frame(
+    page: &mut Page,
+    url: &Url,
+    fetched: Result<(Url, Vec<u8>), LoadError>,
+    parent: Option<rutilium_content::encoding::Encoding>,
+) {
+    let xml = xml_type_of(url);
+    let html = fetched.ok().map(|(_, bytes)| {
+        if xml.is_some() {
+            rutilium_content::encoding::sniff_xml(&bytes).decode(&bytes)
+        } else {
+            rutilium_content::encoding::sniff_document_in(&bytes, parent).decode(&bytes)
+        }
+    });
+    page.set_frame_typed(url, html.as_deref(), xml);
+}
+
+/// Gives `page` the style sheet at `url`; one that cannot be had is ignored:
+/// the page shows without it.
+pub(crate) fn place_stylesheet(
+    page: &mut Page,
+    url: &Url,
+    fetched: Result<(Url, Vec<u8>), LoadError>,
+) {
+    match fetched {
+        Ok((_, bytes)) => page.set_stylesheet(url, &decode(&bytes)),
+        Err(_) => page.fail_stylesheet(url),
+    };
 }
 
 impl Arriving<'_> {
@@ -1288,16 +1258,8 @@ impl rutilium_content::Progress for Arriving<'_> {
         self.progress.show(page);
     }
 
-    fn holds_load(&self) -> bool {
-        !self.images.is_empty()
-    }
-
-    fn bring_images(&mut self, page: &mut Page) {
-        // One slow image does not hide the others.
-        let waited = self.images.clone();
-        self.wait(page, &waited, Resource::Image);
-        self.place(page);
-        self.images.clear();
+    fn finishes_load(&self) -> bool {
+        true
     }
 }
 
@@ -1369,7 +1331,7 @@ pub(crate) fn load_input(input: &str) -> Loaded {
     match resolve_input(input) {
         Ok(url) => load(url),
         Err(error) => Loaded {
-            page: blank_page(),
+            page: blank_page().into(),
             error: Some(error),
         },
     }
