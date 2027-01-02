@@ -91,3 +91,27 @@ fn a_root_without_height_does_not_hide_a_dialog() {
         });
     assert_eq!(open, 0, "{items:?}");
 }
+
+#[test]
+fn a_fixed_box_stays_in_place_when_its_frame_scrolls() {
+    let frame = |style: &str| {
+        format!(
+            "<iframe style='width:200px;height:100px;border:0' srcdoc=\"<style>{style}</style>
+             <i style='position:fixed;width:9px;height:9px;background:red'></i>{LONG}\"></iframe>"
+        )
+    };
+    let mut free = page("", &frame("html { height: 100% }"));
+    assert!(free.wheel(10.0, 10.0, 0.0, 50.0));
+    let held = free
+        .display_list()
+        .items
+        .iter()
+        .find_map(|item| match item {
+            DisplayItem::PushSticky(sticky) => Some(sticky.offset((0.0, 50.0))),
+            _ => None,
+        });
+    assert_eq!(held, Some((0.0, 50.0)));
+
+    let mut still = page("", &frame("html { overflow: hidden }"));
+    assert!(!still.wheel(10.0, 10.0, 0.0, 50.0));
+}

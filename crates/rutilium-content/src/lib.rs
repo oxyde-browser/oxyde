@@ -4919,7 +4919,14 @@ impl Page {
         };
         let mut passes = 1;
         let frame_tree = loop {
-            let tree = rutilium_layout::layout_document(&copy, &styles, text, viewport, &intrinsic);
+            let tree = pseudo::layout(
+                &copy,
+                &styles,
+                text,
+                viewport,
+                &intrinsic,
+                &mut rutilium_layout::LayoutCache::default(),
+            );
             if passes == MAX_CONTAINER_PASSES
                 || !cache.asks_containers()
                 || !cache.containers_changed(&copy, &styles, container_sizes(&styles, &tree), None)
