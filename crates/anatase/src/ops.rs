@@ -5,9 +5,10 @@ use std::sync::Arc;
 use crate::ast::BinaryOp;
 use crate::bigint::BigInt;
 use crate::bytecode::UnaryKind;
-use crate::heap::{Kind, Property, Slot};
+use crate::heap::{Heap, Kind, Property, Slot};
 use crate::value::{
-    JsStr, PropertyKey, Value, number_to_string, string_to_number, to_int32, to_uint32,
+    JsStr, ObjId, PropertyKey, Symbol, Value, number_to_string, string_to_number, to_int32,
+    to_uint32,
 };
 
 /// Type préféré d'une conversion en primitive (ECMA-262, « hint »).
@@ -352,59 +353,8 @@ impl Vm {
     /// whose `prototype` is a stored object, and no proxy on the way. `None`
     /// leaves the answer to the general way.
     pub(crate) fn plain_instance_of(&self, value: &Value, constructor: &Value) -> Option<bool> {
-        /// Prototypes looked at; beyond, the general way answers.
-        const WALK: usize = 64;
-        let constructor = constructor.as_object()?;
-        let function = self.heap.get(constructor);
-        if !matches!(
-            function.kind,
-            Kind::Closure(_) | Kind::Native { .. } | Kind::NativeData { .. }
-        ) {
-            return None;
-        }
-        let mut holder = function;
-        let mut left = WALK;
-        loop {
-            match holder.symbols.get(&self.well_known.has_instance) {
-                Some(Property {
-                    slot: Slot::Data(Value::Object(method)),
-                    ..
-                }) if Some(*method) == self.has_instance_function => break,
-                Some(_) => return None,
-                None => {}
-            }
-            let Some(next) = holder.proto else { break };
-            holder = self.heap.get(next);
-            left = left.checked_sub(1)?;
-            if !matches!(
-                holder.kind,
-                Kind::Closure(_) | Kind::Native { .. } | Kind::NativeData { .. } | Kind::Ordinary
-            ) {
-                return None;
-            }
-        }
-        let Some(Property {
-            slot: Slot::Data(Value::Object(proto)),
-            ..
-        }) = function.props.get("prototype")
-        else {
-            return None;
-        };
-        let Some(mut current) = value.as_object() else {
-            return Some(false);
-        };
-        for _ in 0..WALK {
-            let object = self.heap.get(current);
-            if matches!(object.kind, Kind::Proxy(_)) {
-                return None;
-            }
-            match object.proto {
-                Some(next) if next == *proto => return Some(true),
-                Some(next) => current = next,
-                None => return Some(false),
-            }
-        }
-        None
+        let has_instance = (&self.well_known.has_instance, self.has_instance_function);
+        plain_instance_of(&self.heap, has_instance, value, constructor)
     }
 
     /// `OrdinaryHasInstance` (ECMA-262 §7.3.21).
@@ -652,6 +602,69 @@ fn js_pow(x: f64, y: f64) -> f64 {
         return f64::NAN;
     }
     x.powf(y)
+}
+
+/// See [`Vm::plain_instance_of`]; `original`: the function that `symbol`,
+/// `Symbol.hasInstance`, gives at first.
+pub(crate) fn plain_instance_of(
+    heap: &Heap,
+    (symbol, original): (&Symbol, Option<ObjId>),
+    value: &Value,
+    constructor: &Value,
+) -> Option<bool> {
+    /// Prototypes looked at; beyond, the general way answers.
+    const WALK: usize = 64;
+    let constructor = constructor.as_object()?;
+    let function = heap.get(constructor);
+    if !matches!(
+        function.kind,
+        Kind::Closure(_) | Kind::Native { .. } | Kind::NativeData { .. }
+    ) {
+        return None;
+    }
+    let mut holder = function;
+    let mut left = WALK;
+    loop {
+        match holder.symbols.get(symbol) {
+            Some(Property {
+                slot: Slot::Data(Value::Object(method)),
+                ..
+            }) if Some(*method) == original => break,
+            Some(_) => return None,
+            None => {}
+        }
+        let Some(next) = holder.proto else { break };
+        holder = heap.get(next);
+        left = left.checked_sub(1)?;
+        if !matches!(
+            holder.kind,
+            Kind::Closure(_) | Kind::Native { .. } | Kind::NativeData { .. } | Kind::Ordinary
+        ) {
+            return None;
+        }
+    }
+    let Some(Property {
+        slot: Slot::Data(Value::Object(proto)),
+        ..
+    }) = function.props.get("prototype")
+    else {
+        return None;
+    };
+    let Some(mut current) = value.as_object() else {
+        return Some(false);
+    };
+    for _ in 0..WALK {
+        let object = heap.get(current);
+        if matches!(object.kind, Kind::Proxy(_)) {
+            return None;
+        }
+        match object.proto {
+            Some(next) if next == *proto => return Some(true),
+            Some(next) => current = next,
+            None => return Some(false),
+        }
+    }
+    None
 }
 
 #[cfg(test)]

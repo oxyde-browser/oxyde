@@ -109,7 +109,12 @@ impl PropertyKey {
 }
 
 /// Valeur JavaScript.
+///
+/// The tag takes a whole word, so that what follows it starts at the same
+/// place for all kinds of values: a value is then copied in two moves, and not
+/// byte by byte around a one-byte tag.
 #[derive(Clone, Debug, PartialEq)]
+#[repr(u64)]
 pub enum Value {
     /// `undefined`
     Undefined,

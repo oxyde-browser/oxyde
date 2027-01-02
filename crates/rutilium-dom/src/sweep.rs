@@ -186,6 +186,7 @@ impl Document {
                 data: NodeData::Fragment,
             };
             self.freed.insert(*id);
+            self.template_hosts.remove(id);
             if let Some(shadow) = self.shadow_roots.remove(id) {
                 self.shadow_hosts.remove(&shadow);
             }
