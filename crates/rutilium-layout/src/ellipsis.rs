@@ -80,6 +80,12 @@ impl Engine<'_> {
     ) -> f32 {
         let count = fragment.layout.len();
         let mut height = fragment.layout.height();
+        if !self.floats.is_empty()
+            && let Some(line) = fragment.layout.lines().last()
+        {
+            // The lines may have gone down under a float.
+            height = height.max(line.metrics().block_max_coord);
+        }
         let mut last = None;
         if let Some(clamp) = &mut self.clamp {
             let left = clamp.left;

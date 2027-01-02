@@ -185,6 +185,12 @@ of the version.
   like, however deeply these calls nest, and their source is kept in one byte for most characters
   instead of four. On the recording of the Outlook page of microsoft.com, the browser takes about
   160 MB less before the page is drawn.
+- Pages receive the data they ask the network for much faster: texts and bytes were converted one
+  character at a time by a script, in `fetch`, `TextEncoder`, `TextDecoder`, `btoa`, `atob`,
+  `WebSocket`, `crypto.subtle` and canvases. The memory of scripts is freed without going through the whole
+  page each time, and copying objects (`Object.entries`, `Object.fromEntries`, `{ ...object }`) or
+  taking a pair apart (`const [a, b] = pair`) costs less. On recordings, Vimeo is ready in 15 s
+  instead of 20, and GitHub in 5 s instead of 6.5.
 - The memory of scripts is freed while a script runs under a built-in function, such as a promise or
   `forEach`, and no longer only after it, and each object takes 120 bytes instead of 272. On the
   recording of the Outlook page of microsoft.com, the browser peaks at 1.4 GB instead of 2.4 GB.
@@ -416,6 +422,11 @@ of the version.
   holds only an empty inline block has its height.
 - The `alt` of an image that failed, or that has no address, stands in its place even if the page
   gives a size to the image, which left an empty box. It no longer shows while the image loads.
+- A float that comes after content in a line stands beside it, or under that line if it does not fit: the
+  name of a GitHub profile stood above the photo and pushed it over the buttons. What goes under a float
+  counts in the height of the block.
+- A box too wide for its line adds no empty line after it. A `<button>` is as wide as its content, even as a
+  block or a flex container.
 - `min-width` and `max-width` take `min-content`, `max-content` and `fit-content`, which were ignored. The
   three buttons of the cookie banner of microsoft.com stand side by side.
 

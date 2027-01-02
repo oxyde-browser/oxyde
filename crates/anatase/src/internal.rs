@@ -1152,6 +1152,46 @@ impl Vm {
         Ok(keys)
     }
 
+    /// Names and values of the own enumerable properties of `id`, in the order
+    /// of `[[OwnPropertyKeys]]`, when reading them runs no script: an ordinary
+    /// object that only holds values. `None` leaves the answer to the general
+    /// way.
+    pub(crate) fn plain_entries(&self, id: ObjId) -> Option<Vec<(JsStr, Value)>> {
+        let object = self.heap.get(id);
+        if !matches!(object.kind, Kind::Ordinary)
+            || !self.deferred_namespaces.is_empty()
+            || !self.lazy_temporal.is_empty() && self.lazy_temporal.contains(&id)
+        {
+            return None;
+        }
+        let mut entries = Vec::with_capacity(object.props.len());
+        let mut indices: Vec<(usize, JsStr, Value)> = Vec::new();
+        for (key, property) in &object.props {
+            let value = match &property.slot {
+                Slot::Data(Value::Hole) | Slot::Accessor { .. } => return None,
+                Slot::Data(value) => value,
+            };
+            if !property.enumerable {
+                continue;
+            }
+            match array_index(key) {
+                Some(index) => indices.push((index, Arc::clone(key), value.clone())),
+                None => entries.push((Arc::clone(key), value.clone())),
+            }
+        }
+        if indices.is_empty() {
+            return Some(entries);
+        }
+        indices.sort_by_key(|(index, ..)| *index);
+        Some(
+            indices
+                .into_iter()
+                .map(|(_, key, value)| (key, value))
+                .chain(entries)
+                .collect(),
+        )
+    }
+
     // ---- Prototype et extensibilité ----------------------------------------
 
     /// `[[GetPrototypeOf]]`.

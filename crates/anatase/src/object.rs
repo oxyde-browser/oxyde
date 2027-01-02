@@ -3,12 +3,12 @@
 
 use std::sync::Arc;
 
-use crate::heap::{IndexedKind, IterState, Kind, Object, Property, Slot};
+use crate::heap::{Heap, IndexedKind, IterState, Kind, Object, Property, Slot};
 use crate::value::{
     JsStr, ObjId, PropertyKey, Symbol, Value, array_index, canonical_numeric_index,
     number_to_string, utf16_len,
 };
-use crate::vm::{JsResult, Vm};
+use crate::vm::{JsResult, Vm, store_property};
 
 /// Écart maximal toléré entre la longueur d'un tableau et un index écrit
 /// au-delà : borne la mémoire qu'un script peut réserver d'un coup.
@@ -50,6 +50,37 @@ fn index_digits(index: f64, digits: &mut [u8; 20]) -> &str {
         }
     }
     std::str::from_utf8(digits.get(start..).unwrap_or_default()).unwrap_or_default()
+}
+
+fn iterator_next_intact(heap: &Heap, next: ObjId, iterator_proto: ObjId) -> bool {
+    matches!(
+        heap.get(iterator_proto).props.get("next"),
+        Some(Property { slot: Slot::Data(Value::Object(current)), .. }) if *current == next
+    )
+}
+
+/// See [`Vm::array_iteration_intact`]: the same for the loop of the
+/// interpreter, that borrows the rest of the machine. `originals` are the
+/// first `values` of the arrays and the first `next` of the iterators.
+pub(crate) fn array_iteration_intact(
+    heap: &Heap,
+    originals: Option<(ObjId, ObjId)>,
+    array_proto: ObjId,
+    iterator_proto: ObjId,
+    iterator: &Symbol,
+    id: ObjId,
+) -> bool {
+    let Some((values, next)) = originals else {
+        return true;
+    };
+    let object = heap.get(id);
+    object.proto == Some(array_proto)
+        && object.symbols.is_empty()
+        && matches!(
+            heap.get(array_proto).symbols.get(iterator),
+            Some(Property { slot: Slot::Data(Value::Object(current)), .. }) if *current == values
+        )
+        && iterator_next_intact(heap, next, iterator_proto)
 }
 
 impl Vm {
@@ -442,7 +473,7 @@ impl Vm {
         value: Value,
     ) -> JsResult<bool> {
         let symbol = match key {
-            PropertyKey::String(s) => return self.put(target, s, value),
+            PropertyKey::String(s) => return self.put_named(target, s, value),
             PropertyKey::Symbol(symbol) => symbol,
         };
         let id = match target {
@@ -632,6 +663,27 @@ impl Vm {
     /// propriété en lecture seule, un accesseur sans mutateur ou un objet non
     /// extensible.
     pub(crate) fn put(&mut self, target: &Value, key: &str, value: Value) -> JsResult<bool> {
+        self.put_shared(target, key, || Arc::from(key), value)
+    }
+
+    /// Same as [`Vm::put`], for a key that is a string of the script: the
+    /// property keeps it instead of a copy.
+    pub(crate) fn put_named(
+        &mut self,
+        target: &Value,
+        key: &JsStr,
+        value: Value,
+    ) -> JsResult<bool> {
+        self.put_shared(target, key, || Arc::clone(key), value)
+    }
+
+    fn put_shared(
+        &mut self,
+        target: &Value,
+        key: &str,
+        shared: impl FnOnce() -> JsStr,
+        value: Value,
+    ) -> JsResult<bool> {
         let id = match target {
             Value::Object(id) => *id,
             Value::Undefined | Value::Null | Value::Hole => {
@@ -684,7 +736,7 @@ impl Vm {
                 return Ok(writable);
             }
         }
-        self.set_with_receiver(id, &PropertyKey::String(Arc::from(key)), value, target)
+        self.set_with_receiver(id, &PropertyKey::String(shared()), value, target)
     }
 
     /// Écrit `target[key]` et dit si l'écriture a eu lieu.
@@ -884,6 +936,17 @@ impl Vm {
             }
             return Ok(());
         }
+        let entries = match source {
+            Value::Object(id) => self.plain_entries(*id),
+            _ => None,
+        };
+        let mut done = 0;
+        if let (Some(entries), Value::Object(to)) = (entries, target) {
+            done = entries
+                .iter()
+                .take_while(|(key, value)| store_property(&mut self.heap, *to, key, value))
+                .count();
+        }
         let keys = match source {
             Value::Object(id) => self.own_keys(*id, true),
             Value::String(s) => (0..utf16_len(s))
@@ -891,7 +954,7 @@ impl Vm {
                 .collect(),
             _ => return Ok(()),
         };
-        for key in keys {
+        for key in keys.into_iter().skip(done) {
             let value = self.get(source, &key)?;
             self.set(target, &key, value)?;
         }
@@ -1047,33 +1110,24 @@ impl Vm {
 
     /// Vrai si `next` des itérateurs internes est la fonction d'origine.
     fn iterator_next_intact(&self) -> bool {
-        let Some((_, next)) = self.iteration_intrinsics else {
-            return true;
-        };
-        matches!(
-            self.heap.get(self.intrinsics.iterator_proto).props.get("next"),
-            Some(Property { slot: Slot::Data(Value::Object(current)), .. }) if *current == next
-        )
+        self.iteration_intrinsics.is_none_or(|(_, next)| {
+            iterator_next_intact(&self.heap, next, self.intrinsics.iterator_proto)
+        })
     }
 
     /// Vrai si itérer le tableau `id` par le protocole donnerait exactement
     /// ses éléments : ni lui ni `Array.prototype` ne redéfinissent
     /// `Symbol.iterator`, et `next` est d'origine.
     pub(crate) fn array_iteration_intact(&self, id: ObjId) -> bool {
-        let Some((values, _)) = self.iteration_intrinsics else {
-            return true;
-        };
-        let object = self.heap.get(id);
-        let array_proto = self.intrinsics.array_proto;
-        object.proto == Some(array_proto)
-            && object.symbols.is_empty()
-            && matches!(
-                self.heap.get(array_proto).symbols.get(&self.well_known.iterator),
-                Some(Property { slot: Slot::Data(Value::Object(current)), .. }) if *current == values
-            )
-            && self.iterator_next_intact()
+        array_iteration_intact(
+            &self.heap,
+            self.iteration_intrinsics,
+            self.intrinsics.array_proto,
+            self.intrinsics.iterator_proto,
+            &self.well_known.iterator,
+            id,
+        )
     }
-
     /// `IteratorClose` (ECMA-262 §7.4.11) : prévient l'itérateur qu'on le
     /// quitte avant son épuisement. `quiet` : la sortie est due à une
     /// exception, qui l'emporte sur toute erreur de `return()`.

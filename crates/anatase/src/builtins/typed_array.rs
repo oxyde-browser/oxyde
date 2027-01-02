@@ -350,6 +350,44 @@ impl Vm {
         }
     }
 
+    /// Copy of the bytes of `value`: an `ArrayBuffer`, shared or not, or the
+    /// part of one that a typed array or a `DataView` shows. `None` for
+    /// anything else, nothing for what was detached.
+    #[must_use]
+    pub fn buffer_bytes(&self, value: &Value) -> Option<Vec<u8>> {
+        let id = value.as_object()?;
+        let (buffer, start, length) = match &self.heap.get(id).kind {
+            Kind::ArrayBuffer(data) => return Some(data.copy_range(0, data.len())),
+            Kind::TypedArray(view) => {
+                let length = self.typed_length(id).unwrap_or(0) * view.kind.size();
+                (view.buffer, view.offset, Some(length))
+            }
+            Kind::DataView {
+                buffer,
+                offset,
+                length,
+            } => (*buffer, *offset, *length),
+            _ => return None,
+        };
+        let data = self.buffer(buffer)?;
+        let length = length.unwrap_or_else(|| data.len().saturating_sub(start));
+        Some(data.copy_range(start, length))
+    }
+
+    /// New `Uint8Array` of `bytes`, on a buffer of its own.
+    ///
+    /// # Errors
+    /// `RangeError` if there are too many of them.
+    pub fn new_uint8_array(&mut self, bytes: &[u8]) -> JsResult {
+        let id = self.new_typed(ElementKind::Uint8, bytes.len())?;
+        if let Some(view) = self.typed_array(id)
+            && let Some(buffer) = self.buffer_mut(view.buffer)
+        {
+            buffer.write(0, bytes);
+        }
+        Ok(Value::Object(id))
+    }
+
     /// Vrai si `id` est un tableau typé posé sur un tampon immuable.
     pub(crate) fn typed_immutable(&self, id: ObjId) -> bool {
         self.typed_array(id)

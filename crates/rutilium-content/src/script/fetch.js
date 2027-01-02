@@ -6,7 +6,9 @@
 // registre des adresses `blob:` de la page, commun à ses royaumes :
 //   blobUrlPut(adresse, octets, type) -> faux si le registre est plein ;
 //   blobUrlGet(adresse)    -> [octets, type], ou null ;
-//   blobUrlDelete(adresse).
+//   blobUrlDelete(adresse) ;
+//   toBinary(bytes) and fromBinary(text): an `ArrayBuffer` or a view to a
+//       binary string, and a binary string to a `Uint8Array`.
 // `nativeFetchNow` is the `fetch` of the engine that waits for the answer.
 //
 // Les octets voyagent entre le moteur et ce script sous forme de « chaînes
@@ -17,7 +19,7 @@
 // l'adresse ; les requêtes ne sont pas mises en cache ; `Request.signal`
 // n'interrompt pas une requête déjà partie ; une adresse `blob:` ne se lit
 // que par `fetch`, `XMLHttpRequest` et `Worker` (pas par `<img src>`).
-(function (nativeFetch, blobUrlPut, blobUrlGet, blobUrlDelete, nativeFetchNow) {
+(function (nativeFetch, blobUrlPut, blobUrlGet, blobUrlDelete, toBinary, fromBinary, nativeFetchNow) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -31,18 +33,6 @@
   const decoder = new global.TextDecoder();
 
   // ---- Octets --------------------------------------------------------------------------
-  const toBinary = (bytes) => {
-    let out = "";
-    for (let i = 0; i < bytes.length; i += 8192) {
-      out += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
-    }
-    return out;
-  };
-  const fromBinary = (text) => {
-    const bytes = new Uint8Array(text.length);
-    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i) & 0xFF;
-    return bytes;
-  };
   const concat = (chunks) => {
     let size = 0;
     for (const chunk of chunks) size += chunk.length;

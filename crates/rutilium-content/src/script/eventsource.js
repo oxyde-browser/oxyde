@@ -11,12 +11,13 @@
 //       fini) ou 1006 (coupure) pour une fin après laquelle se reconnecter,
 //       tout autre code pour un refus définitif (réponse qui n'est pas un
 //       flux d'événements, autre origine non autorisée) ;
-//   socketClose(id, code, raison).
+//   socketClose(id, code, raison) ;
+//   fromBinary(text): `Uint8Array` of a binary string.
 //
 // LIMITES CONNUES : `withCredentials` est retenu sans effet (les cookies
 // suivent les règles ordinaires du site) ; le délai de reconnexion ne
 // s'allonge pas après des échecs répétés.
-(function (socketOpen, socketClose) {
+(function (socketOpen, socketClose, fromBinary) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -27,11 +28,6 @@
   // Délai avant de se reconnecter, tant que le serveur n'en donne pas.
   const DEFAULT_RETRY = 3000;
 
-  const fromBinary = (text) => {
-    const bytes = new Uint8Array(text.length);
-    for (let i = 0; i < text.length; i++) bytes[i] = text.charCodeAt(i);
-    return bytes;
-  };
 
   class EventSource extends EventTargetBase {
     #url;
