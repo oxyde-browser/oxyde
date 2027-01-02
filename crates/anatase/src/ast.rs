@@ -97,6 +97,13 @@ pub(crate) struct Property {
     pub(crate) kind: PropKind,
 }
 
+/// Pieces of text of a tagged template, as read and as written.
+#[derive(Clone, Debug)]
+pub(crate) struct TemplateParts {
+    pub(crate) cooked: Vec<Option<Arc<str>>>,
+    pub(crate) raw: Vec<Arc<str>>,
+}
+
 #[derive(Clone, Debug)]
 pub(crate) enum Expr {
     Number(f64),
@@ -108,15 +115,14 @@ pub(crate) enum Expr {
     This,
     /// `quasis.len() == exprs.len() + 1`
     Template {
-        quasis: Vec<Arc<str>>,
+        quasis: Box<[Arc<str>]>,
         exprs: Vec<Expr>,
     },
     /// Gabarit étiqueté ``tag`…` `` : `cooked[i]` vaut `None` si le morceau
     /// contient un échappement invalide.
     TaggedTemplate {
         tag: Box<Expr>,
-        cooked: Vec<Option<Arc<str>>>,
-        raw: Vec<Arc<str>>,
+        parts: Box<TemplateParts>,
         exprs: Vec<Expr>,
     },
     Regex {
@@ -332,6 +338,8 @@ pub(crate) enum ForTarget {
     Pattern(Pattern),
 }
 
+// A page has hundreds of thousands of these: the large and rare variants
+// are boxed.
 #[derive(Clone, Debug)]
 pub(crate) enum Stmt {
     Expr(Expr),
@@ -345,14 +353,14 @@ pub(crate) enum Stmt {
         otherwise: Option<Box<Stmt>>,
     },
     For {
-        init: Option<ForInit>,
-        test: Option<Expr>,
-        update: Option<Expr>,
+        init: Option<Box<ForInit>>,
+        test: Option<Box<Expr>>,
+        update: Option<Box<Expr>>,
         body: Box<Stmt>,
     },
     ForIn {
-        target: ForTarget,
-        object: Expr,
+        target: Box<ForTarget>,
+        object: Box<Expr>,
         body: Box<Stmt>,
         of: bool,
         /// `for await (… of …)`.
@@ -371,12 +379,12 @@ pub(crate) enum Stmt {
     Throw(Expr),
     Try {
         block: Vec<Stmt>,
-        param: Option<Pattern>,
-        handler: Option<Vec<Stmt>>,
-        finalizer: Option<Vec<Stmt>>,
+        param: Option<Box<Pattern>>,
+        handler: Option<Box<[Stmt]>>,
+        finalizer: Option<Box<[Stmt]>>,
     },
     Switch {
-        discriminant: Expr,
+        discriminant: Box<Expr>,
         cases: Vec<(Option<Expr>, Vec<Stmt>)>,
     },
     Block(Vec<Stmt>),

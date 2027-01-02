@@ -11,7 +11,7 @@ use std::sync::Arc;
 
 use crate::ast::{
     AssignOp, BinaryOp, Class, ClassMember, ClassMemberKind, Expr, ForInit, ForTarget, Function,
-    LogicalOp, Param, Pattern, PropKey, PropKind, Property, Stmt, UnaryOp, VarKind,
+    LogicalOp, Param, Pattern, PropKey, PropKind, Property, Stmt, TemplateParts, UnaryOp, VarKind,
 };
 use crate::lexer::{Lexer, SyntaxError, Tok, Token};
 use crate::module::{Import, ModuleInfo};
@@ -20,44 +20,48 @@ use crate::module::{Import, ModuleInfo};
 /// l'analyseur et du compilateur ; voir [`crate::with_large_stack`].
 const MAX_DEPTH: usize = 500;
 
-const RESERVED: &[&str] = &[
-    "break",
-    "case",
-    "catch",
-    "class",
-    "const",
-    "continue",
-    "debugger",
-    "default",
-    "delete",
-    "do",
-    "else",
-    "enum",
-    "export",
-    "extends",
-    "false",
-    "finally",
-    "for",
-    "function",
-    "if",
-    "import",
-    "in",
-    "instanceof",
-    "new",
-    "null",
-    "return",
-    "super",
-    "switch",
-    "this",
-    "throw",
-    "true",
-    "try",
-    "typeof",
-    "var",
-    "void",
-    "while",
-    "with",
-];
+/// Whether `word` is reserved everywhere.
+fn is_reserved(word: &str) -> bool {
+    matches!(
+        word,
+        "break"
+            | "case"
+            | "catch"
+            | "class"
+            | "const"
+            | "continue"
+            | "debugger"
+            | "default"
+            | "delete"
+            | "do"
+            | "else"
+            | "enum"
+            | "export"
+            | "extends"
+            | "false"
+            | "finally"
+            | "for"
+            | "function"
+            | "if"
+            | "import"
+            | "in"
+            | "instanceof"
+            | "new"
+            | "null"
+            | "return"
+            | "super"
+            | "switch"
+            | "this"
+            | "throw"
+            | "true"
+            | "try"
+            | "typeof"
+            | "var"
+            | "void"
+            | "while"
+            | "with"
+    )
+}
 
 /// Mots réservés en mode strict seulement.
 const STRICT_RESERVED: &[&str] = &[
@@ -166,7 +170,7 @@ struct Parser {
     /// Positions of the `(` and `async` that were read in vain as the start
     /// of an arrow function, with what the attempt depended on (see
     /// [`Parser::arrow_context`]); `None` where nothing could change it.
-    arrow_misses: std::collections::HashSet<(usize, Option<u16>)>,
+    arrow_misses: std::collections::HashSet<(usize, Option<u16>), foldhash::fast::RandomState>,
     /// Début du jeton qui suit la dernière parenthèse fermante d'un
     /// littéral objet ou tableau entre parenthèses : `({}) = 1` n'est pas
     /// un motif d'affectation.
@@ -360,7 +364,7 @@ impl Parser {
             labels: Vec::new(),
             private_scopes: Vec::new(),
             cover_init: None,
-            arrow_misses: std::collections::HashSet::new(),
+            arrow_misses: std::collections::HashSet::default(),
             paren_literal: None,
             prev_end: 0,
             rest_comma: None,
@@ -454,10 +458,10 @@ impl Parser {
         self.advance()?;
         // Attributs d'importation : seul `type` est reconnu ; il fait
         // partie de la demande (voir `module::split_request`).
-        let mut kind: Option<String> = None;
+        let mut kind: Option<Arc<str>> = None;
         if self.eat_kw("with")? {
             self.expect_punct("{")?;
-            let mut seen: Vec<String> = Vec::new();
+            let mut seen: Vec<Arc<str>> = Vec::new();
             while !self.eat_punct("}")? {
                 let key = match &self.tok.tok {
                     Tok::Ident(name) | Tok::Str(name) => name.clone(),
@@ -471,7 +475,7 @@ impl Parser {
                 let Tok::Str(value) = &self.tok.tok else {
                     return self.error("import attribute value expected (string)");
                 };
-                if key == "type" {
+                if &*key == "type" {
                     kind = Some(value.clone());
                 } else {
                     return self.error(format!("import attribute '{key}' is not supported"));
@@ -501,11 +505,8 @@ impl Parser {
     /// Le booléen dit si c'est un identifiant utilisable comme liaison.
     fn export_name(&mut self) -> PResult<(Arc<str>, bool)> {
         let name = match &self.tok.tok {
-            Tok::Ident(name) => (
-                Arc::<str>::from(name.as_str()),
-                !RESERVED.contains(&name.as_str()),
-            ),
-            Tok::Str(name) => (Arc::<str>::from(name.as_str()), false),
+            Tok::Ident(name) => (Arc::clone(name), !is_reserved(name)),
+            Tok::Str(name) => (Arc::clone(name), false),
             _ => return self.error("export name expected"),
         };
         self.advance()?;
@@ -528,7 +529,8 @@ impl Parser {
                 phase = 2;
             } else if self.is_kw("source")
                 && let Tok::Ident(word) = &next.tok
-                && (word != "from" || matches!(&probe.next()?.tok, Tok::Ident(w) if w == "from"))
+                && (&**word != "from"
+                    || matches!(&probe.next()?.tok, Tok::Ident(w) if &**w == "from"))
             {
                 phase = 1;
             }
@@ -786,7 +788,7 @@ impl Parser {
 
     /// Vrai si le jeton courant est le mot `k`, écrit sans échappement.
     fn is_kw(&self, k: &str) -> bool {
-        !self.tok.escaped && matches!(&self.tok.tok, Tok::Ident(name) if name == k)
+        !self.tok.escaped && matches!(&self.tok.tok, Tok::Ident(name) if &**name == k)
     }
 
     fn eat_kw(&mut self, k: &str) -> PResult<bool> {
@@ -811,6 +813,11 @@ impl Parser {
     }
 
     fn peek_is_punct(&self, p: &str) -> PResult<bool> {
+        // Asked after each identifier, and seldom true: the character that
+        // follows is enough to tell.
+        if self.lexer.cannot_start(p) {
+            return Ok(false);
+        }
         Ok(matches!(self.peek()?.tok, Tok::Punct(q) if q == p))
     }
 
@@ -823,7 +830,7 @@ impl Parser {
     /// Identifiant (pas un mot réservé) ; `binding` dit s'il nomme une liaison.
     fn identifier(&mut self, binding: bool) -> PResult<Arc<str>> {
         let name: Arc<str> = match &self.tok.tok {
-            Tok::Ident(name) if !RESERVED.contains(&name.as_str()) => Arc::from(name.as_str()),
+            Tok::Ident(name) if !is_reserved(name) => Arc::clone(name),
             _ => return self.error("identifier expected"),
         };
         self.check_identifier(&name, binding)?;
@@ -984,7 +991,7 @@ impl Parser {
     /// Nom de propriété après un point : les mots réservés y sont permis.
     fn property_name(&mut self) -> PResult<Arc<str>> {
         let name: Arc<str> = match &self.tok.tok {
-            Tok::Ident(name) => Arc::from(name.as_str()),
+            Tok::Ident(name) => Arc::clone(name),
             Tok::Private(name) => {
                 let name = name.clone();
                 self.use_private(&name, self.tok.start)?;
@@ -1041,7 +1048,7 @@ impl Parser {
             let ends = match &next.tok {
                 Tok::Eof | Tok::Punct(";" | "}") => true,
                 Tok::Punct(_) | Tok::Template { .. } => false,
-                Tok::Ident(word) if word == "in" || word == "instanceof" => false,
+                Tok::Ident(word) if &**word == "in" || &**word == "instanceof" => false,
                 _ => next.newline_before,
             };
             if !ends {
@@ -1049,7 +1056,7 @@ impl Parser {
             }
             octal |= self.tok.legacy_octal;
             // Sans échappement ni continuation : dix caractères entre guillemets.
-            if text == "use strict" && self.lexer.pos - self.tok.start == 12 {
+            if &**text == "use strict" && self.lexer.pos - self.tok.start == 12 {
                 found = true;
                 self.strict = true;
             }
@@ -1086,7 +1093,7 @@ impl Parser {
             return Ok(false);
         }
         let word = probe.next()?;
-        let phase = matches!(&word.tok, Tok::Ident(w) if w == "source" || w == "defer");
+        let phase = matches!(&word.tok, Tok::Ident(w) if &**w == "source" || &**w == "defer");
         Ok(phase && !word.escaped && probe.next()?.tok == Tok::Punct("("))
     }
 
@@ -1098,7 +1105,7 @@ impl Parser {
         }
         let next = self.lexer.clone().next()?;
         Ok(!next.newline_before
-            && matches!(&next.tok, Tok::Ident(word) if word != "in" && word != "instanceof"))
+            && matches!(&next.tok, Tok::Ident(word) if &**word != "in" && &**word != "instanceof"))
     }
 
     /// Vrai si le jeton courant ouvre une déclaration `await using`, là où
@@ -1110,7 +1117,7 @@ impl Parser {
             return Ok(false);
         }
         let mut probe = self.lexer.clone();
-        if !matches!(&probe.next()?.tok, Tok::Ident(word) if word == "of") {
+        if !matches!(&probe.next()?.tok, Tok::Ident(word) if &**word == "of") {
             return Ok(true);
         }
         // `using of = …` déclare une liaison nommée `of`.
@@ -1125,13 +1132,13 @@ impl Parser {
         let using = probe.next()?;
         if using.newline_before
             || using.escaped
-            || !matches!(&using.tok, Tok::Ident(word) if word == "using")
+            || !matches!(&using.tok, Tok::Ident(word) if &**word == "using")
         {
             return Ok(false);
         }
         let name = probe.next()?;
         Ok(!name.newline_before
-            && matches!(&name.tok, Tok::Ident(word) if word != "in" && word != "instanceof"))
+            && matches!(&name.tok, Tok::Ident(word) if &**word != "in" && &**word != "instanceof"))
     }
 
     /// `using x = …;` ou `await using x = …;` ; le jeton courant est `using`
@@ -1156,7 +1163,7 @@ impl Parser {
         if let Tok::Ident(word) = &self.tok.tok
             && !self.tok.escaped
         {
-            match word.as_str() {
+            match &**word {
                 "class" | "const" => return self.error("declaration not allowed here"),
                 "function" => {
                     if !allow_function || self.strict || self.peek_is_punct("*")? {
@@ -1259,14 +1266,14 @@ impl Parser {
         };
         if self.tok.escaped {
             // Un mot écrit avec un échappement n'est jamais un mot-clé.
-            if !RESERVED.contains(&word.as_str()) && self.peek_is_punct(":")? {
+            if !is_reserved(word) && self.peek_is_punct(":")? {
                 return self.labeled_statement();
             }
             return self.expression_statement();
         }
-        match word.as_str() {
+        match &**word {
             "var" | "const" => {
-                let kind = if word == "var" {
+                let kind = if &**word == "var" {
                     VarKind::Var
                 } else {
                     VarKind::Const
@@ -1372,7 +1379,7 @@ impl Parser {
                 Ok(Stmt::Return(value))
             }
             "break" | "continue" => {
-                let is_break = word == "break";
+                let is_break = &**word == "break";
                 self.advance()?;
                 let label = match &self.tok.tok {
                     Tok::Ident(_) if !self.tok.newline_before => Some(self.label()?),
@@ -1415,9 +1422,7 @@ impl Parser {
                 self.expect_punct(")")?;
                 Ok(Stmt::With(object, Box::new(self.substatement(false)?)))
             }
-            _ if !RESERVED.contains(&word.as_str()) && self.peek_is_punct(":")? => {
-                self.labeled_statement()
-            }
+            _ if !is_reserved(word) && self.peek_is_punct(":")? => self.labeled_statement(),
             _ => self.expression_statement(),
         }
     }
@@ -1478,17 +1483,19 @@ impl Parser {
         if !self.is_punct(";") {
             let decl_kind = match &self.tok.tok {
                 Tok::Ident(_) if self.tok.escaped => None,
-                Tok::Ident(w) if w == "var" => Some(VarKind::Var),
-                Tok::Ident(w) if w == "const" => Some(VarKind::Const),
+                Tok::Ident(w) if &**w == "var" => Some(VarKind::Var),
+                Tok::Ident(w) if &**w == "const" => Some(VarKind::Const),
                 Tok::Ident(w)
-                    if w == "let"
+                    if &**w == "let"
                         && matches!(self.peek()?.tok, Tok::Ident(_) | Tok::Punct("[" | "{")) =>
                 {
                     Some(VarKind::Let)
                 }
                 // `for (using of …)` : `using` y reste un identifiant.
-                Tok::Ident(w) if w == "using" && self.for_using_follows()? => Some(VarKind::Using),
-                Tok::Ident(w) if w == "await" && self.await_using_follows()? => {
+                Tok::Ident(w) if &**w == "using" && self.for_using_follows()? => {
+                    Some(VarKind::Using)
+                }
+                Tok::Ident(w) if &**w == "await" && self.await_using_follows()? => {
                     Some(VarKind::AwaitUsing)
                 }
                 _ => None,
@@ -1497,7 +1504,7 @@ impl Parser {
             // d'une fonction fléchée (`async of => …` reste permis).
             if decl_kind.is_none() && !is_await && self.is_kw("async") && !self.tok.escaped {
                 let mut probe = self.lexer.clone();
-                let of = matches!(probe.next()?.tok, Tok::Ident(w) if w == "of");
+                let of = matches!(probe.next()?.tok, Tok::Ident(w) if &*w == "of");
                 if of && probe.next()?.tok != Tok::Punct("=>") {
                     return self.error("'for (async of' is not allowed");
                 }
@@ -1583,8 +1590,8 @@ impl Parser {
                     self.check_loop_names(&names, &body)?;
                 }
                 let looped = Stmt::ForIn {
-                    target,
-                    object,
+                    target: Box::new(target),
+                    object: Box::new(object),
                     body: Box::new(body),
                     of,
                     is_await,
@@ -1634,9 +1641,9 @@ impl Parser {
             self.check_loop_names(&names, &body)?;
         }
         Ok(Stmt::For {
-            init,
-            test,
-            update,
+            init: init.map(Box::new),
+            test: test.map(Box::new),
+            update: update.map(Box::new),
             body: Box::new(body),
         })
     }
@@ -1697,9 +1704,9 @@ impl Parser {
         }
         Ok(Stmt::Try {
             block,
-            param,
-            handler,
-            finalizer,
+            param: param.map(Box::new),
+            handler: handler.map(Vec::into_boxed_slice),
+            finalizer: finalizer.map(Vec::into_boxed_slice),
         })
     }
 
@@ -1735,7 +1742,7 @@ impl Parser {
             cases.push((test, body));
         }
         Ok(Stmt::Switch {
-            discriminant,
+            discriminant: Box::new(discriminant),
             cases,
         })
     }
@@ -1892,7 +1899,7 @@ impl Parser {
         let after = self.peek()?;
         Ok(!after.newline_before
             && !after.escaped
-            && matches!(after.tok, Tok::Ident(ref w) if w == "function"))
+            && matches!(after.tok, Tok::Ident(ref w) if &**w == "function"))
     }
 
     /// Un accesseur `get` n'a aucun paramètre, un `set` exactement un.
@@ -1977,9 +1984,9 @@ impl Parser {
 
     fn property_key(&mut self) -> PResult<PropKey> {
         let key = match &self.tok.tok {
-            Tok::Ident(name) => PropKey::Name(Arc::from(name.as_str())),
+            Tok::Ident(name) => PropKey::Name(Arc::clone(name)),
             Tok::Private(name) => PropKey::Name(Arc::from(format!("#{name}"))),
-            Tok::Str(s) => PropKey::Name(Arc::from(s.as_str())),
+            Tok::Str(s) => PropKey::Name(Arc::clone(s)),
             Tok::Num(n) => PropKey::Name(Arc::from(crate::value::number_to_string(*n))),
             Tok::BigInt(big) => PropKey::Name(Arc::from(big.to_string())),
             Tok::Punct("[") => {
@@ -2040,7 +2047,7 @@ impl Parser {
     /// Nom, parent et corps d'une classe ; l'accolade fermante reste le jeton courant.
     fn class_tail(&mut self, name_required: bool) -> PResult<Class> {
         let name = match &self.tok.tok {
-            Tok::Ident(w) if w != "extends" || self.tok.escaped => Some(self.binding_ident()?),
+            Tok::Ident(w) if &**w != "extends" || self.tok.escaped => Some(self.binding_ident()?),
             _ if name_required => return self.error("class name expected"),
             _ => None,
         };
@@ -2089,9 +2096,11 @@ impl Parser {
             let (is_async, is_generator) = self.method_modifiers()?;
             let accessor = match &self.tok.tok {
                 Tok::Ident(w)
-                    if !self.tok.escaped && (w == "get" || w == "set") && self.is_modifier()? =>
+                    if !self.tok.escaped
+                        && (&**w == "get" || &**w == "set")
+                        && self.is_modifier()? =>
                 {
-                    Some(w == "get")
+                    Some(&**w == "get")
                 }
                 _ => None,
             };
@@ -2198,7 +2207,7 @@ impl Parser {
                     self.binding_pattern()?
                 } else {
                     match &key {
-                        PropKey::Name(name) if is_plain_ident && !RESERVED.contains(&&**name) => {
+                        PropKey::Name(name) if is_plain_ident && !is_reserved(name) => {
                             self.check_identifier(name, true)?;
                             Pattern::Ident(Arc::clone(name))
                         }
@@ -2379,21 +2388,19 @@ impl Parser {
     /// `None` si ce qui suit n'est pas une flèche.
     fn async_arrow_params(&mut self) -> PResult<Option<(Vec<Param>, Option<Pattern>)>> {
         match &self.tok.tok {
-            Tok::Ident(name) if !RESERVED.contains(&name.as_str()) => {
-                match self.peek_is_punct("=>") {
-                    Ok(true) => self.binding_ident().map(|name| {
-                        Some((
-                            vec![Param {
-                                pattern: Pattern::Ident(name),
-                                default: None,
-                            }],
-                            None,
-                        ))
-                    }),
-                    Ok(false) => Ok(None),
-                    Err(e) => Err(e),
-                }
-            }
+            Tok::Ident(name) if !is_reserved(name) => match self.peek_is_punct("=>") {
+                Ok(true) => self.binding_ident().map(|name| {
+                    Some((
+                        vec![Param {
+                            pattern: Pattern::Ident(name),
+                            default: None,
+                        }],
+                        None,
+                    ))
+                }),
+                Ok(false) => Ok(None),
+                Err(e) => Err(e),
+            },
             Tok::Punct("(") => self
                 .params()
                 .map(|parsed| (self.is_punct("=>") && !self.tok.newline_before).then_some(parsed)),
@@ -2520,9 +2527,7 @@ impl Parser {
         }
         // Fonctions fléchées : `x => …`, `(a, b) => …`.
         match &self.tok.tok {
-            Tok::Ident(name)
-                if !RESERVED.contains(&name.as_str()) && self.peek_is_punct("=>")? =>
-            {
+            Tok::Ident(name) if !is_reserved(name) && self.peek_is_punct("=>")? => {
                 let start = self.tok.start;
                 let name = self.binding_ident()?;
                 if self.tok.newline_before {
@@ -2543,15 +2548,15 @@ impl Parser {
                 return arrow;
             }
             Tok::Ident(name)
-                if (name == "yield" && !self.in_generator)
-                    || (name == "await" && !self.in_async) =>
+                if (&**name == "yield" && !self.in_generator)
+                    || (&**name == "await" && !self.in_async) =>
             {
                 // Hors de leur contexte, ce sont de simples identifiants : les
                 // faire suivre d'une expression est une erreur.
                 if !matches!(self.peek()?.tok, Tok::Punct(_) | Tok::Eof) {
                     return self.error(format!(
                         "'{name}' is only allowed in {}",
-                        if name == "yield" {
+                        if &**name == "yield" {
                             "a generator"
                         } else {
                             "an async function"
@@ -2655,8 +2660,8 @@ impl Parser {
             Tok::Punct("&&") => Some((3, Err(LogicalOp::And))),
             Tok::Punct(p) => binary_op(p).map(|(prec, op)| (prec, Ok(op))),
             Tok::Ident(_) if self.tok.escaped => None,
-            Tok::Ident(w) if w == "instanceof" => Some((8, Ok(BinaryOp::Instanceof))),
-            Tok::Ident(w) if w == "in" && !self.no_in => Some((8, Ok(BinaryOp::In))),
+            Tok::Ident(w) if &**w == "instanceof" => Some((8, Ok(BinaryOp::Instanceof))),
+            Tok::Ident(w) if &**w == "in" && !self.no_in => Some((8, Ok(BinaryOp::In))),
             _ => None,
         }
     }
@@ -2739,9 +2744,9 @@ impl Parser {
             Tok::Punct("+") => Some(UnaryOp::Plus),
             Tok::Punct("-") => Some(UnaryOp::Neg),
             Tok::Ident(_) if self.tok.escaped => None,
-            Tok::Ident(w) if w == "typeof" => Some(UnaryOp::Typeof),
-            Tok::Ident(w) if w == "void" => Some(UnaryOp::Void),
-            Tok::Ident(w) if w == "delete" => Some(UnaryOp::Delete),
+            Tok::Ident(w) if &**w == "typeof" => Some(UnaryOp::Typeof),
+            Tok::Ident(w) if &**w == "void" => Some(UnaryOp::Void),
+            Tok::Ident(w) if &**w == "delete" => Some(UnaryOp::Delete),
             _ => None,
         };
         if let Some(op) = op {
@@ -2963,8 +2968,7 @@ impl Parser {
                 let (cooked, raw, exprs) = self.template_parts()?;
                 expr = Expr::TaggedTemplate {
                     tag: Box::new(expr),
-                    cooked,
-                    raw,
+                    parts: Box::new(TemplateParts { cooked, raw }),
                     exprs,
                 };
             } else {
@@ -2982,7 +2986,7 @@ impl Parser {
         let start = self.tok.start;
         let (cooked, _, exprs) = self.template_parts()?;
         // Sans étiquette, tout échappement doit être valide.
-        let Some(quasis) = cooked.into_iter().collect::<Option<Vec<_>>>() else {
+        let Some(quasis) = cooked.into_iter().collect::<Option<Box<[_]>>>() else {
             return Err(self
                 .lexer
                 .error_at(start, "invalid escape sequence in a template"));
@@ -3040,7 +3044,7 @@ impl Parser {
                 Ok(Expr::PrivateName(name))
             }
             Tok::Str(s) => {
-                let s: Arc<str> = Arc::from(s.as_str());
+                let s: Arc<str> = Arc::clone(s);
                 self.advance()?;
                 Ok(Expr::String(s))
             }
@@ -3098,12 +3102,12 @@ impl Parser {
                 self.no_in = saved_no_in;
                 Ok(Expr::Object(props?))
             }
-            Tok::Ident(word) => match word.as_str() {
-                w if self.tok.escaped && RESERVED.contains(&w) => {
+            Tok::Ident(word) => match &**word {
+                w if self.tok.escaped && is_reserved(w) => {
                     self.error(format!("keyword '{w}' written with an escape"))
                 }
                 "true" | "false" => {
-                    let value = word == "true";
+                    let value = &**word == "true";
                     self.advance()?;
                     Ok(Expr::Bool(value))
                 }
@@ -3165,8 +3169,8 @@ impl Parser {
                     self.advance()?;
                     // `import.source(x)` et `import.defer(x)` : un seul argument.
                     let phase = match &self.tok.tok {
-                        Tok::Ident(word) if !self.tok.escaped && word == "source" => Some(1),
-                        Tok::Ident(word) if !self.tok.escaped && word == "defer" => Some(2),
+                        Tok::Ident(word) if !self.tok.escaped && &**word == "source" => Some(1),
+                        Tok::Ident(word) if !self.tok.escaped && &**word == "defer" => Some(2),
                         _ => None,
                     };
                     if let Some(source) = phase
@@ -3187,7 +3191,7 @@ impl Parser {
                     // Lu comme une liaison de la portée du module (voir `module.rs`).
                     Ok(Expr::Ident(Arc::from("import.meta")))
                 }
-                w if RESERVED.contains(&w) => self.error(format!("unexpected '{w}'")),
+                w if is_reserved(w) => self.error(format!("unexpected '{w}'")),
                 _ => Ok(Expr::Ident(self.identifier(false)?)),
             },
             Tok::Eof => self.error("unexpected end of script"),
@@ -3246,7 +3250,7 @@ impl Parser {
             } else {
                 // `__proto__: valeur` ne peut figurer qu'une fois, sauf dans
                 // un motif d'affectation.
-                let is_proto = matches!(&self.tok.tok, Tok::Ident(n) | Tok::Str(n) if n == "__proto__")
+                let is_proto = matches!(&self.tok.tok, Tok::Ident(n) | Tok::Str(n) if &**n == "__proto__")
                     && self.peek_is_punct(":")?;
                 if is_proto && std::mem::replace(&mut has_proto, true) {
                     self.cover_init.get_or_insert(self.tok.start);
@@ -3265,9 +3269,11 @@ impl Parser {
         let (is_async, is_generator) = self.method_modifiers()?;
         let accessor = match &self.tok.tok {
             Tok::Ident(w)
-                if !self.tok.escaped && (w == "get" || w == "set") && self.is_modifier()? =>
+                if !self.tok.escaped
+                    && (&**w == "get" || &**w == "set")
+                    && self.is_modifier()? =>
             {
-                Some(w == "get")
+                Some(&**w == "get")
             }
             _ => None,
         };
@@ -3289,9 +3295,7 @@ impl Parser {
             return Ok(Property { key, kind });
         }
         let shorthand = match &self.tok.tok {
-            Tok::Ident(name) if !RESERVED.contains(&name.as_str()) => {
-                Some(Arc::<str>::from(name.as_str()))
-            }
+            Tok::Ident(name) if !is_reserved(name) => Some(Arc::clone(name)),
             _ => None,
         };
         let key_start = self.tok.start;
