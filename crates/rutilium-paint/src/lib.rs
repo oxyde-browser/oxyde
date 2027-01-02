@@ -28,8 +28,8 @@ use std::sync::Arc;
 use brookite::{Color, Float, Overflow, Overscroll, Side, Viewport, Visibility};
 use rutilium_dom::NodeId;
 use rutilium_layout::{
-    BoxFragment, Cuts, Fragment, Holder, Layer, LayoutTree, Order, TextFragment, content_box,
-    layers, makes_context, stacks,
+    Adopted, BoxFragment, Cuts, Fragment, Holder, Layer, LayoutTree, Order, TextFragment,
+    content_box, layers, makes_context, stacks,
 };
 use rutilium_text::TextLayout;
 use rutilium_text::parley::{FontData, PositionedLayoutItem};
@@ -1437,7 +1437,7 @@ fn push_opacity(list: &mut DisplayList, b: &BoxFragment, alpha: f32) {
 fn paint_box<'a>(
     list: &mut DisplayList,
     b: &'a BoxFragment,
-    adopted: &[Layer<'a>],
+    adopted: &[Adopted<'a>],
     images: ImageSource<'_>,
     frames: FrameSource<'_>,
 ) {

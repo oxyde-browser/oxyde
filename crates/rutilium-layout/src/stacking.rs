@@ -1,8 +1,9 @@
 //! Stacking contexts (CSS 2, annex E): which boxes leave the flow when the
 //! page is painted, and in which order they come back.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::ops::Deref;
+use std::rc::Rc;
 
 use brookite::{ComputedStyle, Display, Position, StyleMap};
 use rutilium_dom::{Document, NodeId};
@@ -79,9 +80,21 @@ impl Deref for Order {
 }
 
 /// Place of a box among those that a stacking context paints: levels and
-/// ranks of the contexts between the two, and its own at the end.
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Place(Vec<(i32, u32)>);
+/// ranks of the contexts between the two, outermost first, and its own.
+#[derive(Clone, Debug)]
+struct Place {
+    between: Option<Rc<[(i32, u32)]>>,
+    own: (i32, u32),
+}
+
+impl Place {
+    fn parts(&self) -> impl Iterator<Item = &(i32, u32)> {
+        self.between
+            .iter()
+            .flat_map(|all| all.iter())
+            .chain([&self.own])
+    }
+}
 
 /// A box that a stacking context paints over or under its flow.
 #[derive(Clone)]
@@ -95,20 +108,75 @@ pub struct Layer<'a> {
     /// What holds it in place.
     pub holder: Holder,
     /// Opacity of the contexts that hold its element and not its box.
+    ///
+    /// LIMIT: their masks and their filters do not apply to it.
     pub opacity: f32,
     /// True if the box of the context does not clip it, nor scrolls it.
     pub outside: bool,
     /// Boxes that belong in its content, from outside of it: to give to
     /// [`layers`] for that content.
-    pub adopted: Vec<Layer<'a>>,
+    pub adopted: Vec<Adopted<'a>>,
 }
 
 impl Layer<'_> {
     /// True if the box goes under the content of the flow.
     #[must_use]
     pub fn is_below(&self) -> bool {
-        let first = self.place.0.first();
+        let first = self.place.parts().next();
         first.is_some_and(|(level, _)| *level < 0)
+    }
+}
+
+/// Boxes on their way to the stacking context around their elements, from
+/// their containing block. They go down together, one context at a time: each
+/// step costs the same whatever their number.
+#[derive(Clone)]
+pub struct Adopted<'a> {
+    boxes: Rc<Vec<Layer<'a>>>,
+    /// The contexts to go through, outermost first, in those of [`Order`].
+    path: Rc<[u32]>,
+    /// The next one in `path`.
+    next: usize,
+    /// Number of boxes that clip them in the context they are in.
+    clips: usize,
+    /// See [`Layer::outside`].
+    outside: bool,
+    /// True if one of the contexts they went through is fixed.
+    anchored: bool,
+}
+
+impl<'a> Adopted<'a> {
+    /// The boxes, painted by the context they have come to.
+    fn land(&self, order: &Order, out: &mut Vec<Layer<'a>>) {
+        let ahead = || {
+            let ahead = self.path.get(self.next..).unwrap_or_default();
+            ahead
+                .iter()
+                .filter_map(|at| order.contexts.get(*at as usize))
+        };
+        let between: Option<Rc<[_]>> =
+            (self.next < self.path.len()).then(|| ahead().map(|c| c.place).collect());
+        let opacity: f32 = ahead().map(|c| c.opacity).product();
+        out.extend(self.boxes.iter().map(|layer| Layer {
+            place: Place {
+                between: between.clone(),
+                own: layer.place.own,
+            },
+            fragment: layer.fragment,
+            clips: if self.next == 0 {
+                layer.clips.clone()
+            } else {
+                Vec::new()
+            },
+            holder: if self.anchored {
+                layer.holder.anchored()
+            } else {
+                layer.holder
+            },
+            opacity,
+            outside: self.outside,
+            adopted: Vec::new(),
+        }));
     }
 }
 
@@ -121,57 +189,76 @@ pub fn layers<'a>(
     order: &Order,
     context: &'a BoxFragment,
     inside: Holder,
-    adopted: &[Layer<'a>],
+    adopted: &[Adopted<'a>],
 ) -> Vec<Layer<'a>> {
     let mut found = Vec::new();
     collect(&context.children, &mut Vec::new(), inside, &mut found);
-    found.extend_from_slice(adopted);
     // An absolute or a fixed box is in its containing block, but belongs in
     // the order of the contexts around its element.
-    let mut homeless = Vec::new();
+    let mut groups: BTreeMap<(u32, usize), Vec<Layer<'a>>> = BTreeMap::new();
     let mut at_home = Vec::with_capacity(found.len());
     for mut layer in found {
         let b = layer.fragment;
-        let between: Vec<&Context> = order.between(b, context).collect();
-        layer.opacity = between.iter().map(|c| c.opacity).product();
-        let own = (level(&b.style), b.rank(&order.ranks));
-        layer.place = Place(between.iter().rev().map(|c| c.place).chain([own]).collect());
-        match between.last() {
-            Some(outermost) => homeless.push((outermost.node, layer)),
+        layer.place.own = (level(&b.style), b.rank(&order.ranks));
+        match order.closest(b, context) {
+            Some(around) => {
+                let group = groups.entry((around, layer.clips.len())).or_default();
+                group.push(layer);
+            }
             None => at_home.push(layer),
         }
     }
-    if !homeless.is_empty() {
+    let mut away: Vec<Adopted<'a>> = groups
+        .into_iter()
+        .map(|((around, clips), boxes)| Adopted {
+            boxes: Rc::new(boxes),
+            path: order.path(around, context),
+            next: 0,
+            clips,
+            outside: false,
+            anchored: false,
+        })
+        .collect();
+    for group in adopted {
+        if group.next < group.path.len() {
+            away.push(group.clone());
+        } else {
+            group.land(order, &mut at_home);
+        }
+    }
+    if !away.is_empty() {
         let homes: HashMap<NodeId, usize> = at_home
             .iter()
             .enumerate()
             .filter_map(|(at, layer)| Some((layer.fragment.node?, at)))
             .collect();
-        for (node, mut layer) in homeless {
-            let home = homes
-                .get(&node)
+        for mut group in away {
+            let home = group
+                .path
+                .get(group.next)
+                .and_then(|at| order.contexts.get(*at as usize))
+                .and_then(|next| homes.get(&next.node))
                 .and_then(|at| at_home.get_mut(*at))
                 .filter(|home| {
                     // LIMIT: where the context is itself clipped or moved by
-                    // what does not hold the box, this one comes just after.
-                    home.clips.len() == layer.clips.len()
-                        && home.outside == layer.outside
+                    // what does not hold the boxes, they come just after.
+                    home.clips.len() == group.clips
+                        && home.outside == group.outside
                         && home.fragment.style.position != Position::Sticky
                 });
             match home {
                 Some(home) => {
-                    layer.clips.clear();
-                    layer.outside = clips_content(&home.fragment.style);
-                    if home.holder.is_fixed(home.fragment) {
-                        layer.holder = layer.holder.anchored();
-                    }
-                    home.adopted.push(layer);
+                    group.next += 1;
+                    group.clips = 0;
+                    group.outside = clips_content(&home.fragment.style);
+                    group.anchored |= home.holder.is_fixed(home.fragment);
+                    home.adopted.push(group);
                 }
-                None => at_home.push(layer),
+                None => group.land(order, &mut at_home),
             }
         }
     }
-    at_home.sort_by(|a, b| a.place.cmp(&b.place));
+    at_home.sort_by(|a, b| a.place.parts().cmp(b.place.parts()));
     at_home
 }
 
@@ -188,7 +275,10 @@ fn collect<'a>(
             Fragment::Box(b) => {
                 if stacks(&b.style) {
                     out.push(Layer {
-                        place: Place(Vec::new()),
+                        place: Place {
+                            between: None,
+                            own: (0, 0),
+                        },
                         fragment: b,
                         clips: clips.clone(),
                         holder,
@@ -260,18 +350,24 @@ impl Order {
         order
     }
 
-    /// The stacking contexts that the element of `b` is in and its box is
-    /// not, up to the box `holder`, closest first.
-    fn between(&self, b: &BoxFragment, holder: &BoxFragment) -> impl Iterator<Item = &Context> {
+    /// The stacking context around the element of `b`, if it is not that of
+    /// the box `holder`, which holds `b`.
+    fn closest(&self, b: &BoxFragment, holder: &BoxFragment) -> Option<u32> {
+        let around = *self.around.get(&b.node.or(b.forgotten)?)?;
+        let context = self.contexts.get(around as usize)?;
+        (Some(context.node) != holder.node.or(holder.forgotten)).then_some(around)
+    }
+
+    /// The stacking contexts from the one in the box `holder` to `around`.
+    fn path(&self, around: u32, holder: &BoxFragment) -> Rc<[u32]> {
         let holder = holder.node.or(holder.forgotten);
         let context = |at: u32| self.contexts.get(at as usize);
-        let first = b
-            .node
-            .or(b.forgotten)
-            .and_then(|node| self.around.get(&node).copied())
-            .and_then(context);
-        std::iter::successors(first, move |c| c.around.and_then(context))
-            .take_while(move |context| Some(context.node) != holder)
-            .take(MAX_AROUND)
+        let mut path: Vec<u32> =
+            std::iter::successors(Some(around), |at| context(*at).and_then(|c| c.around))
+                .take_while(|at| context(*at).is_some_and(|c| Some(c.node) != holder))
+                .take(MAX_AROUND)
+                .collect();
+        path.reverse();
+        path.into()
     }
 }
