@@ -1998,7 +1998,14 @@ impl Engine<'_> {
             // Their attributes are presentational hints.
             Some((300.0, 150.0, false))
         } else if element.name == "svg"
-            && let (Some(room), Some(ratio)) = (available, style.aspect_ratio)
+            && let Some(ratio) = style.aspect_ratio
+            // A percentage is not the room that is there, and where it has no
+            // meaning yet the picture counts for its default width.
+            && let Some(room) = if style.width == Size::Auto {
+                available
+            } else {
+                Some(300.0)
+            }
         {
             // A `viewBox` or `aspect-ratio` alone: a ratio without a size.
             Some((room, room / ratio, true))
@@ -2029,10 +2036,14 @@ impl Engine<'_> {
         style.width == Size::Auto
             && style.aspect_ratio.is_some()
             && self.doc.element(node).is_some_and(|el| {
-                el.is_html("iframe")
-                    || el.is_html("video")
-                    || (el.name == "svg" && (self.intrinsic)(node).is_none())
+                el.is_html("iframe") || el.is_html("video") || self.is_picture_without_size(node)
             })
+    }
+
+    /// Whether `node` is an SVG picture that has no width of its own.
+    pub(crate) fn is_picture_without_size(&self, node: NodeId) -> bool {
+        self.doc.element(node).is_some_and(|el| el.name == "svg")
+            && (self.intrinsic)(node).is_none()
     }
 
     /// Border-box width that the replaced element or form control `b` has by
@@ -3894,6 +3905,55 @@ mod tests {
             height("<textarea placeholder=hint></textarea>"),
             height("<textarea></textarea>")
         );
+    }
+
+    #[test]
+    fn a_line_break_stays_in_the_text_of_a_flex_or_grid_item() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;font:10px/20px sans-serif} .f{display:flex} .g{display:grid}
+               i{width:10px;height:10px}</style>
+             <div class=f id=row>one<br>two<i id=after></i></div>
+             <div class=g id=grid>one<br>two<wbr>three</div>
+             <div class=f id=hidden>one<br style='display:none'>two</div>
+             <div class=f id=two>one<i id=between></i><br>two</div>",
+            800.0,
+        );
+        // One item of two lines, then the next one on the same row.
+        assert_eq!(rect(&doc, &tree, "row").h, 40.0);
+        let after = rect(&doc, &tree, "after");
+        assert!(after.y == 0.0 && after.x > 0.0, "{after:?}");
+        assert_eq!(rect(&doc, &tree, "grid").h, 40.0);
+        assert_eq!(rect(&doc, &tree, "hidden").h, 20.0);
+        // The break opens the text that follows it.
+        assert_eq!(rect(&doc, &tree, "two").h, 40.0);
+    }
+
+    #[test]
+    fn a_picture_with_only_a_ratio_has_a_default_width() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} svg{display:block;width:100%} .f{display:flex}</style>
+             <div class=f><div id=item><svg id=a viewBox='0 0 30 10'></svg></div></div>
+             <div style='width:120px'><svg id=b viewBox='0 0 30 10'></svg></div>
+             <div style='width:120px'><svg id=c style='width:auto' viewBox='0 0 30 10'></svg></div>
+             <div class=f style='width:200px'><svg id=d viewBox='0 0 30 10'></svg>
+               <i id=beside style='width:30px;height:10px'></i></div>
+             <div class=f style='width:200px'><svg id=e viewBox='0 0 30 10'></svg>
+               <svg viewBox='0 0 30 10'></svg></div>",
+            800.0,
+        );
+        let size = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.w, r.h)
+        };
+        assert_eq!(rect(&doc, &tree, "item").w, 300.0);
+        assert_eq!(size("a"), (300.0, 100.0));
+        assert_eq!(size("b"), (120.0, 40.0));
+        assert_eq!(size("c"), (120.0, 40.0));
+        // It is no wider than that, and shrinks to nothing beside others.
+        assert!((size("d").0 - 173.9).abs() < 0.1, "{:?}", size("d"));
+        let beside = rect(&doc, &tree, "beside");
+        assert!((beside.w - 26.1).abs() < 0.1, "{beside:?}");
+        assert_eq!(size("e").0, 100.0);
     }
 
     #[test]
