@@ -2420,7 +2420,12 @@ impl Vm {
         // Si un cadre JavaScript est déjà actif, on est dans une fonction
         // native : le ramasse-miettes ne touche pas à ce qu'elle peut tenir.
         if depth == 0 && self.native_depth == 0 {
-            return self.run(depth);
+            // Noted all the same: most of what a script makes is soon out of
+            // use, and is found without going through the whole heap.
+            let around = self.heap.enter_run();
+            let result = self.run(depth);
+            self.heap.leave_run(around);
+            return result;
         }
         self.enter_native()?;
         let around = self.heap.enter_run();
@@ -3626,10 +3631,16 @@ impl Vm {
             self.run_simple_ops();
             self.watch_long_script();
             if self.heap.should_collect() {
-                if self.native_depth == self.rooted_depth && self.heap.should_collect_all() {
-                    self.collect(false);
-                } else if self.heap.should_collect_young() {
+                let whole = self.native_depth == self.rooted_depth;
+                // What was just made first, unless most of it is kept: it may
+                // be enough.
+                if self.heap.should_collect_young()
+                    && !(whole && self.heap.keeps_most() && self.heap.should_collect_all())
+                {
                     self.collect(true);
+                }
+                if whole && self.heap.should_collect_all() {
+                    self.collect(false);
                 }
             }
             self.tick(1)?;
