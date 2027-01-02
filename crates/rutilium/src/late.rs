@@ -246,4 +246,39 @@ mod tests {
         assert!(!page.waits());
         assert_eq!(page.title(), "start timer load");
     }
+
+    #[test]
+    fn a_background_is_chosen_for_the_width_of_the_window_from_the_start() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("port");
+        let port = listener.local_addr().expect("address").port();
+        let (asked, requests) = mpsc::channel::<String>();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut buffer = [0u8; 4096];
+                let read = stream.read(&mut buffer).unwrap_or(0);
+                let request = String::from_utf8_lossy(&buffer[..read]).into_owned();
+                let path = request.split(' ').nth(1).unwrap_or_default().to_owned();
+                let body = if path == "/" {
+                    "<!doctype html><style>body { background: url(wide.png) }\
+                     @media (max-width: 600px) { body { background: url(narrow.png) } }\
+                     </style>"
+                } else {
+                    "no image"
+                };
+                let _ = asked.send(path);
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\n\
+                     Content-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        loader::set_viewport_hint(1280.0, 800.0);
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("url");
+        loader::load(url).page.bring_all();
+        let paths: Vec<String> = requests.try_iter().collect();
+        assert_eq!(paths, ["/", "/wide.png"]);
+    }
 }

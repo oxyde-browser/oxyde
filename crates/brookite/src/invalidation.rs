@@ -1077,9 +1077,10 @@ pub(crate) fn stale_elements<'a>(
         areas.push(everywhere, &dependencies.any);
     }
 
-    // Past a few times the size of the document, looking for what to look
-    // up costs as much as looking everything up.
-    let mut budget = doc.len().saturating_mul(8).max(1024);
+    // Past many times the size of the document, looking for what to look up
+    // costs as much as looking everything up. Comparing an element with what
+    // an area looks for takes some 300 times less than computing its style.
+    let mut budget = doc.len().saturating_mul(64).max(1024);
     let mut seen: HashSet<NodeId> = HashSet::new();
     let mut visited: HashSet<NodeId> = HashSet::new();
     let mut visit = |node: NodeId| {

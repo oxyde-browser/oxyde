@@ -178,6 +178,8 @@ of the version.
   and of its parent are compared before the selector is read, and an attribute is compared in place.
 - Scripts run faster where they walk the whole page, as tests of components do: `instanceof`, lists
   of nodes, and the way from a node to its object.
+- A page that changes thousands of elements at once, as the page shown before Outlook does, keeps
+  the styles of the elements that the change does not reach, instead of computing all of them again.
 - A script that takes less than 15 seconds may run five times more instructions, and comparing
   strings with `===` is about four times faster. Pages that check their visitor first, such as
   Stack Overflow or Amazon, were cut short and stayed blank.
@@ -370,6 +372,8 @@ of the version.
   illustration drawn this way no longer leaves an empty box.
 - Borders without `border-radius` have square outer corners again: they were drawn rounded,
   which showed on any border more than a few pixels thick.
+- The background images of `@media` rules are chosen for the width of the window from the start: those
+  of a narrow screen were downloaded first, whatever the window, and the others came after them.
 
 ## 0.1.0-alpha.1 — unreleased
 
