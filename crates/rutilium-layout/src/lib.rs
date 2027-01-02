@@ -1294,7 +1294,8 @@ fn last_baseline(fragments: &[Fragment], items: bool) -> Option<f32> {
         {
             None
         }
-        Fragment::Box(b) if scrolls_lines(&b.style) => {
+        // An item of a flex or grid container gives its own, even if it scrolls.
+        Fragment::Box(b) if !items && scrolls_lines(&b.style) => {
             let margin = b.style.margin.bottom.resolve(0.0).unwrap_or(0.0);
             Some(b.border_box.y + b.border_box.h + margin)
         }
@@ -3524,6 +3525,27 @@ mod tests {
     }
 
     const RESET: &str = "<style>body{margin:0} div{height:10px}</style>";
+
+    #[test]
+    fn an_item_that_hides_its_overflow_keeps_its_baseline() {
+        let height = |display: &str, overflow: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<!doctype html><style>div{{font:16px/20px monospace}}</style>\
+                     <div id=a>ab<span style='display:{display}'>\
+                     <b style='display:block;padding:3px;overflow:{overflow}'>cd</b></span></div>"
+                ),
+                400.0,
+            );
+            rect(&doc, &tree, "a").h
+        };
+        for display in ["inline-flex", "inline-grid"] {
+            let visible = height(display, "visible");
+            assert_eq!(height(display, "hidden"), visible, "{display}");
+            assert_eq!(height(display, "auto"), visible, "{display}");
+        }
+        assert!(height("inline-block", "hidden") > height("inline-block", "visible"));
+    }
 
     #[test]
     fn block_stacking_and_width() {
