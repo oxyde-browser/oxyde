@@ -6,8 +6,10 @@
 //! boîtes qui établissent leur propre contexte se rangent à côté de lui, et
 //! `clear` fait passer une boîte dessous.
 //!
-//! LIMITES CONNUES : un flottant rencontré au milieu d'un texte remonte au
-//! début de la suite en ligne en cours ; un flottant imbriqué dans un élément
+//! A float that comes after content in a line stands beside it, or under that
+//! line if it does not fit.
+//!
+//! LIMITES CONNUES : un flottant imbriqué dans un élément
 //! en ligne est traité comme une boîte en ligne-bloc ; `shape-outside` n'est
 //! pas pris en charge.
 
@@ -16,9 +18,21 @@ use std::sync::Arc;
 use brookite::{Clear, ComputedStyle, Display, Float, Overflow};
 use rutilium_dom::NodeId;
 use rutilium_text::TextLayout;
-use rutilium_text::parley::YieldData;
+use rutilium_text::parley::{BreakReason, YieldData};
 
 use crate::{Engine, Fragment, Rect, Space, Width, edges_px};
+
+/// Trials of lines inside each other: each level lays out its boxes twice.
+const MAX_LINE_TRIALS: usize = 3;
+
+/// The line that a float comes in the middle of.
+#[derive(Clone, Copy)]
+pub(crate) struct LineBefore {
+    top: f32,
+    bottom: f32,
+    /// Width of what it holds already.
+    used: f32,
+}
 
 /// Nombre maximal de reprises pour placer une même ligne à côté de flottants.
 const MAX_LINE_RETRIES: usize = 64;
@@ -163,8 +177,90 @@ impl Engine<'_> {
         }
     }
 
+    /// Lays out `run`, the content of the lines before a float, to know the
+    /// last of them. `first` is true if they start the block.
+    #[expect(clippy::too_many_arguments, reason = "explicit content box")]
+    pub(crate) fn line_before_float(
+        &mut self,
+        run: &[NodeId],
+        style: &Arc<ComputedStyle>,
+        parent: NodeId,
+        (x, y): (f32, f32),
+        (width, height): (f32, Option<f32>),
+        first: bool,
+        depth: usize,
+    ) -> Option<LineBefore> {
+        let mut waiting = Vec::new();
+        if self.line_trials >= MAX_LINE_TRIALS
+            || run
+                .iter()
+                .all(|node| self.makes_no_line(*node, style.white_space, &mut waiting, depth))
+        {
+            return None;
+        }
+        let indent = if first || style.text_indent_each_line {
+            crate::first_line_indent(style, width)
+        } else {
+            0.0
+        };
+        let (waiting, floats) = (self.out_of_flow.len(), self.floats.len());
+        let clamp = self.clamp.take();
+        self.line_trials += 1;
+        let text = self.layout_inline(run, style, parent, x, y, (width, height), indent, depth);
+        self.line_trials -= 1;
+        self.clamp = clamp;
+        self.out_of_flow.truncate(waiting);
+        self.floats.truncate(floats);
+        let line = text.layout.lines().last()?;
+        let metrics = line.metrics();
+        let bottom = y + metrics.block_max_coord;
+        let ended = run
+            .iter()
+            .rev()
+            .find_map(|node| self.ends_line(*node, depth))
+            .unwrap_or(false);
+        Some(if ended || line.break_reason() == BreakReason::Explicit {
+            LineBefore {
+                top: bottom,
+                bottom,
+                used: 0.0,
+            }
+        } else {
+            LineBefore {
+                top: y + metrics.block_min_coord,
+                bottom,
+                used: metrics.advance - metrics.hanging_advance,
+            }
+        })
+    }
+
+    /// Whether `node`, the last content of a line, ends it with a `<br>`; none
+    /// if it has no content.
+    fn ends_line(&self, node: NodeId, depth: usize) -> Option<bool> {
+        if let Some(text) = self.doc.text(node) {
+            return (!text.trim_ascii().is_empty()).then_some(false);
+        }
+        let style = self.style(node)?;
+        if style.is_out_of_flow() {
+            return None;
+        }
+        if style.display != Display::Inline {
+            return Some(false);
+        }
+        if self.doc.element(node)?.is_html("br") {
+            return Some(true);
+        }
+        let mut children = Vec::new();
+        self.flow_children(node, &mut children, depth);
+        children
+            .into_iter()
+            .rev()
+            .find_map(|child| self.ends_line(child, depth + 1))
+    }
+
     /// Met en page le flottant `node` et le place dans la boîte de contenu
     /// d'abscisse `x` et de largeur `width`, au plus haut à partir de `top`.
+    /// It is not above the line `before`, if it comes after the start of one.
     #[expect(clippy::too_many_arguments, reason = "boîte de contenu explicite")]
     #[inline(never)]
     pub(crate) fn place_float(
@@ -173,7 +269,7 @@ impl Engine<'_> {
         style: &Arc<ComputedStyle>,
         x: f32,
         width: f32,
-        top: f32,
+        (top, before): (f32, Option<LineBefore>),
         cb_h: Option<f32>,
         depth: usize,
     ) -> Fragment {
@@ -192,6 +288,14 @@ impl Engine<'_> {
         let fragment = self.layout_box(node, style, space, depth);
         let outer_w = fragment.border_box.w + margin.left + margin.right;
         let outer_h = fragment.border_box.h + margin.top + margin.bottom;
+        let top = before.map_or(top, |line| {
+            let (left, right) = self.float_band(line.top, line.bottom, x, width);
+            if right - left - line.used >= outer_w - 0.01 {
+                line.top
+            } else {
+                line.bottom
+            }
+        });
         // Un flottant ne monte pas au-dessus de ceux qui le précèdent.
         let mut top = self
             .floats
@@ -225,7 +329,8 @@ impl Engine<'_> {
 
     /// Coupe les lignes de `layout`, d'origine (`x`, `y`) et de largeur
     /// `width`, en raccourcissant celles qui passent à côté d'un flottant ;
-    /// `line_height` est la hauteur de ligne attendue.
+    /// `line_height` est la hauteur de ligne attendue. `last` is the rank of the
+    /// line to stop at, when what follows holds nothing.
     pub(crate) fn break_lines_around_floats(
         &self,
         layout: &mut TextLayout,
@@ -233,7 +338,9 @@ impl Engine<'_> {
         y: f32,
         width: f32,
         line_height: f32,
+        last: Option<usize>,
     ) {
+        let mut rank = 0;
         let expected = line_height.max(1.0);
         let mut breaker = layout.break_lines();
         breaker.state_mut().set_layout_max_advance(width);
@@ -286,7 +393,11 @@ impl Engine<'_> {
                     }
                 }
             }
+            if last == Some(rank) {
+                break;
+            }
             retries = 0;
+            rank += 1;
             height = expected;
         }
         breaker.finish();

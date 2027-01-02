@@ -411,6 +411,11 @@ of the version.
   holds only an empty inline block has its height.
 - The `alt` of an image that failed, or that has no address, stands in its place even if the page
   gives a size to the image, which left an empty box. It no longer shows while the image loads.
+- A float that comes after content in a line stands beside it, or under that line if it does not fit: the
+  name of a GitHub profile stood above the photo and pushed it over the buttons. What goes under a float
+  counts in the height of the block.
+- A box too wide for its line adds no empty line after it. A `<button>` is as wide as its content, even as a
+  block or a flex container.
 - `min-width` and `max-width` take `min-content`, `max-content` and `fit-content`, which were ignored. The
   three buttons of the cookie banner of microsoft.com stand side by side.
 
