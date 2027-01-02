@@ -41,6 +41,8 @@ pub struct TextBrush {
     pub background: [u8; 4],
     /// Index (dans l'arène du document) du nœud qui a produit ce texte.
     pub node: u32,
+    /// True if the pointer goes through this text.
+    pub inert: bool,
 }
 
 /// Mise en page de texte terminée (lignes coupées et alignées).

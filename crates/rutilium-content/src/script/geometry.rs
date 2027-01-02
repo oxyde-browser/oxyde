@@ -22,11 +22,11 @@ use std::sync::Arc;
 use anatase::{JsResult, Value, Vm};
 use brookite::{BorderStyle, Color, ComputedStyle, Display, LineHeight, Size, StyleMap, TextAlign};
 use rutilium_dom::{Document, NodeId};
-use rutilium_layout::{Fragment, Rect};
+use rutilium_layout::{Fragment, Holder, LayoutTree, Rect};
 use rutilium_text::TextContext;
 use rutilium_text::parley::PositionedLayoutItem;
 
-use super::{CLASS_COMPUTED, arg, css_name, host, node_arg, string, this_node, wrap_opt};
+use super::{CLASS_COMPUTED, arg, css_name, host, node_arg, string, this_node, wrap, wrap_opt};
 
 /// Géométrie relevée après une mise en page.
 pub(super) struct Geometry {
@@ -52,15 +52,11 @@ pub(super) struct Geometry {
     extents: HashMap<u32, (f32, f32, f32, f32)>,
     /// Version du défilement pour laquelle les rectangles ont été relevés.
     measured: Option<u64>,
-    /// Fragment racine de la mise en page, gardé pour relever de nouveau les
-    /// rectangles quand le défilement change.
-    root: Option<Fragment>,
-    /// Largeur et hauteur du contenu de la page.
-    content: (f32, f32),
+    /// The layout, kept to read the rectangles again when the scrolling
+    /// changes, and to find what is under a point.
+    tree: LayoutTree,
     /// Styles calculés.
     styles: StyleMap,
-    /// Pistes de chaque conteneur en grille.
-    grids: HashMap<NodeId, rutilium_layout::GridTracks>,
 }
 
 fn index(node: NodeId) -> u32 {
@@ -100,19 +96,31 @@ fn compose(outer: Option<brookite::Affine>, inner: brookite::Affine) -> Option<b
     })
 }
 
+/// `rect` moved by `shift`.
+fn moved(rect: Rect, shift: (f32, f32)) -> Rect {
+    Rect {
+        x: rect.x + shift.0,
+        y: rect.y + shift.1,
+        ..rect
+    }
+}
+
 /// Relève les boîtes de `fragment` ; `matrix` est le déplacement hérité des
 /// ancêtres (transformations et défilements), s'il y en a un, et `scroll`
-/// donne le défilement de chaque zone.
+/// donne le défilement de chaque zone. `holder` holds the sticky boxes, and
+/// `shift` is how far those around the fragment have moved.
 fn collect(
     fragment: &Fragment,
     matrix: Option<brookite::Affine>,
+    holder: &Holder,
+    shift: (f32, f32),
     scroll: &dyn Fn(u32) -> (f32, f32),
     out: &mut Collected,
 ) {
     use brookite::Affine;
     match fragment {
         Fragment::Box(b) => {
-            let mut matrix = matrix;
+            let (mut matrix, mut shift) = (matrix, shift);
             // Une boîte fixe ne suit pas le défilement de la fenêtre.
             if b.style.position == brookite::Position::Fixed {
                 let (x, y) = scroll(rutilium_compositor::ROOT_SCROLLER);
@@ -120,15 +128,24 @@ fn collect(
                     matrix = compose(matrix, Affine::translate(x, y));
                 }
             }
+            if let Some((scroller, sticky)) = holder.sticky(b) {
+                let id = scroller.map_or(rutilium_compositor::ROOT_SCROLLER, crate::scroll_id);
+                let (x, y) = sticky.offset(scroll(id));
+                if x != 0.0 || y != 0.0 {
+                    matrix = compose(matrix, Affine::translate(x, y));
+                    shift = (shift.0 + x, shift.1 + y);
+                }
+            }
             if let Some(own) = rutilium_layout::box_transform(b) {
                 matrix = compose(matrix, own);
             }
             let mut inner = matrix;
             if let Some(node) = b.node {
+                let place = moved(b.border_box, shift);
                 out.boxes
                     .entry(index(node))
-                    .and_modify(|rect| *rect = union(*rect, b.border_box))
-                    .or_insert(b.border_box);
+                    .and_modify(|rect| *rect = union(*rect, place))
+                    .or_insert(place);
                 if let Some(matrix) = matrix {
                     let r = b.border_box;
                     let (x, y, w, h) = matrix.bounds(r.x, r.y, r.w, r.h);
@@ -149,13 +166,14 @@ fn collect(
                     }
                 }
             }
+            let holder = holder.inside(b);
             for child in b.children.iter() {
-                collect(child, inner, scroll, out);
+                collect(child, inner, &holder, shift, scroll, out);
             }
         }
         Fragment::Text(t) => {
             for child in &t.boxes {
-                collect(child, matrix, scroll, out);
+                collect(child, matrix, holder, shift, scroll, out);
             }
             for line in t.layout.lines() {
                 let metrics = line.metrics();
@@ -167,11 +185,12 @@ fn collect(
                             w: run.advance(),
                             h: metrics.block_max_coord - metrics.block_min_coord,
                         };
+                        let place = moved(rect, shift);
                         let node = run.style().brush.node;
                         out.inline
                             .entry(node)
-                            .and_modify(|known| *known = union(*known, rect))
-                            .or_insert(rect);
+                            .and_modify(|known| *known = union(*known, place))
+                            .or_insert(place);
                         if let Some(matrix) = matrix {
                             let (x, y, w, h) = matrix.bounds(rect.x, rect.y, rect.w, rect.h);
                             let bounds = Rect { x, y, w, h };
@@ -191,11 +210,12 @@ fn collect(
 /// `scroll` et les range dans `geometry`.
 fn measure(doc: &Document, geometry: &mut Geometry, scroll: &dyn Fn(u32) -> (f32, f32)) {
     let mut collected = Collected::default();
-    if let Some(root) = &geometry.root {
+    if let Some(root) = &geometry.tree.root {
         // Le défilement de la fenêtre déplace toute la page.
         let (x, y) = scroll(rutilium_compositor::ROOT_SCROLLER);
         let matrix = (x != 0.0 || y != 0.0).then(|| brookite::Affine::translate(-x, -y));
-        collect(root, matrix, scroll, &mut collected);
+        let holder = Holder::window(geometry.viewport);
+        collect(root, matrix, &holder, (0.0, 0.0), scroll, &mut collected);
     }
     let Collected {
         mut boxes,
@@ -269,10 +289,8 @@ fn ensure(vm: &mut Vm) -> Option<&Geometry> {
             transformed: HashMap::new(),
             extents: HashMap::new(),
             measured: None,
-            content: (tree.width, tree.height),
-            root: tree.root,
+            tree,
             styles,
-            grids: tree.grids,
         });
     }
     // Les rectangles dépendent du défilement : ils sont relevés de nouveau
@@ -339,6 +357,46 @@ fn visual_box(vm: &mut Vm, node: NodeId) -> Option<Rect> {
         .copied()
 }
 
+/// `elementsUnder(x, y)`: the elements of the page painted at a point of the
+/// window, the last one first.
+pub(super) fn elements_under(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    #[expect(clippy::cast_possible_truncation, reason = "pixels of the window")]
+    let (x, y) = (
+        vm.to_number(&arg(args, 0))? as f32,
+        vm.to_number(&arg(args, 1))? as f32,
+    );
+    ensure(vm);
+    let mut nodes = Vec::new();
+    if let Some(h) = host(vm)
+        && let (Some(geometry), Some(env)) = (&h.geometry, &h.layout_env)
+    {
+        let scrolling = env.scrolling.lock();
+        let offset = |node: Option<NodeId>| {
+            scrolling.offset(node.map_or(rutilium_compositor::ROOT_SCROLLER, crate::scroll_id))
+        };
+        let (left, top) = offset(None);
+        for node in rutilium_layout::hits(&h.doc, &geometry.tree, x + left, y + top, &offset) {
+            if !nodes.contains(&node) {
+                nodes.push(node);
+            }
+            // An inline element has no box: it is under its content.
+            for outer in std::iter::successors(Some(node), |node| h.doc.node(*node).parent)
+                .take_while(|node| inline_only(&geometry.styles, *node))
+            {
+                let reached = geometry
+                    .styles
+                    .get(outer)
+                    .is_some_and(|style| style.takes_pointer());
+                if reached && !nodes.contains(&outer) {
+                    nodes.push(outer);
+                }
+            }
+        }
+    }
+    let nodes = nodes.into_iter().map(|node| wrap(vm, node)).collect();
+    Ok(vm.new_array(nodes))
+}
+
 pub(super) fn get_bounding_client_rect(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     let rect = visual_box(vm, node).unwrap_or_default();
@@ -384,8 +442,8 @@ fn scroll_limit(vm: &mut Vm, node: NodeId) -> Option<(f32, f32)> {
     let geometry = ensure(vm)?;
     if id == rutilium_compositor::ROOT_SCROLLER {
         return Some((
-            (geometry.content.0 - geometry.viewport.0).max(0.0),
-            (geometry.content.1 - geometry.viewport.1).max(0.0),
+            (geometry.tree.width - geometry.viewport.0).max(0.0),
+            (geometry.tree.height - geometry.viewport.1).max(0.0),
         ));
     }
     let (width, height, port_w, port_h) = *geometry.extents.get(&index(node))?;
@@ -611,7 +669,7 @@ fn offset_parent(doc: &Document, styles: &StyleMap, node: NodeId) -> Option<Node
             e.is_html("body")
                 || styles
                     .get(*ancestor)
-                    .is_some_and(|style| style.is_positioned())
+                    .is_some_and(|style| style.is_positioned() || style.is_transformed())
                 || in_flow && ["table", "td", "th"].iter().any(|name| e.is_html(name))
         })
     })
@@ -1036,6 +1094,7 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
         "overscroll-behavior-x" => format!("{:?}", style.overscroll_x).to_ascii_lowercase(),
         "overscroll-behavior-y" => format!("{:?}", style.overscroll_y).to_ascii_lowercase(),
         "visibility" => format!("{:?}", style.visibility).to_ascii_lowercase(),
+        "pointer-events" => if style.pointer_events { "auto" } else { "none" }.to_owned(),
         "opacity" => format!("{}", style.opacity),
         "animation-name" => names(style.animation.as_ref().map(|a| a.names.as_slice()), "none"),
         "animation-duration" => times(style.animation.as_ref().map(|a| a.durations.as_slice())),
@@ -1341,7 +1400,7 @@ fn computed_value(vm: &mut Vm, data: u64, name: &str) -> Option<String> {
     let geometry = h.geometry.as_ref()?;
     // Pistes d'une grille : leurs tailles utilisées, `none` hors d'une grille.
     if matches!(name, "grid-template-columns" | "grid-template-rows") {
-        let sizes = geometry.grids.get(&node).map(|tracks| {
+        let sizes = geometry.tree.grids.get(&node).map(|tracks| {
             if name == "grid-template-columns" {
                 &tracks.columns
             } else {
@@ -1454,6 +1513,7 @@ const COMPUTED_NAMES: &[&str] = &[
     "padding-left",
     "padding-right",
     "padding-top",
+    "pointer-events",
     "position",
     "right",
     "rotate",

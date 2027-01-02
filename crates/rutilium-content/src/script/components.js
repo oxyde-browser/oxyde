@@ -51,7 +51,7 @@
 //   sans retirer ses écouteurs ni relancer `load`.
 (function (parseHtmlDocument, attachShadowRoot, shadowRootOf, shadowHostOf, assignedSlotOf,
   assignedNodesOf, deepFocused, shadowRootList, parseXmlDocument, defineCustomElement,
-  markCustomElement, setReactionHandler, setSheetText, sheetNumber, hostServes, hostGet, hostSet,
+  markCustomElement, setReactionHandler, setSheetText, sheetNumber, elementsUnder, hostServes, hostGet, hostSet,
   setInterface, documentAll) {
   "use strict";
   const global = globalThis;
@@ -363,15 +363,25 @@
   }
 
   // ---- Élément sous un point ------------------------------------------------------------------------------
-  // LIMITE : le dernier élément du document dont la boîte contient le point,
-  // sans tenir compte de l'ordre d'empilement (`z-index`) ni de
-  // `pointer-events`.
+  // LIMIT: in the document of a frame, the last element whose box contains the
+  // point, whatever is painted above it.
   function elementsAt(doc, x, y) {
     const [px, py] = [Number(x), Number(y)];
     if (!Number.isFinite(px) || !Number.isFinite(py)) {
       throw new TypeError("elementFromPoint: two finite coordinates are expected");
     }
     if (px < 0 || py < 0 || px > global.innerWidth || py > global.innerHeight) return [];
+    if (doc === global.document) {
+      const found = [];
+      for (let element of elementsUnder(px, py)) {
+        // What a shadow tree holds is seen as its host.
+        for (let root; (root = element.getRootNode()) !== doc && root.host;) element = root.host;
+        if (!found.includes(element)) found.push(element);
+      }
+      const root = doc.documentElement;
+      if (root && !found.includes(root)) found.push(root);
+      return found;
+    }
     const found = [];
     for (const element of doc.querySelectorAll("*")) {
       const box = element.getBoundingClientRect();

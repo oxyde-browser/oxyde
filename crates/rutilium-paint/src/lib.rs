@@ -19,11 +19,13 @@ pub use background::GradientFill;
 pub use corners::{Radii, outline, ring};
 
 pub use kurbo::BezPath;
-pub use rutilium_layout::Rect;
+pub use rutilium_layout::{Rect, Sticky};
 
-use brookite::{Color, Overflow, Overscroll, Position, Side, Size, Viewport, Visibility};
+use brookite::{Color, Overflow, Overscroll, Position, Side, Viewport, Visibility};
 use rutilium_dom::NodeId;
-use rutilium_layout::{BoxFragment, Cuts, Fragment, LayoutTree, TextFragment};
+use rutilium_layout::{
+    BoxFragment, Cuts, Fragment, Holder, LayoutTree, TextFragment, content_box, stacks,
+};
 use rutilium_text::TextLayout;
 use rutilium_text::parley::{FontData, PositionedLayoutItem};
 
@@ -309,80 +311,6 @@ pub type FrameSource<'a> = &'a dyn Fn(NodeId) -> Option<&'a DisplayList>;
 /// Identifiant du défilement de la fenêtre.
 pub const ROOT_SCROLLER: u32 = u32::MAX;
 
-/// Boîte collante (`position: sticky`) : de quoi calculer, à la composition,
-/// le décalage qui la retient dans la partie visible de sa zone défilante.
-/// Les rectangles sont en coordonnées de la page, défilement nul.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Sticky {
-    /// Zone défilante dont le défilement compte ([`ROOT_SCROLLER`] pour la
-    /// fenêtre).
-    pub scroller: u32,
-    /// Boîte de bordure de l'élément, à sa place dans le flux.
-    pub rect: Rect,
-    /// Boîte de contenu du bloc conteneur : l'élément n'en sort pas.
-    pub limits: Rect,
-    /// Partie visible de la zone défilante.
-    pub port: Rect,
-    /// Distance à tenir du bord haut de la partie visible (`top`) ; `None`
-    /// pour `auto`.
-    pub top: Option<f32>,
-    /// De même pour `right`.
-    pub right: Option<f32>,
-    /// De même pour `bottom`.
-    pub bottom: Option<f32>,
-    /// De même pour `left`.
-    pub left: Option<f32>,
-}
-
-impl Sticky {
-    /// Décalage de la boîte quand sa zone défilante a défilé de `scroll`.
-    #[must_use]
-    pub fn offset(&self, scroll: (f32, f32)) -> (f32, f32) {
-        /// Sur un axe : `start` et `end` sont les distances à tenir, `pos` et
-        /// `len` la boîte, `limit` le bloc conteneur, `port` la partie
-        /// visible une fois défilée. Le bord de départ l'emporte.
-        fn axis(
-            start: Option<f32>,
-            end: Option<f32>,
-            (pos, len): (f32, f32),
-            limit: (f32, f32),
-            port: (f32, f32),
-        ) -> f32 {
-            let mut offset = 0.0;
-            if let Some(end) = end {
-                let over = (pos + len) - (port.0 + port.1 - end);
-                if over > 0.0 {
-                    offset = -over.min((pos - limit.0).max(0.0));
-                }
-            }
-            if let Some(start) = start {
-                let under = (port.0 + start) - (pos + offset);
-                if under > 0.0 {
-                    let room = (limit.0 + limit.1) - (pos + offset + len);
-                    offset += under.min(room.max(0.0));
-                }
-            }
-            offset
-        }
-        (
-            axis(
-                self.left,
-                self.right,
-                (self.rect.x, self.rect.w),
-                (self.limits.x, self.limits.w),
-                (self.port.x + scroll.0, self.port.w),
-            ),
-            axis(
-                self.top,
-                self.bottom,
-                (self.rect.y, self.rect.h),
-                (self.limits.y, self.limits.h),
-                (self.port.y + scroll.1, self.port.h),
-            ),
-        )
-    }
-}
-
 /// Zone défilante relevée à la peinture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Scroller {
@@ -415,8 +343,8 @@ pub struct DisplayList {
     pub extent: (f32, f32),
     /// Zones défilantes ouvertes pendant la peinture.
     open_scrollers: Vec<usize>,
-    /// Boîtes de contenu des boîtes ouvertes pendant la peinture.
-    open_blocks: Vec<Rect>,
+    /// What holds the sticky boxes of the boxes open during the painting.
+    holders: Vec<Holder>,
     /// Taille de la fenêtre pendant la peinture.
     viewport: (f32, f32),
     /// Nombre de boîtes en cours de peinture.
@@ -429,6 +357,14 @@ pub struct DisplayList {
 }
 
 impl DisplayList {
+    /// What holds the box about to be painted, if it is sticky.
+    fn holder(&self) -> Holder {
+        self.holders
+            .last()
+            .copied()
+            .unwrap_or_else(|| Holder::window(self.viewport))
+    }
+
     /// True if there is something to read or look at: a text, an image or
     /// a drawing, and not only coloured boxes.
     #[must_use]
@@ -686,26 +622,6 @@ fn paint_canvas(
     list
 }
 
-/// Boîte de contenu de `b` : bordures et marges internes en pixels retirées.
-fn content_rect(b: &BoxFragment) -> Rect {
-    let (r, style) = (b.border_box, &b.style);
-    let bw = style.border_widths();
-    let pad = |s: Size| match s {
-        Size::Px(v) => v,
-        _ => 0.0,
-    };
-    let (left, top) = (
-        bw.left + pad(style.padding.left),
-        bw.top + pad(style.padding.top),
-    );
-    Rect {
-        x: r.x + left,
-        y: r.y + top,
-        w: (r.w - left - bw.right - pad(style.padding.right)).max(0.0),
-        h: (r.h - top - bw.bottom - pad(style.padding.bottom)).max(0.0),
-    }
-}
-
 /// Boîtes de contenu des éléments de `tree` que `wanted` retient, dans
 /// l'ordre de peinture : la taille à laquelle mettre en page le document
 /// d'un cadre avant de peindre la page qui le contient.
@@ -717,7 +633,7 @@ pub fn content_boxes(tree: &LayoutTree, wanted: &dyn Fn(NodeId) -> bool) -> Vec<
         match fragment {
             Fragment::Box(b) => {
                 if let Some(node) = b.node.filter(|node| wanted(*node)) {
-                    found.push((node, content_rect(b)));
+                    found.push((node, content_box(b)));
                 }
                 pending.extend(b.children.iter().rev());
             }
@@ -1245,28 +1161,6 @@ fn hoistable(fragment: &Fragment) -> bool {
     matches!(fragment, Fragment::Box(b) if stacks(b))
 }
 
-/// See [`hoistable`].
-fn stacks(b: &BoxFragment) -> bool {
-    b.style.is_positioned() || b.style.is_stacked_item() || transformed(b)
-}
-
-/// Vrai si la boîte porte une transformation, même sans effet (`transform`,
-/// `rotate`, `scale`, `translate`) : elle forme un contexte d'empilement.
-fn transformed(b: &BoxFragment) -> bool {
-    b.style
-        .transform_matrix(b.border_box.w, b.border_box.h)
-        .is_some()
-}
-
-/// Vrai si une rangée ou un groupe de rangées : le bloc conteneur d'une
-/// partie de tableau est le tableau, pas eux.
-fn bounds_children(style: &brookite::ComputedStyle) -> bool {
-    !matches!(
-        style.display,
-        brookite::Display::TableRow | brookite::Display::TableRowGroup
-    )
-}
-
 /// Découpe et défilement que la boîte `b` impose à son contenu : la zone de
 /// découpe, et l'identifiant de sa zone défilante.
 fn content_wrappers(b: &BoxFragment) -> (Option<DisplayItem>, Option<u32>) {
@@ -1299,8 +1193,8 @@ struct Hoisted<'a> {
     wrappers: Vec<DisplayItem>,
     /// Zones défilantes traversées, de la plus large à la plus proche.
     scrollers: Vec<u32>,
-    /// Boîte de contenu de son bloc conteneur dans le flux.
-    block: Rect,
+    /// What holds it if it is sticky.
+    holder: Holder,
 }
 
 /// Relève les boîtes positionnées du contexte d'empilement dont `children`
@@ -1310,7 +1204,7 @@ fn collect_hoisted<'a>(
     children: &'a [Fragment],
     wrappers: &mut Vec<DisplayItem>,
     scrollers: &mut Vec<u32>,
-    block: Rect,
+    holder: Holder,
     out: &mut Vec<Hoisted<'a>>,
 ) {
     for child in children {
@@ -1320,7 +1214,7 @@ fn collect_hoisted<'a>(
                 fragment: b,
                 wrappers: wrappers.clone(),
                 scrollers: scrollers.clone(),
-                block,
+                holder,
             }),
             Fragment::Box(b) if b.style.opacity < 1.0 => {}
             Fragment::Box(b) => {
@@ -1331,16 +1225,11 @@ fn collect_hoisted<'a>(
                     wrappers.push(DisplayItem::PushScroll { id });
                     scrollers.push(id);
                 }
-                let inner = if bounds_children(&b.style) {
-                    content_rect(b)
-                } else {
-                    block
-                };
-                collect_hoisted(&b.children, wrappers, scrollers, inner, out);
+                collect_hoisted(&b.children, wrappers, scrollers, holder.inside(b), out);
                 wrappers.truncate(open);
                 scrollers.truncate(scrolled);
             }
-            Fragment::Text(t) => collect_hoisted(&t.boxes, wrappers, scrollers, block, out),
+            Fragment::Text(t) => collect_hoisted(&t.boxes, wrappers, scrollers, holder, out),
         }
     }
 }
@@ -1360,9 +1249,9 @@ fn paint_hoisted(
             list.open_scrollers.push(index);
         }
     }
-    list.open_blocks.push(hoisted.block);
+    list.holders.push(hoisted.holder);
     paint_box(list, hoisted.fragment, images, frames);
-    list.open_blocks.pop();
+    list.holders.pop();
     list.open_scrollers.truncate(open);
     for wrapper in hoisted.wrappers.iter().rev() {
         list.items.push(match wrapper {
@@ -1390,9 +1279,8 @@ fn paint_box(
     if fixed {
         list.items.push(DisplayItem::PushFixed);
     }
-    let sticky = (style.position == Position::Sticky)
-        .then(|| sticky_of(list, b))
-        .flatten();
+    let holder = list.holder();
+    let sticky = holder.sticky(b).map(|(_, sticky)| sticky);
     if let Some(sticky) = sticky {
         list.items.push(DisplayItem::PushSticky(sticky));
     }
@@ -1452,10 +1340,8 @@ fn paint_box(
         list.open_scrollers.push(index);
         list.items.push(DisplayItem::PushScroll { id });
     }
-    let bounds = bounds_children(style);
-    if bounds {
-        list.open_blocks.push(content_rect(b));
-    }
+    let inner = holder.inside(b);
+    list.holders.push(inner);
     // Ordre d'empilement (CSS 2, annexe E, simplifiée) : une boîte
     // positionnée, transformée ou translucide — et la racine — ordonne
     // tout son contenu : les boîtes positionnées d'indice négatif, puis le
@@ -1465,12 +1351,11 @@ fn paint_box(
     list.depth += 1;
     let mut hoisted = Vec::new();
     if orders {
-        let block = list.open_blocks.last().copied().unwrap_or(b.border_box);
         collect_hoisted(
             &b.children,
             &mut Vec::new(),
             &mut Vec::new(),
-            block,
+            inner,
             &mut hoisted,
         );
         // À indice égal, l'ordre du document : la mise en page range une
@@ -1487,9 +1372,7 @@ fn paint_box(
         paint_hoisted(list, above, images, frames);
     }
     list.depth -= 1;
-    if bounds {
-        list.open_blocks.pop();
-    }
+    list.holders.pop();
     if let Some(id) = scroller {
         list.items.push(DisplayItem::PopTransform);
         list.open_scrollers.pop();
@@ -1543,47 +1426,6 @@ fn paint_box(
     if fixed {
         list.items.push(DisplayItem::PopTransform);
     }
-}
-
-/// Ce qui retient la boîte collante `b`, ou `None` si aucun de ses quatre
-/// décalages n'est fixé.
-///
-/// LIMITES : les marges de la boîte ne comptent pas dans la place qui lui
-/// reste dans son bloc conteneur ; le clic et les mesures des scripts voient
-/// la boîte à sa place dans le flux.
-fn sticky_of(list: &DisplayList, b: &BoxFragment) -> Option<Sticky> {
-    let (scroller, port) = match list
-        .open_scrollers
-        .last()
-        .and_then(|i| list.scrollers.get(*i))
-    {
-        Some(scroller) => (scroller.id, scroller.port),
-        None => (
-            ROOT_SCROLLER,
-            Rect {
-                x: 0.0,
-                y: 0.0,
-                w: list.viewport.0,
-                h: list.viewport.1,
-            },
-        ),
-    };
-    let inset = |size: Size, whole: f32| size.resolve(whole);
-    let edges = &b.style.inset;
-    let sticky = Sticky {
-        scroller,
-        rect: b.border_box,
-        limits: list.open_blocks.last().copied().unwrap_or(b.border_box),
-        port,
-        top: inset(edges.top, port.h),
-        right: inset(edges.right, port.w),
-        bottom: inset(edges.bottom, port.h),
-        left: inset(edges.left, port.w),
-    };
-    [sticky.top, sticky.right, sticky.bottom, sticky.left]
-        .iter()
-        .any(Option::is_some)
-        .then_some(sticky)
 }
 
 /// Radii that `overflow` clips the content of `b` with: none where it clips
@@ -1670,10 +1512,10 @@ fn paint_decorations(
     }
     if let Some((node, frame)) = b.node.and_then(|node| Some((node, frames(node)?))) {
         let id = u32::try_from(node.index()).unwrap_or(ROOT_SCROLLER - 1);
-        embed_frame(list, frame, content_rect(b), id);
+        embed_frame(list, frame, content_box(b), id);
     }
     if let Some(image) = b.node.and_then(images) {
-        let rect = content_rect(b);
+        let rect = content_box(b);
         if rect.w > 0.0 && rect.h > 0.0 {
             // `border-radius` découpe aussi le contenu d'un élément remplacé.
             let place = image

@@ -3244,6 +3244,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("setReactionHandler", 1, reactions::set_handler)),
         Value::Object(vm.new_function("setSheetText", 2, dom_ops::set_sheet_text)),
         Value::Object(vm.new_function("sheetNumber", 1, dom_ops::sheet_number)),
+        Value::Object(vm.new_function("elementsUnder", 2, geometry::elements_under)),
         Value::Object(vm.new_function("hostServes", 2, attribute_served)),
         Value::Object(vm.new_function("hostGet", 2, attribute_get)),
         Value::Object(vm.new_function("hostSet", 3, attribute_set)),
