@@ -53,6 +53,8 @@ const SHEET: &str = "
     .a:last-child ~ p { order: 41 } .c:not(:last-child) > * { order: 42 } .b:has(:last-child) { order: 43 } .b:has(> .a + .c) { order: 44 }
     .a + .b + .c { order: 45 } .a:nth-child(odd) + :last-child { order: 46 } :is(:disabled, .a) + .b { order: 47 }
     @media (min-width: 9000px) { .a .b { display: none } }
+    @property --j { syntax: '<length>'; inherits: false; initial-value: 2px }
+    .a { --j: 5px } .b { --j: inherit } * { letter-spacing: var(--j) }
 ";
 
 /// A few rules of `sheet`: with all of them, some rule makes up for what
@@ -576,6 +578,35 @@ fn a_change_of_the_media_of_a_sheet_is_seen() {
 
 /// A sheet comes, goes, or is replaced: what the others give is kept, and
 /// the result is still the one of a computation from scratch.
+#[test]
+fn a_registered_property_reaches_every_element() {
+    let doc = rutilium_html::parse_document("<p id=p><b id=b>x</b>");
+    let b = doc.find_html_element(doc.root(), "b").expect("b");
+    let base = parse_stylesheet("* { width: var(--w) } p { --w: 3px }");
+    let rule = |initial: &str, media: &str| {
+        parse_stylesheet(&format!(
+            "@media {media} {{ @property --w {{ syntax: '<length>'; inherits: false; \
+             initial-value: {initial} }} }}"
+        ))
+    };
+    let mut cache = StyleCache::default();
+    let mut width = |sheets: &[Stylesheet]| {
+        let styles = compute_styles_cached(&doc, sheets, VIEWPORT, None, &mut cache);
+        assert_same(
+            &doc,
+            &styles,
+            &compute_styles(&doc, sheets, VIEWPORT),
+            "sheets",
+        );
+        styles.get(b).expect("style").width
+    };
+    let px = crate::Size::Px;
+    assert_eq!(width(std::slice::from_ref(&base)), px(3.0));
+    assert_eq!(width(&[base.clone(), rule("7px", "all")]), px(7.0));
+    assert_eq!(width(&[base.clone(), rule("9px", "all")]), px(9.0));
+    assert_eq!(width(&[base.clone(), rule("9px", "print")]), px(3.0));
+}
+
 #[test]
 fn cached_styles_follow_the_sheets() {
     for seed in 1..=300u64 {

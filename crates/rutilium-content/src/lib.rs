@@ -1577,6 +1577,14 @@ pub trait Progress {
     /// Shows `page` as it stands: [`Page::update`] brings its picture up to
     /// date, and runs no script.
     fn show(&mut self, page: &mut Page);
+    /// True if images of the page are still on their way: the scripts run
+    /// without them, but the window does not fire `load` before they are in.
+    fn holds_load(&self) -> bool {
+        false
+    }
+    /// Gives `page` the images that [`Progress::holds_load`] announced, once
+    /// they are all there.
+    fn bring_images(&mut self, _page: &mut Page) {}
 }
 
 /// Nobody: the page is only looked at once loaded.
@@ -3085,6 +3093,9 @@ impl Page {
                 },
             );
         }
+        if progress.holds_load() {
+            engine = self.lend(engine, |page| progress.bring_images(page));
+        }
         // Images already received tell their element before the window
         // fires `load`, as the page waits for them. Lazy images do not hold
         // the window back: theirs come after.
@@ -3113,18 +3124,27 @@ impl Page {
     /// if it asks to.
     fn show_progress(
         &mut self,
-        mut engine: Box<ScriptEngine>,
+        engine: Box<ScriptEngine>,
         progress: &mut dyn Progress,
     ) -> Box<ScriptEngine> {
         if !progress.is_due() {
             return engine;
         }
+        self.lend(engine, |page| progress.show(page))
+    }
+
+    /// Puts `engine` back in the page while `act` uses it.
+    fn lend(
+        &mut self,
+        mut engine: Box<ScriptEngine>,
+        act: impl FnOnce(&mut Self),
+    ) -> Box<ScriptEngine> {
         engine.take_dirty();
         self.engine = Some(engine);
         self.dom_changed();
-        progress.show(self);
+        act(self);
         let mut engine = self.engine.take().unwrap_or_else(|| self.new_engine());
-        // The images the scripts added may be known by now.
+        // More images may be known by now.
         engine.set_layout_env(self.layout_env());
         engine
     }

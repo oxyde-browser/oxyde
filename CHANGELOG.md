@@ -12,6 +12,8 @@ of the version.
 
 ### Added
 
+- `safe` and `unsafe` alignments (`justify-content: safe center`), and `first baseline` and
+  `last baseline`: these declarations were ignored.
 - `@import` in style sheets, with its layer, its `supports()` and its media conditions.
 - Container queries: `@container` rules on the size of a container or on its custom properties
   (`style(--name: value)`), `container-type`, `container-name`, and the units `cqw`, `cqh`, `cqi`,
@@ -45,6 +47,8 @@ of the version.
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
 - `disabled` on `<link rel=stylesheet>`, `<style>` and style sheets: a sheet turned off no longer
   applies. Style sheets wrapped in `<!-- -->` keep their first rule.
+- `@property`: a custom property has the initial value, the syntax and the inheritance that the page
+  gives it. Style sheets made with Tailwind 4 depend on it for borders, shadows and transforms.
 - `text-overflow: ellipsis` and `-webkit-line-clamp`: a title too long for its box, or for the
   lines it is given, ends with “…” instead of being sliced or taking all the room it wants.
   `display: -webkit-box` is understood.
@@ -117,6 +121,10 @@ of the version.
 
 ### Changed
 
+- Pages load sooner over a real network. A server gets at most six connections at a time, and a single
+  one when it speaks HTTP/2, instead of up to sixteen handshakes at once; scripts, fonts, images and
+  frames are asked for as soon as the page names them, instead of one kind after the other. Scripts
+  no longer wait for the images.
 - Reading a property that neither `window` nor `document` has no longer searches the whole page each
   time, which scripts do thousands of times on the Outlook page of microsoft.com and on YouTube.
 - CSS variables cost less: an element keeps the ones it changes instead of a copy of all those it
