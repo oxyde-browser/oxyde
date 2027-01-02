@@ -6598,6 +6598,44 @@ mod tests {
     }
 
     #[test]
+    fn text_and_bytes_are_converted_both_ways() {
+        let mut p = page(
+            "<script>
+               const log = [];
+               const encoder = new TextEncoder();
+               const into = new Uint8Array(6);
+               const done = encoder.encodeInto('aé😀z', into);
+               log.push(done.read, done.written, into.join());
+               const all = encoder.encodeInto('é', into.subarray(3));
+               log.push(all.read, all.written, into.join());
+               const bytes = encoder.encode('a😀é');
+               log.push(bytes instanceof Uint8Array, bytes.join());
+               const decoder = new TextDecoder();
+               let text = '';
+               for (const byte of bytes) text += decoder.decode(new Uint8Array([byte]), { stream: true });
+               log.push(text + decoder.decode());
+               log.push(new TextDecoder().decode(new DataView(bytes.buffer, 1, 4)));
+               log.push(new TextDecoder().decode(bytes.buffer), new TextDecoder().decode());
+               log.push(new TextDecoder('utf-16le').decode(new Uint16Array([0x41, 0xe9])));
+               try { new TextDecoder().decode([65]); } catch (e) { log.push(e.name); }
+               try { new TextDecoder('utf-8', { fatal: true }).decode(new Uint8Array([255])); }
+               catch (e) { log.push(e.name); }
+               log.push(atob(btoa('\\xff\\x00é')) === '\\xff\\x00é', btoa('a'), atob(' Y Q'));
+               try { btoa('€'); } catch (e) { log.push(e.name); }
+               document.body.textContent = log.join('|');
+             </script>",
+        );
+        p.run_scripts();
+        assert_eq!(
+            body_text(&p),
+            concat!(
+                "2|3|97,195,169,0,0,0|1|2|97,195,169,195,169,0|true|97,240,159,152,128,195,169|",
+                "a😀é|😀|a😀é||Aé|TypeError|TypeError|true|YQ==|a|InvalidCharacterError"
+            )
+        );
+    }
+
+    #[test]
     fn prelude_web_apis() {
         let mut p = page(
             "<script>

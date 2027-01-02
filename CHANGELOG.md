@@ -183,6 +183,12 @@ of the version.
   like, however deeply these calls nest, and their source is kept in one byte for most characters
   instead of four. On the recording of the Outlook page of microsoft.com, the browser takes about
   160 MB less before the page is drawn.
+- Pages receive the data they ask the network for much faster: texts and bytes were converted one
+  character at a time by a script, in `fetch`, `TextEncoder`, `TextDecoder`, `btoa`, `atob`,
+  `WebSocket`, `crypto.subtle` and canvases. The memory of scripts is freed without going through the whole
+  page each time, and copying objects (`Object.entries`, `Object.fromEntries`, `{ ...object }`) or
+  taking a pair apart (`const [a, b] = pair`) costs less. On recordings, Vimeo is ready in 15 s
+  instead of 20, and GitHub in 5 s instead of 6.5.
 - The memory of scripts is freed while a script runs under a built-in function, such as a promise or
   `forEach`, and no longer only after it, and each object takes 120 bytes instead of 272. On the
   recording of the Outlook page of microsoft.com, the browser peaks at 1.4 GB instead of 2.4 GB.

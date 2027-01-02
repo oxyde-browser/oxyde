@@ -317,7 +317,7 @@ impl Vm {
                 // le ramasse-miettes ne passe qu'entre deux tâches, quand tout ce
                 // qui vit est atteignable depuis la file ou les racines.
                 self.without_gc(|vm| vm.run_job(job));
-                if self.heap.should_collect() {
+                if self.heap.should_collect_all() {
                     self.collect_garbage();
                 }
             }

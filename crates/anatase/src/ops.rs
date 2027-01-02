@@ -10,6 +10,7 @@ use crate::value::{
     JsStr, ObjId, PropertyKey, Symbol, Value, number_to_string, string_to_number, to_int32,
     to_uint32,
 };
+use crate::vm::{JsResult, Vm};
 
 /// Type préféré d'une conversion en primitive (ECMA-262, « hint »).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -19,29 +20,46 @@ pub(crate) enum Hint {
     Number,
     String,
 }
-use crate::vm::{JsResult, Vm};
+/// What `typeof` may answer.
+const TYPE_NAMES: [&str; 8] = [
+    "undefined",
+    "object",
+    "boolean",
+    "number",
+    "string",
+    "symbol",
+    "bigint",
+    "function",
+];
+
+/// Rank in [`TYPE_NAMES`] of the type of `value`.
+fn type_rank(heap: &Heap, value: &Value) -> usize {
+    match value {
+        Value::Undefined | Value::Hole => 0,
+        Value::Null => 1,
+        Value::Bool(_) => 2,
+        Value::Number(_) => 3,
+        Value::String(_) | Value::Concat(_) => 4,
+        Value::Symbol(_) => 5,
+        Value::BigInt(_) => 6,
+        Value::Object(_) if heap.is_undetectable(value) => 0,
+        Value::Object(id) if heap.get(*id).is_callable() => 7,
+        Value::Object(_) => 1,
+    }
+}
+
+/// `typeof value` as a string of the script, made once for all.
+pub(crate) fn type_name(heap: &Heap, value: &Value) -> Value {
+    static NAMES: std::sync::LazyLock<[JsStr; 8]> =
+        std::sync::LazyLock::new(|| TYPE_NAMES.map(JsStr::from));
+    Value::String(JsStr::clone(&NAMES[type_rank(heap, value)]))
+}
 
 impl Vm {
     /// Résultat de `typeof`.
     #[must_use]
     pub fn type_of(&self, value: &Value) -> &'static str {
-        match value {
-            Value::Undefined | Value::Hole => "undefined",
-            Value::Null => "object",
-            Value::Bool(_) => "boolean",
-            Value::Number(_) => "number",
-            Value::String(_) | Value::Concat(_) => "string",
-            Value::Symbol(_) => "symbol",
-            Value::BigInt(_) => "bigint",
-            Value::Object(_) if self.heap.is_undetectable(value) => "undefined",
-            Value::Object(id) => {
-                if self.heap.get(*id).is_callable() {
-                    "function"
-                } else {
-                    "object"
-                }
-            }
-        }
+        TYPE_NAMES[type_rank(&self.heap, value)]
     }
 
     /// `ToPrimitive` : `prefer_string` choisit l'ordre `toString` / `valueOf`.
@@ -402,7 +420,7 @@ impl Vm {
                 Value::BigInt(b) => Value::BigInt(Arc::new(b.bit_not())),
                 other => Value::Number(f64::from(!to_int32(self.to_number(&other)?))),
             },
-            UnaryKind::Typeof => Value::string(self.type_of(value)),
+            UnaryKind::Typeof => type_name(&self.heap, value),
         })
     }
 
