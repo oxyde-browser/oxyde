@@ -162,17 +162,49 @@ struct Subject<'a> {
     under: Option<&'a str>,
 }
 
+/// A set of names that takes next to no room when it is empty, as most are:
+/// there are twenty and more of them for each name of the sheets.
+#[derive(Clone, Debug, Default)]
+#[expect(
+    clippy::box_collection,
+    reason = "a set takes six words even when it is empty"
+)]
+struct Names(Option<Box<HashSet<Box<str>>>>);
+
+impl Names {
+    fn is_empty(&self) -> bool {
+        self.0.is_none()
+    }
+
+    fn contains(&self, name: &str) -> bool {
+        self.0.as_ref().is_some_and(|names| names.contains(name))
+    }
+
+    fn iter(&self) -> impl Iterator<Item = &str> {
+        self.0
+            .iter()
+            .flat_map(|names| names.iter())
+            .map(|name| &**name)
+    }
+
+    fn insert(&mut self, name: &str) {
+        if !self.contains(name) {
+            self.0.get_or_insert_default().insert(name.into());
+        }
+    }
+}
+
 /// What an element must be to be the subject of one of several selectors.
 #[derive(Clone, Debug, Default)]
 struct KeySet {
     any: bool,
     /// Any element inside an element of one of these classes.
-    under: HashSet<Box<str>>,
+    under: Names,
     root: bool,
-    ids: HashSet<Box<str>>,
-    classes: HashSet<Box<str>>,
-    tags: HashSet<Box<str>>,
-    attrs: HashSet<Box<str>>,
+    ids: Names,
+    classes: Names,
+    tags: Names,
+    attrs: Names,
 }
 
 impl KeySet {
@@ -197,9 +229,7 @@ impl KeySet {
                 SubjectKey::Tag(name) => (&mut self.tags, name),
                 SubjectKey::Attr(name) => (&mut self.attrs, name),
             };
-            if !set.contains(name) {
-                set.insert(name.into());
-            }
+            set.insert(name);
         }
     }
 
@@ -214,10 +244,10 @@ impl KeySet {
     }
 
     fn matches(&self, element: &ElementData, top: bool, around: impl Fn() -> bool) -> bool {
-        let named = |set: &HashSet<Box<str>>, name: &str| {
+        let named = |set: &Names, name: &str| {
             !set.is_empty()
                 && if name.bytes().any(|b| b.is_ascii_uppercase()) {
-                    set.contains(name.to_ascii_lowercase().as_str())
+                    set.contains(&name.to_ascii_lowercase())
                 } else {
                     set.contains(name)
                 }
@@ -946,7 +976,7 @@ pub(crate) fn stale_elements<'a>(
     // value it had at `version`.
     let mut compared: HashSet<(NodeId, Namespace, &str)> = HashSet::new();
     let cells = KeySet {
-        tags: ["td", "th"].into_iter().map(Box::from).collect(),
+        tags: Names(Some(Box::new(["td", "th"].map(Box::from).into()))),
         ..KeySet::default()
     };
     let everywhere = Area::Descendants(doc.root());
@@ -1165,7 +1195,7 @@ pub(crate) fn stale_elements<'a>(
                     .flat_map(ElementData::classes)
                     .collect()
             });
-            keys.under.iter().any(|class| classes.contains(&**class))
+            keys.under.iter().any(|class| classes.contains(class))
         };
         let mut test = |node: NodeId, stale: &mut Stale| -> Option<()> {
             budget = budget.checked_sub(1)?;
