@@ -1343,10 +1343,15 @@
   // something of this label that has the click already.
   function labelOf(target) {
     const found = nearest(target);
-    if (found === null || found.localName !== "label") return null;
+    if (found === null || found.localName !== "label" || passing.has(found)) return null;
     const field = (target.nodeType === 1 ? target : target.parentElement).closest(INTERACTIVE);
-    return field !== null && found.contains(field) ? null : found;
+    if (field !== null && found.contains(field)) return null;
+    // Nor when the click comes from its own control.
+    return found.control?.contains(target) ? null : found;
   }
+  // The labels that are passing a click on: the one that they send cannot come
+  // back to them, whatever the page is made of.
+  const passing = new Set();
   // Contrôle activé par un clic sur `target` : lui-même, ou le bouton qui le
   // contient.
   function activated(target) {
@@ -1460,8 +1465,13 @@
       if (state.label !== undefined) {
         const control = prevented ? null : state.label.control;
         if (control === null || control.hasAttribute("disabled")) return;
-        if (trusted) clickAsBrowser(control);
-        else control.click();
+        passing.add(state.label);
+        try {
+          if (trusted) clickAsBrowser(control);
+          else control.click();
+        } finally {
+          passing.delete(state.label);
+        }
         return;
       }
       const { control } = state;

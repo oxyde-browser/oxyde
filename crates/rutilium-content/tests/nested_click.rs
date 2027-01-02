@@ -174,3 +174,24 @@ fn a_link_to_where_the_page_is_sends_popstate_alone() {
         "click:t popstate:window!  #x"
     );
 }
+
+#[test]
+fn a_label_passes_a_click_on_once() {
+    for name in ["output", "meter", "progress"] {
+        for html in [
+            format!("<label id=t><{name} id=c></{name}></label>"),
+            format!("<label id=t for=c>x</label><{name} id=c></{name}>"),
+            // Each of the two labels holds the control of the other.
+            format!(
+                "<label id=t for=c><{name} id=d></{name}></label>
+                 <label for=d><{name} id=c></{name}></label>"
+            ),
+        ] {
+            let seen = out(&html, "at('t').click()");
+            assert!(seen.starts_with("click:t click:c"), "{html}: {seen}");
+            assert!(seen.matches("click").count() <= 3, "{html}: {seen}");
+        }
+        let html = format!("<label><{name} id=t></{name}></label>");
+        assert_eq!(out(&html, "at('t').click()"), "click:t ", "{html}");
+    }
+}

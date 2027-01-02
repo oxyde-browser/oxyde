@@ -12,7 +12,8 @@
 
 use std::any::Any;
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
 
 use indexmap::IndexMap;
 
@@ -427,6 +428,9 @@ pub struct Vm {
     pub(crate) script_url: JsStr,
     /// Exception à lever à la prochaine instruction (reprise par `throw()`).
     pending_throw: Option<Value>,
+    /// Functions compiled again after their code was given back.
+    #[cfg(test)]
+    pub(crate) compiled_again: usize,
     /// Repères dans les dernières chaînes lues par indice (voir
     /// [`StringCursor`]) ; la plus récente en dernier.
     string_cursors: Vec<StringCursor>,
@@ -883,6 +887,8 @@ impl Vm {
             iteration_intrinsics: None,
             script_url: Arc::from(""),
             pending_throw: None,
+            #[cfg(test)]
+            compiled_again: 0,
             string_cursors: Vec::new(),
             watch_count: 0,
             traced_errors: std::collections::HashSet::new(),
@@ -1288,7 +1294,7 @@ impl Vm {
 
     /// Frees what cannot be reached any more; with `young_only`, only among
     /// what the innermost nested run created (see [`Heap::enter_run`]).
-    fn collect(&mut self, young_only: bool) {
+    pub(crate) fn collect(&mut self, young_only: bool) {
         let modified = self.modified_roots();
         let intr = self.intrinsics;
         let fixed = [
@@ -1387,6 +1393,9 @@ impl Vm {
             .chain(self.frames.iter().filter_map(|f| f.this_cell))
             .collect();
         self.heap.collect(roots.into_iter(), &open, young_only);
+        if !young_only {
+            self.heap.drop_idle_code();
+        }
     }
 
     // ---- Création d'objets -------------------------------------------------
@@ -1955,16 +1964,21 @@ impl Vm {
         ret: Option<usize>,
         construct: bool,
     ) -> JsResult<()> {
-        let Kind::Closure(c) = &self.heap.get(closure).kind else {
+        let function = self.heap.get(closure);
+        let Kind::Closure(c) = &function.kind else {
             return Err(self.type_error("the called value is not a function"));
         };
         let proto = Arc::clone(&c.proto);
+        let now = self.heap.periods;
+        if proto.used.load(Ordering::Relaxed) != now {
+            proto.used.store(now, Ordering::Relaxed);
+        }
         if !construct && matches!(proto.kind, FunctionKind::ClassConstructor { .. }) {
             return Err(self.type_error("a class constructor must be called with 'new'"));
         }
-        let scope = c.scope;
-        let lexical_this = c.bound_this.is_some();
-        let this = c.bound_this.clone().unwrap_or(this);
+        let scope = function.scope();
+        let lexical_this = c.links().this.is_some();
+        let this = c.links().this.clone().unwrap_or(this);
         let this_cell = c.links().this_cell;
         let new_target = if proto.kind == FunctionKind::Arrow {
             c.links().new_target.clone()
@@ -2011,6 +2025,40 @@ impl Vm {
             scope,
             prev_realm,
         });
+        Ok(())
+    }
+
+    /// Gives its code back to the function that starts, and that has none left
+    /// (see [`crate::heap::Heap::drop_idle_code`]).
+    fn compile_again(&mut self) -> JsResult<()> {
+        let Some(frame) = self.frames.last() else {
+            return Ok(());
+        };
+        let (closure, empty) = (frame.closure, Arc::clone(&frame.proto));
+        let Some(again) = &empty.again else {
+            return Ok(());
+        };
+        let mut again = again.lock().unwrap_or_else(PoisonError::into_inner);
+        let proto = match again.upgrade() {
+            Some(proto) => proto,
+            None => match crate::compiler::compile_again(&empty) {
+                Ok(proto) => Arc::new(proto),
+                Err(error) => return Err(self.error("SyntaxError", &error.message)),
+            },
+        };
+        #[cfg(test)]
+        {
+            self.compiled_again += usize::from(again.strong_count() == 0);
+        }
+        *again = Arc::downgrade(&proto);
+        proto.used.store(self.heap.periods, Ordering::Relaxed);
+        if let Kind::Closure(function) = &mut self.heap.get_mut(closure).kind {
+            function.proto = Arc::clone(&proto);
+        }
+        if let Some(frame) = self.frames.last_mut() {
+            frame.proto = proto;
+            frame.pc = 0;
+        }
         Ok(())
     }
 
@@ -2184,13 +2232,12 @@ impl Vm {
             this_cell,
             ctor,
             home,
+            this: is_arrow.then_some(this),
             ..Links::NONE
         };
-        let closure = Closure::new(proto, upvalues, is_arrow.then_some(this), scope, links);
-        Some(
-            self.heap
-                .alloc(Object::new(Some(function_proto), Kind::Closure(closure))),
-        )
+        let closure = Closure::new(proto, upvalues, links);
+        let function = Object::new(Some(function_proto), Kind::Closure(closure)).with_scope(scope);
+        Some(self.heap.alloc(function))
     }
 
     /// `eval` direct (ECMA-262 §19.2.1.1) : évalue `source` dans la portée
@@ -2368,13 +2415,9 @@ impl Vm {
                 self.native_depth -= 1;
                 result
             }
-            Kind::Bound {
-                target,
-                this: bound_this,
-                args: bound_args,
-            } => {
-                let (target, bound_this) = (Value::Object(*target), bound_this.clone());
-                let mut all = bound_args.clone();
+            Kind::Bound(bound) => {
+                let (target, bound_this) = (Value::Object(bound.target), bound.this.clone());
+                let mut all = bound.args.clone();
                 all.extend_from_slice(args);
                 self.call(&target, &bound_this, &all)
             }
@@ -2539,16 +2582,11 @@ impl Vm {
         let Some(id) = callee.as_object() else {
             return Ok(None);
         };
-        if let Kind::Bound {
-            target,
-            this: bound_this,
-            args: bound_args,
-        } = &self.heap.get(id).kind
-        {
-            let mut all = Vec::with_capacity(bound_args.len() + args.len());
-            all.extend_from_slice(bound_args);
+        if let Kind::Bound(bound) = &self.heap.get(id).kind {
+            let mut all = Vec::with_capacity(bound.args.len() + args.len());
+            all.extend_from_slice(&bound.args);
             all.extend_from_slice(args);
-            return Ok(Some((Value::Object(*target), bound_this.clone(), all)));
+            return Ok(Some((Value::Object(bound.target), bound.this.clone(), all)));
         }
         let Some((call, apply)) = self.forwarders else {
             return Ok(None);
@@ -2600,7 +2638,7 @@ impl Vm {
             let Some(id) = current else { break };
             let object = self.heap.get(id);
             current = match &object.kind {
-                Kind::Bound { target, .. } => Some(*target),
+                Kind::Bound(bound) => Some(bound.target),
                 Kind::Proxy(proxy) => match proxy.target {
                     Some(target) => Some(target),
                     None => return Err(self.type_error("the proxy is revoked")),
@@ -2719,13 +2757,9 @@ impl Vm {
                 }
                 Ok(result)
             }
-            Kind::Bound {
-                target,
-                args: bound_args,
-                ..
-            } => {
-                let target = Value::Object(*target);
-                let mut all = bound_args.clone();
+            Kind::Bound(bound) => {
+                let target = Value::Object(bound.target);
+                let mut all = bound.args.clone();
                 all.extend_from_slice(args);
                 let new_target = if new_target == callee {
                     target.clone()
@@ -3654,6 +3688,7 @@ impl Vm {
             frame.pc += 1;
             match op {
                 Op::Nop => {}
+                Op::CompileAgain => self.compile_again()?,
                 Op::PrivateSymbol { dst, name } => {
                     let name = self.name(name);
                     let id = self.next_symbol;
@@ -4810,7 +4845,7 @@ impl Vm {
                     let object = self.reg(obj);
                     let keys = self.for_in_keys(&object)?;
                     let iter = self.new_iterator(IterState::Keys {
-                        keys,
+                        keys: keys.into_boxed_slice(),
                         index: 0,
                         target: object.as_object(),
                     });
@@ -5098,11 +5133,10 @@ impl Vm {
         this: Value,
     ) -> JsResult {
         let is_async = proto.is_async;
-        let closure = Closure::new(proto, Vec::new(), None, scope, Links::NONE);
-        let id = self.heap.alloc(Object::new(
-            Some(self.intrinsics.function_proto),
-            Kind::Closure(closure),
-        ));
+        let closure = Closure::new(proto, Vec::new(), Links::NONE);
+        let proto = Some(self.intrinsics.function_proto);
+        let function = Object::new(proto, Kind::Closure(closure)).with_scope(scope);
+        let id = self.heap.alloc(function);
         if is_async {
             // Corps d'un module avec `await` : rend la promesse de sa fin.
             return self.start_coroutine(id, this, Vec::new());
@@ -5202,7 +5236,7 @@ impl Vm {
     fn start_coroutine(&mut self, closure: ObjId, this: Value, args: Vec<Value>) -> JsResult {
         let sloppy = matches!(
             &self.heap.get(closure).kind,
-            Kind::Closure(c) if !c.proto.strict && c.bound_this.is_none()
+            Kind::Closure(c) if !c.proto.strict && c.links().this.is_none()
         );
         let this = if sloppy { self.sloppy_this(this) } else { this };
         let kind = match &self.heap.get(closure).kind {

@@ -18,9 +18,12 @@ use crate::ast::{
     AssignOp, BinaryOp, Class, ClassMemberKind, Expr, ForInit, ForTarget, Function, LogicalOp,
     Param, Pattern, PropKey, PropKind, Stmt, UnaryOp, VarKind,
 };
-use crate::bytecode::{EvalSite, FunctionKind, FunctionProto, Op, Reg, UnaryKind, UpvalueDesc};
+use crate::bytecode::{
+    EvalSite, FunctionKind, FunctionProto, Op, Recipe, Reg, UnaryKind, UpvalueDesc,
+};
 use crate::lexer::SyntaxError;
 use crate::value::{JsStr, Value};
+use std::sync::atomic::AtomicU32;
 
 type CResult<T> = Result<T, SyntaxError>;
 
@@ -191,7 +194,9 @@ struct FuncState {
     eval_sites: Vec<Arc<EvalSite>>,
     /// Appelant synthétique d'un `eval` direct : ses captures, par nom.
     known_upvalues: Vec<(JsStr, u16, BindKind)>,
-    upvalues: Vec<(UpvalueDesc, BindKind)>,
+    upvalues: Vec<(UpvalueDesc, BindKind, JsStr)>,
+    /// See [`FunctionProto::recipe`]: set where the function can have one.
+    bind_self: Option<bool>,
     scopes: Vec<Scope>,
     next_reg: Reg,
     max_reg: Reg,
@@ -284,6 +289,51 @@ pub(crate) fn compile_script(
     eval: bool,
 ) -> CResult<Arc<FunctionProto>> {
     compile_script_part(body, strict, is_async, module, eval, false)
+}
+
+/// Compiles again a function whose code was given back: the same code, that
+/// reads the variables its closures captured.
+pub(crate) fn compile_again(old: &FunctionProto) -> CResult<FunctionProto> {
+    let (Some(source), Some(recipe)) = (&old.source, &old.recipe) else {
+        return error("function without a text");
+    };
+    let func = crate::parser::parse_function(source, old, recipe)?;
+    let mut compiler = Compiler {
+        functions_done: false,
+        funcs: Vec::new(),
+        name_hint: None,
+        with_depth: 0,
+        with_count: 0,
+        module: recipe.module,
+        eval: false,
+        eval_functions_global: false,
+        direct_eval: false,
+        eval_vars: None,
+        field_init_next: false,
+        discard: false,
+    };
+    // Stands for all that was around the function.
+    compiler.push_function(FunctionKind::Normal, Arc::from(""), false);
+    compiler.f().known_upvalues = (recipe.captures.iter().zip(0..))
+        .map(|((name, kind), index)| (Arc::clone(name), index, BindKind::from_code(*kind)))
+        .collect();
+    compiler.function(&func, old.kind, recipe.bind_self)?;
+    let new = compiler.f().functions.pop().and_then(Arc::into_inner);
+    let Some(mut new) = new else {
+        return error("function without a code");
+    };
+    let same = new.upvalues.len() == recipe.captures.len()
+        && (new.upvalues.iter().zip(0..)).all(|(capture, index)| capture.index == index)
+        && new.registers == old.registers;
+    if !same {
+        return error("function compiled otherwise the second time");
+    }
+    // The name may come from around the function.
+    new.name = Arc::clone(&old.name);
+    new.recipe = Some(Arc::clone(recipe));
+    // Called again after all: kept longer this time.
+    new.patience = old.patience.saturating_mul(2);
+    Ok(new)
 }
 
 /// Compile un module en deux parties : la création de ses fonctions de
@@ -838,6 +888,7 @@ impl Compiler {
             eval_sites: Vec::new(),
             known_upvalues: Vec::new(),
             upvalues: Vec::new(),
+            bind_self: None,
             scopes: Vec::new(),
             next_reg: 0,
             max_reg: 0,
@@ -868,6 +919,18 @@ impl Compiler {
         let Some(mut state) = self.funcs.pop() else {
             return error("empty function stack");
         };
+        let pinned = !state.templates.is_empty()
+            || !state.eval_sites.is_empty()
+            || state.functions.iter().any(|function| function.pinned);
+        let recipe = state.bind_self.filter(|_| !pinned).map(|bind_self| {
+            Arc::new(Recipe {
+                captures: (state.upvalues.iter())
+                    .map(|(_, kind, name)| (Arc::clone(name), kind.code()))
+                    .collect(),
+                bind_self,
+                module: self.module,
+            })
+        });
         let needs_args = !state.eval_sites.is_empty()
             || state
                 .code
@@ -889,13 +952,18 @@ impl Compiler {
             functions: state.functions,
             templates: state.templates,
             eval_sites: state.eval_sites,
-            upvalues: state.upvalues.into_iter().map(|(desc, _)| desc).collect(),
+            upvalues: state.upvalues.into_iter().map(|(desc, ..)| desc).collect(),
             kind: state.kind,
             is_async: state.is_async,
             is_generator: state.is_generator,
             strict: state.strict,
             mapped_arguments: state.mapped_arguments,
             arguments_callee: state.arguments_callee,
+            recipe,
+            pinned,
+            used: AtomicU32::new(0),
+            patience: FunctionProto::PATIENCE,
+            again: None,
         })
     }
 
@@ -1059,6 +1127,17 @@ impl Compiler {
         name: &str,
         capture: bool,
     ) -> Option<(Reg, BindKind, bool)> {
+        let found = self.find_binding(func, name, capture)?;
+        Some((found.0, found.1, found.2))
+    }
+
+    /// Same, with the name as the declaration holds it.
+    fn find_binding(
+        &mut self,
+        func: usize,
+        name: &str,
+        capture: bool,
+    ) -> Option<(Reg, BindKind, bool, JsStr)> {
         let state = self.funcs.get_mut(func)?;
         for scope in state.scopes.iter_mut().rev() {
             if let Some(binding) = scope.find_mut(name) {
@@ -1066,29 +1145,46 @@ impl Compiler {
                 if Some(binding.reg) == state.arguments_reg && name == "arguments" {
                     state.uses_arguments = true;
                 }
-                return Some((binding.reg, binding.kind, !binding.initialized));
+                return Some((
+                    binding.reg,
+                    binding.kind,
+                    !binding.initialized,
+                    Arc::clone(&binding.name),
+                ));
             }
         }
         None
     }
 
-    fn add_upvalue(&mut self, func: usize, desc: UpvalueDesc, kind: BindKind) -> CResult<u16> {
+    fn add_upvalue(
+        &mut self,
+        func: usize,
+        desc: UpvalueDesc,
+        kind: BindKind,
+        name: &JsStr,
+    ) -> CResult<u16> {
         let Some(state) = self.funcs.get_mut(func) else {
             return error("scope not found");
         };
-        if let Some(i) = state.upvalues.iter().position(|(d, _)| *d == desc) {
+        if let Some(i) = state.upvalues.iter().position(|(d, ..)| *d == desc) {
             return Ok(u16::try_from(i).unwrap_or(u16::MAX));
         }
         if state.upvalues.len() >= usize::from(u16::MAX) {
             return error("function too complex: too many captured variables");
         }
-        state.upvalues.push((desc, kind));
+        state.upvalues.push((desc, kind, Arc::clone(name)));
         Ok(u16::try_from(state.upvalues.len() - 1).unwrap_or(u16::MAX))
     }
 
     /// Cherche `name` dans les fonctions englobant `func` et enregistre la
     /// chaîne de captures nécessaire.
     fn resolve_upvalue(&mut self, func: usize, name: &str) -> CResult<Option<(u16, BindKind)>> {
+        let found = self.capture(func, name)?;
+        Ok(found.map(|(index, kind, _)| (index, kind)))
+    }
+
+    /// Same, with the name as the declaration holds it.
+    fn capture(&mut self, func: usize, name: &str) -> CResult<Option<(u16, BindKind, JsStr)>> {
         let Some(parent) = func.checked_sub(1) else {
             // Appelant synthétique d'un `eval` direct : ses captures sont connues.
             return Ok(self.funcs.get(func).and_then(|state| {
@@ -1096,24 +1192,26 @@ impl Compiler {
                     .known_upvalues
                     .iter()
                     .find(|(known, ..)| &**known == name)
-                    .map(|(_, index, kind)| (*index, *kind))
+                    .map(|(known, index, kind)| (*index, *kind, Arc::clone(known)))
             }));
         };
-        if let Some((reg, kind, _)) = self.find_local(parent, name, true) {
+        if let Some((reg, kind, _, name)) = self.find_binding(parent, name, true) {
             let desc = UpvalueDesc {
                 from_parent_register: true,
                 index: reg,
             };
-            return Ok(Some((self.add_upvalue(func, desc, kind)?, kind)));
+            let index = self.add_upvalue(func, desc, kind, &name)?;
+            return Ok(Some((index, kind, name)));
         }
-        let Some((index, kind)) = self.resolve_upvalue(parent, name)? else {
+        let Some((index, kind, name)) = self.capture(parent, name)? else {
             return Ok(None);
         };
         let desc = UpvalueDesc {
             from_parent_register: false,
             index,
         };
-        Ok(Some((self.add_upvalue(func, desc, kind)?, kind)))
+        let index = self.add_upvalue(func, desc, kind, &name)?;
+        Ok(Some((index, kind, name)))
     }
 
     fn resolve(&mut self, name: &str) -> CResult<Resolved> {
@@ -1657,6 +1755,27 @@ impl Compiler {
         self.expr(value, dst)
     }
 
+    /// True if the text of `func` and the names it captures are enough to
+    /// compile it again.
+    fn can_compile_again(&self, func: &Function, kind: FunctionKind) -> bool {
+        let Some(source) = &func.source else {
+            return false;
+        };
+        // An object literal, in which a method is read again, has no private
+        // one.
+        let private = || {
+            let text = source.text.between(source.start, source.end);
+            let key = text.split('(').next().unwrap_or_default();
+            key.contains('#')
+        };
+        self.with_depth == 0
+            && source.end - source.start < FunctionProto::LONG
+            && !self.direct_eval
+            && !func.has_direct_eval
+            && !matches!(kind, FunctionKind::ClassConstructor { .. })
+            && !(func.is_method && private())
+    }
+
     fn function(&mut self, func: &Function, kind: FunctionKind, bind_self: bool) -> CResult<u32> {
         let hint = self.name_hint.take();
         let field_init = std::mem::take(&mut self.field_init_next);
@@ -1673,6 +1792,7 @@ impl Compiler {
         self.f().is_generator = func.is_generator;
         self.f().strict = func.strict;
         self.f().source = func.source.clone();
+        self.f().bind_self = self.can_compile_again(func, kind).then_some(bind_self);
         // Le nom d'une expression de fonction vit dans une portée à part,
         // que les paramètres et les `var` du corps peuvent masquer.
         if bind_self {

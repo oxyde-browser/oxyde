@@ -4775,6 +4775,13 @@ fn entries_and_copies_of_ordinary_objects() {
 }
 
 #[test]
+fn an_object_takes_no_more_room_than_expected() {
+    // A page has up to a million of them.
+    assert!(size_of::<crate::heap::Object>() <= 96);
+    assert!(size_of::<Option<crate::heap::Object>>() <= 96);
+}
+
+#[test]
 fn a_script_keeps_what_older_objects_lead_to() {
     let mut vm = Vm::new();
     let result = vm
@@ -4811,4 +4818,110 @@ fn a_large_heap_does_not_keep_as_much_garbage_as_objects() {
     .expect("the script runs");
     let live = vm.live_objects();
     assert!((150_000..240_000).contains(&live), "{live} objects");
+}
+
+/// Functions of every form that read what is around them, as `name: call`.
+const FUNCTIONS: &str = "
+    'use strict';
+    globalThis.top = 1;
+    let script = 2;
+    class Base { greet() { return 'base'; } get size() { return 7; } static make() { return 's'; } }
+    const calls = (function (a, { b }, ...c) {
+        let n = 0;
+        const fixed = 'k';
+        var self = function named(x) { return x ? named(x - 1) + 1 : typeof named; };
+        function declared(x = n, [y] = [fixed]) { return x + y + a + b + c.length; }
+        class Derived extends Base {
+            #secret = 5;
+            static #count = 3;
+            field = () => this.#secret + n;
+            constructor() { super(); this.inside = () => new.target.name + this.#secret; }
+            greet() { return super.greet() + this.#secret; }
+            get size() { return super.size + 1; }
+            set size(value) { this.#secret = value; }
+            static make() { return super.make() + Derived.#count; }
+            async later() { return super.greet(); }
+            *each() { yield this.#secret; yield* [n, fixed]; }
+            #hidden() { return 'h' + n; }
+            reveal() { return this.#hidden() + (#secret in this); }
+            ['com' + 'puted']() { return 'c' + n; }
+        }
+        const object = {
+            get accessor() { return n; }, set accessor(value) { n = value; },
+            method(x) { return super.toString === Object.prototype.toString && arguments.length; },
+            'quoted name'() { return 'q'; }, 12() { return 12; }, __proto__: Base.prototype,
+        };
+        const d = new Derived();
+        const loops = [];
+        for (let i = 0; i < 3; i++) loops.push(() => i++ + n);
+        return {
+            count: () => ++n, named: () => self(3), declared: () => declared(), field: d.field,
+            inside: d.inside, greet: () => d.greet(), size: () => { d.size = d.size; return d.size; },
+            make: () => Derived.make(), each: () => [...d.each()].join(), reveal: () => d.reveal(),
+            computed: () => d.computed(), accessor: () => (object.accessor += 2, object.accessor),
+            method: () => object.method(1, 2), quoted: () => object['quoted name']() + object[12](),
+            loops: () => loops.map(f => f()).join(), args: function () { return (() => arguments.length)(); },
+            regexp: () => /a\\/(b)/.exec('xa/b')[1], template: () => `${n}\\u00e9`,
+            constant: () => { try { fixed = 1; } catch (error) { return error.name; } },
+            globals: () => top + script, dead: () => { try { return late; } catch (error) { return error.name; } },
+            tagged: () => { const t = s => s; const g = () => t`x`; return g() === g(); },
+            text: () => declared.toString().length + '' + (() => 1),
+            nested: () => (x => y => x + y + n)(1)(2), chain: () => d?.missing?.() ?? [1, ...'ab'].length,
+            error: () => { try { null.x; } catch { return 'caught'; } finally { n++; } },
+            label: () => { out: for (const x of [1, 2]) for (;;) { if (x > 1) break out; continue out; } return 'l'; },
+        };
+        let late;
+    })(1, { b: 2 }, 3, 4);
+    globalThis.all = () => Object.keys(calls).map(key => key + '=' + calls[key](1, 2)).join(' ');
+";
+
+#[test]
+fn a_function_whose_code_was_given_back_runs_the_same() {
+    let run = |drop: bool| {
+        let mut vm = Vm::new();
+        vm.heap.period = std::time::Duration::ZERO;
+        vm.eval(FUNCTIONS).expect("the script runs");
+        let mut said = Vec::new();
+        for _ in 0..3 {
+            if drop {
+                // Longer each time: a function called after all stays longer.
+                (0..40).for_each(|_| vm.collect(false));
+            }
+            let value = vm.eval("all()").expect("the functions run");
+            said.push(vm.display(&value));
+        }
+        (said, vm.compiled_again)
+    };
+    let (kept, first) = run(false);
+    let (dropped, again) = run(true);
+    let expected = "count=1 named=function111 declared=1k122 field=6 inside=Derived5 greet=base5 \
+         size=8 make=s3 each=8,1,k reveal=h1true computed=c1 accessor=3 \
+         method=2 quoted=q12 loops=3,4,5 args=2 regexp=b template=3é constant=TypeError \
+         globals=3 dead=ReferenceError tagged=true text=76() \
+         => 1 nested=6 chain=3 error=caught label=l";
+    assert_eq!(kept.first().map(String::as_str), Some(expected));
+    assert_eq!(kept, dropped);
+    assert_eq!(first, 0);
+    assert!(again > 50, "{again} functions compiled again");
+}
+
+#[test]
+fn closures_of_one_function_share_the_code_compiled_again() {
+    let mut vm = Vm::new();
+    vm.heap.period = std::time::Duration::ZERO;
+    vm.eval(
+        "var made = []; for (let i = 0; i < 10; i++) made.push(() => i);
+         async function wait() { await 1; seen = made.length; }
+         function* walk() { yield* made.map(f => f()); }
+         var seen;",
+    )
+    .expect("the script runs");
+    (0..4).for_each(|_| vm.collect(false));
+    vm.compiled_again = 0;
+    let sum = vm
+        .eval("wait(); [...walk()].join()")
+        .expect("the functions run");
+    assert_eq!(vm.display(&sum), "0,1,2,3,4,5,6,7,8,9");
+    // `walk`, `wait` and the one made ten times; `f => f()` came with `walk`.
+    assert_eq!(vm.compiled_again, 3);
 }

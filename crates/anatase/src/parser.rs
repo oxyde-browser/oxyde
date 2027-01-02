@@ -11,8 +11,10 @@ use std::sync::Arc;
 
 use crate::ast::{
     AssignOp, BinaryOp, Class, ClassMember, ClassMemberKind, Expr, ForInit, ForTarget, Function,
-    LogicalOp, Param, Pattern, PropKey, PropKind, Property, Stmt, TemplateParts, UnaryOp, VarKind,
+    LogicalOp, Param, Pattern, PropKey, PropKind, Property, SourceText, Stmt, TemplateParts,
+    UnaryOp, VarKind,
 };
+use crate::bytecode::{FunctionKind, FunctionProto, Recipe};
 use crate::lexer::{Lexer, SyntaxError, Tok, Token};
 use crate::module::{Import, ModuleInfo};
 
@@ -125,6 +127,9 @@ struct Parser {
     rest_comma: Option<usize>,
     /// Début du texte source de la prochaine fonction analysée.
     fn_start: Option<usize>,
+    /// Text read here as a part of another: that one, where the part begins,
+    /// and the characters put before it.
+    origin: Option<(Arc<SourceText>, usize, usize)>,
     depth: usize,
     /// Vrai pendant l'analyse de l'initialisation d'un `for` : `in` n'y est pas un opérateur.
     no_in: bool,
@@ -218,6 +223,37 @@ pub(crate) fn parse_direct_eval(
         strict,
         in_field_init,
     )
+}
+
+/// Reads again the text of one function, compiled by itself (see
+/// [`crate::compiler::compile_again`]). What was around it allowed all that it
+/// holds.
+pub(crate) fn parse_function(
+    source: &crate::ast::SourceSpan,
+    old: &FunctionProto,
+    recipe: &Recipe,
+) -> PResult<Arc<Function>> {
+    let method = old.kind == FunctionKind::Method;
+    let (before, after) = if method { ("({", "})") } else { ("(", ")") };
+    let text = source.text.between(source.start, source.end);
+    let mut parser = Parser::new(&format!("{before}{text}{after}"), recipe.module)?;
+    parser.origin = Some((Arc::clone(&source.text), source.start, before.len()));
+    parser.in_async = false;
+    parser.in_function = true;
+    parser.super_property = true;
+    parser.super_call = true;
+    parser.strict = old.strict;
+    parser.private_scopes.push(PrivateScope::default());
+    let read = match parser.expression()? {
+        Expr::Object(mut properties) => properties.pop().map(|property| property.kind),
+        other => Some(PropKind::Value(other)),
+    };
+    match read {
+        Some(
+            PropKind::Value(Expr::Function(func)) | PropKind::Getter(func) | PropKind::Setter(func),
+        ) if parser.tok.tok == Tok::Eof => Ok(func),
+        _ => parser.error("function expected"),
+    }
 }
 
 fn parse_script(
@@ -369,6 +405,7 @@ impl Parser {
             prev_end: 0,
             rest_comma: None,
             fn_start: None,
+            origin: None,
         })
     }
 
@@ -748,10 +785,18 @@ impl Parser {
 
     /// Texte source qui va de `start` à la fin du dernier jeton consommé.
     fn span(&self, start: Option<usize>) -> Option<crate::ast::SourceSpan> {
-        start.map(|start| crate::ast::SourceSpan {
-            text: self.lexer.source(),
-            start,
-            end: self.prev_end.max(start),
+        let (start, end) = (start?, self.prev_end.max(start?));
+        Some(match &self.origin {
+            Some((text, from, before)) => crate::ast::SourceSpan {
+                text: Arc::clone(text),
+                start: (start + from).saturating_sub(*before),
+                end: (end + from).saturating_sub(*before),
+            },
+            None => crate::ast::SourceSpan {
+                text: self.lexer.source(),
+                start,
+                end,
+            },
         })
     }
 

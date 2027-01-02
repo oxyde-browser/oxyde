@@ -4,7 +4,8 @@
 //! leurs opérandes par numéro de registre. Les sauts portent un index absolu
 //! dans le code de la fonction.
 
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::ast::BinaryOp;
 use crate::value::{JsStr, Value};
@@ -44,6 +45,9 @@ pub(crate) enum FunctionKind {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Op {
     Nop,
+    /// Alone in a function whose code was given back: compiles it again, then
+    /// runs it.
+    CompileAgain,
     /// Suspend la coroutine courante en rendant `src` (`yield`, `await`) ;
     /// à la reprise, la valeur transmise arrive dans `dst`.
     Yield {
@@ -643,6 +647,19 @@ pub(crate) struct EvalSite {
 /// Morceaux d'un gabarit étiqueté : interprétés, puis bruts.
 pub(crate) type TemplateSite = (Vec<Option<JsStr>>, Vec<JsStr>);
 
+/// What it takes to compile a function again from its own text, once its code
+/// was given back (see [`crate::heap::Heap::drop_idle_code`]).
+#[derive(Debug)]
+pub(crate) struct Recipe {
+    /// The variables it captures, in the order of its closures: name, and
+    /// nature as in an [`EvalSite`].
+    pub(crate) captures: Box<[(JsStr, u8)]>,
+    /// Function expression whose own name is visible in its body.
+    pub(crate) bind_self: bool,
+    /// Code of a module.
+    pub(crate) module: bool,
+}
+
 /// Fonction compilée, partagée par toutes les fermetures créées à partir d'elle.
 #[derive(Debug)]
 pub(crate) struct FunctionProto {
@@ -685,9 +702,56 @@ pub(crate) struct FunctionProto {
     /// non stricte aux paramètres simples) ; sinon y lire `callee` lève
     /// `TypeError`.
     pub(crate) arguments_callee: bool,
+    /// `None` if the code must stay: see [`Recipe`].
+    pub(crate) recipe: Option<Arc<Recipe>>,
+    /// The code, or that of a function it contains, holds something that has
+    /// to stay the same object: the strings of a tagged template, an `eval`.
+    pub(crate) pinned: bool,
+    /// Period (see [`crate::heap::Heap::periods`]) in which the function was last called.
+    pub(crate) used: AtomicU32,
+    /// Periods without a call after which the code is given back.
+    pub(crate) patience: u32,
+    /// For a function whose code was given back: the one compiled again since.
+    pub(crate) again: Option<Box<Mutex<Weak<FunctionProto>>>>,
 }
 
 impl FunctionProto {
+    /// Periods a function stays without a call before its code goes.
+    pub(crate) const PATIENCE: u32 = 2;
+
+    /// Characters of a function whose code always stays: compiling a longer
+    /// one again would hold the page up.
+    pub(crate) const LONG: usize = 50_000;
+
+    /// The same function without its code: a call compiles it again.
+    pub(crate) fn without_code(&self) -> Self {
+        Self {
+            source: self.source.clone(),
+            name: Arc::clone(&self.name),
+            param_count: self.param_count,
+            length: self.length,
+            registers: self.registers,
+            code: vec![Op::CompileAgain],
+            constants: Vec::new(),
+            functions: Vec::new(),
+            templates: Vec::new(),
+            eval_sites: Vec::new(),
+            upvalues: Vec::new(),
+            kind: self.kind,
+            is_async: self.is_async,
+            is_generator: self.is_generator,
+            strict: self.strict,
+            mapped_arguments: self.mapped_arguments,
+            needs_args: self.needs_args,
+            arguments_callee: self.arguments_callee,
+            recipe: self.recipe.clone(),
+            pinned: false,
+            used: AtomicU32::new(self.used.load(Ordering::Relaxed)),
+            patience: self.patience,
+            again: Some(Box::default()),
+        }
+    }
+
     /// Vrai si la fonction peut être appelée avec `new`.
     pub(crate) fn is_constructor(&self) -> bool {
         matches!(

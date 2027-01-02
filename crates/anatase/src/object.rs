@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use crate::heap::{Heap, IndexedKind, IterState, Kind, Object, Property, Slot};
+use crate::heap::{Heap, IndexedKind, IterState, Kind, Object, Property, Slot, Source};
 use crate::value::{
     JsStr, ObjId, PropertyKey, Symbol, Value, array_index, canonical_numeric_index,
     number_to_string, utf16_len,
@@ -1078,8 +1078,7 @@ impl Vm {
         }
         let next = self.get(&iterator, "next")?;
         Ok(self.new_iterator(IterState::Protocol {
-            iterator,
-            next,
+            source: Box::new(Source { iterator, next }),
             done: false,
         }))
     }
@@ -1135,15 +1134,14 @@ impl Vm {
         let Some(id) = iterator.as_object() else {
             return Ok(());
         };
-        let Kind::Iterator(IterState::Protocol { iterator, done, .. }) =
-            &mut self.heap.get_mut(id).kind
+        let Kind::Iterator(IterState::Protocol { source, done }) = &mut self.heap.get_mut(id).kind
         else {
             return Ok(());
         };
         if std::mem::replace(done, true) {
             return Ok(());
         }
-        let iterator = iterator.clone();
+        let iterator = source.iterator.clone();
         let method = self.get(&iterator, "return");
         if quiet {
             if let Ok(method) = method
@@ -1288,15 +1286,11 @@ impl Vm {
                     }
                 }))
             }
-            IterState::Protocol {
-                iterator,
-                next,
-                done,
-            } => {
+            IterState::Protocol { source, done } => {
                 if *done {
                     return Ok(None);
                 }
-                let (iterator, next) = (iterator.clone(), next.clone());
+                let (iterator, next) = (source.iterator.clone(), source.next.clone());
                 let outcome = self.protocol_step(&iterator, &next);
                 // Épuisé, ou en erreur : l'itérateur ne sera ni rappelé ni fermé.
                 if !matches!(outcome, Ok(Some(_)))
@@ -1361,7 +1355,7 @@ impl Vm {
         match &self.heap.get(id).kind {
             Kind::Native { constructor, .. } => *constructor,
             Kind::Closure(c) => c.proto.is_constructor(),
-            Kind::Bound { target, .. } => self.is_constructor(&Value::Object(*target)),
+            Kind::Bound(bound) => self.is_constructor(&Value::Object(bound.target)),
             Kind::Proxy(proxy) => proxy.constructor,
             _ => false,
         }
@@ -1389,7 +1383,7 @@ impl Vm {
                     Kind::Closure(_)
                     | Kind::Native { .. }
                     | Kind::NativeData { .. }
-                    | Kind::Bound { .. } => {
+                    | Kind::Bound(_) => {
                         let name = self
                             .get(value, "name")
                             .ok()
