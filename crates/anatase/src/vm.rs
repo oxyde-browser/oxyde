@@ -1964,7 +1964,8 @@ impl Vm {
         ret: Option<usize>,
         construct: bool,
     ) -> JsResult<()> {
-        let Kind::Closure(c) = &self.heap.get(closure).kind else {
+        let function = self.heap.get(closure);
+        let Kind::Closure(c) = &function.kind else {
             return Err(self.type_error("the called value is not a function"));
         };
         let proto = Arc::clone(&c.proto);
@@ -1975,9 +1976,9 @@ impl Vm {
         if !construct && matches!(proto.kind, FunctionKind::ClassConstructor { .. }) {
             return Err(self.type_error("a class constructor must be called with 'new'"));
         }
-        let scope = c.scope;
-        let lexical_this = c.bound_this.is_some();
-        let this = c.bound_this.clone().unwrap_or(this);
+        let scope = function.scope();
+        let lexical_this = c.links().this.is_some();
+        let this = c.links().this.clone().unwrap_or(this);
         let this_cell = c.links().this_cell;
         let new_target = if proto.kind == FunctionKind::Arrow {
             c.links().new_target.clone()
@@ -2231,13 +2232,12 @@ impl Vm {
             this_cell,
             ctor,
             home,
+            this: is_arrow.then_some(this),
             ..Links::NONE
         };
-        let closure = Closure::new(proto, upvalues, is_arrow.then_some(this), scope, links);
-        Some(
-            self.heap
-                .alloc(Object::new(Some(function_proto), Kind::Closure(closure))),
-        )
+        let closure = Closure::new(proto, upvalues, links);
+        let function = Object::new(Some(function_proto), Kind::Closure(closure)).with_scope(scope);
+        Some(self.heap.alloc(function))
     }
 
     /// `eval` direct (ECMA-262 §19.2.1.1) : évalue `source` dans la portée
@@ -2415,13 +2415,9 @@ impl Vm {
                 self.native_depth -= 1;
                 result
             }
-            Kind::Bound {
-                target,
-                this: bound_this,
-                args: bound_args,
-            } => {
-                let (target, bound_this) = (Value::Object(*target), bound_this.clone());
-                let mut all = bound_args.clone();
+            Kind::Bound(bound) => {
+                let (target, bound_this) = (Value::Object(bound.target), bound.this.clone());
+                let mut all = bound.args.clone();
                 all.extend_from_slice(args);
                 self.call(&target, &bound_this, &all)
             }
@@ -2586,16 +2582,11 @@ impl Vm {
         let Some(id) = callee.as_object() else {
             return Ok(None);
         };
-        if let Kind::Bound {
-            target,
-            this: bound_this,
-            args: bound_args,
-        } = &self.heap.get(id).kind
-        {
-            let mut all = Vec::with_capacity(bound_args.len() + args.len());
-            all.extend_from_slice(bound_args);
+        if let Kind::Bound(bound) = &self.heap.get(id).kind {
+            let mut all = Vec::with_capacity(bound.args.len() + args.len());
+            all.extend_from_slice(&bound.args);
             all.extend_from_slice(args);
-            return Ok(Some((Value::Object(*target), bound_this.clone(), all)));
+            return Ok(Some((Value::Object(bound.target), bound.this.clone(), all)));
         }
         let Some((call, apply)) = self.forwarders else {
             return Ok(None);
@@ -2647,7 +2638,7 @@ impl Vm {
             let Some(id) = current else { break };
             let object = self.heap.get(id);
             current = match &object.kind {
-                Kind::Bound { target, .. } => Some(*target),
+                Kind::Bound(bound) => Some(bound.target),
                 Kind::Proxy(proxy) => match proxy.target {
                     Some(target) => Some(target),
                     None => return Err(self.type_error("the proxy is revoked")),
@@ -2766,13 +2757,9 @@ impl Vm {
                 }
                 Ok(result)
             }
-            Kind::Bound {
-                target,
-                args: bound_args,
-                ..
-            } => {
-                let target = Value::Object(*target);
-                let mut all = bound_args.clone();
+            Kind::Bound(bound) => {
+                let target = Value::Object(bound.target);
+                let mut all = bound.args.clone();
                 all.extend_from_slice(args);
                 let new_target = if new_target == callee {
                     target.clone()
@@ -4858,7 +4845,7 @@ impl Vm {
                     let object = self.reg(obj);
                     let keys = self.for_in_keys(&object)?;
                     let iter = self.new_iterator(IterState::Keys {
-                        keys,
+                        keys: keys.into_boxed_slice(),
                         index: 0,
                         target: object.as_object(),
                     });
@@ -5146,11 +5133,10 @@ impl Vm {
         this: Value,
     ) -> JsResult {
         let is_async = proto.is_async;
-        let closure = Closure::new(proto, Vec::new(), None, scope, Links::NONE);
-        let id = self.heap.alloc(Object::new(
-            Some(self.intrinsics.function_proto),
-            Kind::Closure(closure),
-        ));
+        let closure = Closure::new(proto, Vec::new(), Links::NONE);
+        let proto = Some(self.intrinsics.function_proto);
+        let function = Object::new(proto, Kind::Closure(closure)).with_scope(scope);
+        let id = self.heap.alloc(function);
         if is_async {
             // Corps d'un module avec `await` : rend la promesse de sa fin.
             return self.start_coroutine(id, this, Vec::new());
@@ -5250,7 +5236,7 @@ impl Vm {
     fn start_coroutine(&mut self, closure: ObjId, this: Value, args: Vec<Value>) -> JsResult {
         let sloppy = matches!(
             &self.heap.get(closure).kind,
-            Kind::Closure(c) if !c.proto.strict && c.bound_this.is_none()
+            Kind::Closure(c) if !c.proto.strict && c.links().this.is_none()
         );
         let this = if sloppy { self.sloppy_this(this) } else { this };
         let kind = match &self.heap.get(closure).kind {

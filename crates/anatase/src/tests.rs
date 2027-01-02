@@ -4775,6 +4775,13 @@ fn entries_and_copies_of_ordinary_objects() {
 }
 
 #[test]
+fn an_object_takes_no_more_room_than_expected() {
+    // A page has up to a million of them.
+    assert!(size_of::<crate::heap::Object>() <= 96);
+    assert!(size_of::<Option<crate::heap::Object>>() <= 96);
+}
+
+#[test]
 fn a_script_keeps_what_older_objects_lead_to() {
     let mut vm = Vm::new();
     let result = vm

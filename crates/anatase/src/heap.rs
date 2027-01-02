@@ -157,11 +157,6 @@ impl MapKey {
 pub(crate) struct Closure {
     pub(crate) proto: Arc<FunctionProto>,
     pub(crate) upvalues: Box<[UpId]>,
-    /// `this` lexical d'une fonction fléchée.
-    pub(crate) bound_this: Option<Value>,
-    /// Portée de premier niveau où la fonction résout ses noms libres :
-    /// celle de son module, ou `None` pour l'objet global.
-    pub(crate) scope: Option<ObjId>,
     /// `None` for most functions: see [`Closure::links`].
     links: Option<Box<Links>>,
 }
@@ -169,6 +164,8 @@ pub(crate) struct Closure {
 /// What only methods, classes and the arrow functions written in them need.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Links {
+    /// Lexical `this` of an arrow function.
+    pub(crate) this: Option<Value>,
     /// `new.target` lexical d'une fonction fléchée.
     pub(crate) new_target: Value,
     /// Cellule du `this` d'un constructeur de classe dérivée, partagée par
@@ -188,6 +185,7 @@ pub(crate) struct Links {
 
 impl Links {
     pub(crate) const NONE: Self = Self {
+        this: None,
         new_target: Value::Undefined,
         this_cell: None,
         ctor: None,
@@ -197,22 +195,17 @@ impl Links {
     };
 }
 
+/// Stands for the absence of a scope: a heap never gets that large.
+const NO_SCOPE: ObjId = ObjId(u32::MAX);
+
 /// The links of a function that has none.
 static NO_LINKS: Links = Links::NONE;
 
 impl Closure {
-    pub(crate) fn new(
-        proto: Arc<FunctionProto>,
-        upvalues: Vec<UpId>,
-        bound_this: Option<Value>,
-        scope: Option<ObjId>,
-        links: Links,
-    ) -> Self {
+    pub(crate) fn new(proto: Arc<FunctionProto>, upvalues: Vec<UpId>, links: Links) -> Self {
         Self {
             proto,
             upvalues: upvalues.into_boxed_slice(),
-            bound_this,
-            scope,
             links: (links != Links::NONE).then(|| Box::new(links)),
         }
     }
@@ -231,7 +224,7 @@ impl Closure {
 pub(crate) enum IterState {
     /// Clés énumérables d'un objet, figées au début de la boucle.
     Keys {
-        keys: Vec<JsStr>,
+        keys: Box<[JsStr]>,
         index: usize,
         /// Objet parcouru, pour sauter les clés supprimées en cours de route.
         target: Option<ObjId>,
@@ -247,14 +240,10 @@ pub(crate) enum IterState {
         kind: IndexedKind,
     },
     /// Valeurs figées (chaînes, itérables convertis).
-    Values { values: Vec<Value>, index: usize },
+    Values { values: Box<[Value]>, index: usize },
     /// Objet respectant le protocole d'itération (`next()` → `{ value, done }`).
     /// `done` : épuisé, ou fermé ; plus aucun appel ne lui sera fait.
-    Protocol {
-        iterator: Value,
-        next: Value,
-        done: bool,
-    },
+    Protocol { source: Box<Source>, done: bool },
     /// Propriétés indexées d'un objet de type tableau, relues à chaque tour
     /// (`Array.prototype.keys`, `values`, `entries`).
     Indexed {
@@ -262,6 +251,13 @@ pub(crate) enum IterState {
         index: usize,
         kind: IndexedKind,
     },
+}
+
+/// An object that follows the iteration protocol, and its `next`.
+#[derive(Clone, Debug)]
+pub(crate) struct Source {
+    pub(crate) iterator: Value,
+    pub(crate) next: Value,
 }
 
 /// Position d'un parcours de `Map` ou de `Set`.
@@ -909,11 +905,7 @@ pub(crate) enum Kind {
         /// sous-classe : elle alimente `RegExp.$1` et accepte `compile`.
         legacy: bool,
     },
-    Bound {
-        target: ObjId,
-        this: Value,
-        args: Vec<Value>,
-    },
+    Bound(Box<BoundData>),
     Error,
     /// Espace de noms d'un module (ECMA-262 §10.4.6) : ses propriétés de
     /// clé chaîne sont les liaisons exportées, vues comme des données.
@@ -946,6 +938,14 @@ pub(crate) enum Kind {
     RawJson,
     /// Objet rendu par une aide d'itérateur (`map`, `filter`, `Iterator.from`…).
     IteratorHelper(Box<IteratorHelper>),
+}
+
+/// What `bind` keeps: the function, its `this` and its first arguments.
+#[derive(Clone, Debug)]
+pub(crate) struct BoundData {
+    pub(crate) target: ObjId,
+    pub(crate) this: Value,
+    pub(crate) args: Vec<Value>,
 }
 
 /// État d'un `FinalizationRegistry`.
@@ -1064,12 +1064,25 @@ pub(crate) struct Object {
     /// Royaume dans lequel l'objet a été créé ; pour une fonction, celui
     /// dans lequel elle s'exécute.
     pub(crate) realm: u16,
+    /// See [`Object::scope`]; [`NO_SCOPE`] for none, in half the room.
+    scope: ObjId,
     /// Nested run during which the object was created or first changed (see
     /// [`Young::epoch`]).
     epoch: u32,
 }
 
 impl Object {
+    /// For a function, top-level scope in which it looks up its free names:
+    /// that of its module, or `None` for the global object.
+    pub(crate) fn scope(&self) -> Option<ObjId> {
+        (self.scope != NO_SCOPE).then_some(self.scope)
+    }
+
+    pub(crate) fn with_scope(mut self, scope: Option<ObjId>) -> Self {
+        self.scope = scope.unwrap_or(NO_SCOPE);
+        self
+    }
+
     pub(crate) fn new(proto: Option<ObjId>, kind: Kind) -> Self {
         Self {
             proto,
@@ -1079,6 +1092,7 @@ impl Object {
             extensible: true,
             deleted_virtual: 0,
             custom_proto: false,
+            scope: NO_SCOPE,
             undetectable: false,
             realm: 0,
             epoch: 0,
@@ -1111,7 +1125,7 @@ impl Object {
             Kind::Closure(_)
                 | Kind::Native { .. }
                 | Kind::NativeData { .. }
-                | Kind::Bound { .. }
+                | Kind::Bound(_)
                 | Kind::Proxy(ProxyData { callable: true, .. })
         )
     }
@@ -1250,6 +1264,14 @@ pub(crate) struct RunStart {
     due: usize,
 }
 
+/// Makes room in a full `table`, by smaller steps than twice its size: those
+/// of a heap are among the largest of a page, and they do not shrink.
+fn grow_by_steps<T>(table: &mut Vec<T>) {
+    if table.len() == table.capacity() {
+        table.reserve_exact((table.len() / 8).max(1024));
+    }
+}
+
 /// Removes the duplicates of `list` from `start` on.
 fn compact(list: &mut Vec<u32>, start: usize) {
     let mut kept = list.split_off(start.min(list.len()));
@@ -1314,12 +1336,7 @@ impl Heap {
             return ObjId(index);
         }
         let index = u32::try_from(self.objects.len()).unwrap_or(u32::MAX);
-        if self.objects.len() == self.objects.capacity() {
-            // By smaller steps than twice the size: this table is the largest
-            // of a page, and it does not shrink.
-            let step = (self.objects.len() / 4).max(1024);
-            self.objects.reserve_exact(step);
-        }
+        grow_by_steps(&mut self.objects);
         self.objects.push(Some(object));
         if self.young.runs > 0 {
             self.young.objects.push(index);
@@ -1397,6 +1414,7 @@ impl Heap {
             return UpId(index);
         }
         let index = u32::try_from(self.upvalues.len()).unwrap_or(u32::MAX);
+        grow_by_steps(&mut self.upvalues);
         self.upvalues.push(Some(upvalue));
         self.upvalue_epochs.push(self.young.epoch);
         if self.young.runs > 0 {
@@ -1802,6 +1820,7 @@ fn trace(
         }
     };
     pending.extend(object.proto);
+    pending.extend(object.scope());
     for property in object
         .props
         .values()
@@ -1832,7 +1851,7 @@ fn trace(
         Kind::Closure(closure) => {
             let links = closure.links();
             pending_upvalues.extend(&closure.upvalues);
-            if let Some(this) = &closure.bound_this {
+            if let Some(this) = &closure.links().this {
                 push(this, pending);
             }
             push(&links.new_target, pending);
@@ -1841,9 +1860,9 @@ fn trace(
             pending.extend(links.home);
             pending.extend(links.parent);
             pending.extend(links.fields);
-            pending.extend(closure.scope);
         }
-        Kind::Bound { target, this, args } => {
+        Kind::Bound(bound) => {
+            let BoundData { target, this, args } = &**bound;
             pending.push(*target);
             push(this, pending);
             args.iter().for_each(|v| push(v, pending));
@@ -1947,9 +1966,9 @@ fn trace(
                 pending.push(*target);
             }
             IterState::Values { values, .. } => values.iter().for_each(|v| push(v, pending)),
-            IterState::Protocol { iterator, next, .. } => {
-                push(iterator, pending);
-                push(next, pending);
+            IterState::Protocol { source, .. } => {
+                push(&source.iterator, pending);
+                push(&source.next, pending);
             }
             IterState::Indexed { target, .. } => push(target, pending),
         },

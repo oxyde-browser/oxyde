@@ -211,7 +211,8 @@ of the version.
 - A page kept open takes less memory. Objects made alike share the names of their properties, and the
   code of functions that were not called for ten seconds or more is given back, to be compiled again
   if they are called after all. On a recording of YouTube's search page in a window, scrolled for
-  75 s, the scripts and the page take 616 MB instead of 688.
+  75 s, the scripts and the page take about 595 MB instead of 690. Each object of a script also takes
+  a fifth less room.
 - Pages receive the data they ask the network for much faster: texts and bytes were converted one
   character at a time by a script, in `fetch`, `TextEncoder`, `TextDecoder`, `btoa`, `atob`,
   `WebSocket`, `crypto.subtle` and canvases. The memory of scripts is freed without going through the whole
