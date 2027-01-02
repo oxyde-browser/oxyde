@@ -3363,6 +3363,7 @@ dependencies = [
  "rutilium-layout",
  "rutilium-paint",
  "rutilium-text",
+ "rutilium-webgl",
  "sha2",
  "skrifa",
  "tiny-skia",
@@ -3467,6 +3468,10 @@ dependencies = [
  "rutilium-paint",
  "rutilium-text",
 ]
+
+[[package]]
+name = "rutilium-webgl"
+version = "0.1.0"
 
 [[package]]
 name = "rutilium-wpt"
