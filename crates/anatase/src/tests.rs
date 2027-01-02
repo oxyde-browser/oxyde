@@ -994,6 +994,14 @@ fn regular_expressions() {
     assert_eq!(eval("const m = /b/.exec('😀b'); m.index"), "2");
     assert_eq!(eval("'Été à Paris'.match(/\\p{Lu}/gu).join('')"), "ÉP");
     assert_eq!(eval("'aXbxc'.split(/x/i).join('')"), "abc");
+    assert_eq!(
+        eval(
+            "[['a', ','], ['a,', ','], [',a', ','], [',', ','], ['', ','], ['a--b', '--'], ['a-b', '--'],
+              ['é€é', '€'], ['a,b,c', ',', 2], ['abc', ',', 0], ['abc', ',', 1], ['a,b', undefined, 1]]
+              .map(([text, by, limit]) => JSON.stringify(text.split(by, limit))).join(' ')"
+        ),
+        r#"["a"] ["a",""] ["","a"] ["",""] [""] ["a","b"] ["a-b"] ["é","é"] ["a","b"] [] ["abc"] ["a,b"]"#
+    );
     // Erreurs de syntaxe et motifs explosifs.
     assert!(eval("new RegExp('(')").contains("SyntaxError"));
     assert!(eval("new RegExp('a', 'gg')").contains("SyntaxError"));
@@ -4414,4 +4422,66 @@ fn an_undetectable_object_reads_as_undefined() {
     // The operators that look for a missing value do find an object.
     assert_eq!(shown("(all ?? 3) === all"), "true");
     assert_eq!(shown("let n = 0; while (all) n++; if (all) n = 9; n"), "0");
+}
+
+/// The quick way of `instanceof` gives up on all that can run a script or
+/// that answers for another object.
+#[test]
+fn instanceof_follows_what_scripts_change() {
+    assert_eq!(
+        eval(
+            "function F() {} const f = new F(); const old = F.prototype;
+             const before = f instanceof F; F.prototype = {}; const moved = f instanceof F;
+             F.prototype = old; const back = f instanceof F;
+             Object.setPrototypeOf(f, null); [before, moved, back, f instanceof F].join()"
+        ),
+        "true,false,true,false"
+    );
+    assert_eq!(
+        eval(
+            "class Even { static [Symbol.hasInstance](n) { return n % 2 === 0; } } class Two extends Even {}
+             function G() {} const g = new G();
+             Object.defineProperty(G, Symbol.hasInstance, { value: () => 0 });
+             const asked = []; class K { static get [Symbol.hasInstance]() { asked.push(1); return undefined; } }
+             [2 instanceof Even, 3 instanceof Even, 4 instanceof Two, g instanceof G,
+              new K() instanceof K, asked.length].join()"
+        ),
+        "true,false,true,false,true,1"
+    );
+    assert_eq!(
+        eval(
+            "function F() {} const f = new F(); const B = F.bind(null);
+             const seen = [];
+             const P = new Proxy(F, { get(t, k, r) { seen.push(typeof k); return Reflect.get(t, k, r); } });
+             const p = new Proxy({}, { getPrototypeOf() { seen.push('proto'); return F.prototype; } });
+             [f instanceof B, f instanceof P, p instanceof F, Object.create(p) instanceof F, seen.join('-')].join()"
+        ),
+        "true,true,true,true,symbol-string-proto-proto"
+    );
+    assert_eq!(
+        eval(
+            "const fails = (code) => { try { return String(eval(code)); } catch (e) { return e.name; } };
+             const arrow = () => {}; function N() {} N.prototype = 3; const o = {};
+             ['o instanceof arrow', '1 instanceof arrow', 'o instanceof N', '1 instanceof N', 'o instanceof {}',
+              'o instanceof 1', 'null instanceof Object', 'Object.create(null) instanceof Object',
+              'Object instanceof Function', 'Function instanceof Object'].map(fails).join()"
+        ),
+        "TypeError,false,TypeError,false,TypeError,TypeError,false,false,true,true"
+    );
+    assert_eq!(
+        eval(
+            "function F() {} let deep = new F(); for (let i = 0; i < 300; i++) deep = Object.create(deep);
+             let G = F; for (let i = 0; i < 300; i++) { const H = function () {}; Object.setPrototypeOf(H, G); G = H; }
+             [deep instanceof F, deep instanceof G, new G() instanceof G].join()"
+        ),
+        "true,false,true"
+    );
+    assert_eq!(
+        eval(
+            "const own = Object.getOwnPropertyDescriptor(Function.prototype, Symbol.hasInstance);
+             function F() {} Object.setPrototypeOf(F, { [Symbol.hasInstance]: () => 'yes' });
+             [own.writable, own.configurable, 1 instanceof F].join()"
+        ),
+        "false,false,true"
+    );
 }

@@ -594,14 +594,41 @@ fn split(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
                     .take(limit)
                     .collect()
             } else {
-                s.split(&*separator)
+                split_text(&s, &separator, limit)
+            }
+        }
+    };
+    Ok(vm.new_array(parts))
+}
+
+/// The pieces of `text` between the occurrences of `separator`, which is not
+/// empty. Pages split short texts millions of times, most often for
+/// nothing: the text itself is then the only piece, and it is not copied.
+fn split_text(text: &JsStr, separator: &str, limit: usize) -> Vec<Value> {
+    fn pieces<'a>(
+        text: &JsStr,
+        limit: usize,
+        mut pieces: impl Iterator<Item = &'a str>,
+    ) -> Vec<Value> {
+        match pieces.next() {
+            Some(first) if limit > 0 => {
+                if first.len() == text.len() {
+                    return vec![Value::String(Arc::clone(text))];
+                }
+                std::iter::once(first)
+                    .chain(pieces)
                     .take(limit)
                     .map(Value::string)
                     .collect()
             }
+            _ => Vec::new(),
         }
-    };
-    Ok(vm.new_array(parts.into_iter().take(limit).collect()))
+    }
+    // Looking for a text takes some preparation, that one byte spares.
+    match separator.as_bytes() {
+        [byte] => pieces(text, limit, text.split(char::from(*byte))),
+        _ => pieces(text, limit, text.split(separator)),
+    }
 }
 
 /// Texte de remplacement pour une occurrence : fonction appelée ou gabarit

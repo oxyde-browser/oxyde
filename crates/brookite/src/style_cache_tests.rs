@@ -18,7 +18,7 @@ const VIEWPORT: Viewport = Viewport {
 };
 
 /// Rules of every kind that looks beyond the element it selects.
-const SHEET: &str = "
+pub(crate) const SHEET: &str = "
     .a { color: red } .b .c { color: blue } .a > .b { width: 1px } #x .a { width: 2px }
     .a + p { margin-left: 1px } .b ~ .c { margin-left: 2px } .b ~ div .a { margin-left: 3px }
     p:first-child { height: 1px } div:last-child { height: 2px } :nth-child(2n+1) { top: 1px }

@@ -10,6 +10,8 @@ publish.workspace = true
 [dependencies]
 # Primitives de `crypto.subtle` (RustCrypto, tout en Rust).
 aes-gcm = "0.11"
+# Tables read at each access to a node (already used by `anatase`).
+foldhash = "0.2"
 getrandom = "0.3"
 hmac = "0.13"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "gif", "bmp", "ico"] }

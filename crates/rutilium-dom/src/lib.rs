@@ -13,6 +13,8 @@
 use std::fmt;
 use std::sync::Arc;
 
+use table::{NodeSet, NodeTable};
+
 /// Identifiant d'un nœud dans l'arène de son [`Document`].
 #[derive(Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct NodeId(u32);
@@ -39,6 +41,7 @@ mod range_ops;
 mod ranges;
 mod reactions;
 mod sweep;
+mod table;
 mod tree;
 
 pub use attr_ops::{
@@ -275,10 +278,10 @@ pub struct Document {
     /// Texte des feuilles de style qu'un script a modifiées par le CSSOM
     /// (`insertRule`…), par élément `<style>` : le texte de l'élément au
     /// moment de la modification, et le CSS qui le remplace.
-    sheet_texts: std::collections::HashMap<NodeId, (String, String)>,
+    sheet_texts: NodeTable<(String, String)>,
     /// Number of the sheet that scripts hold for a `<style>` or `<link>`
     /// element: see [`Document::sheet_number`].
-    sheet_numbers: std::collections::HashMap<NodeId, u64>,
+    sheet_numbers: NodeTable<u64>,
     last_sheet: u64,
     /// Compteur de modifications (voir [`Document::version`]).
     version: u64,
@@ -304,16 +307,16 @@ pub struct Document {
     /// `caret` quand rien n'est sélectionné.
     anchor: usize,
     /// Racine de l'arbre fantôme de chaque élément hôte.
-    shadow_roots: std::collections::HashMap<NodeId, NodeId>,
+    shadow_roots: NodeTable<NodeId>,
     /// Hôte de chaque racine fantôme, et si elle est ouverte (`mode: "open"`).
     /// INVARIANT : l'inverse exact de `shadow_roots`.
-    shadow_hosts: std::collections::HashMap<NodeId, (NodeId, bool)>,
+    shadow_hosts: NodeTable<(NodeId, bool)>,
     /// États d'élément que le style voit (`:modal`, `:popover-open`) :
     /// voir [`STATE_MODAL`] et [`STATE_POPOVER_OPEN`].
-    states: std::collections::HashMap<NodeId, u8>,
+    states: NodeTable<u8>,
     /// Nœuds libérés (voir [`Document::free_detached`]) : leur emplacement
     /// ne porte plus qu'une coquille vide.
-    freed: std::collections::HashSet<NodeId>,
+    freed: NodeSet,
     /// Nœuds retenus de l'extérieur, par détenteur (voir
     /// [`Document::hold_nodes`]).
     holds: std::collections::HashMap<u64, Vec<NodeId>>,
@@ -394,8 +397,8 @@ impl Document {
             namespaces: Vec::new(),
             xml_documents: std::collections::HashSet::new(),
             custom: reactions::CustomElements::default(),
-            sheet_texts: std::collections::HashMap::new(),
-            sheet_numbers: std::collections::HashMap::new(),
+            sheet_texts: NodeTable::default(),
+            sheet_numbers: NodeTable::default(),
             last_sheet: 0,
             version: 0,
             quiet_changes: 0,
@@ -405,10 +408,10 @@ impl Document {
             focus: None,
             caret: 0,
             anchor: 0,
-            shadow_roots: std::collections::HashMap::new(),
-            shadow_hosts: std::collections::HashMap::new(),
-            states: std::collections::HashMap::new(),
-            freed: std::collections::HashSet::new(),
+            shadow_roots: NodeTable::default(),
+            shadow_hosts: NodeTable::default(),
+            states: NodeTable::default(),
+            freed: NodeSet::default(),
             holds: std::collections::HashMap::new(),
         }
     }

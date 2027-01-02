@@ -15,10 +15,11 @@ use rutilium_dom::{Change, Document, ElementData, NodeId};
 use crate::animation::{AnimationStyle, Animator, Direction, FillMode, TransitionStyle};
 use crate::background::{BackgroundStyle, BgImage, BgPosition, BoxShadow};
 use crate::container::{Asked, Asker, ContainerSizes, ContainerType, Questions};
+use crate::custom::Table;
 use crate::grid::{GridAreas, GridLine, TrackList, TrackSize};
 use crate::invalidation::{Dependencies, Stale, stale_elements};
 use crate::properties::{ContentItem, Declaration, Longhand, Side, Value, parse_declarations};
-use crate::selector::{Names, PseudoElement, Selector};
+use crate::selector::{Around, Names, PseudoElement, Selector, Wanted};
 use crate::stylesheet::{Layer, Stylesheet, Viewport, parse_stylesheet};
 use crate::svg::{SvgLineCap, SvgLineJoin, SvgStyle};
 use crate::syntax::{Token, tokenize};
@@ -2689,80 +2690,114 @@ fn revert_layers<D: std::borrow::Borrow<Declaration>>(list: &mut Vec<(u8, u32, D
     }
 }
 
-/// Ajoute à `out` les déclarations des règles actives de `rules` qui
-/// s'appliquent à `node`.
-/// Index des règles actives d'une feuille, par exigence du sujet de leurs
-/// sélecteurs : un élément n'essaie que les règles rangées sous son
-/// identifiant, ses classes et son nom, et celles sans exigence simple.
-///
-/// Sans index, chaque élément essaie chaque règle : des milliers de règles
-/// par des milliers d'éléments, à chaque calcul des styles.
+/// A selector of a sheet: rank of its rule, and its own rank in the list of
+/// that rule.
+type Ranks = (u32, u32);
+
+/// A selector in a bucket of a [`RuleIndex`], with the names it asks for. They
+/// stand here so that a selector is put aside without reading it: on a large
+/// page an element meets some 200 of them, in as many places of the memory,
+/// of which 7 match.
+#[derive(Clone, Copy, Debug)]
+struct Line {
+    ranks: Ranks,
+    wanted: Wanted,
+}
+
+/// The selectors of the active rules of a sheet, by what their subject must
+/// be: an element only tries those filed under its identifier, its classes,
+/// its attributes and its name, and those that ask for none of these.
 #[derive(Clone, Debug, Default)]
 struct RuleIndex {
-    ids: HashMap<Box<str>, Vec<usize>>,
-    classes: HashMap<Box<str>, Vec<usize>>,
-    tags: HashMap<Box<str>, Vec<usize>>,
-    /// Rules whose subject asks for an attribute, by its lower-case name.
-    attrs: HashMap<Box<str>, Vec<usize>>,
-    /// Rules whose subject is `:root`.
-    root: Vec<usize>,
-    any: Vec<usize>,
-    /// Toutes les règles actives, pour les contextes (`:host`,
-    /// `::slotted()`) où le sujet ne dit rien de l'élément visé.
+    ids: Table<Box<str>, Vec<Line>>,
+    classes: Table<Box<str>, Vec<Line>>,
+    tags: Table<Box<str>, Vec<Line>>,
+    /// Selectors whose subject asks for an attribute, by its lower-case name.
+    attrs: Table<Box<str>, Vec<Line>>,
+    /// Selectors whose subject is `:root`.
+    root: Vec<Line>,
+    any: Vec<Line>,
+    /// Selectors of the host of the tree of the sheet (`:host`), and of what
+    /// its slots receive (`::slotted()`): the rest never matches these.
+    hosts: Vec<Ranks>,
+    slotted: Vec<Ranks>,
+    /// Ranks of all the rules here.
     all: Vec<usize>,
 }
 
-/// Files the rule `at` in `bucket`. Une règle à plusieurs sélecteurs de même
-/// exigence n'entre qu'une fois (les règles arrivent dans l'ordre).
-fn file(bucket: &mut Vec<usize>, at: usize) {
-    if bucket.last() != Some(&at) {
-        bucket.push(at);
-    }
-}
+/// What a sheet says of the elements, and of their generated content.
+type Indexes = (RuleIndex, RuleIndex);
 
-/// Files the rule `at` under `name`.
-fn file_under(map: &mut HashMap<Box<str>, Vec<usize>>, name: &str, at: usize) {
+/// Files `line` under `name`.
+fn file_under(map: &mut Table<Box<str>, Vec<Line>>, name: &str, line: Line) {
     if let Some(bucket) = map.get_mut(name) {
-        file(bucket, at);
+        bucket.push(line);
     } else {
-        map.insert(name.into(), vec![at]);
+        map.insert(name.into(), vec![line]);
     }
 }
 
 impl RuleIndex {
-    /// Range les règles `active` de `rules`.
-    fn new(rules: &[crate::stylesheet::Rule], active: &[usize]) -> Self {
+    /// Files the selectors of the rules `active` of `rules` that `keeps`
+    /// takes.
+    fn new(
+        rules: &[crate::stylesheet::Rule],
+        active: Vec<usize>,
+        keeps: impl Fn(&Selector) -> bool,
+    ) -> Self {
         use crate::selector::SubjectKey;
-        let mut index = Self {
-            all: active.to_vec(),
-            ..Self::default()
-        };
-        for &at in active {
-            let Some(rule) = rules.get(at) else {
+        let mut index = Self::default();
+        for &at in &active {
+            let (Some(rule), Ok(rank)) = (rules.get(at), u32::try_from(at)) else {
                 continue;
             };
-            for selector in &rule.selectors {
+            for (selector, place) in rule.selectors.iter().zip(0_u32..) {
+                if !keeps(selector) {
+                    continue;
+                }
+                let ranks = (rank, place);
+                let (of_host, of_slotted) = (selector.is_of_host(), selector.is_of_slotted());
+                if of_host {
+                    index.hosts.push(ranks);
+                }
+                if of_slotted {
+                    index.slotted.push(ranks);
+                }
+                if of_host || of_slotted {
+                    continue;
+                }
+                let wanted = selector.wanted();
+                let line = Line { ranks, wanted };
                 selector.each_subject_key(&mut |key| match key {
-                    SubjectKey::Id(id) => file_under(&mut index.ids, id, at),
-                    SubjectKey::Class(class) => file_under(&mut index.classes, class, at),
-                    SubjectKey::Tag(tag) => file_under(&mut index.tags, tag, at),
-                    SubjectKey::Attr(name) => file_under(&mut index.attrs, name, at),
-                    SubjectKey::Root => file(&mut index.root, at),
-                    SubjectKey::Any => file(&mut index.any, at),
+                    SubjectKey::Id(id) => file_under(&mut index.ids, id, line),
+                    SubjectKey::Class(class) => file_under(&mut index.classes, class, line),
+                    SubjectKey::Tag(tag) => file_under(&mut index.tags, tag, line),
+                    SubjectKey::Attr(name) => file_under(&mut index.attrs, name, line),
+                    SubjectKey::Root => index.root.push(line),
+                    SubjectKey::Any => index.any.push(line),
                 });
             }
         }
+        index.all = active;
         index
     }
 
-    /// Rangs des règles qui peuvent correspondre à `element`, dans l'ordre
-    /// de la feuille.
-    /// `top`: the element has no parent element.
-    fn candidates(&self, element: &rutilium_dom::ElementData, top: bool, out: &mut Vec<usize>) {
+    /// The selectors that can match the element at `place`, in the order of
+    /// the sheet.
+    fn candidates(&self, place: &Place<'_>, out: &mut Vec<Ranks>) {
+        let element = place.element;
         out.clear();
-        out.extend_from_slice(&self.any);
-        if top {
-            out.extend_from_slice(&self.root);
+        let mut take = |lines: &[Line]| {
+            out.extend(
+                lines
+                    .iter()
+                    .filter(|line| line.wanted.can_be(&place.around))
+                    .map(|line| line.ranks),
+            );
+        };
+        take(&self.any);
+        if place.top {
+            take(&self.root);
         }
         if !self.attrs.is_empty() {
             for attr in &element.attrs {
@@ -2771,37 +2806,59 @@ impl RuleIndex {
                 let local = attr.local();
                 let whole = (local.len() != attr.name.len()).then_some(attr.name.as_str());
                 for name in std::iter::once(local).chain(whole) {
-                    let rules = if name.bytes().any(|b| b.is_ascii_uppercase()) {
+                    let lines = if name.bytes().any(|b| b.is_ascii_uppercase()) {
                         self.attrs.get(name.to_ascii_lowercase().as_str())
                     } else {
                         self.attrs.get(name)
                     };
-                    if let Some(rules) = rules {
-                        out.extend_from_slice(rules);
-                    }
+                    take(lines.map_or(&[], Vec::as_slice));
                 }
             }
         }
-        if let Some(rules) = element.id().and_then(|id| self.ids.get(id)) {
-            out.extend_from_slice(rules);
+        if !self.ids.is_empty()
+            && let Some(lines) = element.id().and_then(|id| self.ids.get(id))
+        {
+            take(lines);
         }
-        for class in element.classes() {
-            if let Some(rules) = self.classes.get(class) {
-                out.extend_from_slice(rules);
+        if !self.classes.is_empty() {
+            for class in element.classes() {
+                take(self.classes.get(class).map_or(&[], Vec::as_slice));
             }
         }
-        // Les noms des sélecteurs sont en minuscules.
-        let rules = if element.name.bytes().any(|b| b.is_ascii_uppercase()) {
-            self.tags.get(element.name.to_ascii_lowercase().as_str())
-        } else {
-            self.tags.get(element.name.as_str())
-        };
-        if let Some(rules) = rules {
-            out.extend_from_slice(rules);
+        if !self.tags.is_empty() {
+            // The names of the selectors are in lower case.
+            let lines = if element.name.bytes().any(|b| b.is_ascii_uppercase()) {
+                self.tags.get(element.name.to_ascii_lowercase().as_str())
+            } else {
+                self.tags.get(element.name.as_str())
+            };
+            take(lines.map_or(&[], Vec::as_slice));
         }
         out.sort_unstable();
         out.dedup();
     }
+}
+
+/// The selectors of `ranks` that are of one rule, for each rule.
+fn by_rule<'a, 'r>(
+    rules: &'a [crate::stylesheet::Rule],
+    ranks: &'r [Ranks],
+) -> impl Iterator<
+    Item = (
+        &'a crate::stylesheet::Rule,
+        impl Iterator<Item = &'a Selector> + 'r,
+    ),
+>
+where
+    'a: 'r,
+{
+    ranks.chunk_by(|a, b| a.0 == b.0).filter_map(|group| {
+        let rule = rules.get(usize::try_from(group.first()?.0).ok()?)?;
+        let selectors = group
+            .iter()
+            .filter_map(|(_, place)| rule.selectors.get(usize::try_from(*place).ok()?));
+        Some((rule, selectors))
+    })
 }
 
 /// Ce qu'un élément est pour la feuille dont on essaie les règles.
@@ -2833,20 +2890,15 @@ fn collect_matching<'a>(
     doc: &Document,
     place: &Place<'_>,
     (rules, layers): (&'a [crate::stylesheet::Rule], &[u32]),
-    candidates: &[usize],
+    candidates: &[Ranks],
     (role, pseudo): (Role, Option<PseudoElement>),
     questions: &Questions<'_>,
     order: &mut u32,
     out: &mut Vec<Matched<'a>>,
 ) {
     let node = place.node;
-    for rule in candidates.iter().filter_map(|i| rules.get(*i)) {
-        let Some(spec) = rule
-            .selectors
-            .iter()
-            .filter(|s| {
-                !matches!(role, Role::Agent | Role::Member) || s.can_match_under(&place.above)
-            })
+    for (rule, selectors) in by_rule(rules, candidates) {
+        let Some(spec) = selectors
             .filter(|s| match (role, pseudo) {
                 (Role::Agent | Role::Member, None) => s.matches(doc, node),
                 (Role::Agent | Role::Member, Some(which)) => s.matches_pseudo(doc, node, which),
@@ -2895,7 +2947,7 @@ pub struct StyleMap {
     styles: Arc<Vec<Option<Arc<ComputedStyle>>>>,
     /// Style des pseudo-éléments qui ont un contenu, par index de nœud de
     /// leur élément.
-    pseudo: Arc<HashMap<(usize, PseudoElement), Arc<ComputedStyle>>>,
+    pseudo: Arc<Table<(usize, PseudoElement), Arc<ComputedStyle>>>,
 }
 
 impl StyleMap {
@@ -3191,7 +3243,7 @@ fn add_dependencies(dependencies: &mut Dependencies, sheet: &Stylesheet, active:
 }
 
 /// Files the active rules of `sheet`, and apart those of generated content.
-fn index_sheet(sheet: &Stylesheet, viewport: Viewport) -> (RuleIndex, RuleIndex) {
+fn index_sheet(sheet: &Stylesheet, viewport: Viewport) -> Indexes {
     let active = active_rules(sheet, viewport);
     let generated: Vec<usize> = active
         .iter()
@@ -3204,8 +3256,8 @@ fn index_sheet(sheet: &Stylesheet, viewport: Viewport) -> (RuleIndex, RuleIndex)
         })
         .collect();
     (
-        RuleIndex::new(&sheet.rules, &active),
-        RuleIndex::new(&sheet.rules, &generated),
+        RuleIndex::new(&sheet.rules, active, |s| s.pseudo_element().is_none()),
+        RuleIndex::new(&sheet.rules, generated, |s| s.pseudo_element().is_some()),
     )
 }
 
@@ -3359,12 +3411,12 @@ struct Kept {
 /// they stand in.
 #[derive(Default)]
 struct ChangedSheets {
-    by_scope: HashMap<Option<NodeId>, Vec<(Stylesheet, RuleIndex)>>,
+    by_scope: HashMap<Option<NodeId>, Vec<(Stylesheet, Indexes)>>,
 }
 
 impl ChangedSheets {
-    fn push(&mut self, sheet: &Stylesheet, index: RuleIndex) {
-        if !index.all.is_empty() {
+    fn push(&mut self, sheet: &Stylesheet, index: Indexes) {
+        if !index.0.all.is_empty() {
             self.by_scope
                 .entry(sheet.scope)
                 .or_default()
@@ -3374,36 +3426,38 @@ impl ChangedSheets {
 
     /// True if a rule of one of these sheets concerns the element at
     /// `place`, or its generated content.
-    fn reach(&self, doc: &Document, place: &Place<'_>, candidates: &mut Vec<usize>) -> bool {
+    fn reach(&self, doc: &Document, place: &Place<'_>, candidates: &mut Vec<Ranks>) -> bool {
         let node = place.node;
-        let any = |sheet: &Stylesheet, ranks: &[usize], test: &dyn Fn(&Selector) -> bool| {
-            ranks
-                .iter()
-                .filter_map(|at| sheet.rules.get(*at))
-                .any(|rule| rule.selectors.iter().any(test))
+        let any = |sheet: &Stylesheet, ranks: &[Ranks], test: &dyn Fn(&Selector) -> bool| {
+            by_rule(&sheet.rules, ranks).any(|(_, mut selectors)| selectors.any(test))
         };
         let of = |scope: Option<NodeId>| self.by_scope.get(&scope).into_iter().flatten();
-        for (sheet, index) in of(place.tree) {
-            index.candidates(place.element, place.top, candidates);
-            if any(sheet, candidates, &|selector| {
-                selector.matches(doc, node)
-                    || GENERATED
-                        .into_iter()
-                        .any(|which| selector.matches_pseudo(doc, node, which))
+        for (sheet, (index, generated)) in of(place.tree) {
+            index.candidates(place, candidates);
+            if any(sheet, candidates, &|s| s.matches(doc, node)) {
+                return true;
+            }
+            generated.candidates(place, candidates);
+            if any(sheet, candidates, &|s| {
+                GENERATED
+                    .into_iter()
+                    .any(|which| s.matches_pseudo(doc, node, which))
             }) {
                 return true;
             }
         }
         if place.own_shadow.is_some() {
-            for (sheet, index) in of(place.own_shadow) {
-                if any(sheet, &index.all, &|s| s.matches_host(doc, node)) {
+            for (sheet, (index, _)) in of(place.own_shadow) {
+                if any(sheet, &index.hosts, &|s| s.matches_host(doc, node)) {
                     return true;
                 }
             }
         }
         if let (Some(slot), Some(_)) = (place.slot, place.slot_tree) {
-            for (sheet, index) in of(place.slot_tree) {
-                if any(sheet, &index.all, &|s| s.matches_slotted(doc, node, slot)) {
+            for (sheet, (index, _)) in of(place.slot_tree) {
+                if any(sheet, &index.slotted, &|s| {
+                    s.matches_slotted(doc, node, slot)
+                }) {
                     return true;
                 }
             }
@@ -3468,18 +3522,17 @@ impl Kept {
     fn change_sheets(&mut self, sheets: &[Stylesheet], copies: &[Option<usize>]) -> ChangedSheets {
         let viewport = self.prepared.viewport;
         let mut changed = ChangedSheets::default();
-        let mut old: Vec<Option<(RuleIndex, RuleIndex)>> =
-            std::mem::take(&mut self.prepared.author)
-                .into_iter()
-                .zip(std::mem::take(&mut self.prepared.author_generated))
-                .map(Some)
-                .collect();
+        let mut old: Vec<Option<Indexes>> = std::mem::take(&mut self.prepared.author)
+            .into_iter()
+            .zip(std::mem::take(&mut self.prepared.author_generated))
+            .map(Some)
+            .collect();
         let mut indexes = (Vec::new(), Vec::new());
         for (sheet, copy) in sheets.iter().zip(copies) {
             let kept = copy.and_then(|at| old.get_mut(at)?.take());
             let (index, generated) = kept.unwrap_or_else(|| {
                 let both = index_sheet(sheet, viewport);
-                changed.push(sheet, both.0.clone());
+                changed.push(sheet, both.clone());
                 if let Some(dependencies) = &mut self.dependencies {
                     add_dependencies(dependencies, sheet, &both.0.all);
                 }
@@ -3489,7 +3542,7 @@ impl Kept {
             indexes.1.push(generated);
         }
         for (sheet, index) in self.sheets.iter().zip(old) {
-            if let Some((index, _)) = index {
+            if let Some(index) = index {
                 changed.push(sheet, index);
                 self.dependencies = None;
             }
@@ -3918,40 +3971,53 @@ struct Place<'a> {
     own_shadow: Option<NodeId>,
     slot: Option<NodeId>,
     slot_tree: Option<NodeId>,
-    /// Names of the ancestors of the element in its tree; any of them as
-    /// long as they were not looked up.
-    above: Names,
+    /// Names of the element, its parent and its ancestors in its tree; any
+    /// of them as long as they were not looked up.
+    around: Around,
 }
 
-/// The names of the ancestors of the elements (see [`Names`]), found as
-/// they are asked for.
+/// The names of the elements and of their ancestors (see [`Names`]), found
+/// as they are asked for.
 #[derive(Default)]
 struct Above {
-    /// Names of a node and of its ancestors, by node.
-    known: HashMap<NodeId, Names>,
+    /// Names of a node, and those of the node and its ancestors, by node.
+    known: Table<NodeId, (Names, Names)>,
 }
 
 impl Above {
-    /// Names of the ancestors of `node` in its tree.
-    fn of(&mut self, doc: &Document, node: NodeId) -> Names {
-        let mut names = Names::NONE;
+    /// Names around the element `node`, in its tree.
+    fn of(&mut self, doc: &Document, node: NodeId) -> Around {
+        let (own, _) = self.of_node(doc, node);
+        let (parent, above) = doc
+            .node(node)
+            .parent
+            .map_or((Names::NONE, Names::NONE), |parent| {
+                self.of_node(doc, parent)
+            });
+        Around { own, parent, above }
+    }
+
+    fn of_node(&mut self, doc: &Document, node: NodeId) -> (Names, Names) {
+        let mut found = (Names::NONE, Names::NONE);
         let mut path = Vec::new();
-        let mut next = doc.node(node).parent;
+        let mut next = Some(node);
         while let Some(at) = next {
             if let Some(known) = self.known.get(&at) {
-                names = *known;
+                found = *known;
                 break;
             }
             path.push(at);
             next = doc.node(at).parent;
         }
         for at in path.into_iter().rev() {
+            let mut own = Names::NONE;
             if let Some(el) = doc.element(at) {
-                names.add(el);
+                own.add(el);
             }
-            self.known.insert(at, names);
+            found = (own, found.1.with(&own));
+            self.known.insert(at, found);
         }
-        names
+        found
     }
 }
 
@@ -4025,7 +4091,7 @@ impl<'a> Place<'a> {
             own_shadow,
             slot,
             slot_tree: slot.and_then(|slot| trees.of(doc, slot)),
-            above: Names::ANY,
+            around: Around::UNKNOWN,
         })
     }
 }
@@ -4153,7 +4219,7 @@ fn cascade(
                 entry.reads_parent,
             )
         } else {
-            place.above = above.of(doc, node);
+            place.around = above.of(doc, node);
             let cascaded = element_style(
                 doc,
                 author_sheets,
@@ -4222,7 +4288,7 @@ fn cascade(
             asked_generated.clone_from(&entry.asked_generated);
             (entry.generated.clone(), entry.has_generated_rules)
         } else if prepared.generates {
-            place.above = above.of(doc, node);
+            place.around = above.of(doc, node);
             let questions = Questions::new(asker);
             let (generated, reached) = generated_styles(
                 doc,
@@ -4312,18 +4378,15 @@ fn element_style(
     is_root: bool,
     root_font_size: &mut f32,
     questions: &Questions<'_>,
-    candidates: &mut Vec<usize>,
+    candidates: &mut Vec<Ranks>,
 ) -> Cascaded {
     let Place {
-        node,
-        element: el,
-        top,
-        ..
+        node, element: el, ..
     } = *place;
     // (rang, spécificité, ordre, déclaration)
     let mut matched: Vec<Matched<'_>> = Vec::new();
     let mut order = 0u32;
-    prepared.agent.candidates(el, top, candidates);
+    prepared.agent.candidates(place, candidates);
     collect_matching(
         doc,
         place,
@@ -4370,10 +4433,10 @@ fn element_style(
         } else {
             continue;
         };
-        if role == Role::Member {
-            index.candidates(el, top, candidates);
-        } else {
-            candidates.clone_from(&index.all);
+        match role {
+            Role::Agent | Role::Member => index.candidates(place, candidates),
+            Role::Host => candidates.clone_from(&index.hosts),
+            Role::Slotted(_) => candidates.clone_from(&index.slotted),
         }
         collect_matching(
             doc,
@@ -4438,13 +4501,10 @@ fn generated_styles(
     style: &ComputedStyle,
     root_font_size: f32,
     questions: &Questions<'_>,
-    candidates: &mut Vec<usize>,
+    candidates: &mut Vec<Ranks>,
 ) -> ([Option<Arc<ComputedStyle>>; 3], bool) {
     let Place {
-        element: el,
-        top,
-        tree,
-        ..
+        element: el, tree, ..
     } = *place;
     let mut out = [None, None, None];
     let mut reached = false;
@@ -4455,7 +4515,7 @@ fn generated_styles(
         }
         let mut matched: Vec<Matched<'_>> = Vec::new();
         let mut order = 0u32;
-        prepared.agent_generated.candidates(el, top, candidates);
+        prepared.agent_generated.candidates(place, candidates);
         collect_matching(
             doc,
             place,
@@ -4471,7 +4531,7 @@ fn generated_styles(
             if sheet.scope != tree || index.all.is_empty() {
                 continue;
             }
-            index.candidates(el, top, candidates);
+            index.candidates(place, candidates);
             collect_matching(
                 doc,
                 place,
@@ -5412,5 +5472,77 @@ mod tests {
                 Some(TextAlign::WebkitCenter)
             );
         }
+    }
+
+    /// What an element tries, sorted by the names around it, holds all the
+    /// selectors that match it, and little else.
+    #[test]
+    fn candidates_are_all_that_match() {
+        const MORE: &str = ":root { top: 0 } * { top: 0 } .a, #x, p > .c, * > * { top: 0 }
+            :host { top: 0 } :host(.a) > p { top: 0 } ::slotted(.b) { top: 0 } .b::before, .b { top: 0 }
+            LI.a { top: 0 } svg > [VIEWBOX] { top: 0 } [xlink\\:href] { top: 0 } [*|href] { top: 0 }
+            foreignObject > .a { top: 0 } section > :is(p, .a > .b, #y, [title]) { top: 0 }";
+        const PAGE: &str = "<div class='a b' id=x data-x=1 lang=fr><p class=c title=t><b class='c  a'>x</b></p>
+            <ul class=b><li class=a>1<li class='a c'><span></span><i class=b title>z</i></ul>
+            <svg viewBox=1 class=b><g viewBox=2 xlink:href=u class=a></g><foreignObject><p class='a b'>v</p>
+            </foreignObject></svg><section class=a id=y><p class=b>s<p class=c><input class=a disabled required>
+            <b class=a><slot></slot></b></section><p class='a c'>t</p></div>";
+        let mut doc = rutilium_html::parse_document(PAGE);
+        let host = doc
+            .descendants(doc.root())
+            .find(|n| doc.element(*n).is_some_and(|el| el.name == "section"))
+            .expect("a section");
+        let inner: Vec<NodeId> = doc.children(host).skip(1).collect();
+        let shadow = doc.attach_shadow(host, true).expect("no shadow tree yet");
+        for node in inner {
+            doc.append_child(shadow, node);
+        }
+        let sheet = parse_stylesheet(&format!("{}{MORE}", crate::style_cache_tests::SHEET));
+        let (index, generated) = index_sheet(&sheet, VIEWPORT);
+        let (mut trees, mut above) = (Trees::default(), Above::default());
+        let (mut tried, mut matched, mut all) = (0, 0, 0);
+        let mut candidates = Vec::new();
+        for node in styled_nodes(&doc) {
+            let Some(mut place) = Place::of(&doc, node, &mut trees) else {
+                continue;
+            };
+            place.around = above.of(&doc, node);
+            let slot = place.slot;
+            let mut hosts = index.hosts.iter();
+            let mut slotted = index.slotted.iter();
+            index.candidates(&place, &mut candidates);
+            let mut plain = candidates.iter();
+            tried += candidates.len();
+            let mut other = Vec::new();
+            generated.candidates(&place, &mut other);
+            let mut other = other.iter();
+            for &rank in &index.all {
+                for (at, selector) in sheet.rules[rank].selectors.iter().enumerate() {
+                    all += 1;
+                    let this = |ranks: &Ranks| (ranks.0 as usize, ranks.1 as usize) == (rank, at);
+                    let before = selector.matches_pseudo(&doc, node, PseudoElement::Before)
+                        || selector.matches_pseudo(&doc, node, PseudoElement::After);
+                    let checks: [(bool, &mut std::slice::Iter<'_, Ranks>); 4] = [
+                        (selector.matches(&doc, node), &mut plain),
+                        (before, &mut other),
+                        (selector.matches_host(&doc, node), &mut hosts),
+                        (
+                            slot.is_some_and(|slot| selector.matches_slotted(&doc, node, slot)),
+                            &mut slotted,
+                        ),
+                    ];
+                    for (matches, ranks) in checks {
+                        // In the order of the sheet: each search goes on
+                        // from where the last one stopped.
+                        if matches {
+                            matched += 1;
+                            assert!(ranks.any(this), "rule {rank}, selector {at}, {node:?}");
+                        }
+                    }
+                }
+            }
+        }
+        assert!(matched > 200, "{matched}");
+        assert!(tried * 3 < all, "{tried} of {all}");
     }
 }
