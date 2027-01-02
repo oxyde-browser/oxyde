@@ -427,6 +427,8 @@ pub struct DisplayList {
     order: Vec<u32>,
     /// Images de fond disponibles pendant la peinture.
     backgrounds: BackgroundImages,
+    /// What filters may still add during the painting.
+    filter_budget: filter::Budget,
 }
 
 impl DisplayList {
@@ -1540,7 +1542,7 @@ fn paint_box(
     }
     if !filters.is_empty() {
         let mut group = list.items.split_off(filtered);
-        filter::apply(filters, style.color, &mut group);
+        filter::apply(filters, style.color, &mut group, &mut list.filter_budget);
         list.items.append(&mut group);
     }
     if translucent {

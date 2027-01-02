@@ -664,9 +664,9 @@ type Filters = [crate::filter::Filter<f32>];
 #[expect(clippy::option_option, reason = "`none` is a value of the property")]
 fn lerp_filter(a: Option<&Filters>, b: Option<&Filters>, t: f32) -> Option<Option<Arc<Filters>>> {
     use crate::filter::Filter;
-    let neutral = |function: &Filter<f32>| match *function {
+    let neutral = |function: &Filter<f32>| match function {
         Filter::Blur(_) => Filter::Blur(0.0),
-        Filter::Amount(kind, _) => Filter::Amount(kind, kind.neutral()),
+        Filter::Amount(kind, _) => Filter::Amount(*kind, kind.neutral()),
         Filter::HueRotate(_) => Filter::HueRotate(0.0),
         Filter::DropShadow { .. } => Filter::DropShadow {
             dx: 0.0,
@@ -674,19 +674,18 @@ fn lerp_filter(a: Option<&Filters>, b: Option<&Filters>, t: f32) -> Option<Optio
             blur: 0.0,
             color: Some(Color::TRANSPARENT),
         },
-        Filter::Reference => Filter::Reference,
+        Filter::Reference(_) => function.clone(),
     };
-    let (a, b): (Vec<_>, Vec<_>) = match (a, b) {
-        (None, None) => return Some(None),
-        (Some(a), None) => (a.to_vec(), a.iter().map(neutral).collect()),
-        (None, Some(b)) => (b.iter().map(neutral).collect(), b.to_vec()),
-        (Some(a), Some(b)) => (a.to_vec(), b.to_vec()),
-    };
-    if a.len() != b.len() {
-        return None;
+    if a.is_none() && b.is_none() {
+        return Some(None);
     }
+    // The shorter list is completed with functions that change nothing.
+    let mut a = a.map_or_else(Vec::new, <[_]>::to_vec);
+    let mut b = b.map_or_else(Vec::new, <[_]>::to_vec);
+    a.extend(b.iter().skip(a.len()).map(neutral).collect::<Vec<_>>());
+    b.extend(a.iter().skip(b.len()).map(neutral).collect::<Vec<_>>());
     let between = |(x, y): (&Filter<f32>, &Filter<f32>)| {
-        Some(match (*x, *y) {
+        Some(match (x.clone(), y.clone()) {
             (Filter::Blur(x), Filter::Blur(y)) => Filter::Blur(lerp(x, y, t).max(0.0)),
             (Filter::Amount(kind, x), Filter::Amount(other, y)) if kind == other => {
                 Filter::Amount(kind, lerp(x, y, t).max(0.0))
@@ -2142,5 +2141,20 @@ mod tests {
             ..spec
         };
         assert!(animator.add_script_animation(node, &bad, 0.0).is_err());
+    }
+
+    #[test]
+    fn the_shorter_list_of_filters_is_completed() {
+        use crate::filter::{Filter, FilterKind};
+        let short: Arc<Filters> = Arc::from([Filter::Blur(2.0)]);
+        let long: Arc<Filters> =
+            Arc::from([Filter::Blur(4.0), Filter::Amount(FilterKind::Invert, 1.0)]);
+        let half = [Filter::Blur(3.0), Filter::Amount(FilterKind::Invert, 0.5)];
+        for (from, to) in [(&short, &long), (&long, &short)] {
+            let between = lerp_filter(Some(from), Some(to), 0.5);
+            assert_eq!(between.flatten().as_deref(), Some(&half[..]));
+        }
+        let other: Arc<Filters> = Arc::from([Filter::HueRotate(1.0)]);
+        assert_eq!(lerp_filter(Some(&short), Some(&other), 0.5), None);
     }
 }

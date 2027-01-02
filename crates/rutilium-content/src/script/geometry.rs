@@ -790,8 +790,12 @@ fn filter_text(function: &brookite::Filter<f32>, text: Color) -> String {
             "drop-shadow({} {dx}px {dy}px {blur}px)",
             color(own.unwrap_or(text))
         ),
-        // The address is not kept.
-        Filter::Reference => "url(\"\")".to_owned(),
+        Filter::Reference(ref address) => {
+            format!(
+                "url(\"{}\")",
+                address.replace('\\', "\\\\").replace('"', "\\\"")
+            )
+        }
     }
 }
 

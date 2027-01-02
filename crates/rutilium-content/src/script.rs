@@ -809,10 +809,11 @@ fn css_name(property: &str) -> String {
             out.push(c);
         }
     }
-    if out == "css-float" {
-        "float".to_owned()
-    } else {
-        out
+    match out.as_str() {
+        "css-float" => "float".to_owned(),
+        // Another name of the same property.
+        "-webkit-filter" => "filter".to_owned(),
+        _ => out,
     }
 }
 

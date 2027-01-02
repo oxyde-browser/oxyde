@@ -1856,8 +1856,8 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                     Size::Px(px) => px,
                     _ => 0.0,
                 };
-                style.filter = (!list.is_empty())
-                    .then(|| list.iter().map(|function| function.map(px)).collect());
+                style.filter =
+                    (!list.is_empty()).then(|| list.iter().cloned().map(|f| f.map(px)).collect());
             }
         }
         Longhand::Transform => {

@@ -3,6 +3,8 @@
 //!
 //! LIMITS: `url()` references to SVG filters are accepted and have no effect.
 
+use std::sync::Arc;
+
 use crate::syntax::{Token, matching_close, trim};
 use crate::transform::{angle, number};
 use crate::values::{Color, Length, parse_length};
@@ -52,7 +54,7 @@ impl FilterKind {
 }
 
 /// One function of `filter`; `L` is the type of its lengths.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum Filter<L> {
     /// `blur()`: the standard deviation.
     Blur(L),
@@ -71,8 +73,8 @@ pub enum Filter<L> {
         /// Colour.
         color: Option<Color>,
     },
-    /// `url()`.
-    Reference,
+    /// `url()` and its address.
+    Reference(Arc<str>),
 }
 
 impl<L: Copy> Filter<L> {
@@ -93,7 +95,7 @@ impl<L: Copy> Filter<L> {
                 blur: convert(blur),
                 color,
             },
-            Self::Reference => Filter::Reference,
+            Self::Reference(address) => Filter::Reference(address),
         }
     }
 
@@ -186,7 +188,7 @@ impl<L: Copy> Filter<L> {
             Self::Amount(FilterKind::Opacity, _)
             | Self::Blur(_)
             | Self::DropShadow { .. }
-            | Self::Reference => return None,
+            | Self::Reference(_) => return None,
         })
     }
 }
@@ -231,8 +233,8 @@ pub fn parse_filter(tokens: &[Token]) -> Option<Vec<Filter<Length>>> {
                 at += 1;
                 continue;
             }
-            Token::Url(_) => {
-                out.push(Filter::Reference);
+            Token::Url(address) => {
+                out.push(Filter::Reference(Arc::from(address.trim())));
                 at += 1;
                 continue;
             }
@@ -282,6 +284,8 @@ fn parse_function(name: &str, inner: &[Token]) -> Option<Filter<Length>> {
             [token] => blur_radius(parse_length(token)?).map(Filter::Blur),
             _ => None,
         },
+        // `box-shadow` takes a fourth length.
+        "drop-shadow" if lengths(inner) > 3 => None,
         "drop-shadow" => match crate::background::parse_box_shadow(inner)?.as_slice() {
             [shadow] if !shadow.inset && shadow.spread == Length::Px(0.0) => {
                 Some(Filter::DropShadow {
@@ -293,9 +297,27 @@ fn parse_function(name: &str, inner: &[Token]) -> Option<Filter<Length>> {
             }
             _ => None,
         },
-        "url" => Some(Filter::Reference),
+        "url" => match inner {
+            [Token::Str(address)] => Some(Filter::Reference(Arc::from(address.as_str()))),
+            _ => None,
+        },
         _ => None,
     }
+}
+
+/// Number of lengths among the values of a shadow; a colour may have some
+/// between its parentheses.
+fn lengths(inner: &[Token]) -> usize {
+    let mut count = 0;
+    let mut at = 0;
+    while let Some(token) = inner.get(at) {
+        count += usize::from(parse_length(token).is_some());
+        at = match token {
+            Token::Function(_) => matching_close(inner, at),
+            _ => at,
+        } + 1;
+    }
+    count
 }
 
 /// A blur radius is neither negative nor a percentage.
@@ -338,6 +360,7 @@ mod tests {
             "blur(-1px)",
             "blur(10%)",
             "blur(1px, 2px)",
+            "drop-shadow(1px 2px 3px 0px red)",
             "invert(1) none",
             "drop-shadow(inset 1px 1px)",
         ] {

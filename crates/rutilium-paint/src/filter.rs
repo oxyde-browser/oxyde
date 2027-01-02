@@ -7,7 +7,8 @@
 //! beforehand, and a text is drawn several times around its place.
 //!
 //! LIMITS: the edge of a scrolled or hidden area is not blurred; `url()` has
-//! no effect; the content of a frame drawn by another process is left as it
+//! no effect; the letters of a very long blurred page stay sharp beyond a few
+//! thousand; the content of a frame drawn by another process is left as it
 //! is.
 
 use std::cell::RefCell;
@@ -27,6 +28,49 @@ const LONGEST: f32 = 1.0e4;
 /// Most pictures kept with their filter, and most bytes they take.
 const KEPT: usize = 64;
 const KEPT_BYTES: usize = 64 << 20;
+
+/// What the filters of one painting may still add to it. Shadows within
+/// shadows double what is drawn each time, and a blurred text is drawn many
+/// times: a page would fill the memory otherwise.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Budget {
+    /// Copies of items, a text counting for each of its glyphs,
+    /// a path for its length.
+    copies: usize,
+    /// Pixels of pictures made by filters.
+    pixels: usize,
+}
+
+impl Default for Budget {
+    fn default() -> Self {
+        // The renderer draws nothing at all beyond some 150,000 letters.
+        Self {
+            copies: 60_000,
+            pixels: 100_000_000,
+        }
+    }
+}
+
+/// Takes `wanted` from what is `left`, or nothing if there is not enough.
+fn take(left: &mut usize, wanted: usize) -> bool {
+    match left.checked_sub(wanted) {
+        Some(rest) => {
+            *left = rest;
+            true
+        }
+        None => false,
+    }
+}
+
+/// What a copy of `item` counts for.
+fn weight(item: &DisplayItem) -> usize {
+    match item {
+        DisplayItem::Glyphs(run) => 1 + run.glyphs.len(),
+        // A letter has about this many segments.
+        DisplayItem::Path { path, .. } => 1 + path.elements().len() / 16,
+        _ => 1,
+    }
+}
 
 /// What a filter does to one item.
 #[derive(Clone, Copy, Debug)]
@@ -49,13 +93,19 @@ pub(crate) fn opacity(filters: &[Filter<f32>]) -> f32 {
 }
 
 /// Applies `filters` to the items of a group, in order; `text` is the colour
-/// of a `drop-shadow()` that gives none.
-pub(crate) fn apply(filters: &[Filter<f32>], text: Color, items: &mut Vec<DisplayItem>) {
+/// of a `drop-shadow()` that gives none. A filter that `budget` does not
+/// allow has no effect.
+pub(crate) fn apply(
+    filters: &[Filter<f32>],
+    text: Color,
+    items: &mut Vec<DisplayItem>,
+    budget: &mut Budget,
+) {
     for filter in filters {
         match *filter {
             Filter::Blur(deviation) if deviation > 0.0 => {
                 let deviation = deviation.min(LONGEST);
-                *items = blur_all(std::mem::take(items), deviation);
+                *items = blur_all(std::mem::take(items), deviation, budget);
             }
             Filter::DropShadow {
                 dx,
@@ -64,7 +114,12 @@ pub(crate) fn apply(filters: &[Filter<f32>], text: Color, items: &mut Vec<Displa
                 color,
             } => {
                 let (tint, blur) = (color.unwrap_or(text), blur.min(LONGEST));
-                if tint.a == 0 {
+                if tint.a == 0
+                    || !take(
+                        &mut budget.copies,
+                        2 + items.iter().map(weight).sum::<usize>(),
+                    )
+                {
                     continue;
                 }
                 let mut shadow = Vec::new();
@@ -76,11 +131,11 @@ pub(crate) fn apply(filters: &[Filter<f32>], text: Color, items: &mut Vec<Displa
                         continue;
                     }
                     let mut item = item.clone();
-                    change(&mut item, Effect::Tint(tint));
+                    change(&mut item, Effect::Tint(tint), budget);
                     shadow.push(item);
                 }
                 if blur > 0.0 {
-                    shadow = blur_all(shadow, blur);
+                    shadow = blur_all(shadow, blur, budget);
                 }
                 let mut group = vec![DisplayItem::PushTransform {
                     matrix: [1.0, 0.0, 0.0, 1.0, dx, dy],
@@ -93,7 +148,7 @@ pub(crate) fn apply(filters: &[Filter<f32>], text: Color, items: &mut Vec<Displa
             _ => {
                 if let Some(matrix) = filter.color_matrix() {
                     for item in items.iter_mut() {
-                        change(item, Effect::Colors(matrix));
+                        change(item, Effect::Colors(matrix), budget);
                     }
                 }
             }
@@ -101,7 +156,7 @@ pub(crate) fn apply(filters: &[Filter<f32>], text: Color, items: &mut Vec<Displa
     }
 }
 
-fn change(item: &mut DisplayItem, effect: Effect) {
+fn change(item: &mut DisplayItem, effect: Effect, budget: &mut Budget) {
     let recolor = |color: &mut Color| *color = colored(*color, effect);
     match item {
         DisplayItem::Rect { color, .. }
@@ -122,7 +177,10 @@ fn change(item: &mut DisplayItem, effect: Effect) {
         }
         DisplayItem::Pattern { image, .. } | DisplayItem::Image { image, .. } => {
             let key = (image.data().data.id(), format!("{effect:?}"));
-            if let Some(changed) = kept(key, || Some(recolored(image, effect))) {
+            let pixels = image.width() as usize * image.height() as usize;
+            if take(&mut budget.pixels, pixels)
+                && let Some(changed) = kept(key, || Some(recolored(image, effect)))
+            {
                 *image = changed;
             }
         }
@@ -199,7 +257,22 @@ struct Together {
 /// The items that stand for `items` blurred. Shapes that touch one another
 /// are blurred as one: what is behind them would show through the seams
 /// otherwise.
-fn blur_all(items: Vec<DisplayItem>, deviation: f32) -> Vec<DisplayItem> {
+fn blur_all(items: Vec<DisplayItem>, deviation: f32, budget: &mut Budget) -> Vec<DisplayItem> {
+    // All the texts of a group look alike, as long as the budget allows it.
+    let written: usize = items
+        .iter()
+        .filter(|item| matches!(item, DisplayItem::Glyphs(_) | DisplayItem::Path { .. }))
+        .map(weight)
+        .sum();
+    let places = PLACES
+        .into_iter()
+        .find(|places| places.len() * places.len() * written <= budget.copies)
+        .unwrap_or(PLACES[1]);
+    let mut blur = Blur {
+        deviation,
+        places,
+        budget,
+    };
     let mut out = Vec::new();
     let mut run = Together::default();
     let mut items = items.into_iter().peekable();
@@ -214,27 +287,27 @@ fn blur_all(items: Vec<DisplayItem>, deviation: f32) -> Vec<DisplayItem> {
                 if matches!(items.peek(), Some(DisplayItem::PopClip)) {
                     items.next();
                     for item in waiting.drain(..) {
-                        run.add(item, Some((rect, radius)), deviation, &mut out);
+                        run.add(item, Some((rect, radius)), &mut blur, &mut out);
                     }
                 } else {
-                    run.finish(deviation, &mut out);
+                    run.finish(&mut blur, &mut out);
                     out.push(DisplayItem::PushClip { rect, radius });
                     for item in waiting.drain(..) {
-                        run.add(item, None, deviation, &mut out);
+                        run.add(item, None, &mut blur, &mut out);
                     }
                 }
             }
-            item if flat_place(&item).is_some() => run.add(item, None, deviation, &mut out),
+            item if flat_place(&item).is_some() => run.add(item, None, &mut blur, &mut out),
             DisplayItem::Glyphs(_) | DisplayItem::Path { .. } if run.whole.is_some() => {
                 run.over.push(item);
             }
             item => {
-                run.finish(deviation, &mut out);
-                out.extend(blur(item, deviation));
+                run.finish(&mut blur, &mut out);
+                out.extend(blur.item(item));
             }
         }
     }
-    run.finish(deviation, &mut out);
+    run.finish(&mut blur, &mut out);
     out
 }
 
@@ -243,7 +316,7 @@ impl Together {
         &mut self,
         item: DisplayItem,
         clip: Option<(Rect, Radii)>,
-        deviation: f32,
+        blur: &mut Blur<'_>,
         out: &mut Vec<DisplayItem>,
     ) {
         let Some(place) = flat_place(&item) else {
@@ -258,7 +331,7 @@ impl Together {
             || !self.whole.is_some_and(near)
             || self.over.iter().any(|item| is_in(item, place))
         {
-            self.finish(deviation, out);
+            self.finish(blur, out);
         }
         self.whole = Some(self.whole.map_or(place, |whole| {
             let (x, y) = (whole.x.min(place.x), whole.y.min(place.y));
@@ -273,7 +346,7 @@ impl Together {
     }
 
     /// Adds to `out` what stands for the shapes and what is over them.
-    fn finish(&mut self, deviation: f32, out: &mut Vec<DisplayItem>) {
+    fn finish(&mut self, blur: &mut Blur<'_>, out: &mut Vec<DisplayItem>) {
         let Self {
             shapes,
             whole,
@@ -299,18 +372,14 @@ impl Together {
         ] = &shapes[..]
             && !matches!(item, DisplayItem::Pattern { .. })
         {
-            out.extend(
-                shapes
-                    .into_iter()
-                    .flat_map(|flat| blur(flat.item, deviation)),
-            );
+            out.extend(shapes.into_iter().flat_map(|flat| blur.item(flat.item)));
         } else {
             let key: Vec<String> = shapes.iter().map(Flat::key).collect();
-            out.extend(blurred_shape(whole, deviation, &key, |x, y| {
+            out.extend(blur.shape(whole, &key, |x, y| {
                 color_at(&shapes, whole.x + x, whole.y + y)
             }));
         }
-        out.extend(over.into_iter().flat_map(|item| blur(item, deviation)));
+        out.extend(over.into_iter().flat_map(|item| blur.item(item)));
     }
 }
 
@@ -483,81 +552,159 @@ fn stroked(x: f32, y: f32, rect: Rect, width: f32, radius: Radii) -> bool {
     !hollow && inside(x, y, rect, radius)
 }
 
-/// The items that stand for `item` blurred.
-fn blur(mut item: DisplayItem, deviation: f32) -> Vec<DisplayItem> {
-    // `box-shadow` counts twice the standard deviation.
-    let added = 2.0 * deviation;
-    match &mut item {
-        DisplayItem::Rect {
-            rect,
-            color,
-            radius,
-        } => {
-            return vec![DisplayItem::Shadow {
-                rect: *rect,
-                radius: *radius,
-                blur: added,
-                color: *color,
-                hole: Rect::default(),
-                hole_radius: Radii::default(),
-            }];
-        }
-        DisplayItem::Shadow { blur, .. } | DisplayItem::InsetShadow { blur, .. } => {
-            *blur = blur.hypot(added);
-        }
-        DisplayItem::Gradient { rect, radius, fill } => {
-            let (rect, radius) = (*rect, *radius);
-            return blurred_shape(rect, deviation, &(radius, &*fill), |x, y| {
-                inside(x, y, rect, radius).then(|| gradient_color(fill, rect.x + x, rect.y + y))
-            });
-        }
-        DisplayItem::StrokeRect {
-            rect,
-            color,
-            width,
-            radius,
-        } => {
-            let (rect, radius, color, width) = (*rect, *radius, *color, *width);
-            return blurred_shape(rect, deviation, &(radius, color, width), |x, y| {
-                stroked(x, y, rect, width, radius).then_some(color)
-            });
-        }
-        DisplayItem::Glyphs(_) | DisplayItem::Path { .. } => return scattered(&item, deviation),
-        DisplayItem::Image { rect, image } => {
-            if !(rect.w > 0.0 && rect.h > 0.0) {
-                return vec![item];
-            }
-            let place = *rect;
-            let size = (place.w, place.h);
-            let (_, margin) = blur_grid(size, (image.width(), image.height()), deviation);
-            let key = (image.data().data.id(), format!("blur {deviation} {size:?}"));
-            if let Some(blurred) = kept(key, || blurred_image(image, size, deviation)) {
-                *image = blurred;
-                *rect = grown(place, margin);
-            }
-        }
-        _ => {}
-    }
-    vec![item]
-}
+/// Offsets in standard deviations, and weights of a Gaussian.
+type Places = &'static [(f32, f32)];
 
-/// A text or a path drawn faintly at several places around its own.
-fn scattered(item: &DisplayItem, deviation: f32) -> Vec<DisplayItem> {
-    // Offsets in standard deviations, and weights of a Gaussian.
-    const PLACES: [(f32, f32); 5] = [
+/// Places of the copies of a text across and down, the best first.
+const PLACES: [Places; 2] = [
+    &[
         (-1.6, 0.075),
         (-0.8, 0.235),
         (0.0, 0.38),
         (0.8, 0.235),
         (1.6, 0.075),
-    ];
+    ],
+    &[(-1.2, 0.3), (0.0, 0.4), (1.2, 0.3)],
+];
+
+/// How the items of a group are blurred.
+struct Blur<'a> {
+    deviation: f32,
+    /// Those of the copies of a text.
+    places: Places,
+    budget: &'a mut Budget,
+}
+
+impl Blur<'_> {
+    /// The items that stand for `item` blurred.
+    fn item(&mut self, mut item: DisplayItem) -> Vec<DisplayItem> {
+        let deviation = self.deviation;
+        // `box-shadow` counts twice the standard deviation.
+        let added = 2.0 * deviation;
+        match &mut item {
+            DisplayItem::Rect {
+                rect,
+                color,
+                radius,
+            } => {
+                return vec![DisplayItem::Shadow {
+                    rect: *rect,
+                    radius: *radius,
+                    blur: added,
+                    color: *color,
+                    hole: Rect::default(),
+                    hole_radius: Radii::default(),
+                }];
+            }
+            DisplayItem::Shadow { blur, .. } | DisplayItem::InsetShadow { blur, .. } => {
+                *blur = blur.hypot(added);
+            }
+            DisplayItem::Gradient { rect, radius, fill } => {
+                let (rect, radius) = (*rect, *radius);
+                return self.shape(rect, &(radius, &*fill), |x, y| {
+                    inside(x, y, rect, radius).then(|| gradient_color(fill, rect.x + x, rect.y + y))
+                });
+            }
+            DisplayItem::StrokeRect {
+                rect,
+                color,
+                width,
+                radius,
+            } => {
+                let (rect, radius, color, width) = (*rect, *radius, *color, *width);
+                return self.shape(rect, &(radius, color, width), |x, y| {
+                    stroked(x, y, rect, width, radius).then_some(color)
+                });
+            }
+            DisplayItem::Glyphs(_) | DisplayItem::Path { .. } => {
+                let copies = self.places.len().pow(2) * weight(&item);
+                return if take(&mut self.budget.copies, copies) {
+                    scattered(&item, deviation, self.places)
+                } else {
+                    vec![item]
+                };
+            }
+            DisplayItem::Image { rect, image } => {
+                if !(rect.w > 0.0 && rect.h > 0.0) {
+                    return vec![item];
+                }
+                let place = *rect;
+                let size = (place.w, place.h);
+                let (grid, margin) = blur_grid(size, (image.width(), image.height()), deviation);
+                let key = (image.data().data.id(), format!("blur {deviation} {size:?}"));
+                if take(&mut self.budget.pixels, grid.0 * grid.1)
+                    && let Some(blurred) = kept(key, || blurred_image(image, size, deviation))
+                {
+                    *image = blurred;
+                    *rect = grown(place, margin);
+                }
+            }
+            _ => {}
+        }
+        vec![item]
+    }
+
+    /// What `color` draws in `rect`, blurred; `key` tells it from another shape.
+    /// Nothing if the budget does not allow it.
+    fn shape(
+        &mut self,
+        rect: Rect,
+        key: &impl std::fmt::Debug,
+        color: impl Fn(f32, f32) -> Option<Color>,
+    ) -> Vec<DisplayItem> {
+        if !(rect.w > 0.0 && rect.h > 0.0) {
+            return Vec::new();
+        }
+        let deviation = self.deviation;
+        let size = (rect.w, rect.h);
+        let (grid, margin) = blur_grid(size, (1024, 1024), deviation);
+        if !take(&mut self.budget.pixels, grid.0 * grid.1) {
+            return Vec::new();
+        }
+        // Several points in each pixel: a border may be thinner. A large picture
+        // has small pixels.
+        let points = if grid.0 * grid.1 > 1 << 17 { 2 } else { 4 };
+        // No picture has the number zero.
+        let key = (0, format!("{rect:?} {deviation} {key:?}"));
+        let image = kept(key, || {
+            blurred(size, grid, deviation, |column, row| {
+                let mut sum = [0.0_f32; 4];
+                for point in 0..points * points {
+                    let along = |index: usize, part: usize, side: usize, length: f32| {
+                        (real(index) + (real(part) + 0.5) / real(points)) / real(side) * length
+                    };
+                    let x = along(column, point % points, grid.0, rect.w);
+                    let y = along(row, point / points, grid.1, rect.h);
+                    if let Some(Color { r, g, b, a }) = color(x, y) {
+                        let alpha = f32::from(a) / 255.0;
+                        sum[0] += f32::from(r) * alpha;
+                        sum[1] += f32::from(g) * alpha;
+                        sum[2] += f32::from(b) * alpha;
+                        sum[3] += f32::from(a);
+                    }
+                }
+                sum.map(|channel| channel / real(points * points))
+            })
+        });
+        image
+            .map(|image| DisplayItem::Image {
+                rect: grown(rect, margin),
+                image,
+            })
+            .into_iter()
+            .collect()
+    }
+}
+
+/// A text or a path drawn faintly at several places around its own.
+fn scattered(item: &DisplayItem, deviation: f32, places: Places) -> Vec<DisplayItem> {
     // Nothing is left of letters smaller than the blur.
     if matches!(item, DisplayItem::Glyphs(run) if run.size < deviation) {
         return Vec::new();
     }
     let mut out = Vec::new();
-    for (column, across) in PLACES {
-        for (row, down) in PLACES {
+    for &(column, across) in places {
+        for &(row, down) in places {
             let (dx, dy) = (column * deviation, row * deviation);
             let mut copy = item.clone();
             let color = match &mut copy {
@@ -695,52 +842,6 @@ fn blurred_image(image: &Image, size: (f32, f32), deviation: f32) -> Option<Imag
         }
         sum.map(|channel| channel / seen)
     })
-}
-
-/// What `color` draws in `rect`, blurred; `key` tells it from another shape.
-fn blurred_shape(
-    rect: Rect,
-    deviation: f32,
-    key: &impl std::fmt::Debug,
-    color: impl Fn(f32, f32) -> Option<Color>,
-) -> Vec<DisplayItem> {
-    if !(rect.w > 0.0 && rect.h > 0.0) {
-        return Vec::new();
-    }
-    let size = (rect.w, rect.h);
-    let (grid, margin) = blur_grid(size, (1024, 1024), deviation);
-    // Several points in each pixel: a border may be thinner. A large picture
-    // has small pixels.
-    let points = if grid.0 * grid.1 > 1 << 17 { 2 } else { 4 };
-    // No picture has the number zero.
-    let key = (0, format!("{rect:?} {deviation} {key:?}"));
-    let image = kept(key, || {
-        blurred(size, grid, deviation, |column, row| {
-            let mut sum = [0.0_f32; 4];
-            for point in 0..points * points {
-                let along = |index: usize, part: usize, side: usize, length: f32| {
-                    (real(index) + (real(part) + 0.5) / real(points)) / real(side) * length
-                };
-                let x = along(column, point % points, grid.0, rect.w);
-                let y = along(row, point / points, grid.1, rect.h);
-                if let Some(Color { r, g, b, a }) = color(x, y) {
-                    let alpha = f32::from(a) / 255.0;
-                    sum[0] += f32::from(r) * alpha;
-                    sum[1] += f32::from(g) * alpha;
-                    sum[2] += f32::from(b) * alpha;
-                    sum[3] += f32::from(a);
-                }
-            }
-            sum.map(|channel| channel / real(points * points))
-        })
-    });
-    image
-        .map(|image| DisplayItem::Image {
-            rect: grown(rect, margin),
-            image,
-        })
-        .into_iter()
-        .collect()
 }
 
 /// Whether the point (`x`, `y`), from the corner of `rect`, is not cut off by
@@ -902,6 +1003,7 @@ fn real(value: usize) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::BezPath;
 
     const RED: Color = Color::rgb(255, 0, 0);
 
@@ -931,7 +1033,12 @@ mod tests {
             radius: Radii::default(),
         };
         let mut items = vec![at(0.0), at(50.0), at(300.0)];
-        apply(&[Filter::Blur(5.0)], RED, &mut items);
+        apply(
+            &[Filter::Blur(5.0)],
+            RED,
+            &mut items,
+            &mut Budget::default(),
+        );
         let [
             DisplayItem::Image { rect, image },
             DisplayItem::Shadow { .. },
@@ -963,7 +1070,12 @@ mod tests {
             square(RED),
             DisplayItem::PopClip,
         ];
-        apply(&[Filter::Blur(2.0)], RED, &mut items);
+        apply(
+            &[Filter::Blur(2.0)],
+            RED,
+            &mut items,
+            &mut Budget::default(),
+        );
         let [DisplayItem::Image { rect, .. }] = &items[..] else {
             panic!("{items:?}");
         };
@@ -979,7 +1091,12 @@ mod tests {
             blur: 0.0,
             color: None,
         };
-        apply(&[shadow], Color::rgb(1, 2, 3), &mut items);
+        apply(
+            &[shadow],
+            Color::rgb(1, 2, 3),
+            &mut items,
+            &mut Budget::default(),
+        );
         let [
             DisplayItem::PushTransform { matrix },
             DisplayItem::Rect { color: under, .. },
@@ -1008,7 +1125,12 @@ mod tests {
                 rect,
                 image: image.clone(),
             }];
-            apply(&[Filter::Blur(4.0)], Color::BLACK, &mut items);
+            apply(
+                &[Filter::Blur(4.0)],
+                Color::BLACK,
+                &mut items,
+                &mut Budget::default(),
+            );
             match items.as_slice() {
                 [DisplayItem::Image { rect, image }] => (*rect, image.clone()),
                 other => panic!("{other:?}"),
@@ -1042,12 +1164,53 @@ mod tests {
                     width: 1.0,
                     radius: Radii::default(),
                 }];
-                apply(&[Filter::Blur(deviation)], RED, &mut items);
+                apply(
+                    &[Filter::Blur(deviation)],
+                    RED,
+                    &mut items,
+                    &mut Budget::default(),
+                );
                 let [DisplayItem::Image { image, .. }] = items.as_slice() else {
                     panic!("{items:?}");
                 };
                 assert!(u64::from(image.width()) * u64::from(image.height()) < 8_000_000);
             }
         }
+    }
+
+    #[test]
+    fn shadows_of_shadows_stay_within_the_budget() {
+        let shadow = Filter::DropShadow {
+            dx: 1.0,
+            dy: 1.0,
+            blur: 0.0,
+            color: Some(RED),
+        };
+        let mut items = vec![square(RED)];
+        let mut budget = Budget::default();
+        apply(&vec![shadow; 40], RED, &mut items, &mut budget);
+        assert!(items.len() > 1_000);
+        assert!(items.len() <= Budget::default().copies + 1);
+    }
+
+    #[test]
+    fn long_texts_are_blurred_within_the_budget() {
+        let letter = DisplayItem::Path {
+            path: BezPath::new(),
+            x: 0.0,
+            y: 0.0,
+            color: Color::BLACK,
+            stroke: None,
+        };
+        let drawn = |count: usize| {
+            let mut items = vec![letter.clone(); count];
+            let mut budget = Budget::default();
+            apply(&[Filter::Blur(2.0)], RED, &mut items, &mut budget);
+            items.len()
+        };
+        assert_eq!(drawn(4), 100);
+        // Fewer copies of each, then none: the letters themselves stay.
+        assert_eq!(drawn(5_000), 45_000);
+        assert_eq!(drawn(50_000), 50_000 + Budget::default().copies / 9 * 8);
     }
 }
