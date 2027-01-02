@@ -2716,6 +2716,112 @@ fn garbage_collection_runs_under_native_functions() {
     assert_eq!(run(&mut vm, "read().v[0] + a[0].v[0]"), "8");
 }
 
+/// Functions that only pass a call on do not hold the collector back, even
+/// one inside the other and when what is to be freed is older than the
+/// innermost one.
+#[test]
+fn garbage_collection_runs_under_forwarded_calls() {
+    fn live(vm: &mut Vm, _: &Value, _: &[Value]) -> crate::vm::JsResult {
+        Ok(Value::Number(f64::from(
+            u32::try_from(vm.live_objects()).unwrap_or(u32::MAX),
+        )))
+    }
+    let mut vm = Vm::new();
+    let live = vm.new_function("live", 0, live);
+    let global = vm.global();
+    vm.define_hidden(global, "live", Value::Object(live));
+    let run = |vm: &mut Vm, source: &str| {
+        let value = vm.eval(source).expect("valid script");
+        vm.display(&value)
+    };
+    // Each level makes too little garbage for a collection of its own.
+    for (pass, inside) in [
+        ("f.call(null)", 0),
+        ("f.apply(null, [])", 0),
+        ("f.apply(null, arguments)", 0),
+        ("f.bind(null)()", 0),
+        ("f.call.call(f, null)", 0),
+        ("new Promise(f)", 0),
+        ("new Promise(f)", 1),
+    ] {
+        let source = format!(
+            "var most = 0, depth = 0;
+             function f() {{
+                 for (let i = 0; i < 3000; i++) ({{ i, a: [i] }});
+                 most = Math.max(most, live());
+                 if (++depth < 40) {pass};
+             }}
+             if ({inside}) [0].map(f); else f();
+             depth + ' ' + (most < 40000)"
+        );
+        vm.collect_garbage();
+        let result = run(&mut vm, &source);
+        assert_eq!(result, "40 true", "{pass} {}", run(&mut vm, "most"));
+    }
+    // Each turn of a loop makes too little garbage for a collection of its
+    // own, but the next ones free it.
+    for (source, kept) in [
+        ("list.forEach(turn)", 0),
+        ("list.reduce((all, i) => turn(i), null).v[0]", 39),
+        ("list.some(i => void turn(i))", 0),
+        ("list.forEach(turn.bind(null))", 0),
+        ("list.map(turn).filter((o, i) => o.v[0] === i).length", 40),
+        ("[...[{}].map(() => list.map(turn))[0]].filter(o => o.v).length", 40),
+        ("new Map(list.map(i => [i, i])).forEach(i => turn(i))", 0),
+        ("new Set(list).forEach(i => turn(i))", 0),
+        // Elements that exist nowhere but in the loop.
+        (
+            "const from = { length: 40, seen: 0 };
+             for (const i of list) Object.defineProperty(from, i, { get: () => ({ v: [i] }) });
+             Array.prototype.filter.call(from, function (o) { 'use strict'; o = null; return turn(0); })
+                 .filter((o, i) => o.v[0] === i).length",
+            40,
+        ),
+    ] {
+        let source = format!(
+            "{{ most = 0;
+             const list = Array.from({{ length: 40 }}, (_, i) => i);
+             const turn = n => {{
+                 const o = {{ v: [n] }};
+                 for (let i = 0; i < 3000; i++) ({{ i, a: [i] }});
+                 most = Math.max(most, live());
+                 return o;
+             }};
+             globalThis.result = (() => {{ {} }})() || 0; }}
+             result + ' ' + (most < 40000)",
+            match source.rsplit_once(";\n") {
+                Some((first, last)) => format!("{first}; return {last}"),
+                None => format!("return {source}"),
+            }
+        );
+        let wanted = format!("{kept} true");
+        vm.collect_garbage();
+        let result = run(&mut vm, &source);
+        assert_eq!(result, wanted, "{source} {}", run(&mut vm, "most"));
+    }
+    // What the waiting calls give, keep or throw is untouched.
+    let source = "
+        const burn = n => { for (let i = 0; i < n; i++) ({ i, a: [i] }); };
+        function g(a) { const o = { v: [a.w] }; burn(20000); return [this.t, o.v[0], arguments.length]; }
+        const r = [g.call({ t: 1 }, { w: 2 }), g.apply({ t: 3 }, [{ w: 4 }, 0]), g.bind({ t: 5 }, { w: 6 })(7, 8)];
+        const p = new Promise(ok => { burn(20000); ok({ v: [9] }); });
+        const q = new Promise(() => { burn(20000); throw { v: [10] }; });
+        const k = new Promise((ok, no) => { new Promise(() => burn(20000)); no({ v: [11] }); });
+        let out = [];
+        p.then(x => out.push(x.v[0])); q.catch(x => out.push(x.v[0])); k.catch(x => out.push(x.v[0]));
+        const errors = [() => g.call.call(1), () => new Promise(1), () => (class {}).call({}),
+            () => { const a = [Function.prototype.apply]; a[1] = a; a[0].apply(a[0], a); },
+            () => { (function h() { h.call(); })(); }, () => { (function h() { new Promise(h); return h; })().x.y; }]
+            .map(f => { try { f(); return 'none'; } catch (e) { return e.name; } });
+        r.join('|') + ' ' + errors";
+    assert_eq!(
+        run(&mut vm, source),
+        "1,2,1|3,4,2|5,6,3 TypeError,TypeError,TypeError,RangeError,RangeError,TypeError"
+    );
+    vm.run_microtasks();
+    assert_eq!(run(&mut vm, "out.sort((a, b) => a - b).join()"), "9,10,11");
+}
+
 #[test]
 fn runaway_scripts_are_interrupted() {
     let mut vm = Vm::new();

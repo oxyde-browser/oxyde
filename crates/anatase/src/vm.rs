@@ -62,6 +62,9 @@ pub(crate) enum CoOutcome {
 
 /// Profondeur maximale de la pile d'appels JavaScript.
 const MAX_FRAMES: usize = 10_000;
+/// How many functions that only pass a call on are followed in a row.
+const MAX_FORWARDS: usize = 64;
+
 /// Profondeur maximale de réentrance native → JavaScript, on a thread
 /// whose stack size is unknown (see `Vm::enter_native`).
 const MAX_NATIVE_DEPTH: usize = 120;
@@ -401,6 +404,14 @@ pub struct Vm {
     /// La fonction `eval` d'origine : un appel écrit `eval(…)` qui la
     /// désigne est un « eval direct ».
     pub(crate) eval_function: Option<ObjId>,
+    /// The original `Function.prototype.call` and `apply`: from a script,
+    /// what they call runs in the same loop (see [`Vm::forwarded`]).
+    pub(crate) forwarders: Option<(ObjId, ObjId)>,
+    /// Objects that a native function keeps while it waits for a script,
+    /// when it lets the garbage collector run (see [`Vm::run_rooted`]).
+    held: Vec<Value>,
+    /// How many of the native calls in progress do.
+    rooted_depth: usize,
     /// Racines déclarées par l'hôte (écouteurs, minuteurs…).
     roots: Vec<Value>,
     /// Objets gardés tant qu'un script les a modifiés
@@ -500,6 +511,7 @@ pub(crate) struct RealmState {
     promise_ctor: Option<ObjId>,
     array_ctor: Option<ObjId>,
     eval_function: Option<ObjId>,
+    forwarders: Option<(ObjId, ObjId)>,
     /// Modules loaded in this realm: a module is evaluated once per realm,
     /// and its namespace never reaches the code of another.
     modules: IndexMap<JsStr, crate::module::ModuleRecord>,
@@ -558,6 +570,8 @@ impl RealmState {
             self.promise_ctor,
             self.array_ctor,
             self.eval_function,
+            self.forwarders.map(|(call, _)| call),
+            self.forwarders.map(|(_, apply)| apply),
         ];
         out.extend(singles.into_iter().flatten().map(Value::Object));
         if let Some((iterator, next)) = self.iteration_intrinsics {
@@ -760,6 +774,9 @@ impl Vm {
             self_hosted: Vec::new(),
             array_ctor: None,
             eval_function: None,
+            forwarders: None,
+            held: Vec::new(),
+            rooted_depth: 0,
             roots: Vec::new(),
             conditional_roots: Vec::new(),
             async_waits: Vec::new(),
@@ -1033,6 +1050,7 @@ impl Vm {
             promise_ctor: None,
             array_ctor: None,
             eval_function: None,
+            forwarders: None,
             modules: IndexMap::new(),
             deferred_namespaces: std::collections::HashMap::new(),
         }));
@@ -1091,6 +1109,7 @@ impl Vm {
         std::mem::swap(&mut self.promise_ctor, &mut state.promise_ctor);
         std::mem::swap(&mut self.array_ctor, &mut state.array_ctor);
         std::mem::swap(&mut self.eval_function, &mut state.eval_function);
+        std::mem::swap(&mut self.forwarders, &mut state.forwarders);
         std::mem::swap(&mut self.modules, &mut state.modules);
         std::mem::swap(
             &mut self.deferred_namespaces,
@@ -1199,6 +1218,21 @@ impl Vm {
             .chain(self.stack.iter().cloned())
             .chain(frame_values)
             .chain(self.roots.iter().cloned())
+            .chain(self.held.iter().cloned())
+            .chain(
+                // A page can delete every name that leads to these.
+                [
+                    self.has_instance_function,
+                    self.promise_ctor,
+                    self.array_ctor,
+                    self.eval_function,
+                    self.forwarders.map(|(call, _)| call),
+                    self.forwarders.map(|(_, apply)| apply),
+                ]
+                .into_iter()
+                .flatten()
+                .map(Value::Object),
+            )
             .chain(self.async_waits.iter().map(|w| Value::Object(w.promise)))
             .chain(job_values)
             .chain(self.rejections.iter().map(|id| Value::Object(*id)))
@@ -1388,11 +1422,9 @@ impl Vm {
             } else {
                 &*proto.name
             };
-            let position = proto.source.as_ref().and_then(|span| {
-                let before = span.text.get(..span.start)?;
-                let line = before.iter().filter(|c| **c == '\n').count() + 1;
-                let column = before.iter().rev().take_while(|c| **c != '\n').count() + 1;
-                Some(format!(" [{line}:{column}]"))
+            let position = proto.source.as_ref().map(|span| {
+                let (line, column) = span.text.position(span.start);
+                format!(" [{line}:{column}]")
             });
             format!(" (in {name}{})", position.unwrap_or_default())
         });
@@ -2265,6 +2297,163 @@ impl Vm {
         result
     }
 
+    /// Runs the frame just pushed, for a native function called by the loop
+    /// itself and that keeps no object but those of `held`. The collector
+    /// then goes on as if that function were not there, with what it may
+    /// free unchanged: waiting for the innermost function that does keep
+    /// some could take the whole life of a page whose scripts nest.
+    fn run_rooted(&mut self, depth: usize) -> JsResult {
+        if let Err(thrown) = self.enter_native() {
+            while self.frames.len() > depth {
+                self.pop_frame();
+            }
+            return Err(thrown);
+        }
+        self.rooted_depth += 1;
+        let result = self.run(depth);
+        self.rooted_depth -= 1;
+        self.native_depth -= 1;
+        result
+    }
+
+    /// Runs `work`, the loop of a native function that calls a script again
+    /// and again with [`Vm::call_repeated`]. The collector may free all that
+    /// was made since the loop began, whatever the turn: the garbage of a
+    /// turn does not wait for the end of the last one. Older objects count
+    /// as in use, so `work` may keep them; an object made since and kept from
+    /// one turn to the next must be given to [`Vm::hold`].
+    pub(crate) fn repeat<T>(&mut self, work: impl FnOnce(&mut Self) -> T) -> T {
+        let held = self.held.len();
+        let around = self.heap.enter_run();
+        let result = work(self);
+        self.heap.leave_run(around);
+        self.held.truncate(held);
+        result
+    }
+
+    /// Keeps `value` in use until the loop around ends (see [`Vm::repeat`]).
+    pub(crate) fn hold(&mut self, value: &Value) {
+        if matches!(value, Value::Object(_)) {
+            self.held.push(value.clone());
+        }
+    }
+
+    /// Same as [`Vm::call_repeated`], for a caller that uses `kept` after.
+    pub(crate) fn call_keeping(
+        &mut self,
+        kept: &Value,
+        callee: &Value,
+        this: &Value,
+        args: Vec<Value>,
+    ) -> JsResult {
+        let held = self.held.len();
+        self.hold(kept);
+        let result = self.call_repeated(callee, this, args);
+        self.held.truncate(held);
+        result
+    }
+
+    /// Same as [`Vm::call`], for one turn of [`Vm::repeat`].
+    pub(crate) fn call_repeated(
+        &mut self,
+        callee: &Value,
+        this: &Value,
+        args: Vec<Value>,
+    ) -> JsResult {
+        let mut next = Some((callee.clone(), this.clone(), args));
+        for _ in 0..MAX_FORWARDS {
+            let Some((callee, this, args)) = next.take() else {
+                break;
+            };
+            if let Some(id) = callee.as_object()
+                && matches!(&self.heap.get(id).kind, Kind::Closure(c) if !c.proto.is_coroutine())
+            {
+                let depth = self.frames.len();
+                self.push_frame(id, this, args, Value::Undefined, None, false)?;
+                if let Err(thrown) = self.enter_native() {
+                    self.pop_frame();
+                    return Err(thrown);
+                }
+                let result = self.run(depth);
+                self.native_depth -= 1;
+                return result;
+            }
+            next = self.forwarded(&callee, &this, &args)?;
+            if next.is_none() {
+                return self.call(&callee, &this, &args);
+            }
+        }
+        match next {
+            Some((callee, this, args)) => self.call(&callee, &this, &args),
+            None => Ok(Value::Undefined),
+        }
+    }
+
+    /// The function that `callee` only passes a call on to, with its `this`
+    /// and its arguments: `callee` is the original `call` or `apply`, or a
+    /// bound function. `None` for the others.
+    fn forwarded(
+        &mut self,
+        callee: &Value,
+        this: &Value,
+        args: &[Value],
+    ) -> JsResult<Option<(Value, Value, Vec<Value>)>> {
+        let Some(id) = callee.as_object() else {
+            return Ok(None);
+        };
+        if let Kind::Bound {
+            target,
+            this: bound_this,
+            args: bound_args,
+        } = &self.heap.get(id).kind
+        {
+            let mut all = Vec::with_capacity(bound_args.len() + args.len());
+            all.extend_from_slice(bound_args);
+            all.extend_from_slice(args);
+            return Ok(Some((Value::Object(*target), bound_this.clone(), all)));
+        }
+        let Some((call, apply)) = self.forwarders else {
+            return Ok(None);
+        };
+        if (id != call && id != apply) || !crate::builtins::is_callable(self, this) {
+            return Ok(None);
+        }
+        let list = if id == call {
+            args.get(1..).unwrap_or_default().to_vec()
+        } else {
+            crate::builtins::apply_list(self, args)?
+        };
+        let receiver = args.first().cloned().unwrap_or(Value::Undefined);
+        Ok(Some((this.clone(), receiver, list)))
+    }
+
+    /// `new Promise(executor)` written in a script, if `executor` is an
+    /// ordinary function: it runs without holding the collector back, since
+    /// scripts that wait for one another nest these calls deeply.
+    fn promise_from_loop(&mut self, executor: ObjId) -> JsResult {
+        let promise = self.new_promise();
+        let (resolve, reject) = self.resolvers(promise);
+        let held = self.held.len();
+        self.held.extend([Value::Object(promise), reject.clone()]);
+        let depth = self.frames.len();
+        let args = vec![resolve, reject.clone()];
+        let result = self
+            .push_frame(
+                executor,
+                Value::Undefined,
+                args,
+                Value::Undefined,
+                None,
+                false,
+            )
+            .and_then(|()| self.run_rooted(depth));
+        self.held.truncate(held);
+        if let Err(thrown) = result {
+            self.call(&reject, &Value::Undefined, &[thrown])?;
+        }
+        Ok(Value::Object(promise))
+    }
+
     /// Royaume d'une fonction (ECMA-262 §7.3.24) : celui de la cible pour une
     /// fonction liée ou un mandataire.
     pub(crate) fn function_realm(&mut self, function: &Value) -> JsResult<u16> {
@@ -2450,13 +2639,22 @@ impl Vm {
         this: Value,
         args: Vec<Value>,
     ) -> JsResult<()> {
+        let (mut callee, mut this, mut args) = (callee.clone(), this, args);
+        // A list that holds itself can make `apply` call itself without end:
+        // past the bound, native calls have their own.
+        for _ in 0..MAX_FORWARDS {
+            let Some(next) = self.forwarded(&callee, &this, &args)? else {
+                break;
+            };
+            (callee, this, args) = next;
+        }
         if let Some(id) = callee.as_object()
             && matches!(&self.heap.get(id).kind, Kind::Closure(c) if !c.proto.is_coroutine())
         {
             let ret = self.base() + usize::from(dst);
             return self.push_frame(id, this, args, Value::Undefined, Some(ret), false);
         }
-        let result = self.call(callee, &this, &args)?;
+        let result = self.call(&callee, &this, &args)?;
         self.set_reg(dst, result);
         Ok(())
     }
@@ -2486,7 +2684,17 @@ impl Vm {
             let ret = self.base() + usize::from(dst);
             return self.push_frame(id, this, args, callee.clone(), Some(ret), true);
         }
-        let value = self.construct(callee, &args, callee)?;
+        let executor = args.first().and_then(Value::as_object).filter(
+            |id| matches!(&self.heap.get(*id).kind, Kind::Closure(c) if !c.proto.is_coroutine()),
+        );
+        let value = match executor {
+            Some(executor)
+                if callee.as_object().is_some() && callee.as_object() == self.promise_ctor =>
+            {
+                self.promise_from_loop(executor)?
+            }
+            _ => self.construct(callee, &args, callee)?,
+        };
         self.set_reg(dst, value);
         Ok(())
     }
@@ -3020,11 +3228,9 @@ impl Vm {
                 } else {
                     &*proto.name
                 };
-                let position = proto.source.as_ref().and_then(|span| {
-                    let before = span.text.get(..span.start)?;
-                    let line = before.iter().filter(|c| **c == '\n').count() + 1;
-                    let column = before.iter().rev().take_while(|c| **c != '\n').count() + 1;
-                    Some(format!(" [{line}:{column}]"))
+                let position = proto.source.as_ref().map(|span| {
+                    let (line, column) = span.text.position(span.start);
+                    format!(" [{line}:{column}]")
                 });
                 format!("{name}{}", position.unwrap_or_default())
             })
@@ -3083,9 +3289,9 @@ impl Vm {
             self.run_simple_ops();
             self.watch_long_script();
             if self.heap.should_collect()
-                && (self.native_depth == 0 || self.heap.should_collect_young())
+                && (self.native_depth == self.rooted_depth || self.heap.should_collect_young())
             {
-                self.collect(self.native_depth > 0);
+                self.collect(self.native_depth != self.rooted_depth);
             }
             self.tick(1)?;
             let Some(frame) = self.frames.last_mut() else {
@@ -4064,6 +4270,9 @@ impl Vm {
                     } else if argc <= 2
                         && let Value::Object(id) = &callee
                         && matches!(self.heap.get(*id).kind, Kind::Native { .. })
+                        && !self
+                            .forwarders
+                            .is_some_and(|(call, apply)| *id == call || *id == apply)
                     {
                         // Most built-in functions are called with two
                         // arguments or less: no list to allocate for them.

@@ -259,7 +259,7 @@ impl Vm {
 
     /// Fonctions `resolve` et `reject` d'une promesse ; seul le premier appel
     /// à l'une des deux a un effet.
-    fn resolvers(&mut self, promise: ObjId) -> (Value, Value) {
+    pub(crate) fn resolvers(&mut self, promise: ObjId) -> (Value, Value) {
         let flag = self
             .heap
             .alloc(Object::new(None, Kind::Primitive(Value::Bool(false))));

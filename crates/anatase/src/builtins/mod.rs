@@ -952,11 +952,16 @@ fn function_call(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
 
 fn function_apply(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let func = callable(vm, this)?;
-    let list = match arg(args, 1) {
-        Value::Undefined | Value::Null | Value::Hole => Vec::new(),
-        other => array_like_to_vec(vm, &other)?,
-    };
+    let list = apply_list(vm, args)?;
     vm.call(&func, &arg(args, 0), &list)
+}
+
+/// The arguments that `apply`, called with `args`, passes on.
+pub(crate) fn apply_list(vm: &mut Vm, args: &[Value]) -> JsResult<Vec<Value>> {
+    match arg(args, 1) {
+        Value::Undefined | Value::Null | Value::Hole => Ok(Vec::new()),
+        other => array_like_to_vec(vm, &other),
+    }
 }
 
 /// Éléments d'un objet « de type tableau » (`length` et index).
@@ -1109,6 +1114,11 @@ fn install_function(vm: &mut Vm) {
     constructor(vm, "Function", 1, function_ctor, proto);
     vm.define_method(proto, "call", 1, function_call);
     vm.define_method(proto, "apply", 2, function_apply);
+    let own = |name: &str| match &vm.heap.get(proto).props.get(name)?.slot {
+        Slot::Data(value) => value.as_object(),
+        Slot::Accessor { .. } => None,
+    };
+    vm.forwarders = own("call").zip(own("apply"));
     vm.define_method(proto, "bind", 1, function_bind);
     vm.define_method(proto, "toString", 0, function_to_string);
     vm.heap.get_mut(proto).kind = Kind::Native {

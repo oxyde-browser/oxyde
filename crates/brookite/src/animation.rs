@@ -276,6 +276,7 @@ pub fn parse_keyframes(prelude: &[Token], body: &[Token]) -> Option<Keyframes> {
         };
         let close = matching_close(body, open);
         let declarations = parse_declarations(body.get(open + 1..close).unwrap_or(&[]));
+        let declarations = crate::properties::spell_out(declarations);
         let selectors = body.get(at..open).unwrap_or(&[]);
         let offsets: Option<Vec<f32>> = split_top_level(selectors, &Token::Comma)
             .into_iter()
@@ -1542,7 +1543,7 @@ impl Animator {
                 }
                 let mut longhands = self.longhands_of(name);
                 if name == "all" && cycled(&spec.discrete, index, false) {
-                    longhands = crate::properties::all_longhands();
+                    longhands = crate::properties::all_longhands().to_vec();
                     longhands.retain(|longhand| !is_still(*longhand));
                 }
                 for property in longhands {
