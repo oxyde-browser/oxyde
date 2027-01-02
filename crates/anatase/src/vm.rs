@@ -4242,6 +4242,18 @@ impl Vm {
                 } => {
                     let callee_reg = callee;
                     let (callee, this) = (self.reg(callee), self.reg(this));
+                    // `f.call(x, …)` is a call of `f`: the registers that hold
+                    // its receiver and its arguments follow one another.
+                    let (mut callee, mut this, mut first, mut argc) = (callee, this, first, argc);
+                    if argc > 0
+                        && callee.as_object().is_some()
+                        && callee.as_object() == self.forwarders.map(|(call, _)| call)
+                        && crate::builtins::is_callable(self, &this)
+                    {
+                        callee = std::mem::replace(&mut this, self.reg(first));
+                        first += 1;
+                        argc -= 1;
+                    }
                     // Fonction ordinaire qui ne lit ses arguments que par
                     // ses paramètres : ils passent d'un registre à l'autre,
                     // sans liste intermédiaire.
