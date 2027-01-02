@@ -14,6 +14,9 @@ of the version.
 
 - Synchronous requests: `XMLHttpRequest` with `open(method, url, false)`, which was refused and left blank
   the pages that rely on it.
+- Links to a place of the same page (`#section`) scroll to it, instead of loading the page again at its
+  top. So do `location.hash` and `location.href = '#…'`, a page opens at the place its address names, and
+  back and forward return to where the page was. `link.click()` in a script follows the link.
 - `safe` and `unsafe` alignments (`justify-content: safe center`), and `first baseline` and
   `last baseline`: these declarations were ignored.
 - `@import` in style sheets, with its layer, its `supports()` and its media conditions.
