@@ -412,6 +412,8 @@ of the version.
   only did in the cells of tables.
 - The bottom of an inline block that scrolls or hides what overflows is on the baseline, and a line that
   holds only an empty inline block has its height.
+- `min-width` and `max-width` take `min-content`, `max-content` and `fit-content`, which were ignored. The
+  three buttons of the cookie banner of microsoft.com stand side by side.
 
 ## 0.1.0-alpha.1 — unreleased
 

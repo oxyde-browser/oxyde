@@ -551,7 +551,7 @@ fn lerp_color(a: Color, b: Color, t: f32) -> Color {
 /// Interpole deux tailles ; `None` si l'une vaut `auto` (pas d'interpolation).
 fn lerp_size(a: Size, b: Size, t: f32) -> Option<Size> {
     let parts = |size: Size| match size {
-        Size::Auto | Size::Math(_) => None,
+        Size::Auto | Size::Content(_) | Size::Fit { .. } | Size::Math(_) => None,
         Size::Px(v) => Some((v, 0.0)),
         Size::Percent(p) => Some((0.0, p)),
         Size::Calc { px, percent } => Some((px, percent)),
