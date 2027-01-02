@@ -96,3 +96,66 @@ fn a_script_turns_a_style_element_on_by_its_media() {
     p.run_scripts();
     assert_eq!(p.title(), "start print 10 all 30");
 }
+
+#[test]
+fn imported_sheets_come_before_the_one_that_imports_them() {
+    let mut p = page(
+        "<title>start</title>
+         <link rel=stylesheet href=/css/main.css onload=\"document.title += ' ' + note()\">
+         <style>@import 'own.css'; @import 'paper.css' print;</style>
+         <p id=p style='position: relative'>x</p>
+         <script>
+           const style = getComputedStyle(document.getElementById('p'));
+           const note = () => ['width', 'height', 'marginTop', 'paddingTop', 'top']
+             .map(name => parseInt(style[name])).join();
+         </script>",
+    );
+    let paths = |p: &Page| -> Vec<String> {
+        let pending = p.pending_stylesheets();
+        pending.iter().map(|url| url.path().to_owned()).collect()
+    };
+    let give = |p: &mut Page, path: &str, css: &str| {
+        let url = Url::parse("https://exemple.test/").expect("url");
+        assert!(
+            p.set_stylesheet(&url.join(path).expect("path"), css),
+            "{path}"
+        );
+    };
+    assert_eq!(paths(&p), ["/css/main.css", "/own.css", "/paper.css"]);
+    give(
+        &mut p,
+        "/css/main.css",
+        "@charset 'utf-8'; @layer low, high;
+         @import url(a.css) layer(high); @import url('b.css') layer(low);
+         @import 'c.css' supports(display: block) screen; @import 'no.css' supports(nope: 1);
+         p { width: 30px } @import 'late.css';",
+    );
+    assert_eq!(
+        paths(&p),
+        [
+            "/css/a.css",
+            "/css/b.css",
+            "/css/c.css",
+            "/own.css",
+            "/paper.css"
+        ]
+    );
+    give(&mut p, "/css/a.css", "p { height: 11px; width: 1px }");
+    give(&mut p, "/css/b.css", "p { height: 22px; width: 2px }");
+    give(&mut p, "/own.css", "p { top: 7px }");
+    give(&mut p, "/paper.css", "p { top: 9px !important }");
+    p.run_scripts();
+    settle(&mut p);
+    assert_eq!(p.title(), "start", "c.css is not there yet");
+    // A sheet that leads back to itself is not asked for again.
+    give(
+        &mut p,
+        "/css/c.css",
+        "@import 'main.css'; @import 'deep/d.css'; p { width: 3px; margin: 5px }",
+    );
+    assert_eq!(paths(&p), ["/css/deep/d.css"]);
+    assert_eq!(p.title(), "start");
+    give(&mut p, "/css/deep/d.css", "p { margin: 9px; padding: 6px }");
+    assert!(paths(&p).is_empty());
+    assert_eq!(p.title(), "start 30,11,5,6,7");
+}

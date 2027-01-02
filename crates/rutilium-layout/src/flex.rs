@@ -498,7 +498,18 @@ impl Engine<'_> {
         // Style d'un élément anonyme : celui du conteneur, sans sa boîte.
         let anonymous = Arc::new(ComputedStyle::inherit_from(style));
         for child in children {
-            if self.doc.text(*child).is_some() {
+            // An old flex box (`-webkit-box`) holds its text together with the
+            // inline elements around.
+            let goes_with_text = style.legacy_box
+                && self.style(*child).is_some_and(|child| {
+                    matches!(
+                        child.display,
+                        brookite::Display::Inline | brookite::Display::InlineBlock
+                    ) && child.float == brookite::Float::None
+                        && !child.is_out_of_flow()
+                })
+                && !self.is_block_level(*child, depth);
+            if self.doc.text(*child).is_some() || goes_with_text {
                 text.push(*child);
                 continue;
             }

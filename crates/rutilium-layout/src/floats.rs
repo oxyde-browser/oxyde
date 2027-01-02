@@ -41,6 +41,7 @@ impl Engine<'_> {
             || style.is_out_of_flow()
             || style.flex_container
             || style.grid_container
+            || style.clamped_lines().is_some()
             || style.overflow_x != Overflow::Visible
             || style.overflow_y != Overflow::Visible
             || style.contains_width()

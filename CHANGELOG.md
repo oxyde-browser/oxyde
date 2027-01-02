@@ -12,6 +12,7 @@ of the version.
 
 ### Added
 
+- `@import` in style sheets, with its layer, its `supports()` and its media conditions.
 - Container queries: `@container` rules on the size of a container or on its custom properties
   (`style(--name: value)`), `container-type`, `container-name`, and the units `cqw`, `cqh`, `cqi`,
   `cqb`, `cqmin` and `cqmax`. The button of the sign-up form of GitHub stands beside its field.
@@ -42,6 +43,14 @@ of the version.
 - Cascade layers: `@layer` blocks and statements are sorted by the order in which the sheets first
   name them, whatever the specificity of their rules, and `revert-layer` goes back to the layer
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
+- `text-overflow: ellipsis` and `-webkit-line-clamp`: a title too long for its box, or for the
+  lines it is given, ends with “…” instead of being sliced or taking all the room it wants.
+  `display: -webkit-box` is understood.
+- Text, blocks and positioned boxes placed directly in a `display: table`, a row or a row group: they
+  share an anonymous cell, instead of being one column each (blocks) or missing (text and
+  positioned boxes).
+- Percentage heights in the cells of a table, when the cell or the table has a height of its own.
+  What a table is higher than its rows goes to the rows that do not set a height.
 - `stop-color` and `stop-opacity` of SVG gradients follow the style sheets, `var()` and the colour
   of the gradient. The background of the GitHub home page is light instead of black.
 - Inner shadows (`box-shadow: inset …`), which many sites use to outline their buttons and fields.
@@ -106,11 +115,17 @@ of the version.
 
 ### Changed
 
+- Reading a property that neither `window` nor `document` has no longer searches the whole page each
+  time, which scripts do thousands of times on the Outlook page of microsoft.com and on YouTube.
+- CSS variables cost less: an element keeps the ones it changes instead of a copy of all those it
+  inherits, and an object of a script with eight properties or less no longer carries a hash table.
+  On recordings, the Outlook page of microsoft.com shows its content after about 25 s instead of
+  28 s and peaks at 0.9 GB instead of 1.4 GB, and GitHub shows after 3.6 s instead of 4.3 s.
 - Scripts run faster: reading a global variable, a getter or a method of an array or of a string,
   calling a built-in function, `try`, `push`, `apply` and `Array.from` on a list of the page. On the
   recording of the Outlook page of microsoft.com, the content shows about 3 s sooner.
 - The memory of scripts is freed while a script runs under a built-in function, such as a promise or
-  `forEach`, and no longer only after it, and each object takes 152 bytes instead of 272. On the
+  `forEach`, and no longer only after it, and each object takes 120 bytes instead of 272. On the
   recording of the Outlook page of microsoft.com, the browser peaks at 1.4 GB instead of 2.4 GB.
 - Styles are computed faster: a rule that waits for an ancestor that is not there is put aside at
   once, and the elements that did not change are left alone. On recordings, the Outlook page of

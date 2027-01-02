@@ -314,7 +314,7 @@ impl LayoutCache {
 #[cfg(test)]
 thread_local! {
     /// Boxes laid out and not taken from the cache.
-    static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    pub(crate) static LAID_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// Elements whose boxes are already forgotten, with those around them.
@@ -356,7 +356,8 @@ impl Engine<'_> {
         let bfc = self.establishes_bfc(node, style, space.mode);
         // Floats around the box shape what is inside, unless it has a
         // context of its own.
-        if !bfc && !self.floats.is_empty() {
+        // So does a clamp on the lines of the context.
+        if !bfc && (!self.floats.is_empty() || self.clamp.is_some()) {
             return self.layout_box_anew(node, style, space, depth);
         }
         let key = SpaceKey {
@@ -388,7 +389,9 @@ impl Engine<'_> {
 
         #[cfg(test)]
         LAID_OUT.with(|count| count.set(count.get() + 1));
+        let outer_clamp = self.clamp.take();
         let fragment = self.layout_box_anew(node, style, space, depth);
+        self.clamp = outer_clamp;
 
         let awaits_height = self.awaits_height;
         self.awaits_height |= outer_awaits;

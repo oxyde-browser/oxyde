@@ -245,6 +245,9 @@ impl Vm {
             return Err(self.type_error("a property descriptor must be an object"));
         };
         let field = |vm: &mut Self, name: &str| -> JsResult<Option<Value>> {
+            if let Some(found) = vm.plain_field(id, name) {
+                return Ok(found);
+            }
             let key = PropertyKey::String(Arc::from(name));
             if vm.has_property_op(id, &key)? {
                 Ok(Some(vm.get(value, name)?))
@@ -272,6 +275,33 @@ impl Vm {
             );
         }
         Ok(desc)
+    }
+
+    /// Field `name` of an object written as `{ … }`: its value, or `None` if
+    /// the object does not have it. `None` instead of an answer when reading
+    /// it takes more than looking at the objects.
+    fn plain_field(&self, id: ObjId, name: &str) -> Option<Option<Value>> {
+        /// Prototypes looked at; beyond, the general way answers.
+        const PROTOTYPE_WALK: usize = 8;
+        if id == self.global {
+            return None;
+        }
+        let mut current = Some(id);
+        for _ in 0..PROTOTYPE_WALK {
+            let Some(holder) = current else {
+                return Some(None);
+            };
+            let object = self.heap.get(holder);
+            if !matches!(object.kind, Kind::Ordinary) {
+                return None;
+            }
+            match object.props.get(name).map(|property| &property.slot) {
+                Some(Slot::Data(Value::Hole) | Slot::Accessor { .. }) => return None,
+                Some(Slot::Data(value)) => return Some(Some(value.clone())),
+                None => current = object.proto,
+            }
+        }
+        None
     }
 
     /// `FromPropertyDescriptor` (ECMA-262 §6.2.6.4) : objet portant les champs présents.
@@ -348,7 +378,7 @@ impl Vm {
         if let PropertyKey::String(name) = key
             && matches!(self.heap.get(id).kind, Kind::Namespace)
         {
-            if !self.heap.get(id).props.contains_key(&**name) {
+            if !self.heap.get(id).props.contains_key(name) {
                 return Ok(None);
             }
             let value = self.get(&Value::Object(id), name)?;
@@ -680,7 +710,7 @@ impl Vm {
         match property.slot {
             Slot::Data(value) if plain => {
                 items[index] = value;
-                object.props.shift_remove(&**name);
+                object.props.shift_remove(name);
             }
             slot => {
                 items[index] = Value::Hole;
@@ -738,7 +768,7 @@ impl Vm {
                 }
                 object
                     .props
-                    .retain(|name, _| array_index(name).is_none_or(|index| index < final_length));
+                    .retain(|name| array_index(name).is_none_or(|index| index < final_length));
             }
             if let Kind::Array(items) = &mut object.kind {
                 items.resize(final_length, Value::Hole);
@@ -1008,10 +1038,10 @@ impl Vm {
             _ => {}
         }
         let object = self.heap.get_mut(id);
-        Ok(match object.props.get(&**name) {
+        Ok(match object.props.get(name) {
             Some(property) if !property.configurable => false,
             Some(_) => {
-                object.props.shift_remove(&**name);
+                object.props.shift_remove(name);
                 // Le nom ou la longueur d'une fermeture, une fois redéfinis
                 // puis supprimés, ne reparaissent pas sous leur forme d'origine.
                 if matches!(object.kind, Kind::Closure(_)) {

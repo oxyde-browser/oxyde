@@ -20,8 +20,8 @@
 use rutilium_text::parley::{Affinity, Cursor};
 
 use super::{
-    Alignment, AlignmentOptions, Arc, BoxFragment, ComputedStyle, Engine, Fragment, NodeId, Rect,
-    TextFragment, TextLayout, brush, css_font_family, text_style,
+    Alignment, AlignmentOptions, Arc, BoxFragment, ComputedStyle, Cuts, Engine, Fragment, NodeId,
+    Rect, TextFragment, TextLayout, brush, css_font_family, text_style,
 };
 
 /// Couleur de la marque d'un bouton radio coché.
@@ -346,6 +346,7 @@ impl Engine<'_> {
             preserves_space: false,
             boxes: Vec::new(),
             decorations: Vec::new(),
+            cuts: Cuts::default(),
             hint: false,
         }))
     }

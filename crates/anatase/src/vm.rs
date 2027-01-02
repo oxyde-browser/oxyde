@@ -422,6 +422,8 @@ pub struct Vm {
     pub(crate) rng: u64,
     /// Journaux des retraits des `Map` et des `Set` qu'on a parcourus.
     pub(crate) removal_logs: std::collections::HashMap<ObjId, crate::heap::RemovalLog>,
+    /// Number of `removal_logs` past which those of gone objects are dropped.
+    removal_logs_bound: usize,
     /// Messages de `console.*` en attente de lecture par l'hôte.
     pub(crate) console: Vec<crate::builtins::ConsoleMessage>,
     /// Royaumes de la machine, par numéro ; l'entrée du royaume courant est
@@ -611,6 +613,28 @@ impl Default for Vm {
     }
 }
 
+/// Writes `value` in the register `target`. Most registers hold a number, a
+/// boolean or an object, with nothing to release: the general release of a
+/// value is a call, only made when needed.
+#[inline]
+fn put(target: &mut Value, value: Value) {
+    let old = std::mem::replace(target, value);
+    if matches!(
+        old,
+        Value::Undefined
+            | Value::Null
+            | Value::Bool(_)
+            | Value::Number(_)
+            | Value::Object(_)
+            | Value::Hole
+    ) {
+        std::mem::forget(old);
+    }
+}
+
+/// First bound of `removal_logs`.
+const REMOVAL_LOGS: usize = 1024;
+
 /// Value of `key` on `id` or on its prototypes, when reading it runs no script
 /// and asks nothing of the host: a stored value, never an accessor. `None`
 /// leaves the answer to [`Vm::get`]. `absent`: a name that is nowhere is
@@ -745,6 +769,7 @@ impl Vm {
             interrupted: false,
             rng: seed(),
             removal_logs: std::collections::HashMap::new(),
+            removal_logs_bound: REMOVAL_LOGS,
             console: Vec::new(),
             realms: vec![None],
             realm: 0,
@@ -2497,7 +2522,11 @@ impl Vm {
         let base = frame.base;
         let code = frame.proto.code.as_slice();
         let constants = frame.proto.constants.as_slice();
-        let stack = self.stack.as_mut_slice();
+        // The registers of the function, and those of its callers: a captured
+        // variable may still live in one of them.
+        let Some((below, stack)) = self.stack.split_at_mut_checked(base) else {
+            return;
+        };
         let heap = &mut self.heap;
         let closure = frame.closure;
         let scope = frame.scope.unwrap_or(self.global);
@@ -2510,6 +2539,8 @@ impl Vm {
         let lazy_temporal = !self.lazy_temporal.is_empty();
         let (global, global_lexicals) = (self.global, self.global_lexicals);
         let string_proto = self.intrinsics.string_proto;
+        let (object_proto, array_proto) =
+            (self.intrinsics.object_proto, self.intrinsics.array_proto);
         // Le budget d'instructions vaut aussi ici ; la dernière unité est
         // laissée à la boucle générale, qui signale l'épuisement.
         let allowed = self
@@ -2517,7 +2548,7 @@ impl Vm {
             .map_or(u64::MAX, |budget| budget.saturating_sub(1));
         let mut done = 0u64;
         let mut pc = frame.pc;
-        let slot = |r: Reg| base + usize::from(r);
+        let slot = |r: Reg| usize::from(r);
         while done < allowed {
             let Some(op) = code.get(pc) else {
                 break;
@@ -2530,7 +2561,7 @@ impl Vm {
                     let Some(target) = stack.get_mut(slot(dst)) else {
                         break;
                     };
-                    *target = value;
+                    put(target, value);
                     pc += 1;
                 }
                 Op::LoadConst { dst, index } => {
@@ -2539,7 +2570,7 @@ impl Vm {
                     else {
                         break;
                     };
-                    *target = value.clone();
+                    put(target, value.clone());
                     pc += 1;
                 }
                 Op::Binary {
@@ -2558,7 +2589,7 @@ impl Vm {
                         let Some(target) = stack.get_mut(slot(dst)) else {
                             break;
                         };
-                        *target = Value::Bool(equal);
+                        put(target, Value::Bool(equal));
                         pc += 1;
                         done += 1;
                         continue;
@@ -2593,7 +2624,7 @@ impl Vm {
                     let Some(target) = stack.get_mut(slot(dst)) else {
                         break;
                     };
-                    *target = value;
+                    put(target, value);
                     pc += 1;
                 }
                 Op::ToNumber { dst, src } => {
@@ -2604,7 +2635,7 @@ impl Vm {
                     let Some(target) = stack.get_mut(slot(dst)) else {
                         break;
                     };
-                    *target = value;
+                    put(target, value);
                     pc += 1;
                 }
                 Op::Step {
@@ -2619,7 +2650,7 @@ impl Vm {
                     let Some(target) = stack.get_mut(slot(dst)) else {
                         break;
                     };
-                    *target = value;
+                    put(target, value);
                     pc += 1;
                 }
                 // Data property of an object that computes none, or of a
@@ -2648,7 +2679,7 @@ impl Vm {
                     let (Some(value), Some(target)) = (found, stack.get_mut(slot(dst))) else {
                         break;
                     };
-                    *target = value;
+                    put(target, value);
                     pc += 1;
                 }
                 // Variable of the script or of the page, already initialized.
@@ -2659,7 +2690,7 @@ impl Vm {
                     if !plain_reads || (lazy_temporal && &**key == "Temporal") {
                         break;
                     }
-                    let found = match heap.get(global_lexicals).props.get(&**key) {
+                    let found = match heap.get(global_lexicals).props.get(key) {
                         Some(binding) => match &binding.slot {
                             Slot::Data(value) if scope == global && *value != Value::Hole => {
                                 Some(value.clone())
@@ -2671,7 +2702,7 @@ impl Vm {
                     let (Some(value), Some(target)) = (found, stack.get_mut(slot(dst))) else {
                         break;
                     };
-                    *target = value;
+                    put(target, value);
                     pc += 1;
                 }
                 // Variable capturée : lue dans sa cellule, ou dans le
@@ -2684,17 +2715,23 @@ impl Vm {
                         break;
                     };
                     let value = match heap.upvalue(cell) {
-                        Some(Upvalue::Open(at)) => match stack.get(*at) {
-                            Some(value) => value.clone(),
-                            None => break,
-                        },
+                        Some(Upvalue::Open(at)) => {
+                            let held = match at.checked_sub(base) {
+                                Some(own) => stack.get(own),
+                                None => below.get(*at),
+                            };
+                            let Some(value) = held else {
+                                break;
+                            };
+                            value.clone()
+                        }
                         Some(Upvalue::Closed(value)) => value.clone(),
                         None => break,
                     };
                     let Some(target) = stack.get_mut(slot(dst)) else {
                         break;
                     };
-                    *target = value;
+                    put(target, value);
                     pc += 1;
                 }
                 Op::SetUpvalue { index, src } => {
@@ -2709,11 +2746,14 @@ impl Vm {
                     };
                     match heap.upvalue_mut(cell) {
                         Some(Upvalue::Open(at)) => {
-                            let at = *at;
-                            let Some(target) = stack.get_mut(at) else {
+                            let held = match at.checked_sub(base) {
+                                Some(own) => stack.get_mut(own),
+                                None => below.get_mut(*at),
+                            };
+                            let Some(target) = held else {
                                 break;
                             };
-                            *target = value;
+                            put(target, value);
                         }
                         Some(closed @ Upvalue::Closed(_)) => *closed = Upvalue::Closed(value),
                         None => break,
@@ -2752,7 +2792,7 @@ impl Vm {
                     let Some(target) = stack.get_mut(slot(dst)) else {
                         break;
                     };
-                    *target = value;
+                    put(target, value);
                     pc += 1;
                 }
                 Op::Nop => pc += 1,
@@ -2768,7 +2808,48 @@ impl Vm {
                     let Some(target) = stack.get_mut(slot(dst)) else {
                         break;
                     };
-                    *target = value;
+                    put(target, value);
+                    pc += 1;
+                }
+                // The garbage collector only runs in the general loop: a
+                // script that does nothing but create objects goes back to
+                // it when its turn comes.
+                Op::NewObject { .. } | Op::NewArray { .. } if heap.should_collect() => break,
+                Op::NewObject { dst } | Op::NewArray { dst } => {
+                    let Some(target) = stack.get_mut(slot(dst)) else {
+                        break;
+                    };
+                    let object = if matches!(*op, Op::NewArray { .. }) {
+                        Object::new(Some(array_proto), Kind::Array(Vec::new()))
+                    } else {
+                        Object::new(Some(object_proto), Kind::Ordinary)
+                    };
+                    put(target, Value::Object(heap.alloc(object)));
+                    pc += 1;
+                }
+                Op::InitProp { obj, name, src } => {
+                    let (Some(Value::Object(id)), Some(value), Some(Value::String(name))) = (
+                        stack.get(slot(obj)),
+                        stack.get(slot(src)),
+                        constants.get(name as usize),
+                    ) else {
+                        break;
+                    };
+                    heap.get_mut(*id)
+                        .props
+                        .insert(Arc::clone(name), Property::data(value.settled()));
+                    pc += 1;
+                }
+                Op::ArrayPush { array, src } => {
+                    let (Some(Value::Object(id)), Some(value)) =
+                        (stack.get(slot(array)), stack.get(slot(src)))
+                    else {
+                        break;
+                    };
+                    let Kind::Array(items) = &mut heap.get_mut(*id).kind else {
+                        break;
+                    };
+                    items.push(value.settled());
                     pc += 1;
                 }
                 Op::PushHandler { target, reg } => {
@@ -2783,18 +2864,19 @@ impl Vm {
                     let Some(target) = stack.get_mut(slot(dst)) else {
                         break;
                     };
-                    *target = match *op {
+                    let value = match *op {
                         Op::LoadNull { .. } => Value::Null,
                         Op::LoadHole { .. } => Value::Hole,
                         _ => Value::Undefined,
                     };
+                    put(target, value);
                     pc += 1;
                 }
                 Op::LoadBool { dst, value } => {
                     let Some(target) = stack.get_mut(slot(dst)) else {
                         break;
                     };
-                    *target = Value::Bool(value);
+                    put(target, Value::Bool(value));
                     pc += 1;
                 }
                 Op::Jump { target } => pc = target as usize,
@@ -3153,7 +3235,7 @@ impl Vm {
                         scope
                     };
                     let uninitialized = matches!(
-                        self.heap.get(target).props.get(&*name).map(|p| &p.slot),
+                        self.heap.get(target).props.get(&name).map(|p| &p.slot),
                         Some(Slot::Data(Value::Hole))
                     );
                     if uninitialized {
@@ -3376,11 +3458,10 @@ impl Vm {
                 Op::DefineVar { obj, name } => {
                     let name = self.name(name);
                     if let Some(id) = self.reg(obj).as_object() {
-                        self.heap
-                            .get_mut(id)
-                            .props
-                            .entry(name)
-                            .or_insert_with(|| Property::data(Value::Undefined));
+                        let props = &mut self.heap.get_mut(id).props;
+                        if !props.contains_key(&name) {
+                            props.insert(name, Property::data(Value::Undefined));
+                        }
                     }
                 }
                 Op::CheckGlobalFunction { name } => {
@@ -4446,10 +4527,12 @@ impl Vm {
     pub(crate) fn collection_cursor(&mut self, target: ObjId) -> crate::heap::Cursor {
         // Les journaux d'objets disparus (identifiant repris par autre
         // chose qu'une collection) sont écartés de temps en temps.
-        if self.removal_logs.len() >= 1024 {
+        if self.removal_logs.len() >= self.removal_logs_bound {
             let heap = &self.heap;
             self.removal_logs
                 .retain(|id, _| matches!(heap.get(*id).kind, Kind::Map(_) | Kind::Set(_)));
+            // Collections still in use stay: look again once as many more came.
+            self.removal_logs_bound = (2 * self.removal_logs.len()).max(REMOVAL_LOGS);
         }
         let log = self.removal_logs.entry(target).or_default();
         crate::heap::Cursor {
