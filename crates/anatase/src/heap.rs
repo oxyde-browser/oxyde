@@ -157,11 +157,6 @@ impl MapKey {
 pub(crate) struct Closure {
     pub(crate) proto: Arc<FunctionProto>,
     pub(crate) upvalues: Box<[UpId]>,
-    /// `this` lexical d'une fonction fléchée.
-    pub(crate) bound_this: Option<Value>,
-    /// Portée de premier niveau où la fonction résout ses noms libres :
-    /// celle de son module, ou `None` pour l'objet global.
-    pub(crate) scope: Option<ObjId>,
     /// `None` for most functions: see [`Closure::links`].
     links: Option<Box<Links>>,
 }
@@ -169,6 +164,8 @@ pub(crate) struct Closure {
 /// What only methods, classes and the arrow functions written in them need.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Links {
+    /// Lexical `this` of an arrow function.
+    pub(crate) this: Option<Value>,
     /// `new.target` lexical d'une fonction fléchée.
     pub(crate) new_target: Value,
     /// Cellule du `this` d'un constructeur de classe dérivée, partagée par
@@ -188,6 +185,7 @@ pub(crate) struct Links {
 
 impl Links {
     pub(crate) const NONE: Self = Self {
+        this: None,
         new_target: Value::Undefined,
         this_cell: None,
         ctor: None,
@@ -197,22 +195,17 @@ impl Links {
     };
 }
 
+/// Stands for the absence of a scope: a heap never gets that large.
+const NO_SCOPE: ObjId = ObjId(u32::MAX);
+
 /// The links of a function that has none.
 static NO_LINKS: Links = Links::NONE;
 
 impl Closure {
-    pub(crate) fn new(
-        proto: Arc<FunctionProto>,
-        upvalues: Vec<UpId>,
-        bound_this: Option<Value>,
-        scope: Option<ObjId>,
-        links: Links,
-    ) -> Self {
+    pub(crate) fn new(proto: Arc<FunctionProto>, upvalues: Vec<UpId>, links: Links) -> Self {
         Self {
             proto,
             upvalues: upvalues.into_boxed_slice(),
-            bound_this,
-            scope,
             links: (links != Links::NONE).then(|| Box::new(links)),
         }
     }
@@ -231,7 +224,7 @@ impl Closure {
 pub(crate) enum IterState {
     /// Clés énumérables d'un objet, figées au début de la boucle.
     Keys {
-        keys: Vec<JsStr>,
+        keys: Box<[JsStr]>,
         index: usize,
         /// Objet parcouru, pour sauter les clés supprimées en cours de route.
         target: Option<ObjId>,
@@ -247,14 +240,10 @@ pub(crate) enum IterState {
         kind: IndexedKind,
     },
     /// Valeurs figées (chaînes, itérables convertis).
-    Values { values: Vec<Value>, index: usize },
+    Values { values: Box<[Value]>, index: usize },
     /// Objet respectant le protocole d'itération (`next()` → `{ value, done }`).
     /// `done` : épuisé, ou fermé ; plus aucun appel ne lui sera fait.
-    Protocol {
-        iterator: Value,
-        next: Value,
-        done: bool,
-    },
+    Protocol { source: Box<Source>, done: bool },
     /// Propriétés indexées d'un objet de type tableau, relues à chaque tour
     /// (`Array.prototype.keys`, `values`, `entries`).
     Indexed {
@@ -262,6 +251,13 @@ pub(crate) enum IterState {
         index: usize,
         kind: IndexedKind,
     },
+}
+
+/// An object that follows the iteration protocol, and its `next`.
+#[derive(Clone, Debug)]
+pub(crate) struct Source {
+    pub(crate) iterator: Value,
+    pub(crate) next: Value,
 }
 
 /// Position d'un parcours de `Map` ou de `Set`.
@@ -909,11 +905,7 @@ pub(crate) enum Kind {
         /// sous-classe : elle alimente `RegExp.$1` et accepte `compile`.
         legacy: bool,
     },
-    Bound {
-        target: ObjId,
-        this: Value,
-        args: Vec<Value>,
-    },
+    Bound(Box<BoundData>),
     Error,
     /// Espace de noms d'un module (ECMA-262 §10.4.6) : ses propriétés de
     /// clé chaîne sont les liaisons exportées, vues comme des données.
@@ -946,6 +938,14 @@ pub(crate) enum Kind {
     RawJson,
     /// Objet rendu par une aide d'itérateur (`map`, `filter`, `Iterator.from`…).
     IteratorHelper(Box<IteratorHelper>),
+}
+
+/// What `bind` keeps: the function, its `this` and its first arguments.
+#[derive(Clone, Debug)]
+pub(crate) struct BoundData {
+    pub(crate) target: ObjId,
+    pub(crate) this: Value,
+    pub(crate) args: Vec<Value>,
 }
 
 /// État d'un `FinalizationRegistry`.
@@ -1064,12 +1064,25 @@ pub(crate) struct Object {
     /// Royaume dans lequel l'objet a été créé ; pour une fonction, celui
     /// dans lequel elle s'exécute.
     pub(crate) realm: u16,
+    /// See [`Object::scope`]; [`NO_SCOPE`] for none, in half the room.
+    scope: ObjId,
     /// Nested run during which the object was created or first changed (see
     /// [`Young::epoch`]).
     epoch: u32,
 }
 
 impl Object {
+    /// For a function, top-level scope in which it looks up its free names:
+    /// that of its module, or `None` for the global object.
+    pub(crate) fn scope(&self) -> Option<ObjId> {
+        (self.scope != NO_SCOPE).then_some(self.scope)
+    }
+
+    pub(crate) fn with_scope(mut self, scope: Option<ObjId>) -> Self {
+        self.scope = scope.unwrap_or(NO_SCOPE);
+        self
+    }
+
     pub(crate) fn new(proto: Option<ObjId>, kind: Kind) -> Self {
         Self {
             proto,
@@ -1079,6 +1092,7 @@ impl Object {
             extensible: true,
             deleted_virtual: 0,
             custom_proto: false,
+            scope: NO_SCOPE,
             undetectable: false,
             realm: 0,
             epoch: 0,
@@ -1111,7 +1125,7 @@ impl Object {
             Kind::Closure(_)
                 | Kind::Native { .. }
                 | Kind::NativeData { .. }
-                | Kind::Bound { .. }
+                | Kind::Bound(_)
                 | Kind::Proxy(ProxyData { callable: true, .. })
         )
     }
@@ -1131,6 +1145,10 @@ const GC_WORK: u32 = 16;
 /// Time set aside for full collections while there are few of them, at most:
 /// a page that loads needs several in a row, and frees much.
 const GC_SPARE: Duration = Duration::from_millis(500);
+
+/// Time between two counts of the functions no longer called. A page that
+/// loads still calls many of those it has just left.
+const PERIOD: Duration = Duration::from_secs(5);
 
 /// Objects that a nested run creates, at least, before what it left behind is
 /// looked for.
@@ -1174,6 +1192,11 @@ pub(crate) struct Heap {
     nursery: usize,
     /// Nombre de passages du ramasse-miettes (pour les tests et le diagnostic).
     pub(crate) collections: usize,
+    /// Periods so far: see [`Heap::drop_idle_code`].
+    pub(crate) periods: u32,
+    period_began: Instant,
+    /// Length of a period, at least: [`PERIOD`], but in tests.
+    pub(crate) period: Duration,
     /// Royaume courant, inscrit dans chaque objet créé.
     pub(crate) realm: u16,
     /// Vrai pendant l'installation d'un royaume : les objets sont créés à la
@@ -1241,6 +1264,14 @@ pub(crate) struct RunStart {
     due: usize,
 }
 
+/// Makes room in a full `table`, by smaller steps than twice its size: those
+/// of a heap are among the largest of a page, and they do not shrink.
+fn grow_by_steps<T>(table: &mut Vec<T>) {
+    if table.len() == table.capacity() {
+        table.reserve_exact((table.len() / 8).max(1024));
+    }
+}
+
 /// Removes the duplicates of `list` from `start` on.
 fn compact(list: &mut Vec<u32>, start: usize) {
     let mut kept = list.split_off(start.min(list.len()));
@@ -1265,6 +1296,9 @@ impl Heap {
             nursery: YOUNG_MIN_THRESHOLD,
             upvalue_epochs: Vec::new(),
             collections: 0,
+            periods: 0,
+            period_began: Instant::now(),
+            period: PERIOD,
             realm: 0,
             append_only: false,
             young: Young::default(),
@@ -1302,12 +1336,7 @@ impl Heap {
             return ObjId(index);
         }
         let index = u32::try_from(self.objects.len()).unwrap_or(u32::MAX);
-        if self.objects.len() == self.objects.capacity() {
-            // By smaller steps than twice the size: this table is the largest
-            // of a page, and it does not shrink.
-            let step = (self.objects.len() / 4).max(1024);
-            self.objects.reserve_exact(step);
-        }
+        grow_by_steps(&mut self.objects);
         self.objects.push(Some(object));
         if self.young.runs > 0 {
             self.young.objects.push(index);
@@ -1385,6 +1414,7 @@ impl Heap {
             return UpId(index);
         }
         let index = u32::try_from(self.upvalues.len()).unwrap_or(u32::MAX);
+        grow_by_steps(&mut self.upvalues);
         self.upvalues.push(Some(upvalue));
         self.upvalue_epochs.push(self.young.epoch);
         if self.young.runs > 0 {
@@ -1408,6 +1438,73 @@ impl Heap {
         self.upvalues
             .get_mut(id.0 as usize)
             .and_then(Option::as_mut)
+    }
+
+    /// Gives back the code of the functions that were not called for a few
+    /// periods, which end with a full collection: most of a large page is
+    /// called once or never. What stays compiles it again if the function is
+    /// called after all.
+    pub(crate) fn drop_idle_code(&mut self) {
+        if self.period_began.elapsed() < self.period {
+            return;
+        }
+        self.period_began = Instant::now();
+        self.periods = self.periods.saturating_add(1);
+        let now = self.periods;
+        let idle = |proto: &FunctionProto| {
+            proto.recipe.is_some()
+                && proto.again.is_none()
+                && now.saturating_sub(proto.used.load(Ordering::Relaxed)) > proto.patience
+        };
+        let mut closures: Vec<(usize, usize)> = (self.objects.iter().enumerate())
+            .filter_map(|(at, object)| match &object.as_ref()?.kind {
+                Kind::Closure(closure) if idle(&closure.proto) => {
+                    Some((Arc::as_ptr(&closure.proto).addr(), at))
+                }
+                _ => None,
+            })
+            .collect();
+        closures.sort_unstable();
+        // A function also held by the code it stands in goes after it: hence
+        // the turns, as many as functions are nested.
+        loop {
+            let before = closures.len();
+            let mut kept = Vec::new();
+            for group in closures.chunk_by(|a, b| a.0 == b.0) {
+                if !self.drop_code(group) {
+                    kept.extend_from_slice(group);
+                }
+            }
+            closures = kept;
+            if closures.is_empty() || closures.len() == before {
+                break;
+            }
+        }
+    }
+
+    fn closure_at(&mut self, at: usize) -> Option<&mut Closure> {
+        match &mut self.objects.get_mut(at)?.as_mut()?.kind {
+            Kind::Closure(closure) => Some(closure),
+            _ => None,
+        }
+    }
+
+    /// Gives back the code shared by the closures of `group`, unless
+    /// something else holds it.
+    fn drop_code(&mut self, group: &[(usize, usize)]) -> bool {
+        let Some(first) = group.first().and_then(|(_, at)| self.closure_at(*at)) else {
+            return false;
+        };
+        if Arc::strong_count(&first.proto) != group.len() {
+            return false;
+        }
+        let empty = Arc::new(first.proto.without_code());
+        for (_, at) in group {
+            if let Some(closure) = self.closure_at(*at) {
+                closure.proto = Arc::clone(&empty);
+            }
+        }
+        true
     }
 
     /// True if enough objects were created for a collection of any kind.
@@ -1723,6 +1820,7 @@ fn trace(
         }
     };
     pending.extend(object.proto);
+    pending.extend(object.scope());
     for property in object
         .props
         .values()
@@ -1753,7 +1851,7 @@ fn trace(
         Kind::Closure(closure) => {
             let links = closure.links();
             pending_upvalues.extend(&closure.upvalues);
-            if let Some(this) = &closure.bound_this {
+            if let Some(this) = &closure.links().this {
                 push(this, pending);
             }
             push(&links.new_target, pending);
@@ -1762,9 +1860,9 @@ fn trace(
             pending.extend(links.home);
             pending.extend(links.parent);
             pending.extend(links.fields);
-            pending.extend(closure.scope);
         }
-        Kind::Bound { target, this, args } => {
+        Kind::Bound(bound) => {
+            let BoundData { target, this, args } = &**bound;
             pending.push(*target);
             push(this, pending);
             args.iter().for_each(|v| push(v, pending));
@@ -1868,9 +1966,9 @@ fn trace(
                 pending.push(*target);
             }
             IterState::Values { values, .. } => values.iter().for_each(|v| push(v, pending)),
-            IterState::Protocol { iterator, next, .. } => {
-                push(iterator, pending);
-                push(next, pending);
+            IterState::Protocol { source, .. } => {
+                push(&source.iterator, pending);
+                push(&source.next, pending);
             }
             IterState::Indexed { target, .. } => push(target, pending),
         },

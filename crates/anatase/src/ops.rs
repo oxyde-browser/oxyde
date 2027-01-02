@@ -388,8 +388,8 @@ impl Vm {
             return Ok(false);
         };
         // Fonction liée : on teste contre la fonction d'origine.
-        if let Kind::Bound { target, .. } = &self.heap.get(ctor).kind {
-            let target = Value::Object(*target);
+        if let Kind::Bound(bound) = &self.heap.get(ctor).kind {
+            let target = Value::Object(bound.target);
             return self.instance_of(value, &target);
         }
         let Some(mut current) = value.as_object() else {

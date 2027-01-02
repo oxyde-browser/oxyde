@@ -32,7 +32,7 @@ mod weak;
 
 use std::sync::Arc;
 
-use crate::heap::{Kind, Object, Property, Slot};
+use crate::heap::{BoundData, Kind, Object, Property, Slot};
 use crate::internal::{Descriptor, key_value, same_value};
 use crate::value::{ObjId, PropertyKey, Value, number_to_string};
 use crate::vm::{JsResult, NativeFn, Vm, store_property};
@@ -662,10 +662,9 @@ pub(super) fn object_proto_to_string(vm: &mut Vm, this: &Value, _args: &[Value])
             Kind::Array(_) => "Array",
             Kind::Proxy(_) if proxied_array => "Array",
             Kind::Proxy(proxy) if proxy.callable => "Function",
-            Kind::Closure(_)
-            | Kind::Native { .. }
-            | Kind::NativeData { .. }
-            | Kind::Bound { .. } => "Function",
+            Kind::Closure(_) | Kind::Native { .. } | Kind::NativeData { .. } | Kind::Bound(_) => {
+                "Function"
+            }
             Kind::Error => "Error",
             Kind::Arguments(_) => "Arguments",
             Kind::Date(_) => "Date",
@@ -1049,8 +1048,8 @@ fn function_bind(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     // of `f = f.bind(null)`) would take memory as the square of its length.
     let mut depth = 0;
     let mut inner = target;
-    while let Kind::Bound { target, .. } = &vm.heap.get(inner).kind {
-        inner = *target;
+    while let Kind::Bound(bound) = &vm.heap.get(inner).kind {
+        inner = bound.target;
         depth += 1;
         if depth >= MAX_BOUND_CHAIN {
             return Err(vm.error("RangeError", "too many nested bound functions"));
@@ -1080,11 +1079,11 @@ fn function_bind(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     };
     let bound = Object::new(
         proto,
-        Kind::Bound {
+        Kind::Bound(Box::new(BoundData {
             target,
             this: arg(args, 0),
             args: bound_args,
-        },
+        })),
     );
     let id = vm.heap.alloc(bound);
     for (key, value) in [
@@ -1138,7 +1137,7 @@ fn function_to_string(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
         return Ok(Value::string(&source.text()));
     }
     let name = match &vm.heap.get(id).kind {
-        Kind::Proxy(_) | Kind::Bound { .. } => None,
+        Kind::Proxy(_) | Kind::Bound(_) => None,
         _ => match vm.heap.get(id).props.get("name").map(|p| &p.slot) {
             Some(Slot::Data(Value::String(name))) if printable_name(name) => Some(name.clone()),
             _ => None,
