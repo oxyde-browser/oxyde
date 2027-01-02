@@ -4693,6 +4693,10 @@ fn style_from(
     }
     style.resolve_stretch();
     style.resolve_legacy_box();
+    // The root element is always a block.
+    if is_root && matches!(style.display, Display::Inline | Display::Contents) {
+        style.display = Display::Block;
+    }
     let important = list
         .iter()
         .filter(|(rank, _)| *rank >= RANK_AUTHOR_IMPORTANT)
@@ -5200,6 +5204,14 @@ mod tests {
             (Display::Inline, 400.0)
         );
         assert_eq!(heading(".c { all: 3px }"), (Display::Inline, 400.0));
+    }
+
+    #[test]
+    fn the_root_element_is_a_block() {
+        for css in ["all: initial", "display: inline", "display: contents"] {
+            let (doc, map) = styled(&format!("<style>:root {{ {css} }}</style>"));
+            assert_eq!(style_of(&doc, &map, "html").display, Display::Block);
+        }
     }
 
     #[test]
