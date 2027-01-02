@@ -993,6 +993,9 @@ impl Engine<'_> {
                         let Fragment::Box(b) = inline else {
                             return None;
                         };
+                        if b.style.is_out_of_flow() {
+                            return None;
+                        }
                         let margins = b.style.margin.left.resolve(0.0).unwrap_or(0.0)
                             + b.style.margin.right.resolve(0.0).unwrap_or(0.0);
                         let min = self.min_content(inline);

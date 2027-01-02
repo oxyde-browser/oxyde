@@ -51,6 +51,8 @@ pre, listing, plaintext, xmp { white-space: pre; }
 small { font-size: smaller; }
 big { font-size: larger; }
 sub, sup { font-size: smaller; }
+sub { vertical-align: sub; }
+sup { vertical-align: super; }
 u, ins { text-decoration: underline; }
 s, strike, del { text-decoration: line-through; }
 mark { background-color: yellow; color: black; }
