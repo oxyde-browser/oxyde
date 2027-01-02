@@ -65,6 +65,16 @@ pub const STATE_MODAL: u8 = 1;
 pub const STATE_POPOVER_OPEN: u8 = 2;
 /// État d'élément : liste déroulante (`<select>`) déroulée.
 pub const STATE_SELECT_OPEN: u8 = 4;
+/// The pointer is on the element, or on something inside it (`:hover`).
+pub const STATE_HOVER: u8 = 8;
+/// The element, or something inside it, is being pressed (`:active`).
+pub const STATE_ACTIVE: u8 = 16;
+/// The address of the page names the element (`:target`).
+pub const STATE_TARGET: u8 = 32;
+/// The element has the focus and is to show it (`:focus-visible`).
+pub const STATE_FOCUS_VISIBLE: u8 = 64;
+/// The states that only act through the selectors that name them.
+pub const STYLE_STATES: [u8; 4] = [STATE_HOVER, STATE_ACTIVE, STATE_TARGET, STATE_FOCUS_VISIBLE];
 
 /// Espace de noms d'un élément.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -764,7 +774,11 @@ impl Document {
         } else {
             self.states.insert(node, next);
         }
-        self.note(Change::State(node));
+        self.note(if STYLE_STATES.contains(&flag) {
+            Change::StyleState(node, flag)
+        } else {
+            Change::State(node)
+        });
     }
 
     /// Moves the version on for `change`.
@@ -781,6 +795,12 @@ impl Document {
         self.states
             .get(&node)
             .is_some_and(|state| state & flag != 0)
+    }
+
+    /// The states of the element `node`, one bit each.
+    #[must_use]
+    pub fn states(&self, node: NodeId) -> u8 {
+        self.states.get(&node).copied().unwrap_or(0)
     }
 
     /// Vrai si le document porte au moins un arbre fantôme.
@@ -1221,6 +1241,9 @@ impl Document {
             let node = copy.push(data);
             copy.append_child(parent, node);
             origins.push((node, source));
+            if let Some(states) = self.states.get(&source) {
+                copy.states.insert(node, *states);
+            }
             if let Some((text, css)) = self.sheet_texts.get(&source) {
                 copy.sheet_texts.insert(node, (text.clone(), css.clone()));
             }

@@ -3060,10 +3060,11 @@ impl Browser {
         input: &rutilium_content::MouseInput,
     ) -> bool {
         // Un écran posé sur les pages garde la souris pour lui.
-        if self.onboarding.is_some()
-            || self.palette.is_some()
-            || self.library_open()
-            || self.menu.is_some()
+        if kind != crate::renderer::protocol::MouseKind::Leave
+            && (self.onboarding.is_some()
+                || self.palette.is_some()
+                || self.library_open()
+                || self.menu.is_some())
         {
             return false;
         }

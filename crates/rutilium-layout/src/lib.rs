@@ -632,7 +632,7 @@ struct OutOfFlow {
 struct Settled {
     /// Share of the free space before the box.
     share: f32,
-    /// The box does not go past the start when it is larger than the room.
+    /// The box does not go out of its containing block.
     safe: bool,
     /// Size of the room.
     room: f32,
@@ -643,12 +643,11 @@ impl Settled {
     /// may turn around (see [`brookite::Alignment::along`]).
     fn new(alignment: brookite::Alignment, horizontal: bool, reversed: bool, room: f32) -> Self {
         use brookite::Alignment as A;
-        let (share, safe) = match alignment.along(horizontal, reversed) {
-            A::Center => (0.5, false),
-            A::SafeCenter | A::SpaceAround | A::SpaceEvenly => (0.5, true),
-            A::End => (1.0, false),
-            A::SafeEnd => (1.0, true),
-            _ => (0.0, false),
+        let safe = matches!(alignment, A::SafeCenter | A::SafeEnd | A::SafeFlexEnd);
+        let share = match alignment.along(horizontal, reversed) {
+            A::Center | A::SafeCenter | A::SpaceAround | A::SpaceEvenly => 0.5,
+            A::End | A::SafeEnd => 1.0,
+            _ => 0.0,
         };
         // A lone baseline is at the top, whatever the direction.
         let share = if reversed && alignment != A::Baseline {
@@ -659,10 +658,14 @@ impl Settled {
         Self { share, safe, room }
     }
 
-    /// Offset of a box that takes `size` of the room, margins included.
-    fn offset(self, size: f32) -> f32 {
-        let free = self.room - size;
-        self.share * if self.safe { free.max(0.0) } else { free }
+    /// Place of a box that takes `size` of the room, margins included; the
+    /// room starts at `start`, and the containing block goes `from` … `to`.
+    fn place(self, size: f32, start: f32, (from, to): (f32, f32)) -> f32 {
+        let place = start + self.share * (self.room - size);
+        if self.safe && (place < from || place + size > to) {
+            return place.min(to - size).max(from);
+        }
+        place
     }
 }
 
@@ -2279,7 +2282,9 @@ impl Engine<'_> {
             }
             (Some(l), None) => cb.x + l + ml,
             (None, Some(r)) => cb.x + cb.w - r - mr - w,
-            (None, None) => item.static_x + ml + item.settled[0].offset(w + ml + mr),
+            (None, None) => {
+                ml + item.settled[0].place(w + ml + mr, item.static_x, (cb.x, cb.x + cb.w))
+            }
         };
         let y = match (top, bottom) {
             (Some(t), Some(b)) => {
@@ -2292,7 +2297,9 @@ impl Engine<'_> {
             }
             (Some(t), None) => cb.y + t + mt,
             (None, Some(b)) => cb.y + cb.h - b - mb - h,
-            (None, None) => item.static_y + mt + item.settled[1].offset(h + mt + mb),
+            (None, None) => {
+                mt + item.settled[1].place(h + mt + mb, item.static_y, (cb.y, cb.y + cb.h))
+            }
         };
         let mut fragment = Fragment::Box(fragment);
         if let Fragment::Box(b) = &fragment {
@@ -4460,12 +4467,12 @@ mod tests {
             (0.0, 90.0)
         );
         let large = "width:300px;height:10px";
-        let safe = "display:flex;justify-content:safe center";
-        assert_eq!(place(safe, large), (0.0, 0.0));
         assert_eq!(
             place("display:flex;justify-content:center", large),
             (-50.0, 0.0)
         );
+        let safe = "display:flex;justify-content:safe center";
+        assert_eq!(place(safe, large), (0.0, 0.0));
         let grid = "display:grid;grid-template:30px 30px/60px 60px";
         assert_eq!(
             place(grid, "justify-self:end;align-self:center"),
@@ -4473,6 +4480,33 @@ mod tests {
         );
         let holder = format!("{grid};padding:0 0 0 20px;position:relative");
         assert_eq!(place(&holder, "justify-self:center"), (100.0, 0.0));
+    }
+
+    #[test]
+    fn reversed_lines_start_from_the_far_side() {
+        let place = |container: &str, child: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>body{{margin:0}}div{{display:flex;width:200px;height:100px;{container}}}\
+                     i{{width:20px;height:10px;{child}}}</style><div><i id=a></i></div>"
+                ),
+                400.0,
+            );
+            (rect(&doc, &tree, "a").x, rect(&doc, &tree, "a").y)
+        };
+        let wrap = "flex-wrap:wrap-reverse";
+        assert_eq!(place(wrap, ""), (0.0, 90.0));
+        assert_eq!(place(wrap, "align-self:flex-end"), (0.0, 0.0));
+        assert_eq!(place(wrap, "align-self:end;margin-bottom:5px"), (0.0, 85.0));
+        let row = "flex-direction:row-reverse";
+        assert_eq!(place(row, "margin:0 10px 0 30px"), (170.0, 0.0));
+        let end = format!("{row};justify-content:end");
+        assert_eq!(place(&end, ""), (180.0, 0.0));
+        let left = format!("{row};justify-content:left");
+        assert_eq!(place(&left, ""), (0.0, 0.0));
+        let center = "align-items:center";
+        assert_eq!(place(center, "align-self:auto"), (0.0, 45.0));
+        assert_eq!(place(center, "align-self:normal"), (0.0, 0.0));
     }
 
     #[test]

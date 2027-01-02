@@ -12,8 +12,19 @@ of the version.
 
 ### Added
 
+- Styles follow the user: `:hover` and `:active` match what is under the pointer, `:focus-visible` the focus
+  that comes from the keyboard, and `:target` the place that the address names. Menus that open under the
+  pointer do so, and buttons and links change when pointed at.
+- WebGL 1 and 2: 3D scenes and animated backgrounds show, like the character of the GitHub home page,
+  which follows the mouse with its eyes. They are drawn by the processor, inside the isolated process
+  of the tab, without access to the graphics card.
+- `Response.body` and `Blob.stream()` give a stream, and a `Response` can be made from a
+  `ReadableStream`: pages that load their files piece by piece, like the 3D models of three.js, work.
 - Synchronous requests: `XMLHttpRequest` with `open(method, url, false)`, which was refused and left blank
   the pages that rely on it.
+- Links to a place of the same page (`#section`) scroll to it, instead of loading the page again at its
+  top. So do `location.hash` and `location.href = '#…'`, a page opens at the place its address names, and
+  back and forward return to where the page was. `link.click()` in a script follows the link.
 - `safe` and `unsafe` alignments (`justify-content: safe center`), and `first baseline` and
   `last baseline`: these declarations were ignored.
 - `@import` in style sheets, with its layer, its `supports()` and its media conditions.
@@ -271,6 +282,8 @@ of the version.
   its only item would be, and under the line of text that they follow. The pieces of the animated logo of
   Outlook hold together, and menus that open under a link no longer cover it. Such a box no longer breaks
   the line either.
+- `flex-wrap: wrap-reverse` aligns its items from the far side, `start`, `end`, `left` and `right` do not turn
+  around with a reversed row or column, and `align-self: normal` is no longer `auto`.
 - The `load` event of an image, a script or a frame no longer reaches the window: a script waiting
   for the whole page took each of them for it, and waited twice as many times after each. AlloCiné
   did nothing else for 90 seconds and stayed blank.

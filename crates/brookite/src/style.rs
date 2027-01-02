@@ -387,6 +387,16 @@ impl Alignment {
         }
     }
 
+    /// That of `align-self`: `normal` is not that of the
+    /// container, as `auto` is, and does what `stretch` does.
+    fn parse_self(word: &str) -> Self {
+        if word == "normal" {
+            Self::Stretch
+        } else {
+            Self::parse(word)
+        }
+    }
+
     /// The same alignment with [`Self::Start`] and [`Self::End`] as the only
     /// sides, along an axis that is `horizontal` or not. `reversed`: the flex
     /// container turns the axis around, and its start is the far side.
@@ -2395,7 +2405,7 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
         }
         Longhand::JustifyContent => style.justify_content = Alignment::parse(ident),
         Longhand::AlignItems => style.align_items = Alignment::parse(ident),
-        Longhand::AlignSelf => style.align_self = Alignment::parse(ident),
+        Longhand::AlignSelf => style.align_self = Alignment::parse_self(ident),
         Longhand::AlignContent => {
             // As in Chromium, whole lines or rows do not go to the end.
             style.align_content = match ident {
@@ -3648,6 +3658,19 @@ impl StyleCache {
         self.kept.as_ref().is_some_and(|kept| kept.asks)
     }
 
+    /// Whether the changes of `doc` since the last computation can give
+    /// another style to one of the elements that had one then.
+    pub fn is_outdated(&mut self, doc: &Document) -> bool {
+        let Some(kept) = (self.kept.as_mut()).filter(|kept| kept.document == doc.identity()) else {
+            return true;
+        };
+        kept.stale(doc).is_none_or(|stale| {
+            stale
+                .nodes(doc)
+                .any(|node| matches!(kept.entries.get(node.index()), Some(Some(_))))
+        })
+    }
+
     /// Puts `animator` back to what it was before the last computation, if the
     /// answers of that one are not known to hold.
     pub fn rewind(&mut self, animator: &mut Animator) {
@@ -3787,6 +3810,18 @@ impl ChangedSheets {
 }
 
 impl Kept {
+    /// What the changes of `doc`, which is the document of this computation,
+    /// touch since then.
+    fn stale(&mut self, doc: &Document) -> Option<Stale> {
+        let (sheets, viewport) = (&self.sheets, self.prepared.viewport);
+        let dependencies = self
+            .dependencies
+            .get_or_insert_with(|| dependencies_of(sheets, viewport));
+        let entries = &self.entries;
+        let known = |node: NodeId| entries.get(node.index()).is_some_and(Option::is_some);
+        stale_elements(doc, self.version, dependencies, entries.len(), known)
+    }
+
     /// Nothing computed yet with `sheets`.
     fn new(sheets: &[Stylesheet], viewport: Viewport) -> Self {
         Self {
@@ -4001,16 +4036,9 @@ pub fn compute_styles_cached(
     // What the document changed is read with the sheets of the last
     // computation: an element that a sheet since removed no longer reaches
     // is then told by that change.
-    let mut stale = if kept.document == doc.identity() {
-        let entries = &kept.entries;
-        let known = |node: NodeId| entries.get(node.index()).is_some_and(Option::is_some);
-        let dependencies = kept
-            .dependencies
-            .get_or_insert_with(|| dependencies_of(&kept.sheets, viewport));
-        stale_elements(doc, kept.version, dependencies, entries.len(), known)
-    } else {
-        None
-    };
+    let mut stale = (kept.document == doc.identity())
+        .then(|| kept.stale(doc))
+        .flatten();
     if let Some(copies) = copies {
         let changed = kept.change_sheets(author_sheets, &copies);
         if let Some(stale) = &mut stale {
@@ -4148,7 +4176,10 @@ impl Few {
                         return None;
                     }
                 }
-                Change::Attribute { .. } | Change::Text(_) | Change::State(_) => {}
+                Change::Attribute { .. }
+                | Change::Text(_)
+                | Change::State(_)
+                | Change::StyleState(..) => {}
                 // Nothing there has a style, nor gets one from this. With
                 // shadow trees, a slot that leaves lets another one show.
                 Change::Children { parent, .. }

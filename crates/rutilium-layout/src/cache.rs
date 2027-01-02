@@ -305,6 +305,8 @@ impl LayoutCache {
                         }
                     }
                 }
+                // Those only act through the styles, compared below.
+                Change::StyleState(..) => {}
                 // The caret, the list of a control.
                 Change::State(node) => marked.mark(self, doc, *node),
                 // With its first shadow tree, a document is read otherwise.

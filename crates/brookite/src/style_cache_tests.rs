@@ -54,6 +54,10 @@ pub(crate) const SHEET: &str = "
     p:last-of-type .b { order: 37 } span:first-of-type > .a { order: 38 } :nth-of-type(2) .c { order: 39 } p:only-of-type { order: 40 }
     .a:last-child ~ p { order: 41 } .c:not(:last-child) > * { order: 42 } .b:has(:last-child) { order: 43 } .b:has(> .a + .c) { order: 44 }
     .a + .b + .c { order: 45 } .a:nth-child(odd) + :last-child { order: 46 } :is(:disabled, .a) + .b { order: 47 }
+    .a:hover { order: 48 } .b:hover .c { order: 49 } :hover > p { order: 50 } #x:hover + .a { order: 51 } div:hover ~ .b .a { order: 52 }
+    .a:not(:hover) { order: 53 } .b:is(:hover, :active) > * { order: 54 } .a:has(.c:hover) { order: 55 } p:has(:active) .b { order: 56 }
+    :is(.a:hover, .b:active) { order: 57 } .c:hover::before { content: 'h' } body:hover .a:active { order: 58 } .b:has(+ :hover) { order: 59 }
+    :not(.a:hover) > span { order: 60 } .a:hover:not(.b) p { order: 61 }
     @media (min-width: 9000px) { .a .b { display: none } }
     @property --j { syntax: '<length>'; inherits: false; initial-value: 2px }
     .a { --j: 5px } .b { --j: inherit } * { letter-spacing: var(--j) }
@@ -205,7 +209,9 @@ fn mutate(doc: &mut Document, nodes: &mut Vec<NodeId>, random: &mut Random) -> S
                 doc.set_focus(Some(node), 0);
             } else {
                 let on = random.below(2) == 0;
-                doc.set_state(node, rutilium_dom::STATE_MODAL, on);
+                let states = rutilium_dom::STYLE_STATES;
+                let state = [rutilium_dom::STATE_MODAL, states[0], states[1]][random.below(3)];
+                doc.set_state(node, state, on);
             }
             format!("state of {node:?}")
         }
@@ -256,6 +262,7 @@ const INNER: &str = "
     ::slotted(.a) { left: 1px } .b::slotted(p) { left: 2px } .c ::slotted(*) { left: 3px }
     ::slotted(:last-child) { top: 1px } slot { display: contents } .a > .b { top: 2px } p + slot { top: 3px }
     :host(:focus-within) .b { z-index: 3 } :host(:focus) .a { z-index: 4 } .a:focus-within p { z-index: 5 }
+    :host(:hover) .a { z-index: 6 } :host(.a:hover) p { z-index: 7 } .b:hover ::slotted(p) { z-index: 8 } ::slotted(.a:hover) { z-index: 9 }
     :host.b :first-child { z-index: 1 } :host(.a) :has(.c) { z-index: 2 }
     .c::before { content: 'c' } #x .b { right: 1px }
 ";

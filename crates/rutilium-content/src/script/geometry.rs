@@ -847,6 +847,56 @@ pub(super) fn window_scroll_y(vm: &mut Vm, _this: &Value, _args: &[Value]) -> Js
     Ok(Value::Number(f64::from(y)))
 }
 
+/// `scrollToFragment()`: brings into view the element that the fragment of the
+/// address names, by its `id` or as the `name` of a link; the top of the page
+/// for an empty fragment or `#top`. `true` if there is such a place.
+pub(super) fn scroll_to_fragment(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
+    let (Some(root), Some(h)) = (root_element(vm), host(vm)) else {
+        return Ok(Value::Bool(false));
+    };
+    let fragment = h.url.fragment().unwrap_or_default().to_owned();
+    let decoded = percent_encoding::percent_decode_str(&fragment)
+        .decode_utf8_lossy()
+        .into_owned();
+    let doc = &h.doc;
+    let named = |name: &str| {
+        let all = || std::iter::once(root).chain(doc.descendants(root));
+        let attribute = |node: &NodeId, key: &str| {
+            doc.element(*node).and_then(|element| element.attr(key)) == Some(name)
+        };
+        all().find(|node| attribute(node, "id")).or_else(|| {
+            all().find(|node| {
+                doc.element(*node).is_some_and(|e| e.is_html("a")) && attribute(node, "name")
+            })
+        })
+    };
+    let found = (!fragment.is_empty())
+        .then(|| named(&fragment).or_else(|| named(&decoded)))
+        .flatten();
+    if h.target != found {
+        for (node, on) in h
+            .target
+            .map(|n| (n, false))
+            .into_iter()
+            .chain(found.map(|n| (n, true)))
+        {
+            h.doc.set_state(node, rutilium_dom::STATE_TARGET, on);
+        }
+        h.target = found;
+        h.dirty = true;
+    }
+    if let Some(node) = found {
+        let element = wrap(vm, node);
+        scroll_into_view(vm, &element, &[])?;
+        return Ok(Value::Bool(true));
+    }
+    let top = fragment.is_empty() || decoded.eq_ignore_ascii_case("top");
+    if top {
+        scroll_node(vm, root, Some(0.0), Some(0.0), false);
+    }
+    Ok(Value::Bool(top))
+}
+
 /// `scrollIntoView` : chaque zone défilante qui contient l'élément, puis la
 /// fenêtre, défile pour l'amener en vue — en haut par défaut, en bas avec
 /// `false` ou `{ block: "end" }`, au milieu avec `{ block: "center" }`, et

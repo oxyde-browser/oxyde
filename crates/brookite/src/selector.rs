@@ -91,7 +91,10 @@ pub enum Pseudo {
     NthLastOfType(i32, i32),
     /// `:link` / `:any-link`
     Link,
-    /// `:focus` / `:focus-visible` : l'élément qui a le focus.
+    /// `:hover`, `:active`, `:target`, `:focus-visible`: one of
+    /// [`rutilium_dom::STYLE_STATES`].
+    State(u8),
+    /// `:focus` : l'élément qui a le focus.
     Focus,
     /// `:focus-within` : l'élément qui a le focus, ou un de ses ancêtres.
     FocusWithin,
@@ -834,6 +837,7 @@ fn compound_matches(
             _ => false,
         },
         Pseudo::Disabled => is_disabled(doc, node, el),
+        Pseudo::State(flag) => doc.has_state(node, *flag),
         Pseudo::Modal => doc.has_state(node, rutilium_dom::STATE_MODAL),
         Pseudo::PopoverOpen => doc.has_state(node, rutilium_dom::STATE_POPOVER_OPEN),
         Pseudo::Open => (el.is_html("dialog") || el.is_html("details")) && el.has_attr("open"),
@@ -1267,7 +1271,11 @@ fn simple_pseudo(name: &str) -> Option<Pseudo> {
         "defined" => Pseudo::Always,
         "host" => Pseudo::Host(Vec::new()),
         "link" | "any-link" => Pseudo::Link,
-        "focus" | "focus-visible" => Pseudo::Focus,
+        "focus" => Pseudo::Focus,
+        "focus-visible" => Pseudo::State(rutilium_dom::STATE_FOCUS_VISIBLE),
+        "hover" => Pseudo::State(rutilium_dom::STATE_HOVER),
+        "active" => Pseudo::State(rutilium_dom::STATE_ACTIVE),
+        "target" => Pseudo::State(rutilium_dom::STATE_TARGET),
         "focus-within" => Pseudo::FocusWithin,
         "checked" => Pseudo::Checked,
         "disabled" => Pseudo::Disabled,
@@ -1279,7 +1287,7 @@ fn simple_pseudo(name: &str) -> Option<Pseudo> {
         "open" => Pseudo::Open,
         "invalid" => Pseudo::Validity(true),
         "valid" => Pseudo::Validity(false),
-        "hover" | "active" | "visited" | "target" | "indeterminate" | "fullscreen" => Pseudo::Never,
+        "visited" | "indeterminate" | "fullscreen" => Pseudo::Never,
         _ => return None,
     })
 }
