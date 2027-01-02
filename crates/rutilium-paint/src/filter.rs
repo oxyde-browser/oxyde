@@ -374,10 +374,14 @@ impl Together {
         {
             out.extend(shapes.into_iter().flat_map(|flat| blur.item(flat.item)));
         } else {
+            // Seen from their corner: the same shapes elsewhere in the page
+            // give the same picture.
+            let shapes: Vec<Flat> = shapes
+                .into_iter()
+                .map(|flat| flat.moved(-whole.x, -whole.y))
+                .collect();
             let key: Vec<String> = shapes.iter().map(Flat::key).collect();
-            out.extend(blur.shape(whole, &key, |x, y| {
-                color_at(&shapes, whole.x + x, whole.y + y)
-            }));
+            out.extend(blur.shape(whole, &key, |x, y| color_at(&shapes, x, y)));
         }
         out.extend(over.into_iter().flat_map(|item| blur.item(item)));
     }
@@ -458,7 +462,57 @@ fn flat_place(item: &DisplayItem) -> Option<Rect> {
     }
 }
 
+/// `value` to the nearest 64th of a pixel: what stands at two places of the
+/// page then gives the same numbers from its corner.
+fn rounded(value: f32) -> f32 {
+    (value * 64.0).round() / 64.0
+}
+
+/// `rect` moved by (`dx`, `dy`).
+fn moved(rect: Rect, dx: f32, dy: f32) -> Rect {
+    Rect {
+        x: rounded(rect.x + dx),
+        y: rounded(rect.y + dy),
+        w: rounded(rect.w),
+        h: rounded(rect.h),
+    }
+}
+
+/// `fill` moved by (`dx`, `dy`).
+fn moved_gradient(fill: &GradientFill, dx: f32, dy: f32) -> GradientFill {
+    let to = |(x, y): (f32, f32)| (rounded(x + dx), rounded(y + dy));
+    GradientFill {
+        start: to(fill.start),
+        // The radii of a round gradient are not a place.
+        end: if fill.radial { fill.end } else { to(fill.end) },
+        ..fill.clone()
+    }
+}
+
 impl Flat {
+    /// The same shape, moved by (`dx`, `dy`).
+    fn moved(mut self, dx: f32, dy: f32) -> Self {
+        self.place = moved(self.place, dx, dy);
+        if let Some((clip, _)) = &mut self.clip {
+            *clip = moved(*clip, dx, dy);
+        }
+        match &mut self.item {
+            DisplayItem::Rect { rect, .. }
+            | DisplayItem::StrokeRect { rect, .. }
+            | DisplayItem::Image { rect, .. } => *rect = moved(*rect, dx, dy),
+            DisplayItem::Gradient { rect, fill, .. } => {
+                *rect = moved(*rect, dx, dy);
+                *fill = moved_gradient(fill, dx, dy);
+            }
+            DisplayItem::Pattern { rect, origin, .. } => {
+                *rect = moved(*rect, dx, dy);
+                *origin = (rounded(origin.0 + dx), rounded(origin.1 + dy));
+            }
+            _ => {}
+        }
+        self
+    }
+
     /// Tells it from another shape.
     fn key(&self) -> String {
         let shape = match &self.item {
@@ -601,8 +655,9 @@ impl Blur<'_> {
             }
             DisplayItem::Gradient { rect, radius, fill } => {
                 let (rect, radius) = (*rect, *radius);
-                return self.shape(rect, &(radius, &*fill), |x, y| {
-                    inside(x, y, rect, radius).then(|| gradient_color(fill, rect.x + x, rect.y + y))
+                let fill = moved_gradient(fill, -rect.x, -rect.y);
+                return self.shape(rect, &(radius, &fill), |x, y| {
+                    inside(x, y, rect, radius).then(|| gradient_color(&fill, x, y))
                 });
             }
             DisplayItem::StrokeRect {
@@ -665,7 +720,14 @@ impl Blur<'_> {
         // has small pixels.
         let points = if grid.0 * grid.1 > 1 << 17 { 2 } else { 4 };
         // No picture has the number zero.
-        let key = (0, format!("{rect:?} {deviation} {key:?}"));
+        let key = (
+            0,
+            format!(
+                "{} {} {deviation} {key:?}",
+                rounded(rect.w),
+                rounded(rect.h)
+            ),
+        );
         let image = kept(key, || {
             blurred(size, grid, deviation, |column, row| {
                 let mut sum = [0.0_f32; 4];
@@ -1052,6 +1114,41 @@ mod tests {
         assert_eq!((rect.x + rect.w / 2.0).round(), 50.0);
         assert!(pixels[(h / 2 * w + w / 2) * 4 + 3] >= 254);
         assert!(pixels[3] < 10);
+    }
+
+    #[test]
+    fn the_same_shapes_elsewhere_share_their_picture() {
+        let at = |x: f32, y: f32| DisplayItem::Gradient {
+            rect: Rect {
+                x,
+                y,
+                w: 50.0,
+                h: 20.0,
+            },
+            radius: Radii::default(),
+            fill: GradientFill {
+                start: (x, y),
+                end: (x + 50.0, y),
+                radial: false,
+                repeating: false,
+                stops: vec![(0.0, RED), (1.0, Color::TRANSPARENT)],
+            },
+        };
+        let mut items = vec![at(0.1, 0.0), at(300.7, 1234.3)];
+        apply(
+            &[Filter::Blur(3.0)],
+            RED,
+            &mut items,
+            &mut Budget::default(),
+        );
+        let [
+            DisplayItem::Image { image: first, .. },
+            DisplayItem::Image { image: second, .. },
+        ] = &items[..]
+        else {
+            panic!("{items:?}");
+        };
+        assert_eq!(first.data().data.id(), second.data().data.id());
     }
 
     #[test]

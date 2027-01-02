@@ -148,7 +148,7 @@ pub(crate) fn layout(
     intrinsic: IntrinsicSize<'_>,
     cache: &mut LayoutCache,
 ) -> LayoutTree {
-    let (overflow, styles) = rutilium_layout::window_overflow(doc, styles);
+    let (overflow, styles) = cache.window_overflow(doc, styles);
     let mut tree = layout_page(doc, &styles, text, viewport, intrinsic, cache);
     tree.overflow = overflow;
     tree

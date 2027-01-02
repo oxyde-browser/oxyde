@@ -2890,6 +2890,12 @@ impl StyleMap {
         self.pseudo.get(&(id.index(), which))
     }
 
+    /// True if `other` is this very map, or a clone of it.
+    #[must_use]
+    pub fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.styles, &other.styles) && Arc::ptr_eq(&self.pseudo, &other.pseudo)
+    }
+
     /// Gives the element `id`, which has a style already, the style `style`.
     pub fn replace(&mut self, id: NodeId, style: ComputedStyle) {
         if let Some(known) = Arc::make_mut(&mut self.styles).get_mut(id.index()) {
