@@ -12,8 +12,8 @@ use rutilium_dom::{Document, NodeId};
 use rutilium_text::parley::PositionedLayoutItem;
 
 use crate::{
-    BoxFragment, Fragment, Holder, Layer, LayoutTree, Rect, TextFragment, box_transform, clip_rect,
-    clips_content, layers, makes_context, stacks,
+    Adopted, BoxFragment, Fragment, Holder, Layer, LayoutTree, Rect, TextFragment, box_transform,
+    clip_rect, clips_content, layers, makes_context, stacks,
 };
 
 /// Décalage de défilement d'un élément ; `None` désigne la fenêtre.
@@ -142,7 +142,7 @@ impl Search<'_> {
         &self,
         b: &'a BoxFragment,
         holder: &Holder,
-        adopted: &[Layer<'a>],
+        adopted: &[Adopted<'a>],
         first: bool,
         (x, y): (f32, f32),
     ) -> Option<NodeId> {
