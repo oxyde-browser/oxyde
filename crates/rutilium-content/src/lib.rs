@@ -9849,6 +9849,62 @@ mod tests {
     }
 
     #[test]
+    fn scripts_read_backgrounds_shadows_and_spacing() {
+        let mut p = page(
+            "<body><div id=a style='background:linear-gradient(red,blue) no-repeat 50% 10px / cover;
+               box-shadow:1px 2px red;letter-spacing:2px;text-indent:10%'></div><p id=b></p>
+             <script>
+               const read = (id, names) => {
+                 const style = getComputedStyle(document.getElementById(id));
+                 return names.map((name) => style[name]).join('|');
+               };
+               document.body.setAttribute('data-out', read('a', ['backgroundImage',
+                 'backgroundPosition', 'backgroundSize', 'backgroundRepeat', 'boxShadow',
+                 'letterSpacing', 'textIndent']));
+               document.body.setAttribute('data-none', read('b', ['backgroundImage', 'boxShadow',
+                 'letterSpacing', 'verticalAlign']));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        let attribute = |name| doc.element(body).and_then(|body| body.attr(name));
+        assert_eq!(
+            attribute("data-out"),
+            Some(
+                "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))|50% 10px|cover|no-repeat|\
+                 rgb(255, 0, 0) 1px 2px 0px 0px|2px|10%"
+            )
+        );
+        assert_eq!(attribute("data-none"), Some("none|none|normal|baseline"));
+    }
+
+    #[test]
+    fn a_style_read_before_an_animation_is_read_again_after() {
+        let mut p = page(
+            "<body><div id=a></div><script>
+               const a = document.getElementById('a');
+               const out = [getComputedStyle(a).opacity, a.offsetWidth >= 0];
+               const anim = a.animate({ opacity: [0, 1] }, { duration: 100, fill: 'both' });
+               for (const time of [50, 25]) {
+                 anim.currentTime = time;
+                 out.push(getComputedStyle(a).opacity);
+               }
+               anim.cancel();
+               out.push(getComputedStyle(a).opacity);
+               document.body.setAttribute('data-out', out.join(' '));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some("1 true 0.5 0.25 1")
+        );
+    }
+
+    #[test]
     fn svg_paint_properties_cascade_and_are_read_back() {
         let mut p = page(
             "<body><style>.i { fill: currentColor; stroke: url(#g) red; stroke-width: 2px }</style>

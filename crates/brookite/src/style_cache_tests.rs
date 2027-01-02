@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use rutilium_dom::{Document, Namespace, NodeId};
 
-use crate::animation::Animator;
+use crate::animation::{Animator, ScriptAnimation};
 use crate::container::ContainerSizes;
 use crate::selector::PseudoElement;
 use crate::style::{
@@ -736,13 +736,20 @@ fn animated_styles_computed_on_a_few_elements_are_the_full_ones() {
                 done += " ";
                 done += &mutate(&mut doc, &mut nodes, &mut random);
             }
-            now += [0.0, 3.0, 11.0, 30.0][random.below(4)];
+            let passed = [0.0, 3.0, 11.0, 30.0][random.below(4)];
+            now += passed;
             let cached =
                 compute_styles_cached(&doc, &sheets, VIEWPORT, Some((&mut kept, now)), &mut cache);
             let fresh = compute_styles_at(&doc, &sheets, VIEWPORT, &mut full, now);
             assert_same(&doc, &cached, &fresh, &done);
-            assert_eq!(kept.needs_frames(), full.needs_frames(), "{done}");
-            assert_eq!(kept.is_effective(), full.is_effective(), "{done}");
+            // While time stands still, an effect that ends still counts: one
+            // more frame tells.
+            for (kept, full) in [
+                (kept.needs_frames(), full.needs_frames()),
+                (kept.is_effective(), full.is_effective()),
+            ] {
+                assert!(kept == full || (kept && passed == 0.0), "{done}");
+            }
             let sorted = |animator: &mut Animator| {
                 let events = animator.take_events();
                 let mut events: Vec<_> = events.iter().map(|e| format!("{e:?}")).collect();
@@ -784,4 +791,70 @@ fn a_hidden_slot_that_leaves_gives_its_place_to_the_next() {
     let map = compute_styles_cached(&doc, &[], VIEWPORT, None, &mut cache);
     assert!(map.get(shown).is_some());
     assert_same(&doc, &map, &compute_styles(&doc, &[], VIEWPORT), "slot out");
+}
+
+#[test]
+fn cached_styles_follow_the_animations_of_scripts() {
+    for seed in 1..=100u64 {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut doc = rutilium_html::parse_document(
+            "<!doctype html><body><div class=a><p class=b><span class=c>t</span></p><p>u</p></div>\
+             <div class=b><p class=a><span>v</span></p></div>",
+        );
+        let sheets = [
+            some_rules(SHEET, &mut random),
+            parse_stylesheet("p { transition: color 90ms } span { opacity: inherit }"),
+        ];
+        let nodes: Vec<NodeId> = doc
+            .descendants(doc.root())
+            .filter(|n| doc.element(*n).is_some_and(|e| !e.is_html("html")))
+            .collect();
+        let (mut cached, mut fresh) = (Animator::new(), Animator::new());
+        let mut cache = StyleCache::default();
+        let (mut now, mut ids) = (0.0, Vec::new());
+        for step in 0..80 {
+            // Most of the time, a task goes on and its time stands still.
+            if random.below(4) == 0 {
+                now += 20.0;
+            }
+            let node = nodes[random.below(nodes.len())];
+            let spec = ScriptAnimation {
+                frames: vec![
+                    (0.0, "opacity: 0; color: red".to_owned()),
+                    (1.0, "opacity: 1; color: blue".to_owned()),
+                ],
+                duration: [0.0, 50.0, 100.0][random.below(3)],
+                delay: 0.0,
+                iterations: 1.0,
+                direction: "normal".to_owned(),
+                fill: random.pick(&["none", "both"]).to_owned(),
+                easing: "linear".to_owned(),
+            };
+            let id = ids.get(random.below(ids.len() + 1)).copied();
+            let (action, to) = (random.below(8), [0.0, 30.0, 200.0][random.below(3)]);
+            for animator in [&mut cached, &mut fresh] {
+                match (action, id) {
+                    (0 | 1, _) => {
+                        let id = animator.add_script_animation(node, &spec, now);
+                        ids.extend(id.ok().filter(|id| !ids.contains(id)));
+                    }
+                    (2, Some(id)) => _ = animator.seek_script_animation(id, to, now),
+                    (3, Some(id)) => _ = animator.cancel_script_animation(id),
+                    (4, Some(id)) => _ = animator.pause_script_animation(id, now),
+                    (5, Some(id)) => _ = animator.play_script_animation(id, now),
+                    (6, Some(id)) => _ = animator.finish_script_animation(id, now),
+                    _ => {}
+                }
+                animator.advance_script_animations(now);
+            }
+            if action == 7 {
+                doc.set_attr(node, "class", random.pick(&["a", "b", "c", ""]));
+            }
+            let plain = compute_styles_at(&doc, &sheets, VIEWPORT, &mut fresh, now);
+            let kept = Some((&mut cached, now));
+            let kept = compute_styles_cached(&doc, &sheets, VIEWPORT, kept, &mut cache);
+            let step = format!("seed {seed} step {step} action {action} {node:?} at {now}");
+            assert_same(&doc, &kept, &plain, &step);
+        }
+    }
 }
