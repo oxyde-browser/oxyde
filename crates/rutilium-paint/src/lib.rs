@@ -31,7 +31,7 @@ use brookite::{
 };
 use rutilium_dom::NodeId;
 use rutilium_layout::{
-    Adopted, BoxFragment, Cuts, Fragment, Holder, Layer, LayoutTree, Order, TextFragment,
+    Adopted, BoxFragment, Cuts, Fragment, Holder, Layer, LayoutTree, Order, Shifts, TextFragment,
     content_box, layers, makes_context, stacks,
 };
 use rutilium_text::TextLayout;
@@ -406,11 +406,12 @@ impl DisplayList {
 
     /// Ajoute les glyphes et décorations de `layout`, dont l'origine est (`x`, `y`).
     pub fn text(&mut self, layout: &TextLayout, x: f32, y: f32) {
-        self.cut_text(layout, (x, y), &Cuts::default());
+        self.cut_text(layout, (x, y), &Cuts::default(), &Shifts::default());
     }
 
-    /// The same, without what `cuts` leaves out, and with its ellipses.
-    fn cut_text(&mut self, layout: &TextLayout, (x, y): (f32, f32), cuts: &Cuts) {
+    /// The same, without what `cuts` leaves out, and with its ellipses; the
+    /// text of the elements of `shifts` moves with them.
+    fn cut_text(&mut self, layout: &TextLayout, origin: (f32, f32), cuts: &Cuts, shifts: &Shifts) {
         let shown = cuts.shown.unwrap_or(usize::MAX);
         for (rank, line) in layout.lines().enumerate().take(shown) {
             let cut = cuts.lines.iter().find(|cut| cut.line == rank);
@@ -425,6 +426,8 @@ impl DisplayList {
                 }
                 let advance = run.advance().min(end - run.offset());
                 let style = run.style();
+                let (dx, dy) = shifts.of(style.brush.node);
+                let (x, y) = (origin.0 + dx, origin.1 + dy);
                 let [r, g, b, a] = style.brush.color;
                 let color = Color { r, g, b, a };
                 let [br, bg, bb, ba] = style.brush.background;
@@ -495,7 +498,7 @@ impl DisplayList {
                 }
             }
             if let Some(cut) = cut {
-                self.text(&cut.ellipsis, x + cut.x, y + cut.y);
+                self.text(&cut.ellipsis, origin.0 + cut.x, origin.1 + cut.y);
             }
         }
     }
@@ -1646,7 +1649,7 @@ fn paint_text(
     for decoration in &t.decorations {
         paint_decorations(list, decoration);
     }
-    list.cut_text(&t.layout, (t.x, t.y), &t.cuts);
+    list.cut_text(&t.layout, (t.x, t.y), &t.cuts, &t.shifts);
     // Les boîtes positionnées sont peintes par leur contexte d'empilement.
     for (rank, child) in t.boxes.iter().enumerate() {
         let hoisted = matches!(child, Fragment::Box(b) if stacks(&b.style));

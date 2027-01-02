@@ -244,11 +244,14 @@ impl Search<'_> {
         let (lx, ly) = (x - t.x, y - t.y);
         for line in t.layout.lines() {
             let m = line.metrics();
-            if ly < m.block_min_coord || ly >= m.block_max_coord {
-                continue;
-            }
             for item in line.items() {
-                if let PositionedLayoutItem::GlyphRun(run) = item
+                let PositionedLayoutItem::GlyphRun(run) = item else {
+                    continue;
+                };
+                let (dx, dy) = t.shifts.of(run.style().brush.node);
+                let (lx, ly) = (lx - dx, ly - dy);
+                if ly >= m.block_min_coord
+                    && ly < m.block_max_coord
                     && !run.style().brush.inert
                     && lx >= run.offset()
                     && lx < run.offset() + run.advance()

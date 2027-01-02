@@ -173,8 +173,26 @@ pub struct TextFragment {
     pub decorations: Vec<BoxFragment>,
     /// Lines cut short, if any.
     pub cuts: Cuts,
+    /// Offsets of the inline elements in `position: relative`.
+    pub shifts: Shifts,
     /// The hint of an empty field: it does not move the baseline.
     pub hint: bool,
+}
+
+/// How far `position: relative` moves the text of inline elements from its
+/// place in the lines, by the index of the element that holds it directly.
+#[derive(Clone, Debug, Default)]
+pub struct Shifts(Option<Arc<std::collections::HashMap<u32, (f32, f32)>>>);
+
+impl Shifts {
+    /// Offset of the text of the element of index `node`.
+    #[must_use]
+    pub fn of(&self, node: u32) -> (f32, f32) {
+        self.0
+            .as_ref()
+            .and_then(|shifts| shifts.get(&node).copied())
+            .unwrap_or_default()
+    }
 }
 
 /// Résultat de la mise en page d'un nœud.
@@ -602,6 +620,70 @@ fn resolve_height(size: Size, cb_h: Option<f32>) -> Option<f32> {
     }
 }
 
+/// Offset that `position: relative` gives to a box of style `style`, in a
+/// containing block of this width and height (CSS 2 §9.4.3).
+fn relative_offset(style: &ComputedStyle, (width, height): (f32, Option<f32>)) -> (f32, f32) {
+    if style.position != Position::Relative {
+        return (0.0, 0.0);
+    }
+    let inset = style.inset;
+    let dx = inset
+        .left
+        .resolve(width)
+        .or_else(|| inset.right.resolve(width).map(|r| -r))
+        .unwrap_or(0.0);
+    let dy = resolve_height(inset.top, height)
+        .or_else(|| resolve_height(inset.bottom, height).map(|b| -b))
+        .unwrap_or(0.0);
+    (dx, dy)
+}
+
+/// What `position: relative` moves in the lines made of `items`.
+#[derive(Default)]
+struct Moved {
+    /// By index of an inline element.
+    elements: std::collections::HashMap<u32, (f32, f32)>,
+    /// By rank of a box out of flow.
+    anchors: std::collections::HashMap<usize, (f32, f32)>,
+    /// By rank of an inline-level box, without its own offset.
+    boxes: std::collections::HashMap<usize, (f32, f32)>,
+}
+
+impl Moved {
+    fn by(items: &[InlineItem], size: (f32, Option<f32>)) -> Self {
+        let mut moved = Self::default();
+        // Offset of each open element, with those around it.
+        let mut open: Vec<(f32, f32)> = Vec::new();
+        for item in items {
+            let around = open.last().copied().unwrap_or_default();
+            let still = around == (0.0, 0.0);
+            match item {
+                InlineItem::Start { style, node } => {
+                    let (dx, dy) = relative_offset(style, size);
+                    let own = (around.0 + dx, around.1 + dy);
+                    if own != (0.0, 0.0)
+                        && let Ok(node) = u32::try_from(node.index())
+                    {
+                        moved.elements.insert(node, own);
+                    }
+                    open.push(own);
+                }
+                InlineItem::End => {
+                    open.pop();
+                }
+                InlineItem::Anchor(rank) if !still => {
+                    moved.anchors.insert(*rank, around);
+                }
+                InlineItem::Box(rank, _) if !still => {
+                    moved.boxes.insert(*rank, around);
+                }
+                _ => {}
+            }
+        }
+        moved
+    }
+}
+
 /// Élément d'un flux en ligne, dans l'ordre du document.
 enum InlineItem {
     Start {
@@ -610,7 +692,8 @@ enum InlineItem {
     },
     End,
     Text(String),
-    Box(usize),
+    /// The boxes out of flow that it holds wait at these ranks.
+    Box(usize, std::ops::Range<usize>),
     /// Emplacement, dans la ligne, d'une boîte hors flux (rang dans la file
     /// d'attente) : il donne sa position statique.
     Anchor(usize),
@@ -640,7 +723,7 @@ fn drop_last_break(items: &mut Vec<InlineItem>, outer: WhiteSpace) -> Vec<usize>
                 spaces.pop();
             }
             InlineItem::Anchor(_) => {}
-            InlineItem::Box(_) => last = None,
+            InlineItem::Box(..) => last = None,
             InlineItem::Text(text) => {
                 let space = spaces.last().copied().unwrap_or(outer);
                 let breaks = |c: char| c == '\u{2028}' || (c == '\n' && space.preserves_newlines());
@@ -2447,16 +2530,8 @@ impl Engine<'_> {
             let mut fragment = Fragment::Box(fragment);
             // Positionnement relatif : la boîte est décalée après coup, sans
             // effet sur le flux.
-            if child_style.position == Position::Relative {
-                let inset = child_style.inset;
-                let dx = inset
-                    .left
-                    .resolve(width)
-                    .or_else(|| inset.right.resolve(width).map(|r| -r))
-                    .unwrap_or(0.0);
-                let dy = resolve_height(inset.top, height)
-                    .or_else(|| resolve_height(inset.bottom, height).map(|b| -b))
-                    .unwrap_or(0.0);
+            let (dx, dy) = relative_offset(&child_style, (width, height));
+            if (dx, dy) != (0.0, 0.0) {
                 fragment.translate(dx, dy);
                 self.shift_out_of_flow(waiting, dx, dy);
             }
@@ -2529,11 +2604,19 @@ impl Engine<'_> {
             // Les boîtes hors flux de la suite se placent comme des blocs.
             for n in waiting {
                 if let Some(child_style) = self.style(n).filter(|s| s.is_out_of_flow()).cloned() {
+                    // The inline elements around it move it.
+                    let (dx, dy) = std::iter::successors(self.doc.flat_parent(n), |around| {
+                        self.doc.flat_parent(*around)
+                    })
+                    .take_while(|around| *around != parent)
+                    .filter_map(|around| self.style(around))
+                    .map(|around| relative_offset(around, (width, height)))
+                    .fold((0.0, 0.0), |sum, own| (sum.0 + own.0, sum.1 + own.1));
                     self.out_of_flow.push(OutOfFlow {
                         node: n,
                         style: child_style,
-                        static_x: x,
-                        static_y: *cursor + pending_margin.sum().max(0.0),
+                        static_x: x + dx,
+                        static_y: *cursor + pending_margin.sum().max(0.0) + dy,
                         depth,
                     });
                 }
@@ -2657,6 +2740,7 @@ impl Engine<'_> {
             boxes: Vec::new(),
             decorations: Vec::new(),
             cuts: Cuts::default(),
+            shifts: Shifts::default(),
             hint: false,
         })))
     }
@@ -2746,12 +2830,15 @@ impl Engine<'_> {
                 soft_h: false,
                 through: false,
             };
+            let waiting = self.out_of_flow.len();
             let fragment = self.layout_box(node, &style, space, depth);
             // La boîte en ligne réservée inclut les marges. `layout_box` a déjà
             // décalé le fragment de la marge gauche ; reste la marge haute.
             let mut fragment = Fragment::Box(fragment);
             fragment.translate(0.0, margin.top);
-            items.push(InlineItem::Box(boxes.len()));
+            self.shift_out_of_flow(waiting, 0.0, margin.top);
+            let waiting = waiting..self.out_of_flow.len();
+            items.push(InlineItem::Box(boxes.len(), waiting));
             boxes.push(fragment);
             return;
         }
@@ -2841,7 +2928,7 @@ impl Engine<'_> {
         let mut breaks = true;
         // Out-of-flow elements alone make no line: nothing is put beside them.
         let has_line = items.iter().any(|item| match item {
-            InlineItem::Box(_) => true,
+            InlineItem::Box(..) => true,
             InlineItem::Text(text) => !text.trim_start_matches(COLLAPSIBLE).is_empty(),
             _ => false,
         });
@@ -2957,7 +3044,7 @@ impl Engine<'_> {
                         vertical_align: VerticalAlign::BASELINE,
                     });
                 }
-                InlineItem::Box(index) => {
+                InlineItem::Box(index, _) => {
                     let Some(Fragment::Box(b)) = boxes.get(*index) else {
                         continue;
                     };
@@ -3028,6 +3115,16 @@ impl Engine<'_> {
                 waiting.static_y = y + layout.height();
             }
         }
+        let moved = Moved::by(&items, (width, height));
+        let held: std::collections::HashMap<usize, std::ops::Range<usize>> = items
+            .iter()
+            .filter_map(|item| match item {
+                InlineItem::Box(rank, waiting) if !waiting.is_empty() => {
+                    Some((*rank, waiting.clone()))
+                }
+                _ => None,
+            })
+            .collect();
         for line in layout.lines() {
             let line_top = line.metrics().block_min_coord;
             for item in line.items() {
@@ -3036,26 +3133,49 @@ impl Engine<'_> {
                 };
                 if placed.id >= ANCHOR_BASE {
                     // Position statique : ce point de la ligne, en haut de sa boîte.
-                    if let Some(waiting) = usize::try_from(placed.id - ANCHOR_BASE)
-                        .ok()
-                        .and_then(|i| self.out_of_flow.get_mut(i))
-                    {
-                        waiting.static_x = x + placed.x;
-                        waiting.static_y = y + line_top;
+                    let Ok(rank) = usize::try_from(placed.id - ANCHOR_BASE) else {
+                        continue;
+                    };
+                    let (dx, dy) = moved.anchors.get(&rank).copied().unwrap_or_default();
+                    if let Some(waiting) = self.out_of_flow.get_mut(rank) {
+                        waiting.static_x = x + placed.x + dx;
+                        waiting.static_y = y + line_top + dy;
                     }
-                } else if let Some(fragment) = usize::try_from(placed.id)
-                    .ok()
-                    .and_then(|i| boxes.get_mut(i))
+                } else if let Ok(rank) = usize::try_from(placed.id)
+                    && let Some(fragment) = boxes.get_mut(rank)
                 {
-                    fragment.translate(x + placed.x, y + placed.y);
+                    let (mut dx, mut dy) = moved.boxes.get(&rank).copied().unwrap_or_default();
+                    if let Fragment::Box(b) = &*fragment {
+                        let own = relative_offset(&b.style, (width, height));
+                        (dx, dy) = (dx + own.0, dy + own.1);
+                    }
+                    let (dx, dy) = (x + placed.x + dx, y + placed.y + dy);
+                    fragment.translate(dx, dy);
+                    // What is out of flow in the box goes with it.
+                    for index in held.get(&rank).cloned().unwrap_or_default() {
+                        if let Some(waiting) = self.out_of_flow.get_mut(index) {
+                            waiting.static_x += dx;
+                            waiting.static_y += dy;
+                        }
+                    }
                 }
             }
         }
+        let shifts = if moved.elements.is_empty() {
+            Shifts::default()
+        } else {
+            Shifts(Some(Arc::new(moved.elements)))
+        };
         let pieces = line_pieces(self.doc, parent, &layout, &built, &decorated, &boxes);
         let decorations = decorated
             .iter()
             .zip(pieces)
-            .flat_map(|(element, pieces)| decoration_boxes(element, pieces, (x, y), width))
+            .flat_map(|(element, pieces)| {
+                let (dx, dy) = u32::try_from(element.node.index())
+                    .map(|node| shifts.of(node))
+                    .unwrap_or_default();
+                decoration_boxes(element, pieces, (x + dx, y + dy), width)
+            })
             .collect();
         TextFragment {
             x,
@@ -3066,6 +3186,7 @@ impl Engine<'_> {
             boxes,
             decorations,
             cuts: Cuts::default(),
+            shifts,
             hint: false,
         }
     }
@@ -3950,6 +4071,37 @@ mod tests {
             height("<textarea placeholder=hint></textarea>"),
             height("<textarea></textarea>")
         );
+    }
+
+    #[test]
+    fn a_relative_offset_moves_any_box_and_what_it_holds() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;font-size:0} .r{position:relative;left:5px;top:3px}
+               u{display:inline-block;width:20px;height:10px} a{position:absolute;width:1px;height:1px}
+               .t{display:table} .c{display:table-cell} .l{display:table-row}</style>
+             <div><span class=r><u id=inline></u><a id=anchor></a><u class=r id=twice></u></span><u
+               id=next></u></div>
+             <div style='height:10px'><div class=r style='float:left'><u id=float></u><a id=held></a></div></div>
+             <div class=t><div class='r l' id=row><div class='r c' id=cell><u></u></div></div></div>
+             <div><u class=r style='left:auto;right:10%;top:auto;bottom:2px' id=back></u></div>
+             <div><span class=r><a id=alone></a></span></div>",
+            200.0,
+        );
+        let at = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.x, r.y)
+        };
+        assert_eq!(at("inline"), (5.0, 3.0));
+        assert_eq!(at("anchor"), (25.0, 3.0));
+        assert_eq!(at("twice"), (30.0, 6.0));
+        // The room that they take does not move.
+        assert_eq!(at("next"), (40.0, 0.0));
+        assert_eq!(at("float"), (5.0, 13.0));
+        assert_eq!(at("held"), (25.0, 13.0));
+        assert_eq!(at("row"), (5.0, 23.0));
+        assert_eq!(at("cell"), (10.0, 26.0));
+        assert_eq!(at("back"), (-20.0, 28.0));
+        assert_eq!(at("alone"), (5.0, 43.0));
     }
 
     #[test]

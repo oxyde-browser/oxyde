@@ -14,8 +14,8 @@
 use std::sync::Arc;
 
 use brookite::{
-    Alignment, Breadth, ComputedStyle, GridAreas, GridLine, Position, Repeat, Size, TrackEntry,
-    TrackList, TrackSize,
+    Alignment, Breadth, ComputedStyle, GridAreas, GridLine, Repeat, Size, TrackEntry, TrackList,
+    TrackSize,
 };
 use rutilium_dom::NodeId;
 
@@ -1081,9 +1081,10 @@ impl Engine<'_> {
                 + area_y
                 + item.margin[0]
                 + offset(free_h, align, item.auto_margin[0], item.auto_margin[2]);
+            let (rx, ry) = crate::relative_offset(&item.style, (area_w, Some(area_h)));
             let (dx, dy) = (
-                target_x - fragment.border_box.x,
-                target_y - fragment.border_box.y,
+                target_x - fragment.border_box.x + rx,
+                target_y - fragment.border_box.y + ry,
             );
             let mut fragment = Fragment::Box(fragment);
             fragment.translate(dx, dy);
@@ -1091,18 +1092,6 @@ impl Engine<'_> {
                 waiting.static_x += dx;
                 waiting.static_y += dy;
                 self.out_of_flow.push(waiting);
-            }
-            if item.style.position == Position::Relative {
-                let inset = item.style.inset;
-                let rx = inset
-                    .left
-                    .resolve(width)
-                    .or_else(|| inset.right.resolve(width).map(|r| -r))
-                    .unwrap_or(0.0);
-                let ry = resolve_height(inset.top, height)
-                    .or_else(|| resolve_height(inset.bottom, height).map(|b| -b))
-                    .unwrap_or(0.0);
-                fragment.translate(rx, ry);
             }
             fragments.push(fragment);
         }

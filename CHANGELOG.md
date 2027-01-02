@@ -399,6 +399,9 @@ of the version.
 - Elements in `display: table-cell` or `table-row` without a table around them stand side by side, in a
   table of their own: each one took a line. The cookie banner of microsoft.com had its icon above its
   text.
+- `position: relative` moves the text of inline elements (`<sup>`, icons beside a label), inline blocks,
+  floats, and the cells and rows of tables: their `top` and `left` had no effect. A box out of flow in
+  an inline block, without `top` or `left`, stands where it is written.
 
 ## 0.1.0-alpha.1 — unreleased
 
