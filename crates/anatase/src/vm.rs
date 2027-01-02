@@ -230,6 +230,82 @@ struct Frame {
     prev_realm: u16,
 }
 
+/// Registers of the running functions, one function after the other.
+///
+/// The slots past the end stay allocated, all `undefined`: a call takes them
+/// as they are.
+#[derive(Default)]
+struct Registers {
+    slots: Vec<Value>,
+    /// Number of slots in use.
+    len: usize,
+}
+
+impl Registers {
+    fn len(&self) -> usize {
+        self.len
+    }
+
+    fn in_use(&self) -> &[Value] {
+        self.slots.get(..self.len).unwrap_or_default()
+    }
+
+    #[inline]
+    fn get(&self, index: usize) -> Option<&Value> {
+        self.slots.get(index)
+    }
+
+    #[inline]
+    fn get_mut(&mut self, index: usize) -> Option<&mut Value> {
+        self.slots.get_mut(index)
+    }
+
+    /// The registers of the callers, and those from `base` on.
+    #[inline]
+    fn split_at_mut(&mut self, base: usize) -> Option<(&mut [Value], &mut [Value])> {
+        self.slots.get_mut(..self.len)?.split_at_mut_checked(base)
+    }
+
+    /// Takes `count` more slots, `undefined`.
+    #[inline]
+    fn grow(&mut self, count: usize) {
+        self.len += count;
+        if self.len > self.slots.len() {
+            self.slots.resize(self.len, Value::Undefined);
+        }
+    }
+
+    /// Gives back the slots from `base` on.
+    #[inline]
+    fn truncate(&mut self, base: usize) {
+        for slot in self.slots.get_mut(base..self.len).unwrap_or_default() {
+            put(slot, Value::Undefined);
+        }
+        self.len = self.len.min(base);
+    }
+
+    /// Same as [`Registers::truncate`], and gives the values.
+    fn split_off(&mut self, base: usize) -> Vec<Value> {
+        let taken = self
+            .slots
+            .get_mut(base..self.len)
+            .unwrap_or_default()
+            .iter_mut()
+            .map(|slot| std::mem::replace(slot, Value::Undefined))
+            .collect();
+        self.len = self.len.min(base);
+        taken
+    }
+
+    fn extend(&mut self, values: Vec<Value>) {
+        let base = self.len;
+        self.grow(values.len());
+        for (slot, value) in self.slots.iter_mut().skip(base).zip(values) {
+            *slot = value;
+        }
+    }
+}
+
 /// Référence faible vers un objet, rendue par [`Vm::downgrade`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct WeakObject {
@@ -295,7 +371,7 @@ pub struct HostHooks {
 /// Machine virtuelle JavaScript : un tas, un objet global, une pile.
 pub struct Vm {
     pub(crate) heap: Heap,
-    stack: Vec<Value>,
+    stack: Registers,
     frames: Vec<Frame>,
     /// Cellules de variables capturées encore dans la pile : (index absolu, cellule).
     /// INVARIANT : triée par registre croissant, un registre au plus une fois.
@@ -630,6 +706,20 @@ impl Default for Vm {
     }
 }
 
+/// `n` as the rank of an array element, if it can be one.
+#[inline]
+fn element_index(n: f64) -> Option<usize> {
+    if !(n >= 0.0 && n.fract() == 0.0 && n < 4_294_967_295.0) {
+        return None;
+    }
+    #[expect(
+        clippy::cast_possible_truncation,
+        clippy::cast_sign_loss,
+        reason = "a positive integer, bounded just before"
+    )]
+    Some(n as usize)
+}
+
 /// Writes `value` in the register `target`. Most registers hold a number, a
 /// boolean or an object, with nothing to release: the general release of a
 /// value is a call, only made when needed.
@@ -700,6 +790,45 @@ fn stored_property(heap: &Heap, id: ObjId, key: &str, absent: bool) -> Option<Va
     None
 }
 
+/// Writes `value` under `key` in the ordinary object `id` when that runs no
+/// script: over a value already there, or as a new property that no prototype
+/// intercepts. `false` leaves the write to [`Vm::put_named`].
+pub(crate) fn store_property(heap: &mut Heap, id: ObjId, key: &JsStr, value: &Value) -> bool {
+    /// Prototypes looked at; beyond, the general way answers.
+    const PROTOTYPE_WALK: usize = 32;
+    let object = heap.get_mut(id);
+    if !matches!(object.kind, Kind::Ordinary) {
+        return false;
+    }
+    if let Some(property) = object.props.get_mut(key) {
+        return match &mut property.slot {
+            Slot::Data(old) if property.writable && *old != Value::Hole => {
+                *old = value.settled();
+                true
+            }
+            _ => false,
+        };
+    }
+    if !object.extensible {
+        return false;
+    }
+    let mut current = object.proto;
+    for _ in 0..PROTOTYPE_WALK {
+        let Some(holder) = current else {
+            heap.get_mut(id)
+                .props
+                .insert(Arc::clone(key), Property::data(value.settled()));
+            return true;
+        };
+        let object = heap.get(holder);
+        if !matches!(object.kind, Kind::Ordinary) || object.props.contains_key(key) {
+            return false;
+        }
+        current = object.proto;
+    }
+    false
+}
+
 impl Vm {
     /// Crée une machine avec la bibliothèque standard installée.
     #[must_use]
@@ -726,7 +855,7 @@ impl Vm {
         };
         let mut vm = Self {
             heap,
-            stack: Vec::new(),
+            stack: Registers::default(),
             frames: Vec::new(),
             open_upvalues: Vec::new(),
             global,
@@ -1083,10 +1212,15 @@ impl Vm {
     }
 
     /// Échange l'état du royaume courant avec celui du royaume `id`.
+    #[inline]
     fn switch_realm(&mut self, id: u16) {
-        if id == self.realm {
-            return;
+        // Checked at every call and return: nearly always the same one.
+        if id != self.realm {
+            self.exchange_realm(id);
         }
+    }
+
+    fn exchange_realm(&mut self, id: u16) {
         let Some(mut state) = self.realms.get_mut(usize::from(id)).and_then(Option::take) else {
             return;
         };
@@ -1215,7 +1349,7 @@ impl Vm {
             .into_iter()
             .map(Value::Object)
             .chain(self.error_protos.values().map(|id| Value::Object(*id)))
-            .chain(self.stack.iter().cloned())
+            .chain(self.stack.in_use().iter().cloned())
             .chain(frame_values)
             .chain(self.roots.iter().cloned())
             .chain(self.held.iter().cloned())
@@ -1762,10 +1896,10 @@ impl Vm {
     /// qui garde le retour d'une fonction indépendant du nombre de variables
     /// capturées dans les cadres plus anciens.
     fn close_upvalues(&mut self, from: usize) {
-        let first = self.open_upvalues.partition_point(|(at, _)| *at < from);
-        if first == self.open_upvalues.len() {
+        if self.open_upvalues.last().is_none_or(|(at, _)| *at < from) {
             return;
         }
+        let first = self.open_upvalues.partition_point(|(at, _)| *at < from);
         let closing = self.open_upvalues.split_off(first);
         for (index, id) in closing {
             let value = self.stack.get(index).cloned().unwrap_or(Value::Undefined);
@@ -1852,8 +1986,7 @@ impl Vm {
         if self.frames.len() >= MAX_FRAMES || base + usize::from(proto.registers) > MAX_STACK {
             return Err(self.error("RangeError", "call stack exceeded"));
         }
-        self.stack
-            .resize(base + usize::from(proto.registers), Value::Undefined);
+        self.stack.grow(usize::from(proto.registers));
         for (i, arg) in args.iter().take(usize::from(proto.param_count)).enumerate() {
             if let Some(slot) = self.stack.get_mut(base + i) {
                 *slot = arg.clone();
@@ -2726,6 +2859,7 @@ impl Vm {
     /// lisent le code et les registres sans repasser par la pile de cadres.
     /// La boucle s'arrête à la première instruction qui demande davantage ;
     /// elle est laissée à la boucle générale, compteur ordinal sur elle.
+    #[inline(never)]
     fn run_simple_ops(&mut self) {
         let Some(frame) = self.frames.last_mut() else {
             return;
@@ -2735,7 +2869,7 @@ impl Vm {
         let constants = frame.proto.constants.as_slice();
         // The registers of the function, and those of its callers: a captured
         // variable may still live in one of them.
-        let Some((below, stack)) = self.stack.split_at_mut_checked(base) else {
+        let Some((below, stack)) = self.stack.split_at_mut(base) else {
             return;
         };
         let heap = &mut self.heap;
@@ -2753,6 +2887,8 @@ impl Vm {
         let (object_proto, array_proto) =
             (self.intrinsics.object_proto, self.intrinsics.array_proto);
         let has_instance = (&self.well_known.has_instance, self.has_instance_function);
+        let (iterator, originals) = (&self.well_known.iterator, self.iteration_intrinsics);
+        let iterator_proto = self.intrinsics.iterator_proto;
         // Le budget d'instructions vaut aussi ici ; la dernière unité est
         // laissée à la boucle générale, qui signale l'épuisement.
         let allowed = self
@@ -2984,6 +3120,73 @@ impl Vm {
                     }
                     pc += 1;
                 }
+                // Variable or property written without running a script.
+                Op::SetProp { obj, name, src } => {
+                    let (Some(Value::Object(id)), Some(value), Some(Value::String(key))) = (
+                        stack.get(slot(obj)),
+                        stack.get(slot(src)),
+                        constants.get(name as usize),
+                    ) else {
+                        break;
+                    };
+                    if !plain_reads || *id == global || !store_property(heap, *id, key, value) {
+                        break;
+                    }
+                    pc += 1;
+                }
+                Op::SetElem { obj, key, src } => {
+                    let (Some(Value::Object(id)), Some(key), Some(value)) = (
+                        stack.get(slot(obj)),
+                        stack.get(slot(key)),
+                        stack.get(slot(src)),
+                    ) else {
+                        break;
+                    };
+                    match key {
+                        Value::String(key) => {
+                            if !plain_reads
+                                || *id == global
+                                || !store_property(heap, *id, key, value)
+                            {
+                                break;
+                            }
+                        }
+                        // Element already there.
+                        Value::Number(n) => {
+                            let Kind::Array(items) = &mut heap.get_mut(*id).kind else {
+                                break;
+                            };
+                            let Some(item) = element_index(*n).and_then(|i| items.get_mut(i))
+                            else {
+                                break;
+                            };
+                            if *item == Value::Hole {
+                                break;
+                            }
+                            put(item, value.settled());
+                        }
+                        _ => break,
+                    }
+                    pc += 1;
+                }
+                Op::GetElem { dst, obj, key }
+                    if matches!(stack.get(slot(key)), Some(Value::String(_))) =>
+                {
+                    let (Some(Value::Object(id)), Some(Value::String(key))) =
+                        (stack.get(slot(obj)), stack.get(slot(key)))
+                    else {
+                        break;
+                    };
+                    if !plain_reads || (lazy_temporal && &**key == "Temporal") {
+                        break;
+                    }
+                    let found = stored_property(heap, *id, key, named_global != Some(*id));
+                    let (Some(value), Some(target)) = (found, stack.get_mut(slot(dst))) else {
+                        break;
+                    };
+                    put(target, value);
+                    pc += 1;
+                }
                 // Élément présent d'un tableau, par un indice entier.
                 Op::GetElem { dst, obj, key } => {
                     let (Some(Value::Object(id)), Some(Value::Number(n))) =
@@ -2994,15 +3197,7 @@ impl Vm {
                     let Kind::Array(items) = &heap.get(*id).kind else {
                         break;
                     };
-                    if !(*n >= 0.0 && n.fract() == 0.0 && *n < 4_294_967_295.0) {
-                        break;
-                    }
-                    #[expect(
-                        clippy::cast_possible_truncation,
-                        clippy::cast_sign_loss,
-                        reason = "entier positif borné juste avant"
-                    )]
-                    let value = match items.get(*n as usize) {
+                    let value = match element_index(*n).and_then(|i| items.get(i)) {
                         Some(Value::Hole) | None => break,
                         Some(value) => value.clone(),
                     };
@@ -3010,6 +3205,133 @@ impl Vm {
                         break;
                     };
                     put(target, value);
+                    pc += 1;
+                }
+                // Next element of an array, or next key of a `for…in`, when
+                // it can be read as it is.
+                Op::IterNext { dst, iter, .. } | Op::IterNextOrUndefined { dst, iter } => {
+                    let Some(Value::Object(id)) = stack.get(slot(iter)) else {
+                        break;
+                    };
+                    let id = *id;
+                    let Kind::Iterator(state) = &heap.get(id).kind else {
+                        break;
+                    };
+                    let next = match state {
+                        IterState::Array { target, index } => {
+                            let Kind::Array(items) = &heap.get(*target).kind else {
+                                break;
+                            };
+                            match items.get(*index) {
+                                Some(Value::Hole) => break,
+                                next => next.cloned(),
+                            }
+                        }
+                        IterState::Keys {
+                            keys,
+                            index,
+                            target: Some(target),
+                        } => match keys.get(*index) {
+                            Some(key) if heap.get(*target).props.contains_key(key) => {
+                                Some(Value::String(Arc::clone(key)))
+                            }
+                            Some(_) => break,
+                            None => None,
+                        },
+                        _ => break,
+                    };
+                    if let Kind::Iterator(
+                        IterState::Array { index, .. } | IterState::Keys { index, .. },
+                    ) = &mut heap.get_mut(id).kind
+                    {
+                        *index += 1;
+                    }
+                    let value = match (next, *op) {
+                        (Some(value), _) => value,
+                        (None, Op::IterNext { done: end, .. }) => {
+                            pc = end as usize;
+                            done += 1;
+                            continue;
+                        }
+                        (None, _) => Value::Undefined,
+                    };
+                    let Some(target) = stack.get_mut(slot(dst)) else {
+                        break;
+                    };
+                    put(target, value);
+                    pc += 1;
+                }
+                // Declaration of names out of a plain array.
+                Op::Unpack {
+                    first,
+                    src,
+                    count,
+                    target: general,
+                } => {
+                    let Some(source) = stack.get(slot(src)) else {
+                        break;
+                    };
+                    let items = match source {
+                        Value::Object(id) => match &heap.get(*id).kind {
+                            Kind::Array(items)
+                                if !items.iter().take(slot(count)).any(|v| *v == Value::Hole)
+                                    && crate::object::array_iteration_intact(
+                                        heap,
+                                        originals,
+                                        array_proto,
+                                        iterator_proto,
+                                        iterator,
+                                        *id,
+                                    ) =>
+                            {
+                                Some(items)
+                            }
+                            _ => None,
+                        },
+                        _ => None,
+                    };
+                    let Some(items) = items else {
+                        pc = general as usize;
+                        done += 1;
+                        continue;
+                    };
+                    let first = slot(first);
+                    let Some(targets) = stack.get_mut(first..first + slot(count)) else {
+                        break;
+                    };
+                    for (i, target) in targets.iter_mut().enumerate() {
+                        put(target, items.get(i).cloned().unwrap_or(Value::Undefined));
+                    }
+                    pc += 1;
+                }
+                Op::JumpIfNotUndefined { src, target } => {
+                    let Some(value) = stack.get(slot(src)) else {
+                        break;
+                    };
+                    pc = if *value == Value::Undefined {
+                        pc + 1
+                    } else {
+                        target as usize
+                    };
+                }
+                // Only the iterators of the scripts are told of the end.
+                Op::IterClose { iter, .. } => {
+                    let Some(Value::Object(id)) = stack.get(slot(iter)) else {
+                        break;
+                    };
+                    if !matches!(
+                        &heap.get(*id).kind,
+                        Kind::Iterator(IterState::Array { .. } | IterState::Keys { .. })
+                    ) {
+                        break;
+                    }
+                    pc += 1;
+                }
+                Op::LoadCallee { dst } => {
+                    let Some(target) = stack.get_mut(slot(dst)) else {
+                        break;
+                    };
+                    put(target, Value::Object(closure));
                     pc += 1;
                 }
                 Op::Nop => pc += 1,
@@ -3029,6 +3351,21 @@ impl Vm {
                         break;
                     };
                     let value = Value::Bool(!heap.truthy(value));
+                    let Some(target) = stack.get_mut(slot(dst)) else {
+                        break;
+                    };
+                    put(target, value);
+                    pc += 1;
+                }
+                Op::Unary {
+                    op: UnaryKind::Typeof,
+                    dst,
+                    src,
+                } => {
+                    let Some(value) = stack.get(slot(src)) else {
+                        break;
+                    };
+                    let value = crate::ops::type_name(heap, value);
                     let Some(target) = stack.get_mut(slot(dst)) else {
                         break;
                     };
@@ -3288,10 +3625,12 @@ impl Vm {
             }
             self.run_simple_ops();
             self.watch_long_script();
-            if self.heap.should_collect()
-                && (self.native_depth == self.rooted_depth || self.heap.should_collect_young())
-            {
-                self.collect(self.native_depth != self.rooted_depth);
+            if self.heap.should_collect() {
+                if self.native_depth == self.rooted_depth && self.heap.should_collect_all() {
+                    self.collect(false);
+                } else if self.heap.should_collect_young() {
+                    self.collect(true);
+                }
             }
             self.tick(1)?;
             let Some(frame) = self.frames.last_mut() else {
@@ -3335,7 +3674,7 @@ impl Vm {
                         .map(|(index, id)| (*index - base, *id))
                         .collect();
                     self.close_upvalues(base);
-                    let registers = self.stack.split_off(base.min(self.stack.len()));
+                    let registers = self.stack.split_off(base);
                     let saved = SavedFrame {
                         closure: frame.closure,
                         scope: frame.scope,
@@ -3777,7 +4116,7 @@ impl Vm {
                 }
                 Op::SetProp { obj, name, src } => {
                     let (target, name, value) = (self.reg(obj), self.name(name), self.reg(src));
-                    if !self.put(&target, &name, value)? && self.strict() {
+                    if !self.put_named(&target, &name, value)? && self.strict() {
                         return Err(self.rejected_write(&name));
                     }
                 }
@@ -4478,6 +4817,8 @@ impl Vm {
                     let iterator = self.reg(iter);
                     self.iterator_close(&iterator, quiet)?;
                 }
+                // The quick loop does it all when it may.
+                Op::Unpack { target, .. } => self.jump(target),
                 Op::IterNextOrUndefined { dst, iter } => {
                     let value = self
                         .iterator_next(&self.reg(iter))?
