@@ -276,6 +276,10 @@ pub struct Document {
     /// (`insertRule`…), par élément `<style>` : le texte de l'élément au
     /// moment de la modification, et le CSS qui le remplace.
     sheet_texts: std::collections::HashMap<NodeId, (String, String)>,
+    /// Number of the sheet that scripts hold for a `<style>` or `<link>`
+    /// element: see [`Document::sheet_number`].
+    sheet_numbers: std::collections::HashMap<NodeId, u64>,
+    last_sheet: u64,
     /// Compteur de modifications (voir [`Document::version`]).
     version: u64,
     /// How many steps of `version` came from a change of a `data-*` or
@@ -391,6 +395,8 @@ impl Document {
             xml_documents: std::collections::HashSet::new(),
             custom: reactions::CustomElements::default(),
             sheet_texts: std::collections::HashMap::new(),
+            sheet_numbers: std::collections::HashMap::new(),
+            last_sheet: 0,
             version: 0,
             quiet_changes: 0,
             quiet_names: Vec::new(),
@@ -1291,6 +1297,7 @@ impl Document {
         self.reactions_before_removal(child);
         self.ranges_before_removal(child, parent);
         self.iterators_before_removal(child);
+        self.sheets_before_removal(child);
         self.log(|| Mutation::Children {
             parent,
             added: Vec::new(),
@@ -1464,6 +1471,46 @@ impl Document {
             None => {
                 self.sheet_texts.remove(&node);
             }
+        }
+    }
+
+    /// Number of the sheet of the `<style>` or `<link>` element `node`. It
+    /// changes when the element has a new sheet, free of what scripts did to
+    /// the former one: once taken out of its tree, and for a link, once it
+    /// names another sheet or is turned off.
+    pub fn sheet_number(&mut self, node: NodeId) -> u64 {
+        *self.sheet_numbers.entry(node).or_insert_with(|| {
+            self.last_sheet += 1;
+            self.last_sheet
+        })
+    }
+
+    fn forget_sheet(&mut self, node: NodeId) {
+        self.sheet_numbers.remove(&node);
+        self.sheet_texts.remove(&node);
+    }
+
+    fn sheets_before_removal(&mut self, removed: NodeId) {
+        let alone = self.node(removed).first_child.is_none();
+        if self.sheet_numbers.is_empty() || alone && !self.sheet_numbers.contains_key(&removed) {
+            return;
+        }
+        let gone: Vec<NodeId> = self
+            .sheet_numbers
+            .keys()
+            .copied()
+            .filter(|node| *node == removed || self.ancestors(*node).any(|up| up == removed))
+            .collect();
+        for node in gone {
+            self.forget_sheet(node);
+        }
+    }
+
+    pub(crate) fn sheets_after_attribute(&mut self, node: NodeId, name: &str) {
+        if matches!(name, "href" | "rel" | "disabled")
+            && self.element(node).is_some_and(|el| el.is_html("link"))
+        {
+            self.forget_sheet(node);
         }
     }
 

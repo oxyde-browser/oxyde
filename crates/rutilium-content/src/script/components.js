@@ -51,7 +51,7 @@
 //   sans retirer ses écouteurs ni relancer `load`.
 (function (parseHtmlDocument, attachShadowRoot, shadowRootOf, shadowHostOf, assignedSlotOf,
   assignedNodesOf, deepFocused, shadowRootList, parseXmlDocument, defineCustomElement,
-  markCustomElement, setReactionHandler, setSheetText, hostServes, hostGet, hostSet,
+  markCustomElement, setReactionHandler, setSheetText, sheetNumber, hostServes, hostGet, hostSet,
   setInterface, documentAll) {
   "use strict";
   const global = globalThis;
@@ -1326,7 +1326,7 @@
   // règles ne sont pas lisibles.
   // LIMITES : la feuille d'un `<link>` existe avant la fin de son
   // chargement ; `media` et `title` de l'élément sont repris sans effet.
-  const elementSheets = new WeakMap(); // élément -> { sheet, source }
+  const elementSheets = new WeakMap(); // élément -> { sheet, source, number }
   const isSheetLink = (element) => element.localName === "link"
     && /(^|\s)stylesheet(\s|$)/i.test(element.getAttribute("rel") ?? "")
     && element.hasAttribute("href");
@@ -1336,15 +1336,15 @@
     if (element.closest("template") !== null) return null;
     const link = element.localName === "link";
     if (link && (!isSheetLink(element) || element.hasAttribute("disabled"))) {
-      elementSheets.delete(element);
       return null;
     }
     const source = link ? element.getAttribute("href") : element.textContent;
     const known = elementSheets.get(element);
-    if (known !== undefined && known.source === source) return known.sheet;
+    const number = sheetNumber(element);
+    if (known !== undefined && known.source === source && known.number === number) return known.sheet;
     pendingOwner = { element, source: link ? null : source };
     const sheet = new CSSStyleSheet();
-    elementSheets.set(element, { sheet, source });
+    elementSheets.set(element, { sheet, source, number });
     return sheet;
   }
   define(global.HTMLStyleElement.prototype, "sheet", {
