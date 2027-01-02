@@ -29,6 +29,7 @@ mod margins;
 mod selection;
 mod sticky;
 mod table;
+mod window;
 
 pub use cache::LayoutCache;
 pub use controls::{PASSWORD_MASK, area_caret_at, field_caret_at};
@@ -36,14 +37,15 @@ pub use ellipsis::{Cuts, LineCut};
 pub use find::{MAX_MATCHES, TextMatch, clip_around, find_matches, find_text};
 pub use hit::{ScrollOffsets, hit_test, hit_test_scrolled, hits, stacks};
 pub use selection::{TextSelection, select_all, select_between, select_word};
-pub use sticky::{Holder, Sticky, content_box};
+pub use sticky::{Holder, STILL, Sticky, content_box};
+pub use window::window_overflow;
 
 use std::fmt::Write as _;
 use std::sync::Arc;
 
 use brookite::{
-    ComputedStyle, Display, Edges, LineHeight, ListStyle, Position, Size, SizeKeyword, StyleMap,
-    TextAlign, Viewport, Visibility, WhiteSpace,
+    ComputedStyle, Display, Edges, LineHeight, ListStyle, Overflow, Position, Size, SizeKeyword,
+    StyleMap, TextAlign, Viewport, Visibility, WhiteSpace,
 };
 use rutilium_dom::{Document, NodeData, NodeId};
 use rutilium_text::parley::{
@@ -238,6 +240,8 @@ pub struct LayoutTree {
     /// s'en sert pour ordonner les boîtes positionnées, que la mise en page
     /// range sous leur bloc conteneur et non à leur place dans l'arbre.
     pub order: Vec<u32>,
+    /// `overflow` of the window, see [`window_overflow`].
+    pub overflow: (Overflow, Overflow),
     /// Nodes of the generated content that the document does not know, by
     /// index, and the element of the document each belongs to.
     pub generated: std::collections::HashMap<u32, NodeId>,
@@ -417,17 +421,15 @@ pub fn layout_document_cached(
         b.border_box.y + b.border_box.h + px(b.style.margin.bottom, viewport.width)
     });
     let order = document_order(doc, styles);
-    let body = root.as_ref().and_then(|b| b.node).and_then(|html| {
-        doc.children(html)
-            .find(|child| doc.element(*child).is_some_and(|e| e.is_html("body")))
-    });
+    let reach = root.as_ref().map_or((0.0, 0.0), window::extent);
     LayoutTree {
         order,
-        body,
+        body: window::body_of(doc),
+        overflow: (Overflow::Visible, Overflow::Visible),
         grids: engine.grids,
         root: root.map(Fragment::Box),
-        width: viewport.width,
-        height,
+        width: reach.0.max(viewport.width),
+        height: reach.1.max(height),
         viewport: (viewport.width, viewport.height),
         generated: std::collections::HashMap::new(),
     }

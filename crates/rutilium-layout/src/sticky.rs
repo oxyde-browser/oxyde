@@ -12,7 +12,7 @@ use rutilium_dom::NodeId;
 use crate::{BoxFragment, Rect, ScrollOffsets, clips_content, padding_box, scrollable_extent};
 
 /// [`Sticky::scroller`] of what never scrolls.
-const STILL: u32 = u32::MAX - 1;
+pub const STILL: u32 = u32::MAX - 1;
 
 /// What scrolls a sticky box.
 #[derive(Clone, Copy, Debug)]
