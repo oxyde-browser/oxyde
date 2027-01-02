@@ -1148,6 +1148,13 @@ impl Vm {
         }
     }
 
+    /// True if reading the property `key` may have to build something first
+    /// (see [`Vm::touch_deferred`]).
+    pub(crate) fn defers(&self, key: &str) -> bool {
+        !self.deferred_namespaces.is_empty()
+            || (key == "Temporal" && !self.lazy_temporal.is_empty())
+    }
+
     /// Usage d'un espace de noms différé : `object` en est-il un, et `key`
     /// (`None` : l'énumération des clés) déclenche-t-elle l'évaluation de
     /// son module ? Ni un symbole ni `then` ne la déclenchent.

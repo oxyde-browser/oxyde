@@ -4,7 +4,7 @@
 //!
 //! Unlike the mutation log of the observers, this one is always kept, and
 //! reading it does not empty it. It is bounded: past [`MAX_CHANGES`]
-//! entries or [`MAX_BYTES`] of old values it starts afresh, and a reader
+//! entries or [`MAX_BYTES`] of old values it drops the older half, and a reader
 //! that lags behind is told that the changes it asks for are not known.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -63,6 +63,19 @@ pub enum Change {
     Shadow(NodeId),
 }
 
+impl Change {
+    /// Bytes of the old value it holds.
+    fn size(&self) -> usize {
+        match self {
+            Self::Attribute {
+                old: OldValue::Known(value),
+                ..
+            } => value.len(),
+            _ => 0,
+        }
+    }
+}
+
 /// The changes of a document, oldest first.
 #[derive(Debug)]
 pub(crate) struct ChangeLog {
@@ -79,6 +92,8 @@ pub(crate) struct ChangeLog {
     /// recorded until someone does, so that a script that builds a large
     /// document does not pay for a log that no one reads.
     asleep: AtomicBool,
+    /// Someone has read the log since it was last full.
+    read: AtomicBool,
 }
 
 fn fresh_identity() -> u64 {
@@ -94,6 +109,7 @@ impl Default for ChangeLog {
             bytes: 0,
             floor: 0,
             asleep: AtomicBool::new(false),
+            read: AtomicBool::new(false),
         }
     }
 }
@@ -108,6 +124,7 @@ impl Clone for ChangeLog {
             bytes: 0,
             floor: self.entries.last().map_or(self.floor, |(at, _)| *at),
             asleep: AtomicBool::new(false),
+            read: AtomicBool::new(false),
         }
     }
 }
@@ -125,13 +142,26 @@ impl ChangeLog {
 
     /// Records `change`, which gave the document `version`.
     pub(crate) fn push(&mut self, version: u64, change: Change) {
-        let size = match &change {
-            Change::Attribute {
-                old: OldValue::Known(value),
-                ..
-            } => value.len(),
-            _ => 0,
-        };
+        let size = change.size();
+        let full = self.entries.len() >= MAX_CHANGES || self.bytes + size > MAX_BYTES;
+        if full && std::mem::take(self.read.get_mut()) {
+            // Who reads it is most often up to date: the older half goes.
+            let mut left = self.bytes;
+            let older = self
+                .entries
+                .iter()
+                .enumerate()
+                .take_while(|(index, (_, change))| {
+                    let more = self.entries.len() - index > MAX_CHANGES / 2 || left > MAX_BYTES / 2;
+                    left -= change.size();
+                    more
+                })
+                .count();
+            for (at, change) in self.entries.drain(..older) {
+                self.bytes -= change.size();
+                self.floor = at;
+            }
+        }
         if self.entries.len() >= MAX_CHANGES || self.bytes + size > MAX_BYTES {
             self.entries.clear();
             self.bytes = 0;
@@ -192,6 +222,7 @@ impl Document {
     /// `None` if they are not all known any more.
     pub fn changes_since(&self, version: u64) -> Option<impl Iterator<Item = &Change>> {
         self.changes.asleep.store(false, Ordering::Relaxed);
+        self.changes.read.store(true, Ordering::Relaxed);
         (version >= self.changes.floor).then(|| {
             let start = self
                 .changes
@@ -295,12 +326,41 @@ mod tests {
         assert_eq!(doc.changes_since(end).expect("in the log").count(), 2);
         // Asleep again: a version it slept through never passes for one
         // after which nothing happened.
-        for _ in 0..=MAX_CHANGES {
+        for _ in 0..2 * MAX_CHANGES {
             doc.set_attr(a, "id", "w");
         }
         let asleep = doc.version();
         doc.set_attr(a, "id", "v");
         assert!(doc.changes_since(asleep).is_none());
+    }
+
+    /// A reader that keeps up never loses the log, however long the page
+    /// lives.
+    #[test]
+    fn a_full_log_forgets_the_oldest_changes_only() {
+        let mut doc = Document::new();
+        let a = doc.create_element("p", Namespace::Html, Vec::new());
+        let start = doc.version();
+        let mut last = start;
+        for i in 0..5 * MAX_CHANGES {
+            doc.set_attr(a, "id", if i % 2 == 0 { "x" } else { "y" });
+            if i % 1000 == 999 {
+                let since = doc.changes_since(last).expect("still in the log");
+                assert_eq!(since.count(), 1000);
+                last = doc.version();
+            }
+        }
+        assert!(doc.changes_since(start).is_none());
+        // By the size of the values too, which is counted again as they go.
+        let long = "v".repeat(MAX_VALUE);
+        for _ in 0..5 * MAX_BYTES / MAX_VALUE {
+            let last = doc.version();
+            doc.set_attr(a, "title", &long);
+            doc.set_attr(a, "title", "");
+            assert_eq!(doc.changes_since(last).expect("in the log").count(), 2);
+        }
+        let held: usize = doc.changes.entries.iter().map(|(_, c)| c.size()).sum();
+        assert_eq!(held, doc.changes.bytes);
     }
 
     #[test]

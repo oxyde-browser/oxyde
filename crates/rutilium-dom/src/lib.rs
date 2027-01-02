@@ -311,6 +311,8 @@ pub struct Document {
     /// Hôte de chaque racine fantôme, et si elle est ouverte (`mode: "open"`).
     /// INVARIANT : l'inverse exact de `shadow_roots`.
     shadow_hosts: NodeTable<(NodeId, bool)>,
+    /// The `<template>` of each fragment that holds the content of one.
+    template_hosts: NodeTable<NodeId>,
     /// États d'élément que le style voit (`:modal`, `:popover-open`) :
     /// voir [`STATE_MODAL`] et [`STATE_POPOVER_OPEN`].
     states: NodeTable<u8>,
@@ -410,6 +412,7 @@ impl Document {
             anchor: 0,
             shadow_roots: NodeTable::default(),
             shadow_hosts: NodeTable::default(),
+            template_hosts: NodeTable::default(),
             states: NodeTable::default(),
             freed: NodeSet::default(),
             holds: std::collections::HashMap::new(),
@@ -890,6 +893,7 @@ impl Document {
             anchor: self.anchor,
             shadow_roots: self.shadow_roots.clone(),
             shadow_hosts: self.shadow_hosts.clone(),
+            template_hosts: self.template_hosts.clone(),
             states: self.states.clone(),
             version: self.version,
             changes: self.changes.clone(),
@@ -1141,6 +1145,40 @@ impl Document {
     #[must_use]
     pub fn contains(&self, ancestor: NodeId, node: NodeId) -> bool {
         ancestor == node || self.ancestors(node).any(|a| a == ancestor)
+    }
+
+    /// True if `ancestor` is a « host-including inclusive ancestor » of
+    /// `node` (DOM Standard §4.2.1): itself or one of its ancestors, going
+    /// from a shadow root to its host and from the content of a `<template>`
+    /// to that element. A node put under one of those would hold itself.
+    #[must_use]
+    pub fn contains_across_hosts(&self, ancestor: NodeId, node: NodeId) -> bool {
+        let mut node = node;
+        // Each step leaves a tree that has a host; there are no more trees
+        // than that, unless they already go round.
+        for _ in 0..=self.shadow_hosts.len() + self.template_hosts.len() {
+            let mut root = node;
+            loop {
+                if root == ancestor {
+                    return true;
+                }
+                match self.node(root).parent {
+                    Some(parent) => root = parent,
+                    None => break,
+                }
+            }
+            let host = self.shadow_host(root);
+            match host.or_else(|| self.template_hosts.get(&root).copied()) {
+                Some(host) => node = host,
+                None => return false,
+            }
+        }
+        true
+    }
+
+    /// Notes that the fragment `content` is that of the element `template`.
+    pub fn set_template_content(&mut self, template: NodeId, content: NodeId) {
+        self.template_hosts.insert(content, template);
     }
 
     /// Copie dans ce document le sous-arbre `node` du document `source` ;

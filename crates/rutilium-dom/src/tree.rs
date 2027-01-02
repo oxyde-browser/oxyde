@@ -148,7 +148,7 @@ impl Document {
         if !self.can_have_children(parent) {
             return Err(DomError::hierarchy("this node cannot have children"));
         }
-        if self.contains(node, parent) {
+        if self.contains_across_hosts(node, parent) {
             return Err(DomError::hierarchy(
                 "a node cannot be inserted into its own subtree",
             ));
@@ -451,7 +451,7 @@ impl Document {
         // franchir la frontière d'un arbre fantôme du même document.
         if !self.can_have_children(parent)
             || self.composed_root(parent) != self.composed_root(node)
-            || self.contains(node, parent)
+            || self.contains_across_hosts(node, parent)
         {
             return Err(DomError::hierarchy("this node cannot be moved here"));
         }

@@ -66,6 +66,33 @@ pub(super) fn shadow_root_of(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsRe
     Ok(wrap_opt(vm, root))
 }
 
+/// `shadowGetter(read)`: the getter of `shadowRoot`. An element without a
+/// shadow tree, as nearly all are, is answered here; `read` answers for the
+/// others.
+pub(super) fn shadow_getter(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    Ok(vm.new_native_data(
+        |vm, data, this, _| {
+            let none = node_of(vm, this)
+                .is_some_and(|node| host(vm).is_some_and(|h| h.doc.shadow_root(node).is_none()));
+            if none {
+                return Ok(Value::Null);
+            }
+            vm.call(&arg(data, 0), this, &[])
+        },
+        vec![arg(args, 0)],
+    ))
+}
+
+/// `setTemplateContent(template, fragment)`: what holds the content of a
+/// `<template>`; the element cannot be put into it.
+pub(super) fn set_template_content(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let (template, content) = (node_of(vm, &arg(args, 0)), node_of(vm, &arg(args, 1)));
+    if let (Some(template), Some(content), Some(h)) = (template, content, host(vm)) {
+        h.doc.set_template_content(template, content);
+    }
+    Ok(Value::Undefined)
+}
+
 /// `setElementState(élément, nom, actif)` : pose ou retire l'état `modal`
 /// ou `popover-open`, que le style lit (`:modal`, `:popover-open`).
 pub(super) fn set_element_state(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {

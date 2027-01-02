@@ -39,6 +39,11 @@ struct Target {
 
 /// `LengthOfArrayLike` : `ToLength(obj.length)`.
 pub(super) fn length_of(vm: &mut Vm, object: &Value) -> JsResult<usize> {
+    if let Value::Object(id) = object
+        && let Kind::Array(items) = &vm.heap.get(*id).kind
+    {
+        return Ok(items.len());
+    }
     let length = vm.get(object, "length")?;
     let length = vm.to_number(&length)?;
     let length = if length.is_nan() {
@@ -336,6 +341,16 @@ fn array_from(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         if let Some(method) = &method
             && vm.iterates_by_index(&items, method)
         {
+            if !mapping
+                && let Sink::Plain(stored) = &mut sink
+                && let Some(items) = vm.host_items(&items)
+            {
+                // No script runs in between: one reading is enough.
+                let len = items.len();
+                *stored = items;
+                vm.tick(u64::try_from(len).unwrap_or(u64::MAX))?;
+                return sink.finish(vm, len, true);
+            }
             // A list of the page: its length is read again at each step, as
             // an iterator would.
             let mut k = 0;

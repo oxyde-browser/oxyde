@@ -1018,10 +1018,12 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
     let node = h.doc.id_from_index(usize::try_from(data).ok()?)?;
     let doc = &h.doc;
     let is_document = doc.is_document(node);
-    let html_document = u32::try_from(doc.owner(node).index())
-        .ok()
-        .and_then(|owner| h.kinds.get(&owner))
-        .is_none_or(|kind| kind.html);
+    let html_document = || {
+        u32::try_from(doc.owner(node).index())
+            .ok()
+            .and_then(|owner| h.kinds.get(&owner))
+            .is_none_or(|kind| kind.html)
+    };
     let links = doc.node(node);
     let (parent, first, last, next, prev) = (
         links.parent,
@@ -1080,8 +1082,8 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
             NodeData::Doctype { .. } => 10.0,
             NodeData::Fragment => 11.0,
         })),
-        "nodeName" => string(&node_name(doc, node, html_document)),
-        "tagName" if is_element(doc, node) => string(&node_name(doc, node, html_document)),
+        "nodeName" => string(&node_name(doc, node, html_document())),
+        "tagName" if is_element(doc, node) => string(&node_name(doc, node, html_document())),
         "localName" if is_element(doc, node) => {
             string(doc.element(node).map_or("", |e| e.name.as_str()))
         }
@@ -1958,6 +1960,11 @@ fn has_own_value(element: &rutilium_dom::ElementData) -> bool {
 /// collection servirait.
 fn host_own_first(class: u32) -> bool {
     matches!(class, CLASS_LIVE | CLASS_ATTRS)
+}
+
+/// The nodes of a live collection, for who reads all of them.
+fn host_items(vm: &mut Vm, class: u32, data: u64) -> Option<Vec<Value>> {
+    (class == CLASS_LIVE).then(|| lists::items(vm, data))?
 }
 
 fn host_set(vm: &mut Vm, class: u32, data: u64, key: &str, value: &Value) -> Option<JsResult<()>> {
@@ -3074,6 +3081,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         get: host_get,
         set: host_set,
         keys: host_keys,
+        items: host_items,
         policy: host_policy,
         delete: host_delete,
         own_first: host_own_first,
@@ -3260,6 +3268,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("hostSet", 3, attribute_set)),
         Value::Object(vm.new_function("setInterface", 2, set_interface)),
         Value::Object(vm.new_function("documentAll", 1, lists::document_all)),
+        Value::Object(vm.new_function("shadowGetter", 1, dom_ops::shadow_getter)),
+        Value::Object(vm.new_function("setTemplateContent", 2, dom_ops::set_template_content)),
     ];
     let accessors = vm.call(&components, &Value::Undefined, &helpers)?;
     let global = vm.global();

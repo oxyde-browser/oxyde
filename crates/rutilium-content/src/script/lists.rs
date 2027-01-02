@@ -146,6 +146,12 @@ fn nodes(vm: &mut Vm, data: u64) -> Option<&[NodeId]> {
     list.cache.as_ref().map(|(_, nodes)| nodes.as_slice())
 }
 
+/// The items of the collection `data`, as its indexes give them.
+pub(super) fn items(vm: &mut Vm, data: u64) -> Option<Vec<Value>> {
+    let found = nodes(vm, data)?.to_vec();
+    Some(found.into_iter().map(|node| wrap(vm, node)).collect())
+}
+
 /// Collection `childNodes` ou `children` de `node` : toujours le même objet.
 pub(super) fn same_object(vm: &mut Vm, node: NodeId, elements: bool) -> JsResult {
     let slot = if elements {
