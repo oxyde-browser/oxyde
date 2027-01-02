@@ -348,6 +348,7 @@ impl Engine<'_> {
             preserves_space: false,
             boxes: Vec::new(),
             decorations: Vec::new(),
+            elements: Arc::default(),
             cuts: Cuts::default(),
             shifts: Shifts::default(),
             hint: false,

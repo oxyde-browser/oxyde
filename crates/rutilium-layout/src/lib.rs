@@ -176,6 +176,10 @@ pub struct TextFragment {
     /// document order (an element before those it contains). They carry no
     /// children; they are painted under the text.
     pub decorations: Vec<BoxFragment>,
+    /// Border boxes of the inline elements of this text, one per line that
+    /// each occupies, from the origin of the text. Those of generated content
+    /// have the index of a node that the document may not know.
+    pub elements: Arc<[(NodeId, Rect)]>,
     /// Lines cut short, if any.
     pub cuts: Cuts,
     /// Offsets of the inline elements in `position: relative`.
@@ -822,6 +826,48 @@ fn drop_last_break(items: &mut Vec<InlineItem>, outer: WhiteSpace) -> Vec<usize>
     Vec::new()
 }
 
+/// For each of `items`, whether what comes after it on the line is a line break
+/// or nothing: a space before it then goes away.
+fn ends_line(items: &[InlineItem], outer: WhiteSpace) -> Vec<bool> {
+    let mut spaces = vec![outer];
+    // Whether the item ends the line, if it has something to say of it.
+    let marks: Vec<Option<bool>> = items
+        .iter()
+        .map(|item| match item {
+            InlineItem::Start { style, .. } => {
+                spaces.push(style.white_space);
+                None
+            }
+            InlineItem::End => {
+                spaces.pop();
+                None
+            }
+            InlineItem::Anchor(_) => None,
+            InlineItem::Box(..) => Some(false),
+            InlineItem::Text(text) => {
+                let space = spaces.last().copied().unwrap_or(outer);
+                let breaks = |c: char| c == '\u{2028}' || (c == '\n' && space.preserves_newlines());
+                let first = text
+                    .chars()
+                    .find(|c| !space.collapses() || !collapsible_ws(*c) || breaks(*c))?;
+                Some(breaks(first))
+            }
+        })
+        .collect();
+    let mut next = true;
+    let mut ends: Vec<bool> = marks
+        .iter()
+        .rev()
+        .map(|mark| {
+            let after = next;
+            next = mark.unwrap_or(next);
+            after
+        })
+        .collect();
+    ends.reverse();
+    ends
+}
+
 /// Removes from `items` the space that ends the text, if an absolute box or
 /// the padding of an element comes after it: neither keeps it on the line.
 fn drop_last_space(items: &mut [InlineItem], outer: WhiteSpace) {
@@ -867,6 +913,9 @@ fn drop_last_space(items: &mut [InlineItem], outer: WhiteSpace) {
 /// Identifiant Parley du premier emplacement de boîte hors flux ; en dessous,
 /// ce sont les boîtes en ligne-bloc.
 const ANCHOR_BASE: u64 = 1 << 40;
+/// That of the place of the element of index 0, for those that have nothing in
+/// the line.
+const EMPTY_BASE: u64 = 1 << 41;
 
 /// Characters that carry a spacer: the room taken in a line by the
 /// horizontal margins, borders and padding of an inline element, or by
@@ -950,10 +999,9 @@ struct LinePiece {
     left: f32,
     right: f32,
     baseline: f32,
-    /// Ascent and descent of the element's own text, if it has some here.
+    /// Ascent and descent of the element's font, that of its own text here if
+    /// it has some.
     own: Option<(f32, f32)>,
-    /// The same for the text of the elements it contains.
-    inner: Option<(f32, f32)>,
 }
 
 /// Ascent and descent of the text of each font size, in the order found.
@@ -966,6 +1014,13 @@ impl FontSizes {
             .iter()
             .find(|(known, _)| (known - size).abs() < 0.01)
             .map(|(_, extent)| *extent)
+    }
+
+    /// Extent of a size that no text has: as if its font were that of the first
+    /// text found.
+    fn scaled(&self, size: f32) -> Option<(f32, f32)> {
+        let (known, (up, down)) = self.0.iter().find(|(known, _)| *known > 0.0)?;
+        Some((up * size / known, down * size / known))
     }
 
     fn add(&mut self, size: f32, extent: (f32, f32)) {
@@ -1030,7 +1085,6 @@ fn line_pieces(
                         right,
                         baseline,
                         own: None,
-                        inner: None,
                     };
                     here.push((*rank, piece));
                     here.len() - 1
@@ -1045,10 +1099,7 @@ fn line_pieces(
                         piece.own = higher(piece.own, extent);
                         piece.baseline = baseline - raise;
                     }
-                    Some((up, down)) => {
-                        piece.inner = higher(piece.inner, (up + raise, down - raise));
-                    }
-                    None => {}
+                    _ => {}
                 }
             }
         };
@@ -1078,12 +1129,23 @@ fn line_pieces(
                             Fragment::Box(b) => b.node,
                             Fragment::Text(_) => None,
                         });
-                    // A box out of flow is a place in the line.
+                    // A box out of flow is a place in the line, and so is an
+                    // element with nothing.
+                    let empty = || {
+                        let index = usize::try_from(placed.id.checked_sub(EMPTY_BASE)?).ok()?;
+                        doc.id_from_index(index)
+                    };
                     let anchored = || {
                         let rank = usize::try_from(placed.id.checked_sub(ANCHOR_BASE)?).ok()?;
                         waiting.get(rank).map(|item| item.node)
                     };
-                    cover(node.or_else(anchored), left, right, 0.0, None);
+                    cover(
+                        node.or_else(empty).or_else(anchored),
+                        left,
+                        right,
+                        0.0,
+                        None,
+                    );
                 }
             }
         }
@@ -1098,15 +1160,18 @@ fn line_pieces(
             // White space that ends a line hangs out of it: it is not in
             // the box.
             if element.style.white_space.collapses() {
+                if piece.left >= piece.right {
+                    piece.left = piece.left.min(end);
+                }
                 piece.right = piece.right.min(end.max(piece.left));
             }
             // An element without text of its own on a line (an empty
             // element, or one that holds only boxes) takes the ascent and
             // descent of text of its font size, from the same line if there
             // is some.
-            if piece.own.is_none() && piece.inner.is_none() {
-                piece.inner = sizes.of(element.style.font_size);
-                if piece.inner.is_none() {
+            if piece.own.is_none() {
+                piece.own = sizes.of(element.style.font_size);
+                if piece.own.is_none() {
                     bare.push((rank, list.len()));
                 }
             }
@@ -1116,7 +1181,7 @@ fn line_pieces(
     for (rank, place) in bare {
         let size = decorated.get(rank).map(|element| element.style.font_size);
         if let Some(piece) = pieces.get_mut(rank).and_then(|list| list.get_mut(place)) {
-            piece.inner = size.and_then(|size| all_sizes.of(size));
+            piece.own = size.and_then(|size| all_sizes.of(size).or_else(|| all_sizes.scaled(size)));
         }
     }
     pieces
@@ -1157,7 +1222,6 @@ fn decoration_boxes(
         .filter_map(|(index, piece)| {
             let (ascent, descent) = piece
                 .own
-                .or(piece.inner)
                 .unwrap_or((style.font_size * 0.8, style.font_size * 0.2));
             let (first, last) = (index == 0, index + 1 == count);
             let left = piece.left + if first { margin.left.max(0.0) } else { 0.0 };
@@ -1204,6 +1268,35 @@ fn decoration_boxes(
         .collect()
 }
 
+/// Border box of an inline element of style `style` on each of its lines, from
+/// its `pieces`. `cb_w` is the width of the block that holds it.
+fn element_boxes<'a>(
+    style: &ComputedStyle,
+    pieces: &'a [LinePiece],
+    cb_w: f32,
+) -> impl Iterator<Item = Rect> + use<'a> {
+    let margin = edges_px(style.margin, cb_w);
+    let padding = edges_px(style.padding, cb_w);
+    let bw = style.border_widths();
+    let font = (style.font_size * 0.8, style.font_size * 0.2);
+    let count = pieces.len();
+    pieces.iter().enumerate().map(move |(index, piece)| {
+        let (ascent, descent) = piece.own.unwrap_or(font);
+        let (first, last) = (index == 0, index + 1 == count);
+        let left = piece.left + if first { margin.left.max(0.0) } else { 0.0 };
+        let right = piece.right - if last { margin.right.max(0.0) } else { 0.0 };
+        // The height of a font is a whole number of pixels.
+        let y = piece.baseline.round() - ascent.round() - padding.top - bw.top;
+        let bottom = piece.baseline.round() + descent.round() + padding.bottom + bw.bottom;
+        Rect {
+            x: left,
+            y,
+            w: (right - left).max(0.0),
+            h: (bottom - y).max(0.0),
+        }
+    })
+}
+
 /// Containing block that an inline element of style `style` makes of its
 /// `pieces`, from the padding edge of the first one to that of the last one.
 fn inline_padding_box(style: &ComputedStyle, pieces: &[LinePiece], cb_w: f32) -> Option<Rect> {
@@ -1214,7 +1307,6 @@ fn inline_padding_box(style: &ComputedStyle, pieces: &[LinePiece], cb_w: f32) ->
     let extent = |piece: &LinePiece| {
         piece
             .own
-            .or(piece.inner)
             .unwrap_or((style.font_size * 0.8, style.font_size * 0.2))
     };
     let left = first.left + margin.left.max(0.0) + bw.left;
@@ -3122,6 +3214,7 @@ impl Engine<'_> {
             preserves_space: false,
             boxes: Vec::new(),
             decorations: Vec::new(),
+            elements: Arc::default(),
             cuts: Cuts::default(),
             shifts: Shifts::default(),
             hint: false,
@@ -3292,8 +3385,10 @@ impl Engine<'_> {
         let mut source = String::new();
         // Cale de fin de chaque élément en ligne ouvert.
         let mut closing: Vec<(f32, bool, bool)> = Vec::new();
-        // Inline elements with a background or a border.
-        let mut decorated: Vec<Decorated> = Vec::new();
+        // The inline elements.
+        let mut elements: Vec<Decorated> = Vec::new();
+        // For each open one, its rank, and whether it has something in a line.
+        let mut open: Vec<(NodeId, bool)> = Vec::new();
         // Brush of each open inline element: its spacers carry it, so that
         // they are found as part of the element.
         let mut brushes: Vec<TextBrush> = Vec::new();
@@ -3348,6 +3443,32 @@ impl Engine<'_> {
                 breaks = $wraps;
             }};
         }
+        // A place in the line, without size: it neither breaks a word nor makes
+        // a line.
+        macro_rules! place {
+            ($id:expr, $ends:expr) => {{
+                let (id, ends): (u64, bool) = ($id, $ends);
+                // After a space, it is the box that has the space kept before
+                // it, which one out of flow does not; the line may break there
+                // anyway.
+                let spaced = builder.has_pending_whitespace() && !ends;
+                hidden |= spaced;
+                let _ = write!(key, "\u{4}{id}");
+                builder.push_inline_box(InlineBox {
+                    id,
+                    kind: if spaced {
+                        InlineBoxKind::InFlow
+                    } else {
+                        InlineBoxKind::OutOfFlow
+                    },
+                    index: 0,
+                    width: 0.0,
+                    height: 0.0,
+                    baseline: None,
+                    vertical_align: VerticalAlign::BASELINE,
+                });
+            }};
+        }
         let root_wraps = style.white_space.wraps();
         if let Some((held, spaced)) = line_start.as_ref().map(floats::LineBefore::start) {
             if !root_wraps {
@@ -3373,7 +3494,8 @@ impl Engine<'_> {
         let outer = style;
         let quirks = self.doc.quirks_mode == rutilium_dom::QuirksMode::Quirks;
         let mut sizes: Vec<(f32, bool)> = Vec::new();
-        for (item, family) in items.iter().zip(&families) {
+        let ends = ends_line(&items, style.white_space);
+        for ((item, family), ends) in items.iter().zip(&families).zip(ends) {
             match item {
                 InlineItem::Start { style, node } => {
                     let (before, after) = inline_edges(style, width);
@@ -3390,12 +3512,11 @@ impl Engine<'_> {
                     let _ = write!(key, "\u{1}{span:?}");
                     builder.push_style_span(span);
                     brushes.push(brush(style, *node, false));
-                    if is_decorated(style) {
-                        decorated.push(Decorated {
-                            style: Arc::clone(style),
-                            node: *node,
-                        });
-                    }
+                    elements.push(Decorated {
+                        style: Arc::clone(style),
+                        node: *node,
+                    });
+                    open.push((*node, before > 0.0));
                     if before > 0.0 {
                         spacer!(before, wraps, SPACER_START);
                         hidden = true;
@@ -3408,6 +3529,17 @@ impl Engine<'_> {
                     {
                         spacer!(after, wraps);
                         hidden = true;
+                        if let Some((_, filled)) = open.last_mut() {
+                            *filled = true;
+                        }
+                    }
+                    if let Some((node, filled)) = open.pop() {
+                        if !filled && has_line {
+                            place!(EMPTY_BASE + node.index() as u64, ends);
+                        }
+                        if let Some((_, around)) = open.last_mut() {
+                            *around |= filled || has_line;
+                        }
                     }
                     brushes.pop();
                     sizes.pop();
@@ -3428,6 +3560,17 @@ impl Engine<'_> {
                     } else {
                         text.as_str()
                     };
+                    if let Some((node, filled)) = open.last_mut()
+                        && !*filled
+                        && !(collapses && text.trim_start_matches(COLLAPSIBLE).is_empty())
+                    {
+                        *filled = true;
+                        // A line break alone leaves nothing on its line.
+                        if has_line && text.trim_start_matches(COLLAPSIBLE).starts_with('\u{2028}')
+                        {
+                            place!(EMPTY_BASE + node.index() as u64, true);
+                        }
+                    }
                     if !text.is_empty() {
                         hidden = false;
                         breaks = wraps;
@@ -3443,26 +3586,15 @@ impl Engine<'_> {
                     }
                 }
                 InlineItem::Anchor(index) => {
-                    let wraps = closing.last().map_or(root_wraps, |(_, _, wraps)| *wraps);
-                    if breaks != wraps && has_line {
-                        spacer!(0.0, wraps, SPACER_START);
-                        hidden = true;
-                    }
-                    let _ = write!(key, "\u{4}{index}");
-                    builder.push_inline_box(InlineBox {
-                        id: ANCHOR_BASE + *index as u64,
-                        kind: InlineBoxKind::InFlow,
-                        index: 0,
-                        width: 0.0,
-                        height: 0.0,
-                        baseline: None,
-                        vertical_align: VerticalAlign::BASELINE,
-                    });
+                    place!(ANCHOR_BASE + *index as u64, ends);
                 }
                 InlineItem::Box(index, _) => {
                     let Some(Fragment::Box(b)) = boxes.get(*index) else {
                         continue;
                     };
+                    if let Some((_, filled)) = open.last_mut() {
+                        *filled = true;
+                    }
                     let wraps = closing.last().map_or(root_wraps, |(_, _, wraps)| *wraps);
                     if breaks != wraps {
                         spacer!(0.0, wraps, SPACER_START);
@@ -3626,17 +3758,21 @@ impl Engine<'_> {
         } else {
             Shifts(Some(Arc::new(moved.elements)))
         };
-        let pieces = line_pieces(self.doc, parent, &layout, &built, &decorated, &boxes, &[]);
-        let decorations = decorated
-            .iter()
-            .zip(pieces)
-            .flat_map(|(element, pieces)| {
-                let (dx, dy) = u32::try_from(element.node.index())
-                    .map(|node| shifts.of(node))
-                    .unwrap_or_default();
-                decoration_boxes(element, pieces, (x + dx, y + dy), width)
-            })
-            .collect();
+        let pieces = line_pieces(self.doc, parent, &layout, &built, &elements, &boxes, &[]);
+        let mut decorations = Vec::new();
+        let mut spans = Vec::new();
+        for (element, pieces) in elements.iter().zip(pieces) {
+            let (dx, dy) = u32::try_from(element.node.index())
+                .map(|node| shifts.of(node))
+                .unwrap_or_default();
+            spans.extend(element_boxes(&element.style, &pieces, width).map(|rect| {
+                let (x, y) = (rect.x + dx, rect.y + dy);
+                (element.node, Rect { x, y, ..rect })
+            }));
+            if is_decorated(&element.style) {
+                decorations.extend(decoration_boxes(element, pieces, (x + dx, y + dy), width));
+            }
+        }
         let (start, origin) = (out_of_flow_start, (x, y));
         self.fill_inline_elements(
             start, parent, &layout, &built, &shifts, origin, width, &mut boxes,
@@ -3649,6 +3785,7 @@ impl Engine<'_> {
             preserves_space: !style.white_space.collapses(),
             boxes,
             decorations,
+            elements: spans.into(),
             cuts: Cuts::default(),
             shifts,
             hint: false,
