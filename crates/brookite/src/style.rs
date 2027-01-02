@@ -1331,6 +1331,7 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         Longhand::TransitionTimingFunction => {
             transition_mut(style).easings = transition().easings;
         }
+        Longhand::TransitionBehavior => transition_mut(style).discrete = transition().discrete,
         Longhand::Display => {
             style.display = from.display;
             style.legacy_box = from.legacy_box;
@@ -1593,7 +1594,7 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             };
             return copy_property(style, &from, property);
         }
-        Value::RevertLayer => return,
+        Value::RevertLayer | Value::Revert => return,
         _ => {}
     }
     let fs = style.font_size;
@@ -1877,6 +1878,12 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
         Longhand::TransitionDelay => {
             if let Value::Times(times) = &decl.value {
                 transition_mut(style).delays.clone_from(times);
+            }
+        }
+        Longhand::TransitionBehavior => {
+            if let Value::Names(names) = &decl.value {
+                transition_mut(style).discrete =
+                    names.iter().map(|name| name == "allow-discrete").collect();
             }
         }
         Longhand::TransitionTimingFunction => {
@@ -2642,7 +2649,12 @@ pub(crate) type Rung = (u8, u32);
 /// its property at `rung`: those of its layer and above. An `!important` one
 /// goes back under the normal declarations of its layer, and so discards all
 /// that stand between; that of the `style` attribute only leaves it.
-pub(crate) fn discards(from: Rung, rung: Rung) -> bool {
+///
+/// A `revert` discards those of the page, whatever their layer.
+pub(crate) fn discards(from: Rung, rung: Rung, whole_origin: bool) -> bool {
+    if whole_origin {
+        return rung.0 != RANK_AGENT && rung.0 != RANK_AGENT_IMPORTANT;
+    }
     let (rank, layer) = from;
     if layer == STYLE_ATTRIBUTE {
         rung.1 == STYLE_ATTRIBUTE
@@ -2652,9 +2664,9 @@ pub(crate) fn discards(from: Rung, rung: Rung) -> bool {
 }
 
 /// Removes from `list`, sorted in the order of the cascade, what each
-/// winning `revert-layer` [`discards`].
+/// winning `revert-layer` or `revert` [`discards`].
 fn revert_layers<D: std::borrow::Borrow<Declaration>>(list: &mut Vec<(u8, u32, D)>) {
-    let reverts = |d: &Declaration| matches!(d.value, Value::RevertLayer);
+    let reverts = |d: &Declaration| matches!(d.value, Value::RevertLayer | Value::Revert);
     let mut properties: Vec<Longhand> = Vec::new();
     for (.., d) in list.iter() {
         let d = d.borrow();
@@ -2663,14 +2675,15 @@ fn revert_layers<D: std::borrow::Borrow<Declaration>>(list: &mut Vec<(u8, u32, D
         }
     }
     for property in properties {
-        while let Some((rank, layer, _)) = list
+        while let Some((rank, layer, d)) = list
             .iter()
             .rfind(|(.., d)| d.borrow().property == property)
             .filter(|(.., d)| reverts(d.borrow()))
         {
             let from = (*rank, *layer);
+            let whole_origin = matches!(d.borrow().value, Value::Revert);
             list.retain(|(rank, layer, d)| {
-                d.borrow().property != property || !discards(from, (*rank, *layer))
+                d.borrow().property != property || !discards(from, (*rank, *layer), whole_origin)
             });
         }
     }
@@ -2808,6 +2821,7 @@ enum Role {
 /// Rang d'une déclaration dans la cascade, du plus faible au plus fort :
 /// navigateur, arbre fantôme vu de l'extérieur (`:host`, `::slotted()`),
 /// auteur, puis les mêmes en `!important` dans l'ordre inverse.
+const RANK_AGENT: u8 = 0;
 const RANK_INNER: u8 = 1;
 const RANK_AUTHOR: u8 = 2;
 const RANK_AUTHOR_IMPORTANT: u8 = 3;
@@ -2856,7 +2870,7 @@ fn collect_matching<'a>(
         for d in &rule.declarations {
             *order = order.saturating_add(1);
             let rank = match (role, d.important) {
-                (Role::Agent, false) => 0,
+                (Role::Agent, false) => RANK_AGENT,
                 (Role::Host | Role::Slotted(_), false) => RANK_INNER,
                 (Role::Member, false) => RANK_AUTHOR,
                 (Role::Member, true) => RANK_AUTHOR_IMPORTANT,
@@ -5102,6 +5116,29 @@ mod tests {
     fn width_with(css: &str, attributes: &str) -> Size {
         let (doc, map) = styled(&format!("<style>{css}</style><p {attributes}>x</p>"));
         style_of(&doc, &map, "p").width
+    }
+
+    #[test]
+    fn revert_goes_back_to_the_styles_of_the_browser() {
+        let heading = |css: &str| {
+            let (doc, map) = styled(&format!(
+                "<style>h1 {{ display: inline; font-weight: 400 }} {css}</style><h1 class=c>x</h1>"
+            ));
+            let style = style_of(&doc, &map, "h1");
+            (style.display, style.font_weight)
+        };
+        assert_eq!(heading(""), (Display::Inline, 400.0));
+        assert_eq!(heading(".c { all: revert }"), (Display::Block, 700.0));
+        assert_eq!(heading(".c { all: unset }"), (Display::Inline, 400.0));
+        assert_eq!(
+            heading("h1 { display: flex !important } .c { display: revert !important }"),
+            (Display::Block, 400.0)
+        );
+        assert_eq!(
+            heading("@layer a { .c { all: revert } }"),
+            (Display::Inline, 400.0)
+        );
+        assert_eq!(heading(".c { all: 3px }"), (Display::Inline, 400.0));
     }
 
     #[test]
