@@ -11,6 +11,8 @@ use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::Arc;
 
+use crate::ast::SourceText;
+
 /// Erreur de syntaxe, avec sa position dans le source.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SyntaxError {
@@ -204,6 +206,8 @@ pub(crate) struct Lexer {
     /// Shared by the copies made to read ahead.
     names: Rc<RefCell<Names>>,
     src: std::sync::Arc<[char]>,
+    /// The same text, smaller: what functions keep once the script is read.
+    kept: std::sync::Arc<SourceText>,
     /// Index of the first character of each line, built at the first error
     /// and shared by the copies made to read ahead.
     line_starts: std::sync::Arc<std::sync::OnceLock<Vec<usize>>>,
@@ -229,6 +233,7 @@ impl Lexer {
         Self {
             names: Rc::default(),
             src,
+            kept: std::sync::Arc::new(SourceText::new(source)),
             line_starts: std::sync::Arc::default(),
             pos: 0,
             escaped: false,
@@ -239,8 +244,8 @@ impl Lexer {
     }
 
     /// Le source analysé, partagé.
-    pub(crate) fn source(&self) -> std::sync::Arc<[char]> {
-        std::sync::Arc::clone(&self.src)
+    pub(crate) fn source(&self) -> std::sync::Arc<SourceText> {
+        std::sync::Arc::clone(&self.kept)
     }
 
     pub(crate) fn error_at(&self, index: usize, message: impl Into<String>) -> SyntaxError {

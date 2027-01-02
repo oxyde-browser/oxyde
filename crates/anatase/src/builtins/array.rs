@@ -974,23 +974,22 @@ fn each_in(
     skip_holes: bool,
     mut visit: impl FnMut(&mut Vm, usize, Value, Value) -> JsResult<bool>,
 ) -> JsResult<()> {
-    for step in 0..t.len {
-        vm.tick(1)?;
-        let k = if reverse { t.len - 1 - step } else { step };
-        if skip_holes && !has(vm, t, k)? {
-            continue;
+    vm.repeat(|vm| {
+        for step in 0..t.len {
+            vm.tick(1)?;
+            let k = if reverse { t.len - 1 - step } else { step };
+            if skip_holes && !has(vm, t, k)? {
+                continue;
+            }
+            let value = get(vm, t, k)?;
+            let args = vec![value.clone(), number(k), t.object.clone()];
+            let result = vm.call_keeping(&value, callback, this_arg, args)?;
+            if !visit(vm, k, value, result)? {
+                break;
+            }
         }
-        let value = get(vm, t, k)?;
-        let result = vm.call(
-            callback,
-            this_arg,
-            &[value.clone(), number(k), t.object.clone()],
-        )?;
-        if !visit(vm, k, value, result)? {
-            break;
-        }
-    }
-    Ok(())
+        Ok(())
+    })
 }
 
 fn each(
@@ -1023,6 +1022,7 @@ fn map(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         false,
         true,
         |vm, k, _, result| {
+            vm.hold(&result);
             sink.put(vm, k, result)?;
             Ok(true)
         },
@@ -1043,6 +1043,7 @@ fn filter(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
         true,
         |vm, _, value, result| {
             if result.truthy() {
+                vm.hold(&value);
                 sink.put(vm, kept, value)?;
                 kept += 1;
             }
@@ -1134,20 +1135,19 @@ fn reduce_impl(vm: &mut Vm, this: &Value, args: &[Value], reverse: bool) -> JsRe
             }
         }
     };
-    while step < t.len {
-        vm.tick(1)?;
-        let k = index(step);
-        step += 1;
-        if has(vm, &t, k)? {
-            let value = get(vm, &t, k)?;
-            acc = vm.call(
-                &callback,
-                &Value::Undefined,
-                &[acc, value, number(k), t.object.clone()],
-            )?;
+    vm.repeat(|vm| {
+        while step < t.len {
+            vm.tick(1)?;
+            let k = index(step);
+            step += 1;
+            if has(vm, &t, k)? {
+                let value = get(vm, &t, k)?;
+                let args = vec![acc, value, number(k), t.object.clone()];
+                acc = vm.call_repeated(&callback, &Value::Undefined, args)?;
+            }
         }
-    }
-    Ok(acc)
+        Ok(acc)
+    })
 }
 
 pub(super) fn reduce(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
