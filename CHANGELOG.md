@@ -295,6 +295,12 @@ of the version.
 
 ### Fixed
 
+- A click acts on the nearest thing that it can act on: a button with its own action, a box to check or the
+  label of a field inside a link no longer also opens the link, and a link inside a label no longer checks
+  the box. The click on a label reaches its field as a click of its own, which the scripts of many sites
+  wait for. A disabled button ignores `click()`, and Enter on a focused link opens it.
+- A link to a place of the same page sends `popstate`, as going back does, and the events that the browser
+  sends by itself (`input`, `change`, `popstate`, `hashchange`) say so in `isTrusted`.
 - Scripts get the right rectangle for an inline element (`getBoundingClientRect`, `offsetTop`…): as high
   as its font with its padding, not as its line, and without its margins. `getClientRects` gives one on
   each line, and an element with nothing in it has a place. Menus and tooltips that open beside a link

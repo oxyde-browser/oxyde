@@ -2291,7 +2291,7 @@ fn fire_mouse_as(
 /// porte des coordonnées nulles. `trusted` : vrai si le clic vient du
 /// navigateur (souris, clavier), faux s'il vient d'un script.
 fn activate(vm: &mut Vm, node: NodeId, pointer: Option<&crate::MouseInput>, trusted: bool) -> bool {
-    with_activation(vm, node, |vm| {
+    with_activation(vm, node, trusted, |vm| {
         fire_mouse_as(
             vm,
             "click",
@@ -2309,8 +2309,14 @@ fn activate(vm: &mut Vm, node: NodeId, pointer: Option<&crate::MouseInput>, trus
 /// was canceled, between the activation steps (HTML Standard, activation
 /// behavior): a checkbox or radio button changes state before the
 /// listeners run, and afterwards the change is undone if the event was
-/// canceled, or announced, or the form is submitted.
-fn with_activation(vm: &mut Vm, node: NodeId, dispatch: impl FnOnce(&mut Vm) -> bool) -> bool {
+/// canceled, or announced, or the form is submitted. `trusted`: the click is
+/// one of the user.
+fn with_activation(
+    vm: &mut Vm,
+    node: NodeId,
+    trusted: bool,
+    dispatch: impl FnOnce(&mut Vm) -> bool,
+) -> bool {
     let activation = host(vm).and_then(|h| h.activation.clone());
     let target = wrap(vm, node);
     let hook = |vm: &mut Vm, name: &str, args: &[Value]| {
@@ -2328,7 +2334,8 @@ fn with_activation(vm: &mut Vm, node: NodeId, dispatch: impl FnOnce(&mut Vm) -> 
     // their microtasks can trigger the garbage collector.
     vm.add_root(state.clone());
     let prevented = dispatch(vm);
-    hook(vm, "after", &[state.clone(), Value::Bool(prevented)]);
+    let after = [state.clone(), Value::Bool(prevented), Value::Bool(trusted)];
+    hook(vm, "after", &after);
     vm.remove_root(&state);
     prevented
 }
@@ -2346,10 +2353,18 @@ fn is_activation_event(vm: &mut Vm, event: &Value, target: &Value) -> bool {
 
 fn element_click(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
+    let disabled = host(vm).and_then(|h| h.doc.element(node)).is_some_and(|e| {
+        let controls = ["button", "input", "select", "textarea"];
+        e.has_attr("disabled") && controls.iter().any(|name| e.is_html(name))
+    });
+    if disabled {
+        return Ok(Value::Undefined);
+    }
     // Comme un clic de l'utilisateur : la case se coche, le bouton envoie.
     // Mais l'événement vient d'un script : il n'est pas « de confiance ».
+    let link = link_around(vm, node);
     if !activate(vm, node, None, false) {
-        follow_link(vm, node)?;
+        follow_link(vm, link)?;
     }
     Ok(Value::Undefined)
 }
@@ -3258,6 +3273,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("navigate", 3, navigate)),
         Value::Object(vm.new_function("setElementState", 3, dom_ops::set_element_state)),
         Value::Object(vm.new_function("clickAsBrowser", 1, click_as_browser)),
+        Value::Object(vm.new_function("fireTrusted", 2, events::dispatch_trusted)),
     ];
     let activation = vm.call(&elements, &Value::Undefined, &helpers)?;
     vm.add_root(activation.clone());
@@ -5008,17 +5024,63 @@ fn to_fragment(vm: &mut Vm, url: &Url, replace: bool) -> JsResult {
     )
 }
 
-/// Follows the link that holds `node`, for a click that a script made: the
-/// embedder follows those of the user.
-fn follow_link(vm: &mut Vm, node: NodeId) -> JsResult<()> {
+/// The link that a click on `node` follows: the one around it, unless something
+/// stands in between that has the click for itself: a box to check, the button
+/// of a form, or the label of a field. What does nothing by itself when clicked
+/// lets the click through to the link, as in Chromium.
+pub(crate) fn clicked_link(doc: &Document, node: NodeId) -> Option<NodeId> {
+    let in_form = |node: NodeId| {
+        let mut around = doc.ancestors(node);
+        around.any(|n| doc.element(n).is_some_and(|e| e.is_html("form")))
+    };
+    let active = |node: &NodeId| {
+        let Some(e) = doc.element(*node) else {
+            return false;
+        };
+        let kind = e.attr("type").unwrap_or_default().to_ascii_lowercase();
+        if e.is_html("a") || e.is_html("area") {
+            return e.has_attr("href");
+        }
+        if e.is_html("label") {
+            return focus::labeled_control(doc, *node).is_some();
+        }
+        let button = e.is_html("button");
+        if e.has_attr("disabled") || !button && !e.is_html("input") {
+            return false;
+        }
+        let sends = match kind.as_str() {
+            "checkbox" | "radio" | "file" | "color" if !button => return true,
+            "submit" | "reset" => true,
+            "image" => !button,
+            _ => button && kind != "button",
+        };
+        e.has_attr("popovertarget") || sends && (e.has_attr("form") || in_form(*node))
+    };
+    std::iter::once(node)
+        .chain(doc.ancestors(node))
+        .find(active)
+        .filter(|found| doc.element(*found).is_some_and(|e| e.has_attr("href")))
+}
+
+/// The link that a click on `node` follows. To be asked before the click: what
+/// listens to it may move `node`, and change the address of the link.
+fn link_around(vm: &mut Vm, node: NodeId) -> Option<NodeId> {
+    clicked_link(&host(vm)?.doc, node)
+}
+
+/// Follows `link`, for a click that a script made: the embedder follows those
+/// of the user.
+fn follow_link(vm: &mut Vm, link: Option<NodeId>) -> JsResult<()> {
     let Some(h) = host(vm) else { return Ok(()) };
-    let link = std::iter::once(node)
-        .chain(h.doc.ancestors(node))
-        .find(|node| h.doc.element(*node).is_some_and(|e| e.is_html("a")))
-        .and_then(|link| h.doc.element(link));
+    let connected = link.is_some_and(|link| h.doc.is_connected(link));
+    let link = link.and_then(|link| h.doc.element(link));
     let Some((link, href)) = link.and_then(|link| Some((link, link.attr("href")?))) else {
         return Ok(());
     };
+    // An `<area>` out of the page is no part of an image any more.
+    if link.is_html("area") && !connected {
+        return Ok(());
+    }
     // LIMIT: a file to save is not saved, nor a page opened in another tab.
     let elsewhere = link
         .attr("target")
