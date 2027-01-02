@@ -12,6 +12,8 @@ of the version.
 
 ### Added
 
+- `safe` and `unsafe` alignments (`justify-content: safe center`), and `first baseline` and
+  `last baseline`: these declarations were ignored.
 - `@import` in style sheets, with its layer, its `supports()` and its media conditions.
 - Container queries: `@container` rules on the size of a container or on its custom properties
   (`style(--name: value)`), `container-type`, `container-name`, and the units `cqw`, `cqh`, `cqi`,

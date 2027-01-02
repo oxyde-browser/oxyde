@@ -3379,6 +3379,29 @@ mod tests {
     }
 
     #[test]
+    fn a_safe_alignment_does_not_overflow_at_the_start() {
+        let offsets = |alignment: &str, width: u32| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>body{{margin:0}} #c{{display:flex; width:50px; height:20px;\
+                 place-content:{alignment}; align-items:{alignment}}}\
+                 #i{{flex:none; width:{width}px; height:10px}}</style>\
+                 <div id=c><div id=i></div></div>"
+                ),
+                300.0,
+            );
+            let item = rect(&doc, &tree, "i");
+            (item.x, item.y)
+        };
+        assert_eq!(offsets("center", 80), (-15.0, 5.0));
+        assert_eq!(offsets("unsafe center", 80), (-15.0, 5.0));
+        assert_eq!(offsets("safe center", 80), (0.0, 5.0));
+        assert_eq!(offsets("safe center", 20), (15.0, 5.0));
+        assert_eq!(offsets("safe end", 80), (0.0, 10.0));
+        assert_eq!(offsets("last baseline", 20), (0.0, 10.0));
+    }
+
+    #[test]
     fn a_percentage_wide_icon_follows_its_aspect_ratio_box() {
         // The icon of a button: an `<svg>` without `viewBox`, as wide as a
         // box whose width comes from its height. The flex item is 20 px
