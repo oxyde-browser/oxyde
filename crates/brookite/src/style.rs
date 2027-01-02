@@ -3580,6 +3580,7 @@ impl StyleCache {
     pub fn rewind(&mut self, animator: &mut Animator) {
         if let Some(before) = self.before.take() {
             *animator = before;
+            animator.distrust();
             // The styles kept are no longer those the animations come from.
             if let Some(kept) = &mut self.kept {
                 kept.last = None;
@@ -3888,7 +3889,7 @@ pub fn compute_styles_at(
         Some((animator, now)),
         None,
     );
-    animator.end();
+    animator.end(now);
     map
 }
 
@@ -3953,7 +3954,9 @@ pub fn compute_styles_cached(
         }
     }
     let last = kept.last.take();
-    let animated = animation.as_ref().map(|(animator, _)| &**animator);
+    let animated = animation
+        .as_ref()
+        .map(|(animator, now)| (&**animator, *now));
     let few = last
         .filter(|(_, with)| same && *with == animated.is_some())
         .and_then(|(map, _)| Some((map, Few::of(doc, &kept, stale.as_ref()?, animated)?)));
@@ -3987,7 +3990,7 @@ pub fn compute_styles_cached(
                 .any(|sheet| sheet.has_containers)
                 .then(|| animator.clone());
             if partial {
-                animator.begin_again(doc.len());
+                animator.begin_again(doc.len(), now);
             } else {
                 animator.begin(doc.len());
             }
@@ -3999,7 +4002,7 @@ pub fn compute_styles_cached(
                 Some((&mut *animator, now)),
                 Some(&mut reuse),
             );
-            animator.end();
+            animator.end(now);
             map
         }
         None => cascade(
@@ -4058,7 +4061,12 @@ impl Few {
     const MAX: usize = 512;
 
     /// `None` if all the elements are to be looked at.
-    fn of(doc: &Document, kept: &Kept, stale: &Stale, animator: Option<&Animator>) -> Option<Self> {
+    fn of(
+        doc: &Document,
+        kept: &Kept,
+        stale: &Stale,
+        animation: Option<(&Animator, f64)>,
+    ) -> Option<Self> {
         for change in doc.changes_since(kept.version)? {
             match change {
                 // They can change what a slot shows.
@@ -4077,7 +4085,9 @@ impl Few {
                 Change::Children { .. } | Change::Shadow(_) => return None,
             }
         }
-        let moving = animator.into_iter().flat_map(Animator::followed);
+        let moving = animation
+            .into_iter()
+            .flat_map(|(animator, now)| animator.followed(now));
         // Those whose style hangs on a container, which may have changed.
         let asking = kept
             .entries

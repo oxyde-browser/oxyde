@@ -43,6 +43,9 @@ pub(super) struct Geometry {
     /// Instant du calcul, si une animation ou une transition y contribuait :
     /// la géométrie ne vaut alors que pour cet instant.
     time: Option<f64>,
+    /// Elements whose animations changed since, which the version of the
+    /// document does not tell.
+    animated: HashSet<NodeId>,
     /// Boîte de bordure de chaque nœud mis en page, en coordonnées de page.
     boxes: HashMap<u32, Rect>,
     /// Rectangle englobant, tel qu'il apparaît dans la fenêtre, de chaque
@@ -298,7 +301,10 @@ fn ensure(vm: &mut Vm) -> Option<&Geometry> {
         if g.version != version && unchanged_for_rendering(doc, g) {
             g.version = version;
         }
-        g.version == version && g.viewport == viewport && (g.time.is_none() || g.time == now)
+        g.version == version
+            && g.viewport == viewport
+            && (g.time.is_none() || g.time == now)
+            && g.animated.is_empty()
     });
     if !fresh {
         let env = h.layout_env.as_ref()?;
@@ -326,6 +332,7 @@ fn ensure(vm: &mut Vm) -> Option<&Geometry> {
             attributes,
             viewport,
             time,
+            animated: HashSet::new(),
             boxes,
             transformed,
             extents,
@@ -514,6 +521,7 @@ fn ensure_frame(vm: &mut Vm, document: NodeId) -> Option<()> {
                 render_version: 0,
                 attributes: Arc::default(),
                 viewport,
+                animated: HashSet::new(),
                 time: None,
                 boxes: HashMap::new(),
                 transformed: HashMap::new(),
@@ -1739,6 +1747,7 @@ fn style_only(vm: &mut Vm, node: NodeId) -> Option<Arc<ComputedStyle>> {
         && geometry.version == version
         && geometry.viewport == viewport
         && (geometry.time.is_none() || geometry.time == now)
+        && holds_for(&h.doc, node, &geometry.animated)
     {
         return geometry.styles.get(node).cloned();
     }
@@ -1746,6 +1755,7 @@ fn style_only(vm: &mut Vm, node: NodeId) -> Option<Arc<ComputedStyle>> {
         cached.version == version
             && cached.viewport == viewport
             && (cached.time.is_none() || cached.time == now)
+            && holds_for(&h.doc, node, &cached.animated)
     });
     if !fresh {
         let env = h.layout_env.as_ref()?;
@@ -1756,19 +1766,31 @@ fn style_only(vm: &mut Vm, node: NodeId) -> Option<Arc<ComputedStyle>> {
             version,
             viewport,
             time,
+            animated: HashSet::new(),
             styles,
         });
     }
     h.styles_only.as_ref()?.styles.get(node).cloned()
 }
 
-/// Has the next read compute the styles again: an animation changed, which the
-/// version of the document does not tell.
-pub(super) fn forget_styles(h: &mut super::DomHost) {
-    h.styles_only = None;
+/// Whether styles computed before the animations of the elements `animated`
+/// changed are still those of `node`: it is not one of them, nor inside one.
+fn holds_for(doc: &Document, node: NodeId, animated: &HashSet<NodeId>) -> bool {
+    animated.is_empty()
+        || !std::iter::successors(Some(node), |node| {
+            doc.flat_parent(*node).or(doc.node(*node).parent)
+        })
+        .any(|node| animated.contains(&node))
+}
+
+/// The animations of `node` changed: what was computed for it and for what is
+/// inside it no longer holds.
+pub(super) fn forget_style(h: &mut super::DomHost, node: NodeId) {
+    if let Some(styles) = h.styles_only.as_mut() {
+        styles.animated.insert(node);
+    }
     if let Some(geometry) = h.geometry.as_mut() {
-        // Equal to no instant.
-        geometry.time = Some(f64::NAN);
+        geometry.animated.insert(node);
     }
 }
 
@@ -1777,6 +1799,8 @@ pub(super) struct StylesOnly {
     version: u64,
     viewport: (f32, f32),
     time: Option<f64>,
+    /// As in [`Geometry`].
+    animated: HashSet<NodeId>,
     styles: StyleMap,
 }
 

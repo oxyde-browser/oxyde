@@ -15,7 +15,7 @@
 //! coefficient plutôt que par décomposition de matrice ; l'inversion d'une
 //! transition en cours repart de la valeur courante sans raccourcir sa durée.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use rutilium_dom::NodeId;
@@ -437,6 +437,10 @@ pub struct Animator {
     covered: Vec<NodeId>,
     /// The computation under way only looks at some elements.
     partial: bool,
+    /// Instant of the last computation, if its result stands.
+    instant: Option<f64>,
+    /// Elements whose script animations changed since.
+    touched: HashSet<NodeId>,
     events: Vec<AnimationEvent>,
     /// Vrai si une animation ou une transition avance avec le temps.
     running: bool,
@@ -1355,6 +1359,11 @@ fn find_keyframes<'a>(sheets: &'a [Stylesheet], name: &str) -> Option<&'a Keyfra
 }
 
 impl Animator {
+    /// Has the next computation look at every element with an animation.
+    pub(crate) fn distrust(&mut self) {
+        self.instant = None;
+    }
+
     /// Animateur sans animation en cours.
     #[must_use]
     pub fn new() -> Self {
@@ -1454,6 +1463,7 @@ impl Animator {
             done: false,
         });
         self.scripted_running = true;
+        self.touched.insert(node);
         Ok(id)
     }
 
@@ -1461,11 +1471,22 @@ impl Animator {
         self.scripted.values().flatten().find(|s| s.id == id)
     }
 
+    /// The animation `id`, which is about to change.
     fn scripted_mut(&mut self, id: u64) -> Option<&mut Scripted> {
-        self.scripted
-            .values_mut()
-            .flat_map(|list| list.iter_mut())
-            .find(|s| s.id == id)
+        let (node, scripted) = self
+            .scripted
+            .iter_mut()
+            .find_map(|(node, list)| Some((*node, list.iter_mut().find(|s| s.id == id)?)))?;
+        self.touched.insert(node);
+        Some(scripted)
+    }
+
+    /// The element that the script animation `id` is on.
+    #[must_use]
+    pub fn script_animation_target(&self, id: u64) -> Option<NodeId> {
+        let holds = |list: &Vec<Scripted>| list.iter().any(|s| s.id == id);
+        let mut all = self.scripted.iter();
+        all.find(|(_, list)| holds(list)).map(|(node, _)| *node)
     }
 
     /// État de l'animation de script `id` : 0 inconnue, 1 en cours, 2 en
@@ -1552,14 +1573,17 @@ impl Animator {
     /// Retire l'animation de script `id`. Renvoie `false` si elle n'existe
     /// pas.
     pub fn cancel_script_animation(&mut self, id: u64) -> bool {
-        let mut found = false;
-        for list in self.scripted.values_mut() {
-            let before = list.len();
+        let Some(node) = self.script_animation_target(id) else {
+            return false;
+        };
+        self.touched.insert(node);
+        if let Some(list) = self.scripted.get_mut(&node) {
             list.retain(|s| s.id != id);
-            found |= list.len() != before;
+            if list.is_empty() {
+                self.scripted.remove(&node);
+            }
         }
-        self.scripted.retain(|_, list| !list.is_empty());
-        found
+        true
     }
 
     /// Fait avancer les animations de script jusqu'à `now` : celles qui
@@ -1576,6 +1600,7 @@ impl Animator {
                 let end = scripted.end();
                 if scripted.time(now) >= end {
                     scripted.done = true;
+                    self.touched.insert(*node);
                     self.events.push(AnimationEvent {
                         node: *node,
                         kind: "finish",
@@ -1594,6 +1619,7 @@ impl Animator {
 
     /// Prépare un calcul de style sur un document de `len` nœuds.
     pub(crate) fn begin(&mut self, len: usize) {
+        self.instant = None;
         self.current = vec![None; len];
         self.running = false;
         self.effective = false;
@@ -1601,30 +1627,39 @@ impl Animator {
     }
 
     /// Prepares a computation of some elements only, which are at least
-    /// those of [`Animator::followed`]: no element came nor went.
-    pub(crate) fn begin_again(&mut self, len: usize) {
+    /// those of [`Animator::followed`]: no element came nor went. `now` is
+    /// the instant of the computation.
+    pub(crate) fn begin_again(&mut self, len: usize, now: f64) {
         self.previous.resize(len, None);
         self.partial = true;
+        if self.instant == Some(now) {
+            // The others stay as they are.
+            return;
+        }
         self.running = false;
         self.effective = false;
         self.covered.clear();
     }
 
-    /// The elements whose style can change though nothing else did.
-    pub(crate) fn followed(&self) -> impl Iterator<Item = NodeId> + '_ {
+    /// The elements whose style at `now` can be another than at the last
+    /// computation though nothing else changed.
+    pub(crate) fn followed(&self, now: f64) -> impl Iterator<Item = NodeId> + '_ {
         let moving = self
             .elements
             .iter()
             .filter(|(_, state)| !state.animations.is_empty() || !state.transitions.is_empty())
             .map(|(node, _)| node);
-        moving
-            .chain(self.scripted.keys())
-            .chain(&self.covered)
+        let all = moving.chain(self.scripted.keys()).chain(&self.covered);
+        // Time stands still during a task of a script.
+        all.filter(move |_| self.instant != Some(now))
+            .chain(&self.touched)
             .copied()
     }
 
     /// Clôt un calcul de style : oublie les éléments disparus.
-    pub(crate) fn end(&mut self) {
+    pub(crate) fn end(&mut self, now: f64) {
+        self.instant = Some(now);
+        self.touched.clear();
         if std::mem::take(&mut self.partial) {
             return;
         }
@@ -1775,7 +1810,9 @@ impl Animator {
         let result = match out {
             Some(style) => {
                 self.effective = true;
-                self.covered.push(node);
+                if self.covered.last() != Some(&node) {
+                    self.covered.push(node);
+                }
                 Arc::new(style)
             }
             None => Arc::clone(&base),
