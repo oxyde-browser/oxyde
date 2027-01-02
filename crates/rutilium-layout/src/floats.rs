@@ -290,7 +290,7 @@ impl Engine<'_> {
         let outer_h = fragment.border_box.h + margin.top + margin.bottom;
         let top = before.map_or(top, |line| {
             let (left, right) = self.float_band(line.top, line.bottom, x, width);
-            if right - left - line.used >= outer_w - 0.01 {
+            if right - left - line.used >= outer_w - crate::SLACK {
                 line.top
             } else {
                 line.bottom
