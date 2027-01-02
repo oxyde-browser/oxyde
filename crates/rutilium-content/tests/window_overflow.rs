@@ -129,3 +129,29 @@ fn a_frame_scrolls_its_own_window() {
     page.finish_load();
     assert_eq!(page.title(), "0 30 30");
 }
+
+#[test]
+fn scripts_see_the_layout_of_a_frame() {
+    let frame = "<iframe style='width:200px;height:100px;border:3px solid' srcdoc=\"<!doctype html>
+        <style>body{margin:0} div{height:900px;width:50%;margin-left:7px}
+        @media (max-width:250px) { div { color: #010203 } }</style><div></div>\"></iframe>";
+    let script = "<script>onload = () => {
+        const inner = document.querySelector('iframe').contentWindow;
+        const box = inner.document.querySelector('div');
+        const at = () => { const r = box.getBoundingClientRect(); return [r.x, r.y, r.width]; };
+        const said = [inner.innerWidth, inner.innerHeight, ...at()];
+        inner.scrollTo(0, 250);
+        said.push(at()[1]);
+        inner.scrollBy(0, 5000);
+        said.push(inner.scrollY, inner.getComputedStyle(box).color);
+        box.style.height = '300px';
+        said.push(box.offsetHeight, inner.document.documentElement.scrollHeight);
+        document.title = said.join(' ');
+      }</script>";
+    let mut page = page("", &format!("{frame}{script}"));
+    page.finish_load();
+    assert_eq!(
+        page.title(),
+        "200 100 7 0 100 -250 800 rgb(1, 2, 3) 300 300"
+    );
+}

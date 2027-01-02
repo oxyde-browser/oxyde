@@ -53,6 +53,8 @@ of the version.
   `hidden` keeps the page still under an open dialog, without hiding the dialog itself.
 - A script that scrolls the window of a frame scrolls that frame, and no longer the whole page. Fixed
   and sticky boxes stay in place in a frame that scrolls.
+- Scripts read the sizes, the positions and the computed styles of the elements of a frame, and the
+  size of its window: these were zero, empty, or those of the page.
 - The pointer reaches what is painted under it: a sticky header that has moved with the scrolling, a
   box above another one (`z-index`), the element that owns a `::before` or `::after`. It goes through
   hidden boxes and those with `pointer-events: none`. Scripts see sticky boxes where they are, and

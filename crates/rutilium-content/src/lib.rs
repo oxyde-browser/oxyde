@@ -532,6 +532,8 @@ pub(crate) struct LayoutEnv {
     fonts: Vec<FontSlot>,
     pub(crate) animations: std::sync::Arc<Animations>,
     pub(crate) scrolling: std::sync::Arc<Scrolling>,
+    /// Address and style sheets of the document of each frame, by element.
+    frames: HashMap<NodeId, (Url, Vec<SheetSlot>)>,
     /// The style sheets of the last snapshot taken with this environment
     /// (see [`snapshot_sheets`]).
     snapshot: std::sync::Arc<std::sync::Mutex<Option<SnapshotSheets>>>,
@@ -1069,6 +1071,61 @@ pub(crate) fn layout_snapshot(
         (styles, time) = restyled;
         passes += 1;
     }
+}
+
+/// Styles and layout of `copy`, the document of a frame of size `viewport`.
+fn lay_out_frame(
+    copy: &Document,
+    sheets: &[Stylesheet],
+    viewport: Viewport,
+    text: &mut TextContext,
+    intrinsic: &dyn Fn(NodeId) -> Option<(f32, f32)>,
+) -> (StyleMap, LayoutTree) {
+    let mut cache = brookite::StyleCache::default();
+    let mut styles = brookite::compute_styles_cached(copy, sheets, viewport, None, &mut cache);
+    let mut passes = 1;
+    loop {
+        let tree = pseudo::layout(
+            copy,
+            &styles,
+            text,
+            viewport,
+            intrinsic,
+            &mut rutilium_layout::LayoutCache::default(),
+        );
+        if passes == MAX_CONTAINER_PASSES
+            || !cache.asks_containers()
+            || !cache.containers_changed(copy, &styles, container_sizes(&styles, &tree), None)
+        {
+            return (styles, tree);
+        }
+        styles = brookite::compute_styles_cached(copy, sheets, viewport, None, &mut cache);
+        passes += 1;
+    }
+}
+
+/// The same as a script of the frame `element` sees it, with what its page
+/// has received so far.
+pub(crate) fn frame_snapshot(
+    copy: &Document,
+    element: NodeId,
+    env: &LayoutEnv,
+    (width, height): (f32, f32),
+    text: &mut TextContext,
+) -> (StyleMap, LayoutTree) {
+    register_fonts(&env.fonts, text);
+    let known = env.frames.get(&element);
+    let base = known.map_or(&env.base, |(base, _)| base);
+    let slots = known.map(|(_, slots)| slots.clone()).unwrap_or_default();
+    let sheets = usable_sheets(&collect_sheets(copy, base, &env.inline_sheets, slots));
+    let viewport = Viewport { width, height };
+    let intrinsic = |node: NodeId| {
+        let el = copy.element(node).filter(|el| el.is_html("img"))?;
+        let (target, density) = image_target(copy, node, el, base, viewport)?;
+        let (width, height) = env.known_sizes.get(target.as_str()).copied()?;
+        Some((width / density, height / density))
+    };
+    lay_out_frame(copy, &sheets, viewport, text, &intrinsic)
 }
 
 /// Images de fond de la page (`background-image: url(…)`), connues une
@@ -2410,9 +2467,8 @@ impl Page {
             return false;
         }
         self.dirty = true;
-        if self.collect_all_fonts() || found {
-            self.sync_layout_env();
-        }
+        self.collect_all_fonts();
+        self.sync_layout_env();
         // A `<link>` hears of its sheet once all that it imports is there.
         for owner in awaited_by {
             self.sheet_events.push((url.clone(), event, owner));
@@ -2665,6 +2721,10 @@ impl Page {
             slot.resolved = true;
             slot.image.clone_from(&image);
             found = true;
+            // Its size counts in the layout of the frame.
+            if image.is_some() {
+                self.sync_layout_env();
+            }
         }
         self.dirty |= found && image.is_some();
         if found {
@@ -3411,6 +3471,13 @@ impl Page {
                     (image.width() as f32, image.height() as f32),
                 ))
             })
+            .chain(self.frame_images.iter().filter_map(|(url, slot)| {
+                let image = slot.image.as_ref()?;
+                Some((
+                    url.as_str().to_owned(),
+                    (image.width() as f32, image.height() as f32),
+                ))
+            }))
             .collect();
         LayoutEnv {
             sheets: self.sheets.clone(),
@@ -3432,6 +3499,11 @@ impl Page {
             fonts: self.fonts.clone(),
             animations: std::sync::Arc::clone(&self.animations),
             scrolling: std::sync::Arc::clone(&self.scrolling),
+            frames: self
+                .frame_sheets
+                .iter()
+                .map(|(node, slots)| (*node, (self.frame_base(*node).clone(), slots.clone())))
+                .collect(),
             snapshot: std::sync::Arc::default(),
         }
     }
@@ -4891,9 +4963,6 @@ impl Page {
             width: rect.w,
             height: rect.h,
         };
-        let mut cache = brookite::StyleCache::default();
-        let mut styles =
-            brookite::compute_styles_cached(&copy, &sheets, viewport, None, &mut cache);
         // The images of the frame, by element of the copy.
         let mut shown: HashMap<NodeId, (Image, f32)> = HashMap::new();
         for node in copy.descendants(copy.root()) {
@@ -4917,25 +4986,7 @@ impl Page {
                 )
             })
         };
-        let mut passes = 1;
-        let frame_tree = loop {
-            let tree = pseudo::layout(
-                &copy,
-                &styles,
-                text,
-                viewport,
-                &intrinsic,
-                &mut rutilium_layout::LayoutCache::default(),
-            );
-            if passes == MAX_CONTAINER_PASSES
-                || !cache.asks_containers()
-                || !cache.containers_changed(&copy, &styles, container_sizes(&styles, &tree), None)
-            {
-                break tree;
-            }
-            styles = brookite::compute_styles_cached(&copy, &sheets, viewport, None, &mut cache);
-            passes += 1;
-        };
+        let (styles, frame_tree) = lay_out_frame(&copy, &sheets, viewport, text, &intrinsic);
         let image_of = |node: NodeId| {
             let (image, density) = shown.get(&node)?;
             Some(image.clone().with_density(*density))
