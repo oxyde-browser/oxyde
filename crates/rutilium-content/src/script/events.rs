@@ -950,12 +950,17 @@ fn propagate(vm: &mut Vm, target: Target, event: ObjId) -> bool {
             .values()
             .find(|frame| frame.document == current)
             .map(|frame| frame.realm);
-        if connected {
+        // The `load` of an image, a script or a frame stops at the document
+        // (DOM Standard, a document's « get the parent »): a page that waits
+        // for the window's would take each of them for it.
+        if connected && kind != "load" {
             path.push((Target::Window, as_target(seen)));
         }
     }
     // Un événement né dans un cadre remonte jusqu'à la fenêtre du cadre.
-    if let Some(window) = frame_realm.and_then(|realm| vm.realm_global(realm)) {
+    if kind != "load"
+        && let Some(window) = frame_realm.and_then(|realm| vm.realm_global(realm))
+    {
         let seen = path.last().map_or(target, |(_, seen)| *seen);
         path.push((Target::Object(window), seen));
     }
