@@ -268,6 +268,9 @@ pub struct HostHooks {
     /// Clés propres qu'un objet hôte ajoute aux siennes (les rangs d'une
     /// collection, par exemple), dans l'ordre.
     pub keys: fn(&mut Vm, u32, u64) -> Vec<String>,
+    /// Items of a collection of the host, all at once: what reading `length`
+    /// and then each index would give. `None`: not a collection.
+    pub items: fn(&mut Vm, u32, u64) -> Option<Vec<Value>>,
     /// Statut d'une clé : ordinaire, tenue par l'hôte ou réservée.
     pub policy: fn(&mut Vm, u32, u64, &str) -> HostKey,
     /// Suppression d'une propriété d'un objet hôte ; `None` : propriété

@@ -7244,6 +7244,91 @@ mod tests {
     }
 
     #[test]
+    fn a_whole_list_is_read_as_its_items_are() {
+        let mut p = page(
+            "<div id=d><b></b><i></i>text</div><p id=p></p><script>
+               const d = document.getElementById('d'), out = [];
+               const names = list => list.map(n => n.nodeName).join();
+               out.push(names(Array.from(d.children)), names(Array.from(d.childNodes)));
+               out.push(Array.from(d.children)[0] === d.firstChild);
+               out.push(Array.from(d.firstChild.children).length);
+               // Calls that are not the plain one.
+               out.push(Array.from(d.children, (n, i) => i + n.nodeName).join());
+               class Mine extends Array {}
+               out.push(Mine.from(d.children) instanceof Mine, Mine.from(d.children).length);
+               // A list that a page has changed.
+               d.children.note = 1;
+               out.push(Array.from(d.children).length);
+               d.childNodes[Symbol.iterator] = function* () { yield 7; };
+               out.push(Array.from(d.childNodes).join());
+               document.getElementById('p').textContent = out.join(';');
+             </script>",
+        );
+        p.run_scripts();
+        assert_eq!(body_text(&p), "textB,I;B,I,#text;true;0;0B,1I;true;2;2;7");
+    }
+
+    #[test]
+    fn the_shadow_root_of_an_element_is_read_through_its_getter() {
+        let mut p = page(
+            "<div id=open></div><div id=closed></div><div id=none></div><p id=p></p><script>
+               const get = id => document.getElementById(id), out = [];
+               const root = get('open').attachShadow({ mode: 'open' });
+               get('closed').attachShadow({ mode: 'closed' });
+               out.push(get('open').shadowRoot === root, get('closed').shadowRoot);
+               out.push(get('none').shadowRoot, document.createElement('a').shadowRoot);
+               const { get: getter } = Object.getOwnPropertyDescriptor(Element.prototype, 'shadowRoot');
+               out.push(getter.name, getter.call(get('open')) === root);
+               get('p').textContent = out.map(String).join(';');
+             </script>",
+        );
+        p.run_scripts();
+        assert_eq!(body_text(&p), "true;null;null;null;get shadowRoot;true");
+    }
+
+    #[test]
+    fn a_host_cannot_enter_its_own_tree() {
+        let mut p = page(
+            "<div id=a></div><p id=p></p><script>
+               const out = [], a = document.getElementById('a');
+               const s = a.attachShadow({ mode: 'open' }), i = document.createElement('i');
+               s.append(i);
+               const t = document.createElement('template'), q = document.createElement('b');
+               t.content.append(q);
+               const range = (node) => {
+                 const r = document.createRange(); r.setStart(node, 0); return r;
+               };
+               // `up`: what holds the tree; `root`, `child`: in that tree.
+               for (const [up, root, child] of [[a, s, i], [t, t.content, q]]) {
+                 const text = child.appendChild(document.createTextNode('x'));
+                 for (const act of [
+                   () => child.append(up), () => child.appendChild(up), () => root.append(up),
+                   () => root.prepend(up), () => root.insertBefore(up, child),
+                   () => root.replaceChild(up, child), () => child.before(up), () => child.after(up),
+                   () => child.replaceWith(up), () => root.replaceChildren(up),
+                   () => root.append('y', up), () => child.insertAdjacentElement('afterbegin', up),
+                   () => range(child).insertNode(up), () => range(text).surroundContents(up),
+                   () => root.moveBefore?.(up, child),
+                 ]) {
+                   try { act(); out.push(String(act)); } catch (e) {
+                     if (e.name !== 'HierarchyRequestError') out.push(e.name + String(act));
+                   }
+                   if (child.parentNode !== root) { root.append(child); }
+                 }
+               }
+               // Still allowed: a tree of another host.
+               const other = document.createElement('div');
+               other.attachShadow({ mode: 'open' }).append(t);
+               s.append(other);
+               out.push(t.getRootNode({ composed: true }) === a.getRootNode());
+               document.getElementById('p').textContent = out.join(';');
+             </script>",
+        );
+        p.run_scripts();
+        assert_eq!(body_text(&p), "true");
+    }
+
+    #[test]
     fn images_tell_scripts_when_they_load() {
         let mut text = TextContext::new();
         let mut p = page(

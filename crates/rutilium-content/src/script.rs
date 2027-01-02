@@ -1962,6 +1962,11 @@ fn host_own_first(class: u32) -> bool {
     matches!(class, CLASS_LIVE | CLASS_ATTRS)
 }
 
+/// The nodes of a live collection, for who reads all of them.
+fn host_items(vm: &mut Vm, class: u32, data: u64) -> Option<Vec<Value>> {
+    (class == CLASS_LIVE).then(|| lists::items(vm, data))?
+}
+
 fn host_set(vm: &mut Vm, class: u32, data: u64, key: &str, value: &Value) -> Option<JsResult<()>> {
     // Une écriture (`id`, `innerHTML`, `classList.value`…) est une
     // opération `[CEReactions]`.
@@ -3076,6 +3081,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         get: host_get,
         set: host_set,
         keys: host_keys,
+        items: host_items,
         policy: host_policy,
         delete: host_delete,
         own_first: host_own_first,
@@ -3262,6 +3268,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("hostSet", 3, attribute_set)),
         Value::Object(vm.new_function("setInterface", 2, set_interface)),
         Value::Object(vm.new_function("documentAll", 1, lists::document_all)),
+        Value::Object(vm.new_function("shadowGetter", 1, dom_ops::shadow_getter)),
+        Value::Object(vm.new_function("setTemplateContent", 2, dom_ops::set_template_content)),
     ];
     let accessors = vm.call(&components, &Value::Undefined, &helpers)?;
     let global = vm.global();

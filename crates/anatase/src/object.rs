@@ -1032,6 +1032,19 @@ impl Vm {
             && self.iterator_next_intact()
     }
 
+    /// The items of a collection of the host that holds no property of its
+    /// own, as reading them one by one would give.
+    pub(crate) fn host_items(&mut self, source: &Value) -> Option<Vec<Value>> {
+        let object = self.heap.get(source.as_object()?);
+        let Kind::Host { class, data } = object.kind else {
+            return None;
+        };
+        if !object.props.is_empty() {
+            return None;
+        }
+        (self.host_hooks?.items)(self, class, data)
+    }
+
     /// Vrai si `next` des itérateurs internes est la fonction d'origine.
     fn iterator_next_intact(&self) -> bool {
         let Some((_, next)) = self.iteration_intrinsics else {

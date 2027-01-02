@@ -372,6 +372,8 @@ of the version.
   illustration drawn this way no longer leaves an empty box.
 - Borders without `border-radius` have square outer corners again: they were drawn rounded,
   which showed on any border more than a few pixels thick.
+- A script that puts an element into its own shadow tree, or a `<template>` into its own content, gets
+  an error, as the standard asks. The page froze for good.
 - The background images of `@media` rules are chosen for the width of the window from the start: those
   of a narrow screen were downloaded first, whatever the window, and the others came after them.
 
