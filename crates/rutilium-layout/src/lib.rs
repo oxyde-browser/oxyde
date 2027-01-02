@@ -27,6 +27,7 @@ mod grid;
 mod hit;
 mod limits;
 mod margins;
+mod missing;
 mod selection;
 mod stacking;
 mod sticky;
@@ -359,6 +360,8 @@ fn without_nodes(fragment: &Fragment, len: usize) -> Option<Fragment> {
 }
 
 /// Taille intrinsèque d'un élément remplacé (image), si elle est connue.
+///
+/// [`MISSING_IMAGE`] for an image that failed or that has no address.
 pub type IntrinsicSize<'a> = &'a dyn Fn(NodeId) -> Option<(f32, f32)>;
 
 /// Met en page `doc` pour une fenêtre `viewport`.
@@ -372,6 +375,9 @@ pub fn layout_document(
     let mut cache = LayoutCache::default();
     layout_document_cached(doc, styles, text, viewport, intrinsic, &mut cache)
 }
+
+/// Size given for an image that is not to come: its text stands for it.
+pub const MISSING_IMAGE: (f32, f32) = (-1.0, -1.0);
 
 /// Like [`layout_document`], but takes from `cache` the boxes that are still
 /// what they were. [`LayoutCache::prepare`] must have been called with the
@@ -411,12 +417,14 @@ pub fn layout_document_cached(
         cell_sizes: std::collections::HashMap::new(),
         control_widths: std::collections::HashMap::new(),
         limits: std::collections::HashMap::new(),
+        missing: std::collections::HashMap::new(),
         cache,
         depth_peak: 0,
         grid_log: Vec::new(),
         table_log: Vec::new(),
     };
     engine.measure_controls();
+    engine.replace_missing_images();
     engine.measure_limits(viewport.width);
     let root = doc
         .children(doc.root())
@@ -1215,6 +1223,8 @@ struct Engine<'a> {
     /// Styles of the elements whose `min-width` or `max-width` is that of
     /// their content, with this width in place of the keyword.
     limits: std::collections::HashMap<NodeId, Arc<ComputedStyle>>,
+    /// Texts shown in place of the images that are not to come.
+    missing: std::collections::HashMap<NodeId, String>,
     cache: &'a mut LayoutCache,
     /// Deepest `depth` a box was laid out at (see `shrink_peak`).
     depth_peak: usize,
@@ -1485,6 +1495,11 @@ fn text_style<'f>(
 }
 
 impl Engine<'_> {
+    /// Size of the image of `node`, if it has one.
+    fn natural_size(&self, node: NodeId) -> Option<(f32, f32)> {
+        (self.intrinsic)(node).filter(|size| *size != MISSING_IMAGE)
+    }
+
     fn style(&self, node: NodeId) -> Option<&Arc<ComputedStyle>> {
         self.limits.get(&node).or_else(|| self.styles.get(node))
     }
@@ -2281,7 +2296,7 @@ impl Engine<'_> {
         };
         // Width, height, and whether the element has a ratio. Without one,
         // the size is the one it takes for want of a better one.
-        let own = if let Some((w, h)) = (self.intrinsic)(node) {
+        let own = if let Some((w, h)) = self.natural_size(node) {
             let missing = |name: &str| element.attr(name).is_none_or(|value| value.contains('%'));
             let ratio = element.name != "svg"
                 || !missing("viewBox")
@@ -2338,7 +2353,7 @@ impl Engine<'_> {
     /// Whether `node` is an SVG picture that has no width of its own.
     pub(crate) fn is_picture_without_size(&self, node: NodeId) -> bool {
         self.doc.element(node).is_some_and(|el| el.name == "svg")
-            && (self.intrinsic)(node).is_none()
+            && self.natural_size(node).is_none()
     }
 
     /// Border-box width that the replaced element or form control `b` has by
@@ -2490,6 +2505,12 @@ impl Engine<'_> {
         let entering = self.strut;
         if depth > MAX_DEPTH {
             return (Vec::new(), 0.0);
+        }
+        if self.missing.contains_key(&node) {
+            let size = (width, height);
+            let text = self.layout_inline(&[node], style, node, x, y, size, 0.0, depth);
+            let height = text.layout.height();
+            return (vec![Fragment::Text(Box::new(text))], height);
         }
         let mut children = Vec::new();
         self.flow_children(node, &mut children, depth);
@@ -3009,16 +3030,6 @@ impl Engine<'_> {
             items.push(InlineItem::Text("\u{2028}".to_owned()));
             return;
         }
-        let replaced_without_image = el.is_html("img") && (self.intrinsic)(node).is_none();
-        if replaced_without_image && style.width == Size::Auto {
-            // Image indisponible : son texte alternatif est affiché en ligne.
-            if let Some(alt) = el.attr("alt").filter(|a| !a.is_empty()) {
-                items.push(InlineItem::Start { style, node });
-                items.push(InlineItem::Text(alt.to_owned()));
-                items.push(InlineItem::End);
-            }
-            return;
-        }
         // A replaced element or a form control stays one box in the line
         // when a page gives it `display: inline`.
         let atomic = style.display == Display::InlineBlock
@@ -3082,6 +3093,14 @@ impl Engine<'_> {
         let out_of_flow_start = self.out_of_flow.len();
         self.inline_origin = (x, y);
         for node in nodes {
+            if *node == parent
+                && let Some(text) = self.missing.get(node)
+            {
+                // The line of an image that did not come.
+                let text = style.text_transform.apply(text, false);
+                items.push(InlineItem::Text(text.into_owned()));
+                continue;
+            }
             self.collect_inline(*node, (width, height), &mut items, &mut boxes, depth);
         }
 
