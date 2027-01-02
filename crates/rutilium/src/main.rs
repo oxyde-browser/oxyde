@@ -60,6 +60,7 @@ mod a11y;
 mod app;
 mod browser;
 mod diagnostic;
+mod downloads;
 mod frame;
 mod lang;
 mod loader;

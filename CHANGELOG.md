@@ -119,6 +119,10 @@ of the version.
 
 ### Changed
 
+- Pages load sooner over a real network. A server gets at most six connections at a time, and a single
+  one when it speaks HTTP/2, instead of up to sixteen handshakes at once; scripts, fonts, images and
+  frames are asked for as soon as the page names them, instead of one kind after the other. Scripts
+  no longer wait for the images.
 - Reading a property that neither `window` nor `document` has no longer searches the whole page each
   time, which scripts do thousands of times on the Outlook page of microsoft.com and on YouTube.
 - CSS variables cost less: an element keeps the ones it changes instead of a copy of all those it
