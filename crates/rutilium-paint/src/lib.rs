@@ -2440,7 +2440,8 @@ mod tests {
             ("<i class=c1 style='opacity:.5'></i><i class=c2></i>", "21"),
             // A fixed box stays in the order of the context of its element.
             (
-                "<div class='r c1' style='z-index:1'><b class=c2 style='position:fixed;z-index:9'></b>\
+                "<div class='r c1' style='z-index:1;height:9px'><b class=c2 \
+                 style='position:fixed;z-index:9'></b>\
                  </div><i class='r c3' style='z-index:2'></i>",
                 "123",
             ),
