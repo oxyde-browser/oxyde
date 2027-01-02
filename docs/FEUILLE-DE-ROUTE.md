@@ -362,8 +362,8 @@ Done:
   `aspect-ratio` for block, floated and positioned boxes. Remaining: these keywords on
   `height`, `min-*` and `max-*`, `aspect-ratio` on flex and grid items.
 
-- **Transforms**: `transform` (2D functions; 3D functions are reduced to their effect in the
-  plane) and `transform-origin`; painting by transformed groups, hit testing by inverse
+- **Transforms**: `transform` in the plane and in space, `transform-origin`, `perspective`,
+  `transform-style` and `backface-visibility` (a box in perspective stays a parallelogram); painting by transformed groups, hit testing by inverse
   transform, transformed `getBoundingClientRect`; a transformed box is a containing block and
   stacks like a positioned box. Measured separately
   ([wpt-animations.md](../conformance/wpt-animations.md)): 27 files out of 363 at the start.

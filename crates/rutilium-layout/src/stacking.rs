@@ -32,6 +32,9 @@ pub fn makes_context(style: &ComputedStyle) -> bool {
         || style.is_stacked_item()
         || style.opacity < 1.0
         || style.is_transformed()
+        || style.preserves_depth
+        || style.perspective.is_some()
+        || style.hides_back
         || style.filter.is_some()
         || style.is_masked()
 }

@@ -1452,6 +1452,11 @@ fn paint_box<'a>(
         return;
     }
     let holder = list.holder();
+    // The children that turn with the box have a front of their own.
+    let shown = holder.shows(b);
+    if !shown && !style.keeps_depth() {
+        return;
+    }
     let fixed = holder.is_fixed(b);
     if fixed {
         list.items.push(DisplayItem::PushFixed);
@@ -1460,7 +1465,7 @@ fn paint_box<'a>(
     if let Some(sticky) = sticky {
         list.items.push(DisplayItem::PushSticky(sticky));
     }
-    let transform = rutilium_layout::box_transform(b);
+    let transform = holder.transform(b);
     if let Some(matrix) = transform {
         list.items
             .push(DisplayItem::PushTransform { matrix: matrix.0 });
@@ -1473,7 +1478,7 @@ fn paint_box<'a>(
         push_opacity(list, b, alpha);
     }
     let filtered = list.items.len();
-    if style.visibility == Visibility::Visible {
+    if style.visibility == Visibility::Visible && shown {
         paint_decorations(list, b);
         paint_replaced(list, b, images, frames);
     }
