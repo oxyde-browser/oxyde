@@ -12,8 +12,8 @@ use rutilium_dom::{Document, NodeId};
 use rutilium_text::parley::PositionedLayoutItem;
 
 use crate::{
-    BoxFragment, Fragment, Holder, LayoutTree, Rect, TextFragment, box_transform, clip_rect,
-    clips_content,
+    Adopted, BoxFragment, Fragment, Holder, Layer, LayoutTree, Rect, TextFragment, box_transform,
+    clip_rect, clips_content, layers, makes_context, stacks,
 };
 
 /// Décalage de défilement d'un élément ; `None` désigne la fenêtre.
@@ -68,23 +68,6 @@ pub fn hits(
     all
 }
 
-/// True if the box is painted in the layer of the positioned boxes of the
-/// stacking context around it, and not at its place in the flow: it is
-/// positioned, filtered or transformed (even if nothing moves), or it is an item of a
-/// flex or grid container with a `z-index`.
-#[must_use]
-pub fn stacks(b: &BoxFragment) -> bool {
-    let transformed = || {
-        b.style
-            .transform_matrix(b.border_box.w, b.border_box.h)
-            .is_some()
-    };
-    b.style.is_positioned()
-        || b.style.is_stacked_item()
-        || b.style.filter.is_some()
-        || transformed()
-}
-
 /// What is painted at its place in the flow, in one order for the whole
 /// content of a stacking context.
 #[derive(Clone, Copy, PartialEq)]
@@ -92,16 +75,6 @@ enum Phase {
     Blocks,
     Floats,
     Text,
-}
-
-/// A box found in a stacking context, away from its place in the tree.
-struct Layered<'a> {
-    /// `z-index` and rank in the document.
-    rank: (i32, u32),
-    fragment: &'a BoxFragment,
-    /// The zones that clip it, each with its scrolling, outermost first.
-    clips: Vec<Clip>,
-    holder: Holder,
 }
 
 /// What a box that clips does to its content: visible part and scrolling.
@@ -122,7 +95,7 @@ impl Search<'_> {
             return None;
         };
         let holder = Holder::window(self.tree.viewport);
-        self.in_box(root, &holder, true, (x, y))
+        self.in_box(root, &holder, &[], true, (x, y))
     }
 
     /// Ends the search with `node`, or keeps it and goes on.
@@ -163,47 +136,18 @@ impl Search<'_> {
             .and_then(|node| self.found(node))
     }
 
-    /// The boxes of the layer above the flow among `children`, as the
-    /// painting collects them: the search stops at each, which orders its
-    /// own content.
-    fn collect<'a>(
-        &self,
-        children: &'a [Fragment],
-        clips: &mut Vec<Clip>,
-        holder: Holder,
-        out: &mut Vec<Layered<'a>>,
-    ) {
-        for child in children {
-            match child {
-                Fragment::Box(b) if stacks(b) => out.push(Layered {
-                    rank: (b.style.z_index.unwrap_or(0), b.rank(&self.tree.order)),
-                    fragment: b,
-                    clips: clips.clone(),
-                    holder,
-                }),
-                Fragment::Box(b) if b.style.opacity < 1.0 => {}
-                Fragment::Box(b) => {
-                    let open = clips.len();
-                    clips.extend(self.clip(b));
-                    self.collect(&b.children, clips, holder.inside(b), out);
-                    clips.truncate(open);
-                }
-                Fragment::Text(t) => self.collect(&t.boxes, clips, holder, out),
-            }
-        }
-    }
-
     /// Node at the point (`x`, `y`) in `b`, which `holder` holds if it is
-    /// sticky; `first` for the root.
-    fn in_box(
+    /// sticky; `adopted` comes from its [`Layer`], and `first` is for the root.
+    fn in_box<'a>(
         &self,
-        b: &BoxFragment,
+        b: &'a BoxFragment,
         holder: &Holder,
+        adopted: &[Adopted<'a>],
         first: bool,
         (x, y): (f32, f32),
     ) -> Option<NodeId> {
         // Une boîte fixe ne suit pas le défilement de la fenêtre.
-        let (x, y) = if b.style.position == brookite::Position::Fixed {
+        let (x, y) = if holder.is_fixed(b) {
             let (sx, sy) = (self.scroll)(None);
             (x - sx, y - sy)
         } else {
@@ -221,29 +165,32 @@ impl Search<'_> {
         // décalé de son défilement. Others may be overflowed by theirs.
         // `overflow` on the root element is that of the window.
         let clip = self.clip(b).filter(|_| !first);
-        let content = through(clip.as_slice(), (x, y)).and_then(|point| {
-            let inner = holder.inside(b);
-            let mut layers = Vec::new();
-            if first || stacks(b) || b.style.opacity < 1.0 {
-                self.collect(&b.children, &mut Vec::new(), inner, &mut layers);
-                layers.sort_by_key(|layer| layer.rank);
-            }
-            let below = layers.partition_point(|layer| layer.rank.0 < 0);
-            let layer = |layer: &Layered<'_>| {
-                let point = through(&layer.clips, point)?;
-                self.in_box(layer.fragment, &layer.holder, false, point)
-            };
-            layers[below..]
+        let content = through(clip.as_slice(), (x, y));
+        let inner = holder.inside(b);
+        let found = if first || makes_context(&b.style) {
+            layers(&self.tree.order, b, inner, adopted)
+        } else {
+            Vec::new()
+        };
+        let below = found.partition_point(Layer::is_below);
+        let layer = |layer: &Layer<'a>| {
+            let start = if layer.outside { Some((x, y)) } else { content };
+            let point = layer
+                .clips
                 .iter()
-                .rev()
-                .find_map(layer)
-                .or_else(|| {
-                    [Phase::Text, Phase::Floats, Phase::Blocks]
-                        .into_iter()
-                        .find_map(|phase| self.in_flow(&b.children, &inner, phase, point))
-                })
-                .or_else(|| layers[..below].iter().rev().find_map(layer))
-        });
+                .try_fold(start?, |point, b| through(self.clip(b).as_slice(), point))?;
+            self.in_box(layer.fragment, &layer.holder, &layer.adopted, false, point)
+        };
+        let content = found[below..]
+            .iter()
+            .rev()
+            .find_map(layer)
+            .or_else(|| {
+                [Phase::Text, Phase::Floats, Phase::Blocks]
+                    .into_iter()
+                    .find_map(|phase| self.in_flow(&b.children, &inner, phase, content?))
+            })
+            .or_else(|| found[..below].iter().rev().find_map(layer));
         content.or_else(|| b.border_box.contains(x, y).then(|| self.own(b)).flatten())
     }
 
@@ -257,18 +204,16 @@ impl Search<'_> {
         point: (f32, f32),
     ) -> Option<NodeId> {
         children.iter().rev().find_map(|child| match child {
-            Fragment::Box(b) if stacks(b) => None,
+            Fragment::Box(b) if stacks(&b.style) => None,
             // These order their own content, and count as a whole.
-            Fragment::Box(b)
-                if b.style.float != Float::None || b.style.is_item || b.style.opacity < 1.0 =>
-            {
+            Fragment::Box(b) if b.style.float != Float::None || b.style.is_item => {
                 let own = if b.style.float == Float::None {
                     Phase::Text
                 } else {
                     Phase::Floats
                 };
                 (phase == own)
-                    .then(|| self.in_box(b, holder, false, point))
+                    .then(|| self.in_box(b, holder, &[], false, point))
                     .flatten()
             }
             Fragment::Box(b) => {
@@ -285,7 +230,9 @@ impl Search<'_> {
                 .iter()
                 .rev()
                 .find_map(|child| match child {
-                    Fragment::Box(b) if !stacks(b) => self.in_box(b, holder, false, point),
+                    Fragment::Box(b) if !stacks(&b.style) => {
+                        self.in_box(b, holder, &[], false, point)
+                    }
                     _ => None,
                 })
                 .or_else(|| self.in_text(t, point)),

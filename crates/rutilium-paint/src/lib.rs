@@ -22,10 +22,14 @@ pub use corners::{Radii, outline, ring};
 pub use kurbo::BezPath;
 pub use rutilium_layout::{Rect, Sticky};
 
-use brookite::{Color, Overflow, Overscroll, Position, Side, Viewport, Visibility};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+
+use brookite::{Color, Float, Overflow, Overscroll, Side, Viewport, Visibility};
 use rutilium_dom::NodeId;
 use rutilium_layout::{
-    BoxFragment, Cuts, Fragment, Holder, LayoutTree, TextFragment, content_box, stacks,
+    Adopted, BoxFragment, Cuts, Fragment, Holder, Layer, LayoutTree, Order, TextFragment,
+    content_box, layers, makes_context, stacks,
 };
 use rutilium_text::TextLayout;
 use rutilium_text::parley::{FontData, PositionedLayoutItem};
@@ -353,9 +357,11 @@ pub struct DisplayList {
     depth: usize,
     /// Rang des nœuds dans l'ordre du document pendant la peinture (voir
     /// `LayoutTree::order`).
-    order: Vec<u32>,
+    order: Arc<Order>,
     /// Images de fond disponibles pendant la peinture.
     backgrounds: BackgroundImages,
+    /// Zones whose scrollbars wait for a box painted out of the flow.
+    late_scrollbars: HashSet<u32>,
     /// What filters may still add during the painting.
     filter_budget: filter::Budget,
 }
@@ -601,7 +607,7 @@ fn paint_canvas(
 ) -> DisplayList {
     let mut list = DisplayList {
         viewport: (viewport.width, viewport.height),
-        order: tree.order.clone(),
+        order: Arc::new(tree.order.clone()),
         backgrounds: backgrounds.clone(),
         ..DisplayList::default()
     };
@@ -620,7 +626,7 @@ fn paint_canvas(
     if let Some(root) = &tree.root {
         paint_fragment(&mut list, root, images, frames);
     }
-    list.order = Vec::new();
+    list.order = Arc::default();
     list.backgrounds = BackgroundImages::new();
     list.extent = (tree.width, tree.height);
     let held = |overflow: Overflow| matches!(overflow, Overflow::Hidden | Overflow::Clip);
@@ -1202,17 +1208,9 @@ fn paint_fragment(
     frames: FrameSource<'_>,
 ) {
     match fragment {
-        Fragment::Box(b) => paint_box(list, b, images, frames),
+        Fragment::Box(b) => paint_box(list, b, &[], images, frames),
         Fragment::Text(t) => paint_text(list, t, images, frames),
     }
-}
-
-/// Vrai si la boîte se peint dans la couche des boîtes positionnées du
-/// contexte d'empilement qui la contient, et non à sa place dans le flux :
-/// une boîte positionnée, ou transformée, or a flex or grid item that has a
-/// `z-index`.
-fn hoistable(fragment: &Fragment) -> bool {
-    matches!(fragment, Fragment::Box(b) if stacks(b))
 }
 
 /// Découpe et défilement que la boîte `b` impose à son contenu : la zone de
@@ -1236,92 +1234,210 @@ fn content_wrappers(b: &BoxFragment) -> (Option<DisplayItem>, Option<u32>) {
     (Some(clip), scroller)
 }
 
-/// Boîte positionnée relevée dans un contexte d'empilement, avec ce qu'il
-/// faut pour la peindre hors de sa place dans l'arbre.
-struct Hoisted<'a> {
-    /// `z-index`, zéro pour `auto`.
-    z: i32,
-    /// La boîte.
-    fragment: &'a BoxFragment,
-    /// Découpes et défilements des boîtes traversées jusqu'à elle.
-    wrappers: Vec<DisplayItem>,
-    /// Zones défilantes traversées, de la plus large à la plus proche.
-    scrollers: Vec<u32>,
-    /// What holds it if it is sticky.
-    holder: Holder,
-}
-
-/// Relève les boîtes positionnées du contexte d'empilement dont `children`
-/// est le contenu, dans l'ordre du document. La descente s'arrête à chaque
-/// boîte positionnée ou translucide : elle ordonne elle-même son contenu.
-fn collect_hoisted<'a>(
-    children: &'a [Fragment],
-    wrappers: &mut Vec<DisplayItem>,
-    scrollers: &mut Vec<u32>,
-    holder: Holder,
-    out: &mut Vec<Hoisted<'a>>,
-) {
-    for child in children {
-        match child {
-            Fragment::Box(b) if hoistable(child) => out.push(Hoisted {
-                z: b.style.z_index.unwrap_or(0),
-                fragment: b,
-                wrappers: wrappers.clone(),
-                scrollers: scrollers.clone(),
-                holder,
-            }),
-            Fragment::Box(b) if b.style.opacity < 1.0 => {}
-            Fragment::Box(b) => {
-                let (clip, scroller) = content_wrappers(b);
-                let (open, scrolled) = (wrappers.len(), scrollers.len());
-                wrappers.extend(clip);
-                if let Some(id) = scroller {
-                    wrappers.push(DisplayItem::PushScroll { id });
-                    scrollers.push(id);
-                }
-                collect_hoisted(&b.children, wrappers, scrollers, holder.inside(b), out);
-                wrappers.truncate(open);
-                scrollers.truncate(scrolled);
-            }
-            Fragment::Text(t) => collect_hoisted(&t.boxes, wrappers, scrollers, holder, out),
-        }
-    }
-}
-
-/// Peint une boîte positionnée relevée par [`collect_hoisted`], sous les
-/// découpes et les défilements des boîtes qui la contiennent.
-fn paint_hoisted(
+/// Peint une boîte positionnée relevée par [`layers`], sous les découpes et
+/// les défilements des boîtes qui la contiennent.
+fn paint_layer(
     list: &mut DisplayList,
-    hoisted: &Hoisted<'_>,
+    layer: &Layer<'_>,
     images: ImageSource<'_>,
     frames: FrameSource<'_>,
 ) {
-    list.items.extend(hoisted.wrappers.iter().cloned());
-    let open = list.open_scrollers.len();
-    for id in &hoisted.scrollers {
-        if let Some(index) = list.scrollers.iter().position(|s| s.id == *id) {
-            list.open_scrollers.push(index);
+    if layer.opacity <= 0.0 {
+        return;
+    }
+    for b in &layer.clips {
+        open_content(list, b);
+    }
+    list.holders.push(layer.holder);
+    let translucent = layer.opacity < 1.0;
+    if translucent {
+        push_opacity(list, layer.fragment, layer.opacity);
+    }
+    paint_box(list, layer.fragment, &layer.adopted, images, frames);
+    if translucent {
+        list.items.push(DisplayItem::PopClip);
+    }
+    list.holders.pop();
+    for b in layer.clips.iter().rev() {
+        close_content(list, b, false);
+    }
+}
+
+/// What is painted at its place in the flow, in one order for the whole
+/// content of a stacking context.
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    /// Backgrounds and borders of the blocks.
+    Blocks,
+    /// Floats, each as a whole.
+    Floats,
+    /// Text, images, and what stands among them: inline blocks, flex items.
+    Foreground,
+}
+
+/// Zone that scrolls the content of `b`, if it has one: `overflow: clip`
+/// cuts without scrolling.
+fn scroller_of(b: &BoxFragment) -> Option<u32> {
+    content_wrappers(b).1
+}
+
+/// Opens the clip and the scrolling that `b` puts on its content.
+fn open_content(list: &mut DisplayList, b: &BoxFragment) {
+    let (clip, scroller) = content_wrappers(b);
+    list.items.extend(clip);
+    let Some(id) = scroller else {
+        return;
+    };
+    let style = &b.style;
+    let known = list.scrollers.iter().position(|s| s.id == id);
+    let index = known.unwrap_or_else(|| {
+        let by_user = |overflow: Overflow| matches!(overflow, Overflow::Scroll | Overflow::Auto);
+        list.scrollers.push(Scroller {
+            id,
+            parent: list.open_scrollers.last().copied(),
+            port: rutilium_layout::padding_box(b),
+            content: rutilium_layout::scrollable_extent(b),
+            wheel: (by_user(style.overflow_x), by_user(style.overflow_y)),
+            chain: (
+                style.overscroll_x == Overscroll::Auto,
+                style.overscroll_y == Overscroll::Auto,
+            ),
+        });
+        list.scrollers.len() - 1
+    });
+    list.open_scrollers.push(index);
+    list.items.push(DisplayItem::PushScroll { id });
+}
+
+/// Closes what [`open_content`] opened; `last` when the content is complete:
+/// the scrollbars come over it.
+fn close_content(list: &mut DisplayList, b: &BoxFragment, last: bool) {
+    if let Some(id) = scroller_of(b) {
+        list.items.push(DisplayItem::PopTransform);
+        list.open_scrollers.pop();
+        if last && !list.late_scrollbars.contains(&id) {
+            paint_scrollbars(list, b, id);
         }
     }
-    list.holders.push(hoisted.holder);
-    paint_box(list, hoisted.fragment, images, frames);
-    list.holders.pop();
-    list.open_scrollers.truncate(open);
-    for wrapper in hoisted.wrappers.iter().rev() {
-        list.items.push(match wrapper {
-            DisplayItem::PushClip { .. } => DisplayItem::PopClip,
-            _ => DisplayItem::PopTransform,
+    if rutilium_layout::clips_content(&b.style) {
+        list.items.push(DisplayItem::PopClip);
+    }
+}
+
+/// Barres de défilement de la zone `id`, par-dessus le contenu, là où il
+/// déborde.
+fn paint_scrollbars(list: &mut DisplayList, b: &BoxFragment, id: u32) {
+    let port = rutilium_layout::padding_box(b);
+    let content = rutilium_layout::scrollable_extent(b);
+    let thickness = 8.0_f32.min(port.w).min(port.h);
+    let by_user = |overflow: Overflow| matches!(overflow, Overflow::Scroll | Overflow::Auto);
+    if by_user(b.style.overflow_y) && content.1 > port.h + 0.5 {
+        list.items.push(DisplayItem::Scrollbar {
+            id,
+            track: Rect {
+                x: port.x + port.w - thickness,
+                y: port.y,
+                w: thickness,
+                h: port.h,
+            },
+            vertical: true,
+            visible: port.h,
+            total: content.1,
         });
     }
+    if by_user(b.style.overflow_x) && content.0 > port.w + 0.5 {
+        list.items.push(DisplayItem::Scrollbar {
+            id,
+            track: Rect {
+                x: port.x,
+                y: port.y + port.h - thickness,
+                w: port.w,
+                h: thickness,
+            },
+            vertical: false,
+            visible: port.w,
+            total: content.0,
+        });
+    }
+}
+
+/// Paints what `phase` takes of `children`, at their place in the flow.
+fn paint_flow(
+    list: &mut DisplayList,
+    children: &[Fragment],
+    phase: Phase,
+    images: ImageSource<'_>,
+    frames: FrameSource<'_>,
+) {
+    for child in children {
+        match child {
+            Fragment::Text(t) if phase == Phase::Foreground => {
+                paint_text(list, t, images, frames);
+            }
+            Fragment::Text(_) => {}
+            Fragment::Box(b) if stacks(&b.style) => {}
+            // These order their own content, and count as a whole.
+            Fragment::Box(b) if b.style.float != Float::None => {
+                if phase == Phase::Floats {
+                    paint_box(list, b, &[], images, frames);
+                }
+            }
+            Fragment::Box(b) if b.style.is_item => {
+                if phase == Phase::Foreground {
+                    paint_box(list, b, &[], images, frames);
+                }
+            }
+            Fragment::Box(b) => {
+                if b.style.visibility == Visibility::Visible {
+                    match phase {
+                        Phase::Blocks => paint_decorations(list, b),
+                        Phase::Floats => {}
+                        Phase::Foreground => paint_replaced(list, b, images, frames),
+                    }
+                }
+                let start = list.items.len();
+                open_content(list, b);
+                let open = list.items.len();
+                let inner = list.holder().inside(b);
+                list.holders.push(inner);
+                paint_flow(list, &b.children, phase, images, frames);
+                list.holders.pop();
+                // Nothing inside, and no scrollbar: only what closes the rest.
+                let empty = list.items.len() == open;
+                close_content(list, b, phase == Phase::Foreground);
+                if empty && list.items.len() - open == open - start {
+                    list.items.truncate(start);
+                }
+            }
+        }
+    }
+}
+
+/// Ouvre un calque d'opacité `alpha` autour de `b`. Il la couvre largement :
+/// son contenu peut en déborder.
+fn push_opacity(list: &mut DisplayList, b: &BoxFragment, alpha: f32) {
+    let margin = 100_000.0;
+    list.items.push(DisplayItem::PushOpacity {
+        rect: Rect {
+            x: b.border_box.x - margin,
+            y: b.border_box.y - margin,
+            w: b.border_box.w + 2.0 * margin,
+            h: b.border_box.h + 2.0 * margin,
+        },
+        alpha,
+    });
 }
 
 /// Peint une boîte : son fond et ses bordures si elle est visible, puis ses
 /// enfants dans l'ordre d'empilement, découpés si elle ne laisse pas
 /// déborder son contenu ; le tout dans un calque si elle est translucide,
 /// et dans un groupe transformé si elle porte un `transform`.
-fn paint_box(
+///
+/// `adopted` comes from the [`Layer`] of the box, if it has one.
+fn paint_box<'a>(
     list: &mut DisplayList,
-    b: &BoxFragment,
+    b: &'a BoxFragment,
+    adopted: &[Adopted<'a>],
     images: ImageSource<'_>,
     frames: FrameSource<'_>,
 ) {
@@ -1329,11 +1445,11 @@ fn paint_box(
     if style.opacity <= 0.0 {
         return;
     }
-    let fixed = style.position == Position::Fixed;
+    let holder = list.holder();
+    let fixed = holder.is_fixed(b);
     if fixed {
         list.items.push(DisplayItem::PushFixed);
     }
-    let holder = list.holder();
     let sticky = holder.sticky(b);
     if let Some(sticky) = sticky {
         list.items.push(DisplayItem::PushSticky(sticky));
@@ -1343,131 +1459,83 @@ fn paint_box(
         list.items
             .push(DisplayItem::PushTransform { matrix: matrix.0 });
     }
-    let masked = background::has_mask(style);
+    let masked = style.is_masked();
     let filters = style.filter.as_deref().unwrap_or_default();
     let alpha = style.opacity * filter::opacity(filters);
     let translucent = alpha < 1.0 || masked;
     if translucent {
-        // Le calque couvre largement la boîte : son contenu peut en déborder.
-        let margin = 100_000.0;
-        list.items.push(DisplayItem::PushOpacity {
-            rect: Rect {
-                x: b.border_box.x - margin,
-                y: b.border_box.y - margin,
-                w: b.border_box.w + 2.0 * margin,
-                h: b.border_box.h + 2.0 * margin,
-            },
-            alpha,
-        });
+        push_opacity(list, b, alpha);
     }
     let filtered = list.items.len();
     if style.visibility == Visibility::Visible {
-        paint_decorations(list, b, images, frames);
+        paint_decorations(list, b);
+        paint_replaced(list, b, images, frames);
     }
-    let clips = rutilium_layout::clips_content(style);
-    let port = rutilium_layout::padding_box(b);
-    // Zone défilante : `overflow: clip` découpe sans défiler.
-    let scrollable = |overflow: Overflow| !matches!(overflow, Overflow::Visible | Overflow::Clip);
-    let scroller = b
-        .node
-        .filter(|_| clips && (scrollable(style.overflow_x) || scrollable(style.overflow_y)))
-        .map(|node| u32::try_from(node.index()).unwrap_or(ROOT_SCROLLER - 1));
-    let content = rutilium_layout::scrollable_extent(b);
-    if clips {
-        // Découpe à la boîte de marge intérieure.
-        list.items.push(DisplayItem::PushClip {
-            rect: rutilium_layout::clip_rect(b),
-            radius: clip_radius(b),
-        });
-    }
-    if let Some(id) = scroller {
-        let by_user = |overflow: Overflow| matches!(overflow, Overflow::Scroll | Overflow::Auto);
-        let index = list.scrollers.len();
-        list.scrollers.push(Scroller {
-            id,
-            parent: list.open_scrollers.last().copied(),
-            port,
-            content,
-            wheel: (by_user(style.overflow_x), by_user(style.overflow_y)),
-            chain: (
-                style.overscroll_x == Overscroll::Auto,
-                style.overscroll_y == Overscroll::Auto,
-            ),
-        });
-        list.open_scrollers.push(index);
-        list.items.push(DisplayItem::PushScroll { id });
-    }
+    open_content(list, b);
     let inner = holder.inside(b);
     list.holders.push(inner);
-    // Ordre d'empilement (CSS 2, annexe E, simplifiée) : une boîte
-    // positionnée, transformée ou translucide — et la racine — ordonne
-    // tout son contenu : les boîtes positionnées d'indice négatif, puis le
-    // contenu dans le flux, puis les autres boîtes positionnées, où
-    // qu'elles soient dans l'arbre ; à indice égal, l'ordre du document.
-    let orders = list.depth == 0 || stacks(b) || style.opacity < 1.0;
+    // Ordre d'empilement (CSS 2, annexe E) : un contexte d'empilement — et la
+    // racine — ordonne tout son contenu : les boîtes positionnées d'indice
+    // négatif, puis le contenu dans le flux, puis les autres boîtes
+    // positionnées, où qu'elles soient dans l'arbre ; à indice égal, l'ordre
+    // du document. The other boxes painted as a whole only order what stays
+    // in the flow: the context around them paints the rest.
+    let orders = list.depth == 0 || makes_context(style);
     list.depth += 1;
-    let mut hoisted = Vec::new();
-    if orders {
-        collect_hoisted(
-            &b.children,
-            &mut Vec::new(),
-            &mut Vec::new(),
-            inner,
-            &mut hoisted,
-        );
-        // À indice égal, l'ordre du document : la mise en page range une
-        // boîte hors flux sous son bloc conteneur, pas à sa place.
-        hoisted.sort_by_key(|h| (h.z, h.fragment.rank(&list.order)));
+    let found = if orders {
+        layers(&Arc::clone(&list.order), b, inner, adopted)
+    } else {
+        Vec::new()
+    };
+    let below = found.partition_point(Layer::is_below);
+    // The scrollbars of a zone come over the last layer that it holds.
+    let mut last: HashMap<u32, usize> = HashMap::new();
+    let mut inside = None;
+    for (at, layer) in found.iter().enumerate().skip(below) {
+        for id in layer.clips.iter().filter_map(|b| scroller_of(b)) {
+            last.insert(id, at);
+        }
+        if !layer.outside {
+            inside = Some(at);
+        }
     }
-    for below in hoisted.iter().filter(|h| h.z < 0) {
-        paint_hoisted(list, below, images, frames);
+    list.late_scrollbars.extend(last.keys());
+    let mut complete = false;
+    let paint = |list: &mut DisplayList, layer: &Layer<'_>, complete: bool| {
+        if layer.outside {
+            close_content(list, b, complete);
+        }
+        paint_layer(list, layer, images, frames);
+        if layer.outside {
+            open_content(list, b);
+        }
+    };
+    for layer in &found[..below] {
+        paint(list, layer, false);
     }
-    for child in b.children.iter().filter(|child| !hoistable(child)) {
-        paint_fragment(list, child, images, frames);
+    for phase in [Phase::Blocks, Phase::Floats, Phase::Foreground] {
+        paint_flow(list, &b.children, phase, images, frames);
     }
-    for above in hoisted.iter().filter(|h| h.z >= 0) {
-        paint_hoisted(list, above, images, frames);
+    for (at, layer) in found.iter().enumerate().skip(below) {
+        let now = layer.outside && !complete && inside.is_none_or(|inside| at > inside);
+        paint(list, layer, now);
+        complete |= now;
+        for (depth, zone) in layer.clips.iter().enumerate() {
+            let Some(id) = scroller_of(zone).filter(|id| last.get(id) == Some(&at)) else {
+                continue;
+            };
+            list.late_scrollbars.remove(&id);
+            for around in &layer.clips[..=depth] {
+                open_content(list, around);
+            }
+            for around in layer.clips[..=depth].iter().rev() {
+                close_content(list, around, std::ptr::eq(*around, *zone));
+            }
+        }
     }
     list.depth -= 1;
     list.holders.pop();
-    if let Some(id) = scroller {
-        list.items.push(DisplayItem::PopTransform);
-        list.open_scrollers.pop();
-        // Barres de défilement, par-dessus le contenu, là où il déborde.
-        let thickness = 8.0_f32.min(port.w).min(port.h);
-        let by_user = |overflow: Overflow| matches!(overflow, Overflow::Scroll | Overflow::Auto);
-        if by_user(style.overflow_y) && content.1 > port.h + 0.5 {
-            list.items.push(DisplayItem::Scrollbar {
-                id,
-                track: Rect {
-                    x: port.x + port.w - thickness,
-                    y: port.y,
-                    w: thickness,
-                    h: port.h,
-                },
-                vertical: true,
-                visible: port.h,
-                total: content.1,
-            });
-        }
-        if by_user(style.overflow_x) && content.0 > port.w + 0.5 {
-            list.items.push(DisplayItem::Scrollbar {
-                id,
-                track: Rect {
-                    x: port.x,
-                    y: port.y + port.h - thickness,
-                    w: port.w,
-                    h: thickness,
-                },
-                vertical: false,
-                visible: port.w,
-                total: content.0,
-            });
-        }
-    }
-    if clips {
-        list.items.push(DisplayItem::PopClip);
-    }
+    close_content(list, b, !complete);
     if masked {
         background::paint_mask(list, b);
     }
@@ -1499,13 +1567,8 @@ fn clip_radius(b: &BoxFragment) -> Radii {
     background::box_rect(b, brookite::BgBox::Padding).1
 }
 
-/// Fond, bordures et image d'une boîte.
-fn paint_decorations(
-    list: &mut DisplayList,
-    b: &BoxFragment,
-    images: ImageSource<'_>,
-    frames: FrameSource<'_>,
-) {
+/// Fond et bordures d'une boîte.
+fn paint_decorations(list: &mut DisplayList, b: &BoxFragment) {
     let r = b.border_box;
     let style = &b.style;
     background::paint_background(list, b);
@@ -1572,6 +1635,15 @@ fn paint_decorations(
             0.0,
         );
     }
+}
+
+/// Image or frame that a box shows.
+fn paint_replaced(
+    list: &mut DisplayList,
+    b: &BoxFragment,
+    images: ImageSource<'_>,
+    frames: FrameSource<'_>,
+) {
     if let Some((node, frame)) = b.node.and_then(|node| Some((node, frames(node)?))) {
         let id = u32::try_from(node.index()).unwrap_or(ROOT_SCROLLER - 1);
         embed_frame(list, frame, content_box(b), id);
@@ -1587,6 +1659,7 @@ fn paint_decorations(
                 || place.y < rect.y
                 || place.x + place.w > rect.x + rect.w
                 || place.y + place.h > rect.y + rect.h;
+            let radius = Radii::of(&b.style.border_radius, b.border_box);
             let clipped = radius.is_round() || overflows;
             if clipped {
                 // At the edge of the content, inside the border.
@@ -1609,12 +1682,13 @@ fn paint_text(
 ) {
     // Backgrounds and borders of the inline elements, under the text.
     for decoration in &t.decorations {
-        paint_decorations(list, decoration, images, frames);
+        paint_decorations(list, decoration);
     }
     list.cut_text(&t.layout, (t.x, t.y), &t.cuts);
     // Les boîtes positionnées sont peintes par leur contexte d'empilement.
     for (rank, child) in t.boxes.iter().enumerate() {
-        if !hoistable(child) && !t.cuts.boxes.contains(&rank) {
+        let hoisted = matches!(child, Fragment::Box(b) if stacks(&b.style));
+        if !hoisted && !t.cuts.boxes.contains(&rank) {
             paint_fragment(list, child, images, frames);
         }
     }
@@ -2368,6 +2442,64 @@ mod tests {
     }
 
     #[test]
+    fn boxes_are_painted_in_the_phases_of_their_stacking_context() {
+        for (body, expected) in [
+            // A float over the blocks that follow, even nested.
+            (
+                "<i class=f><b class=c1></b></i><div><b class=c2></b></div>",
+                "21",
+            ),
+            // Items and inline blocks over the blocks and the floats.
+            (
+                "<div style='display:flex'><b class=c1></b></div><i class='f c2'></i>\
+                 <i class=c3></i>",
+                "321",
+            ),
+            // `z-index: auto` does not hold the boxes inside.
+            (
+                "<div class='r c1'><b class='r c2' style='z-index:-1'></b></div>\
+                 <i class=c3></i>",
+                "231",
+            ),
+            (
+                "<div class='r c1' style='z-index:0'><b class='r c2' style='z-index:-1'></b></div>\
+                 <i class=c3></i>",
+                "312",
+            ),
+            // A translucent box is a stacking context.
+            ("<i class=c1 style='opacity:.5'></i><i class=c2></i>", "21"),
+            // A fixed box stays in the order of the context of its element.
+            (
+                "<div class='r c1' style='z-index:1;height:9px'><b class=c2 \
+                 style='position:fixed;z-index:9'></b>\
+                 </div><i class='r c3' style='z-index:2'></i>",
+                "123",
+            ),
+            // Unseen with the box around its element.
+            (
+                "<div style='opacity:0'><b class='a c1'></b></div><i class=c2></i>",
+                "2",
+            ),
+        ] {
+            let list = paint_html(&format!(
+                "<style>body{{margin:0}} i,b{{display:block;width:20px;height:20px}}\
+                 .f{{float:left}} .r{{position:relative}} .a{{position:absolute}}\
+                 .c1{{background:#010101}} .c2{{background:#020202}} .c3{{background:#030303}}\
+                 </style>{body}"
+            ));
+            let order: String = list
+                .items
+                .iter()
+                .filter_map(|item| match item {
+                    DisplayItem::Rect { color, .. } if color.r < 9 => Some(color.r.to_string()),
+                    _ => None,
+                })
+                .collect();
+            assert_eq!(order, expected, "{body}");
+        }
+    }
+
+    #[test]
     fn a_mask_is_painted_in_its_own_layer() {
         let list = paint_html(
             "<style>body{margin:0} i{display:block;width:20px;height:20px;background:#010101}
@@ -2388,10 +2520,12 @@ mod tests {
                 _ => None,
             })
             .collect();
-        // Le second élément vise un `<mask>` de SVG, non géré : il reste peint.
+        // Le second élément vise un `<mask>` de SVG, non géré : il reste peint,
+        // before the first one, which is a stacking context.
         assert_eq!(
             order,
             [
+                "fond",
                 "calque",
                 "fond",
                 "masque",
@@ -2399,8 +2533,7 @@ mod tests {
                 "dégradé",
                 "fin",
                 "fin",
-                "fin",
-                "fond"
+                "fin"
             ]
         );
     }

@@ -33,6 +33,11 @@ pub struct Holder {
     window: Rect,
     /// Content box of their containing block.
     block: Rect,
+    /// True inside a fixed box, or one that is the containing block of its
+    /// fixed descendants: these then move with it.
+    anchored: bool,
+    /// True for the root element itself.
+    root: bool,
 }
 
 impl Holder {
@@ -50,6 +55,8 @@ impl Holder {
             port,
             window: port,
             block: port,
+            anchored: false,
+            root: true,
         }
     }
 
@@ -61,6 +68,10 @@ impl Holder {
             (inner.zone, inner.port) = (Zone::Still, self.window);
         }
         let style = &b.style;
+        // A filter on the root element applies to the whole window.
+        let holds = style.is_transformed() || style.holds_out_of_flow() && !self.root;
+        inner.anchored |= style.position == Position::Fixed || holds;
+        inner.root = false;
         // The containing block of a part of a table is the table.
         if !matches!(style.display, Display::TableRow | Display::TableRowGroup) {
             inner.block = content_box(b);
@@ -79,6 +90,20 @@ impl Holder {
             };
         }
         inner
+    }
+
+    /// The same, for a box painted inside a fixed one.
+    pub(crate) fn anchored(self) -> Self {
+        Self {
+            anchored: true,
+            ..self
+        }
+    }
+
+    /// True if `b` stays in place when the window scrolls.
+    #[must_use]
+    pub fn is_fixed(&self, b: &BoxFragment) -> bool {
+        b.style.position == Position::Fixed && !self.anchored
     }
 
     /// How far `b` moves from its place for the scrolling `scroll`: nowhere if
