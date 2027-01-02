@@ -50,6 +50,8 @@ pub(super) struct Geometry {
     /// Zones qui découpent leur contenu : largeur et hauteur du contenu,
     /// puis de la partie visible.
     extents: HashMap<u32, (f32, f32, f32, f32)>,
+    /// Place in the flow of the sticky boxes that have moved from it.
+    unstuck: HashMap<u32, Rect>,
     /// Version du défilement pour laquelle les rectangles ont été relevés.
     measured: Option<u64>,
     /// The layout, kept to read the rectangles again when the scrolling
@@ -86,6 +88,8 @@ struct Collected {
     transformed: HashMap<u32, Rect>,
     /// Étendue du contenu et de la partie visible des zones qui découpent.
     extents: HashMap<u32, (f32, f32, f32, f32)>,
+    /// Place in the flow of the sticky boxes that have moved from it.
+    unstuck: HashMap<u32, Rect>,
 }
 
 /// Compose `inner` après la transformation héritée `outer`.
@@ -128,13 +132,15 @@ fn collect(
                     matrix = compose(matrix, Affine::translate(x, y));
                 }
             }
-            if let Some((scroller, sticky)) = holder.sticky(b) {
-                let id = scroller.map_or(rutilium_compositor::ROOT_SCROLLER, crate::scroll_id);
-                let (x, y) = sticky.offset(scroll(id));
-                if x != 0.0 || y != 0.0 {
-                    matrix = compose(matrix, Affine::translate(x, y));
-                    shift = (shift.0 + x, shift.1 + y);
+            let (x, y) = holder.shift(b, &|zone| {
+                scroll(zone.map_or(rutilium_compositor::ROOT_SCROLLER, crate::scroll_id))
+            });
+            if x != 0.0 || y != 0.0 {
+                if let Some(node) = b.node {
+                    out.unstuck.insert(index(node), moved(b.border_box, shift));
                 }
+                matrix = compose(matrix, Affine::translate(x, y));
+                shift = (shift.0 + x, shift.1 + y);
             }
             if let Some(own) = rutilium_layout::box_transform(b) {
                 matrix = compose(matrix, own);
@@ -223,6 +229,7 @@ fn measure(doc: &Document, geometry: &mut Geometry, scroll: &dyn Fn(u32) -> (f32
         inline_visual,
         mut transformed,
         extents,
+        unstuck,
     } = collected;
     // Un élément en ligne n'a pas de boîte : son rectangle est celui de
     // son texte, et celui d'un ancêtre en ligne englobe ses descendants.
@@ -249,6 +256,7 @@ fn measure(doc: &Document, geometry: &mut Geometry, scroll: &dyn Fn(u32) -> (f32
     geometry.boxes = boxes;
     geometry.transformed = transformed;
     geometry.extents = extents;
+    geometry.unstuck = unstuck;
 }
 
 /// True if every change of `doc` since `geometry` was computed is one of a
@@ -288,6 +296,7 @@ fn ensure(vm: &mut Vm) -> Option<&Geometry> {
             boxes: HashMap::new(),
             transformed: HashMap::new(),
             extents: HashMap::new(),
+            unstuck: HashMap::new(),
             measured: None,
             tree,
             styles,
@@ -589,6 +598,10 @@ pub(super) fn scroll_into_view(vm: &mut Vm, this: &Value, args: &[Value]) -> JsR
     let Some(mut rect) = border_box(vm, node) else {
         return Ok(Value::Undefined);
     };
+    // A sticky box is brought into view where the flow puts it.
+    if let Some(place) = ensure(vm).and_then(|geometry| geometry.unstuck.get(&index(node))) {
+        rect = *place;
+    }
     // Position à donner au défilement pour qu'un segment [start, start + size[
     // du contenu soit en vue dans une fenêtre de longueur `port` déjà
     // défilée de `offset`.

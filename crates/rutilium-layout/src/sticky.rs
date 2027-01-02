@@ -9,16 +9,28 @@
 use brookite::{ComputedStyle, Display, Overflow, Position, Size};
 use rutilium_dom::NodeId;
 
-use crate::{BoxFragment, Rect, clips_content, padding_box, scrollable_extent};
+use crate::{BoxFragment, Rect, ScrollOffsets, clips_content, padding_box, scrollable_extent};
+
+/// [`Sticky::scroller`] of what never scrolls.
+const STILL: u32 = u32::MAX - 1;
+
+/// What scrolls a sticky box.
+#[derive(Clone, Copy, Debug)]
+enum Zone {
+    Window,
+    Element(NodeId),
+    /// Nothing, in a fixed box.
+    Still,
+}
 
 /// What holds the sticky boxes met at one place of the tree of boxes.
 #[derive(Clone, Copy, Debug)]
 pub struct Holder {
-    /// Zone that scrolls them, `None` for the window.
-    scroller: Option<NodeId>,
-    /// Visible part of that zone; `None` if nothing scrolls them, in a fixed
-    /// box.
-    port: Option<Rect>,
+    zone: Zone,
+    /// Visible part of that zone.
+    port: Rect,
+    /// Width and height of the window.
+    window: Rect,
     /// Content box of their containing block.
     block: Rect,
 }
@@ -34,8 +46,9 @@ impl Holder {
             h: viewport.1,
         };
         Self {
-            scroller: None,
-            port: Some(port),
+            zone: Zone::Window,
+            port,
+            window: port,
             block: port,
         }
     }
@@ -45,7 +58,7 @@ impl Holder {
     pub fn inside(&self, b: &BoxFragment) -> Self {
         let mut inner = *self;
         if b.style.position == Position::Fixed {
-            (inner.scroller, inner.port) = (None, None);
+            (inner.zone, inner.port) = (Zone::Still, self.window);
         }
         let style = &b.style;
         // The containing block of a part of a table is the table.
@@ -56,8 +69,8 @@ impl Holder {
             let whole = padding_box(b);
             let content = content_box(b);
             let (width, height) = scrollable_extent(b);
-            inner.scroller = Some(node);
-            inner.port = Some(content);
+            inner.zone = Zone::Element(node);
+            inner.port = content;
             // All that can be scrolled, and not only what is visible.
             inner.block = Rect {
                 w: content.w + width - whole.w,
@@ -68,23 +81,37 @@ impl Holder {
         inner
     }
 
-    /// What holds `b` itself, and the zone whose scrolling counts (`None`
-    /// for the window). `None` if it is not sticky, or if none of its four
-    /// offsets is set.
+    /// How far `b` moves from its place for the scrolling `scroll`: nowhere if
+    /// it is not sticky.
     #[must_use]
-    pub fn sticky(&self, b: &BoxFragment) -> Option<(Option<NodeId>, Sticky)> {
+    pub fn shift(&self, b: &BoxFragment, scroll: ScrollOffsets<'_>) -> (f32, f32) {
+        self.sticky(b).map_or((0.0, 0.0), |sticky| {
+            sticky.offset(match self.zone {
+                Zone::Window => scroll(None),
+                Zone::Element(node) => scroll(Some(node)),
+                Zone::Still => (0.0, 0.0),
+            })
+        })
+    }
+
+    /// What holds `b` itself. `None` if it is not sticky, or if none of its
+    /// four offsets is set.
+    #[must_use]
+    pub fn sticky(&self, b: &BoxFragment) -> Option<Sticky> {
         if b.style.position != Position::Sticky {
             return None;
         }
-        let port = self.port?;
+        let port = self.port;
         let edges = &b.style.inset;
         let margin = |size: Size| size.resolve(self.block.w).unwrap_or(0.0);
         let margins = &b.style.margin;
         let (left, top) = (margin(margins.left), margin(margins.top));
         let sticky = Sticky {
-            scroller: self.scroller.map_or(u32::MAX, |node| {
-                u32::try_from(node.index()).unwrap_or(u32::MAX - 1)
-            }),
+            scroller: match self.zone {
+                Zone::Window => u32::MAX,
+                Zone::Element(node) => u32::try_from(node.index()).unwrap_or(STILL),
+                Zone::Still => STILL,
+            },
             rect: b.border_box,
             // The margins stay in the containing block too.
             limits: Rect {
@@ -102,7 +129,7 @@ impl Holder {
         [sticky.top, sticky.right, sticky.bottom, sticky.left]
             .iter()
             .any(Option::is_some)
-            .then_some((self.scroller, sticky))
+            .then_some(sticky)
     }
 }
 

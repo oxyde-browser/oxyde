@@ -6,6 +6,7 @@
 
 use std::cell::RefCell;
 
+use brookite::Float;
 use rutilium_dom::{Document, NodeId};
 use rutilium_text::parley::PositionedLayoutItem;
 
@@ -75,6 +76,15 @@ pub fn stacks(b: &BoxFragment) -> bool {
             .is_some()
     };
     b.style.is_positioned() || b.style.is_stacked_item() || transformed()
+}
+
+/// What is painted at its place in the flow, in one order for the whole
+/// content of a stacking context.
+#[derive(Clone, Copy, PartialEq)]
+enum Phase {
+    Blocks,
+    Floats,
+    Text,
 }
 
 /// A box found in a stacking context, away from its place in the tree.
@@ -193,13 +203,8 @@ impl Search<'_> {
             (x, y)
         };
         // A sticky box has moved from its place.
-        let (x, y) = match holder.sticky(b) {
-            Some((scroller, sticky)) => {
-                let (sx, sy) = sticky.offset((self.scroll)(scroller));
-                (x - sx, y - sy)
-            }
-            None => (x, y),
-        };
+        let (sx, sy) = holder.shift(b, self.scroll);
+        let (x, y) = (x - sx, y - sy);
         // Boîte transformée : le point est ramené dans son repère d'origine.
         let (x, y) = match box_transform(b) {
             Some(matrix) => matrix.inverse()?.apply(x, y),
@@ -226,28 +231,59 @@ impl Search<'_> {
                 .rev()
                 .find_map(layer)
                 .or_else(|| {
-                    b.children
-                        .iter()
-                        .rev()
-                        .find_map(|child| self.in_flow(child, &inner, point))
+                    [Phase::Text, Phase::Floats, Phase::Blocks]
+                        .into_iter()
+                        .find_map(|phase| self.in_flow(&b.children, &inner, phase, point))
                 })
                 .or_else(|| layers[..below].iter().rev().find_map(layer))
         });
         content.or_else(|| b.border_box.contains(x, y).then(|| self.own(b)).flatten())
     }
 
-    /// Node at `point` in a fragment at its place in the flow.
-    fn in_flow(&self, fragment: &Fragment, holder: &Holder, point: (f32, f32)) -> Option<NodeId> {
-        match fragment {
+    /// Node at `point` in what `phase` paints of `children`, at their place
+    /// in the flow.
+    fn in_flow(
+        &self,
+        children: &[Fragment],
+        holder: &Holder,
+        phase: Phase,
+        point: (f32, f32),
+    ) -> Option<NodeId> {
+        children.iter().rev().find_map(|child| match child {
             Fragment::Box(b) if stacks(b) => None,
-            Fragment::Box(b) => self.in_box(b, holder, false, point),
-            Fragment::Text(t) => t
+            // These order their own content, and count as a whole.
+            Fragment::Box(b)
+                if b.style.float != Float::None || b.style.is_item || b.style.opacity < 1.0 =>
+            {
+                let own = if b.style.float == Float::None {
+                    Phase::Text
+                } else {
+                    Phase::Floats
+                };
+                (phase == own)
+                    .then(|| self.in_box(b, holder, false, point))
+                    .flatten()
+            }
+            Fragment::Box(b) => {
+                let inside = through(self.clip(b).as_slice(), point)
+                    .and_then(|point| self.in_flow(&b.children, &holder.inside(b), phase, point));
+                inside.or_else(|| {
+                    (phase == Phase::Blocks && b.border_box.contains(point.0, point.1))
+                        .then(|| self.own(b))
+                        .flatten()
+                })
+            }
+            Fragment::Text(t) if phase == Phase::Text => t
                 .boxes
                 .iter()
                 .rev()
-                .find_map(|child| self.in_flow(child, holder, point))
+                .find_map(|child| match child {
+                    Fragment::Box(b) if !stacks(b) => self.in_box(b, holder, false, point),
+                    _ => None,
+                })
                 .or_else(|| self.in_text(t, point)),
-        }
+            Fragment::Text(_) => None,
+        })
     }
 
     fn in_text(&self, t: &TextFragment, (x, y): (f32, f32)) -> Option<NodeId> {

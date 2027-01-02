@@ -1280,7 +1280,7 @@ fn paint_box(
         list.items.push(DisplayItem::PushFixed);
     }
     let holder = list.holder();
-    let sticky = holder.sticky(b).map(|(_, sticky)| sticky);
+    let sticky = holder.sticky(b);
     if let Some(sticky) = sticky {
         list.items.push(DisplayItem::PushSticky(sticky));
     }
