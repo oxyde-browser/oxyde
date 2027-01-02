@@ -26,6 +26,9 @@ const MAX_THREADS: usize = 4;
 /// Below this total length, starting threads costs more than it saves.
 const WORTH_THREADS: usize = 32 * 1024;
 
+/// From this length on, freeing the tree of a source is left to a thread.
+const WORTH_DISCARDING: usize = 256 * 1024;
+
 /// A compiled module.
 #[derive(Debug)]
 pub(crate) struct ModuleCode {
@@ -103,13 +106,25 @@ static SCRIPTS: OnceLock<Mutex<Store<FunctionProto>>> = OnceLock::new();
 /// Scripts of the host, run again in each window.
 static SHARED: OnceLock<Mutex<Store<FunctionProto>>> = OnceLock::new();
 
+/// Frees the tree of a source of `length` bytes: that of a long one holds
+/// hundreds of thousands of blocks, which another thread gives back while
+/// the code runs.
+fn discard<T: Send + 'static>(tree: T, length: usize) {
+    if length >= WORTH_DISCARDING {
+        // Without a thread, the tree is freed here.
+        let _ = crate::large_stack_thread().spawn(move || drop(tree));
+    }
+}
+
 fn compile_module(source: &str) -> Compiled<ModuleCode> {
     let (body, info) = parser::parse_module(source)?;
     let mut lexical = Vec::new();
     compiler::lexical_names(&body, &mut lexical);
     let mut vars = Vec::new();
     compiler::var_names(&body, &mut vars);
-    let (functions, body) = compiler::compile_module(&body, info.has_top_level_await)?;
+    let compiled = compiler::compile_module(&body, info.has_top_level_await);
+    discard(body, source.len());
+    let (functions, body) = compiled?;
     Ok(Arc::new(ModuleCode {
         functions,
         body,
@@ -121,7 +136,9 @@ fn compile_module(source: &str) -> Compiled<ModuleCode> {
 
 fn compile_script(source: &str) -> Compiled<FunctionProto> {
     let script = parser::parse_program(source)?;
-    compiler::compile_script(&script.body, script.strict, false, false, false)
+    let code = compiler::compile_script(&script.body, script.strict, false, false, false);
+    discard(script, source.len());
+    code
 }
 
 /// The code of a module, kept until [`take_module`].

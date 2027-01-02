@@ -96,7 +96,7 @@ struct Scope {
     /// large: a function with thousands of variables would otherwise walk
     /// them all at every name it resolves. `None` while the scope is small
     /// or after an insertion that shifted the positions.
-    by_name: Option<HashMap<JsStr, usize>>,
+    by_name: Option<HashMap<JsStr, usize, foldhash::fast::RandomState>>,
 }
 
 impl Scope {
@@ -183,9 +183,9 @@ struct FuncState {
     is_script: bool,
     code: Vec<Op>,
     constants: Vec<Value>,
-    string_constants: HashMap<JsStr, u32>,
+    string_constants: HashMap<JsStr, u32, foldhash::fast::RandomState>,
     /// Index of each number constant, by its bits.
-    number_constants: HashMap<u64, u32>,
+    number_constants: HashMap<u64, u32, foldhash::fast::RandomState>,
     functions: Vec<Arc<FunctionProto>>,
     templates: Vec<crate::bytecode::TemplateSite>,
     eval_sites: Vec<Arc<EvalSite>>,
@@ -675,7 +675,7 @@ fn block_functions_in(stmt: &Stmt, nested: bool, shadow: &mut Vec<JsStr>, out: &
         }
         Stmt::For { init, body, .. } => {
             let mark = shadow.len();
-            if let Some(ForInit::Decl(kind, decls)) = init
+            if let Some(ForInit::Decl(kind, decls)) = init.as_deref()
                 && *kind != VarKind::Var
             {
                 for (pattern, _) in decls {
@@ -687,7 +687,7 @@ fn block_functions_in(stmt: &Stmt, nested: bool, shadow: &mut Vec<JsStr>, out: &
         }
         Stmt::ForIn { target, body, .. } => {
             let mark = shadow.len();
-            if let ForTarget::Decl(kind, pattern) = target
+            if let ForTarget::Decl(kind, pattern) = &**target
                 && *kind != VarKind::Var
             {
                 pattern_names(pattern, shadow);
@@ -710,7 +710,7 @@ fn block_functions_in(stmt: &Stmt, nested: bool, shadow: &mut Vec<JsStr>, out: &
                 // Un paramètre de `catch` déstructuré est une liaison
                 // lexicale ; un simple identifiant ne gêne pas (B.3.5).
                 let mark = shadow.len();
-                if let Some(pattern) = param
+                if let Some(pattern) = param.as_deref()
                     && !matches!(pattern, Pattern::Ident(_))
                 {
                     pattern_names(pattern, shadow);
@@ -758,7 +758,7 @@ fn var_names_in(stmt: &Stmt, out: &mut Vec<JsStr>) {
             }
         }
         Stmt::For { init, body, .. } => {
-            if let Some(ForInit::Decl(VarKind::Var, decls)) = init {
+            if let Some(ForInit::Decl(VarKind::Var, decls)) = init.as_deref() {
                 for (pattern, _) in decls {
                     pattern_names(pattern, out);
                 }
@@ -766,7 +766,7 @@ fn var_names_in(stmt: &Stmt, out: &mut Vec<JsStr>) {
             var_names_in(body, out);
         }
         Stmt::ForIn { target, body, .. } => {
-            if let ForTarget::Decl(VarKind::Var, pattern) = target {
+            if let ForTarget::Decl(VarKind::Var, pattern) = &**target {
                 pattern_names(pattern, out);
             }
             var_names_in(body, out);
@@ -831,8 +831,8 @@ impl Compiler {
             is_script,
             code: Vec::new(),
             constants: Vec::new(),
-            string_constants: HashMap::new(),
-            number_constants: HashMap::new(),
+            string_constants: HashMap::default(),
+            number_constants: HashMap::default(),
             functions: Vec::new(),
             templates: Vec::new(),
             eval_sites: Vec::new(),
@@ -2805,7 +2805,7 @@ impl Compiler {
                 test,
                 update,
                 body,
-            } => self.for_statement(init.as_ref(), test.as_ref(), update.as_ref(), body)?,
+            } => self.for_statement(init.as_deref(), test.as_deref(), update.as_deref(), body)?,
             Stmt::ForIn {
                 target,
                 object,
@@ -2825,7 +2825,7 @@ impl Compiler {
             } => {
                 self.try_statement(
                     block,
-                    param.as_ref(),
+                    param.as_deref(),
                     handler.as_deref(),
                     finalizer.as_deref(),
                 )?;
@@ -3925,17 +3925,14 @@ impl Compiler {
                 self.free_to(mark);
                 Ok(dst)
             }
-            Expr::TaggedTemplate {
-                tag,
-                cooked,
-                raw,
-                exprs,
-            } => {
+            Expr::TaggedTemplate { tag, parts, exprs } => {
                 let dst = self.dst_or_alloc(dst)?;
                 let mark = self.mark();
                 let (func, this) = self.callee(tag)?;
                 let index = u32::try_from(self.f().templates.len()).unwrap_or(u32::MAX);
-                self.f().templates.push((cooked.clone(), raw.clone()));
+                self.f()
+                    .templates
+                    .push((parts.cooked.clone(), parts.raw.clone()));
                 // Arguments : l'objet des morceaux, puis les substitutions.
                 let first = self.alloc()?;
                 self.emit(Op::TemplateObject { dst: first, index });
