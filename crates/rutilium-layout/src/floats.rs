@@ -32,19 +32,23 @@ pub(crate) struct FloatBox {
 }
 
 impl Engine<'_> {
-    /// Whether what goes out of the box of `node` is clipped or scrolled.
+    /// Whether what goes out of the box of `node` is hidden or scrolled;
+    /// `clip` is for the painting only.
     /// The `overflow` of `<body>` is that of the window, unless the root
     /// element has one.
     fn hides_overflow(&self, node: NodeId, style: &ComputedStyle) -> bool {
-        let hides = |style: &ComputedStyle| {
+        let clips = |style: &ComputedStyle| {
             style.overflow_x != Overflow::Visible || style.overflow_y != Overflow::Visible
         };
+        let hides = [style.overflow_x, style.overflow_y]
+            .iter()
+            .any(|way| !matches!(way, Overflow::Visible | Overflow::Clip));
         let body = || {
             let root = self.doc.node(node).parent?;
             (self.doc.element(node)?.is_html("body") && self.doc.element(root)?.is_html("html"))
                 .then(|| self.style(root))?
         };
-        hides(style) && body().is_none_or(|root| hides(root))
+        hides && body().is_none_or(|root| clips(root))
     }
 
     /// Vrai si la boîte établit un contexte de formatage de blocs : ses

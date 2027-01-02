@@ -4,8 +4,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
-use rutilium_content::{Page, Url, decode_image};
+use rutilium_content::{Page, Progress as _, Url, decode_image};
 
+use crate::downloads::Downloads;
 use crate::lang::{Lang, tr};
 use crate::network::{self, FailureClass, NetFailure};
 
@@ -568,15 +569,12 @@ pub(crate) fn fetch_for_script(
 ///
 /// LIMIT: a frame without a declared encoding does not inherit the page's
 /// here, unlike a frame present in the page's own markup.
-fn load_late_frames(page: &mut Page, document: &Url) -> bool {
+fn load_late_frames(page: &mut Page, downloads: &mut Downloads) -> bool {
     let frames = page.pending_frames();
     if frames.is_empty() {
         return false;
     }
-    for (frame_url, fetched) in frames
-        .iter()
-        .zip(fetch_many(&frames, document, Resource::Frame))
-    {
+    for (frame_url, fetched) in frames.iter().zip(downloads.take(&frames, Resource::Frame)) {
         // A frame that cannot be fetched stays empty.
         let xml = xml_type_of(frame_url);
         let html = fetched.ok().map(|(_, bytes)| {
@@ -589,10 +587,9 @@ fn load_late_frames(page: &mut Page, document: &Url) -> bool {
         page.set_frame_typed(frame_url, html.as_deref(), xml);
     }
     let scripts = page.pending_scripts();
-    for (script_url, fetched) in
-        scripts
-            .iter()
-            .zip(fetch_many(&scripts, document, Resource::Script))
+    for (script_url, fetched) in scripts
+        .iter()
+        .zip(downloads.take(&scripts, Resource::Script))
     {
         let source = fetched.ok().map(|(_, bytes)| decode(&bytes));
         page.set_script(script_url, source);
@@ -604,7 +601,7 @@ fn load_late_frames(page: &mut Page, document: &Url) -> bool {
 /// Loads the style sheets that `page` awaits, then what they import
 /// (`@import`), until nothing is awaited. Returns `true` if there were any.
 /// A sheet that cannot be had is ignored: the page shows without it.
-fn load_stylesheets(page: &mut Page, document: &Url) -> bool {
+fn load_stylesheets(page: &mut Page, downloads: &mut Downloads) -> bool {
     let mut any = false;
     loop {
         let sheets = page.pending_stylesheets();
@@ -612,11 +609,7 @@ fn load_stylesheets(page: &mut Page, document: &Url) -> bool {
             return any;
         }
         any = true;
-        for (sheet_url, fetched) in
-            sheets
-                .iter()
-                .zip(fetch_many(&sheets, document, Resource::Style))
-        {
+        for (sheet_url, fetched) in sheets.iter().zip(downloads.take(&sheets, Resource::Style)) {
             match fetched {
                 Ok((_, bytes)) => page.set_stylesheet(sheet_url, &decode(&bytes)),
                 Err(_) => page.fail_stylesheet(sheet_url),
@@ -631,27 +624,24 @@ fn load_stylesheets(page: &mut Page, document: &Url) -> bool {
 /// LIMITE : la page attend pendant que ses ressources arrivent.
 pub(crate) fn load_late_resources(page: &mut Page) -> bool {
     let document = page.url().clone();
-    let framed = load_late_frames(page, &document);
-    let styled = load_stylesheets(page, &document);
+    let mut downloads = Downloads::new(&document);
+    let framed = load_late_frames(page, &mut downloads);
+    let styled = load_stylesheets(page, &mut downloads);
     // Asked after the style sheets are in: a sheet that has just arrived
     // may declare fonts or name background images, and nothing else would
     // bring the page back here to ask for them.
     let fonts = page.pending_fonts();
-    for (font_url, fetched) in fonts
-        .iter()
-        .zip(fetch_many(&fonts, &document, Resource::Font))
-    {
-        // A font that cannot be had leaves its place to the system's.
-        page.set_font(font_url, fetched.ok().map(|(_, bytes)| bytes));
-    }
     let images = page.pending_images();
     if !styled && fonts.is_empty() && images.is_empty() {
         return framed;
     }
-    for (image_url, fetched) in images
-        .iter()
-        .zip(fetch_many(&images, &document, Resource::Image))
-    {
+    downloads.ask(&fonts, Resource::Font);
+    downloads.ask(&images, Resource::Image);
+    for (font_url, fetched) in fonts.iter().zip(downloads.take(&fonts, Resource::Font)) {
+        // A font that cannot be had leaves its place to the system's.
+        page.set_font(font_url, fetched.ok().map(|(_, bytes)| bytes));
+    }
+    for (image_url, fetched) in images.iter().zip(downloads.take(&images, Resource::Image)) {
         let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
         page.set_image(image_url, image);
     }
@@ -821,64 +811,6 @@ pub(crate) fn take_navigations(page: &mut Page) -> Vec<rutilium_content::Navigat
             _ => true,
         })
         .collect()
-}
-
-/// Nombre de ressources d'une page demandées en même temps.
-const PARALLEL_FETCHES: usize = 16;
-
-/// Récupère les ressources `urls` du document `initiator`, plusieurs à la
-/// fois ; les résultats sont rendus dans l'ordre de `urls`. `kind` : voir
-/// [`fetch_resource`].
-pub(crate) fn fetch_many(
-    urls: &[Url],
-    initiator: &Url,
-    kind: Resource,
-) -> Vec<Result<(Url, Vec<u8>), LoadError>> {
-    let mut results = Vec::with_capacity(urls.len());
-    for batch in urls.chunks(PARALLEL_FETCHES) {
-        // Un processus de rendu n'a qu'un fil : il émet ses demandes d'un
-        // coup, le navigateur les sert en parallèle.
-        // Les adresses `data:` et `about:` ne sortent pas du processus.
-        let remote = |url: &Url| !matches!(url.scheme(), "data" | "about");
-        if let Some(link) = crate::renderer::child::link() {
-            let asked: Vec<Url> = batch.iter().filter(|url| remote(url)).cloned().collect();
-            let mut answers = link.get_many(&asked, initiator, kind).into_iter();
-            for url in batch {
-                results.push(if remote(url) {
-                    answers
-                        .next()
-                        .unwrap_or_else(|| fetch_resource(url, Some(initiator), kind))
-                } else {
-                    fetch_resource(url, Some(initiator), kind)
-                });
-            }
-            continue;
-        }
-        let fetched: Vec<_> = std::thread::scope(|scope| {
-            let workers: Vec<_> = batch
-                .iter()
-                .map(|url| scope.spawn(move || fetch_resource(url, Some(initiator), kind)))
-                .collect();
-            workers
-                .into_iter()
-                .zip(batch)
-                .map(|(worker, url)| {
-                    worker.join().unwrap_or_else(|_| {
-                        Err(LoadError::other(
-                            tr(
-                                "This page could not be loaded",
-                                "La page n'a pas pu être chargée",
-                            ),
-                            format!("{url} — the load was interrupted."),
-                            "ERR_FAILED",
-                        ))
-                    })
-                })
-                .collect()
-        });
-        results.extend(fetched);
-    }
-    results
 }
 
 /// Récupère la ressource `url` ; renvoie son adresse finale (après
@@ -1225,30 +1157,35 @@ pub(crate) fn load_showing(
     if let Some(cookies) = read_cookies(&document) {
         page.set_cookies(&cookies);
     }
-    load_stylesheets(&mut page, &document);
-    show_if_due(&mut page, progress);
+    // Everything is asked for as soon as it is known, and waited for in the
+    // order in which the page can use it.
+    let mut downloads = Downloads::new(&document);
+    downloads.ask(&page.pending_stylesheets(), Resource::Style);
+    downloads.ask(&page.pending_scripts(), Resource::Script);
+    load_stylesheets(&mut page, &mut downloads);
     let fonts = page.pending_fonts();
-    for (font_url, fetched) in fonts
-        .iter()
-        .zip(fetch_many(&fonts, &document, Resource::Font))
-    {
+    downloads.ask(&fonts, Resource::Font);
+    show_if_due(&mut page, progress);
+    let images = page.pending_images();
+    downloads.ask(&images, Resource::Image);
+    let frames = page.pending_frames();
+    downloads.ask(&frames, Resource::Frame);
+    for (font_url, fetched) in fonts.iter().zip(downloads.take(&fonts, Resource::Font)) {
         // Une police indisponible laisse place aux polices du système.
         page.set_font(font_url, fetched.ok().map(|(_, bytes)| bytes));
     }
     show_if_due(&mut page, progress);
-    let images = page.pending_images();
-    for (image_url, fetched) in images
-        .iter()
-        .zip(fetch_many(&images, &document, Resource::Image))
-    {
-        // Une image indisponible ou illisible laisse place à son texte alternatif.
-        let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
-        page.set_image(image_url, image);
-    }
-    let frames = page.pending_frames();
+    // The scripts do not wait for the images, only the `load` of the window
+    // does.
+    let mut arriving = Arriving {
+        downloads,
+        images,
+        progress,
+    };
+    arriving.wait(&mut page, &frames, Resource::Frame);
     for (frame_url, fetched) in frames
         .iter()
-        .zip(fetch_many(&frames, &document, Resource::Frame))
+        .zip(arriving.downloads.take(&frames, Resource::Frame))
     {
         // Un cadre indisponible reste vide. Sans encodage déclaré, un cadre
         // de même origine hérite de celui de la page.
@@ -1263,12 +1200,12 @@ pub(crate) fn load_showing(
         });
         page.set_frame_typed(frame_url, html.as_deref(), xml);
     }
-    show_if_due(&mut page, progress);
     let scripts = page.pending_scripts();
-    for (script_url, fetched) in
-        scripts
-            .iter()
-            .zip(fetch_many(&scripts, &document, Resource::Script))
+    arriving.downloads.ask(&scripts, Resource::Script);
+    arriving.wait(&mut page, &scripts, Resource::Script);
+    for (script_url, fetched) in scripts
+        .iter()
+        .zip(arriving.downloads.take(&scripts, Resource::Script))
     {
         // Un script indisponible est sauté ; les suivants s'exécutent quand même.
         let source = fetched.ok().map(|(_, bytes)| decode(&bytes));
@@ -1280,10 +1217,11 @@ pub(crate) fn load_showing(
         if pending.is_empty() {
             break;
         }
-        for (module_url, fetched) in
-            pending
-                .iter()
-                .zip(fetch_many(&pending, &document, Resource::Script))
+        arriving.downloads.ask(&pending, Resource::Script);
+        arriving.wait(&mut page, &pending, Resource::Script);
+        for (module_url, fetched) in pending
+            .iter()
+            .zip(arriving.downloads.take(&pending, Resource::Script))
         {
             let source = fetched.ok().map(|(_, bytes)| decode(&bytes));
             page.set_module(module_url, source);
@@ -1293,12 +1231,74 @@ pub(crate) fn load_showing(
         page.set_viewport(viewport);
     }
     journal("document resources received", started);
-    show_if_due(&mut page, progress);
+    arriving.place(&mut page);
+    show_if_due(&mut page, arriving.progress);
     let before = Instant::now();
-    page.run_scripts_showing(progress);
+    page.run_scripts_showing(&mut arriving);
+    // A page without scripts did not ask for them.
+    arriving.bring_images(&mut page);
     journal("document scripts run", before);
     report_console(&mut page);
     Loaded { page, error: None }
+}
+
+/// Images of a page on their way while its scripts are fetched and run.
+struct Arriving<'a> {
+    downloads: Downloads,
+    /// Images asked for and not placed yet.
+    images: Vec<Url>,
+    progress: &'a mut dyn rutilium_content::Progress,
+}
+
+/// Gives `page` the image at `url`; one that cannot be had or read leaves
+/// its place to its alternative text.
+fn place_image(page: &mut Page, url: &Url, fetched: Result<(Url, Vec<u8>), LoadError>) {
+    let image = fetched.ok().and_then(|(_, bytes)| decode_image(&bytes));
+    page.set_image(url, image);
+}
+
+impl Arriving<'_> {
+    /// Places the images that have arrived.
+    fn place(&mut self, page: &mut Page) {
+        if self.images.is_empty() {
+            return;
+        }
+        for (url, fetched) in self.downloads.arrived(&mut self.images, Resource::Image) {
+            place_image(page, &url, fetched);
+        }
+    }
+
+    /// Waits for `urls`, asked for before; meanwhile, the page shows with what it has.
+    fn wait(&mut self, page: &mut Page, urls: &[Url], kind: Resource) {
+        while self.downloads.wait(urls, kind) {
+            if self.progress.is_due() {
+                self.show(page);
+            }
+        }
+    }
+}
+
+impl rutilium_content::Progress for Arriving<'_> {
+    fn is_due(&mut self) -> bool {
+        self.progress.is_due()
+    }
+
+    fn show(&mut self, page: &mut Page) {
+        self.place(page);
+        self.progress.show(page);
+    }
+
+    fn holds_load(&self) -> bool {
+        !self.images.is_empty()
+    }
+
+    fn bring_images(&mut self, page: &mut Page) {
+        // One slow image does not hide the others.
+        let waited = self.images.clone();
+        self.wait(page, &waited, Resource::Image);
+        self.place(page);
+        self.images.clear();
+    }
 }
 
 fn show_if_due(page: &mut Page, progress: &mut dyn rutilium_content::Progress) {
@@ -1417,7 +1417,7 @@ mod tests {
             let refused = fetch_resource(&file, Some(&web), kind).expect_err("refused");
             assert_eq!(refused.code, "ERR_ACCESS_DENIED");
         }
-        let many = fetch_many(std::slice::from_ref(&file), &web, Resource::Image);
+        let many = Downloads::new(&web).take(std::slice::from_ref(&file), Resource::Image);
         assert!(matches!(many.as_slice(), [Err(error)] if error.code == "ERR_ACCESS_DENIED"));
         // A local document reads it, and so does an address with no
         // document behind it.

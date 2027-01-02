@@ -65,6 +65,30 @@ fn last_size(messages: &mut VecDeque<ToRenderer>) -> Option<(f32, f32)> {
     size
 }
 
+/// The resource that `reply` carries.
+fn resource_of(reply: Result<NetworkReply, ChannelError>) -> Result<(Url, Vec<u8>), LoadError> {
+    let broken = |detail: String| {
+        LoadError::other(
+            tr(
+                "This page could not be loaded",
+                "La page n'a pas pu être chargée",
+            ),
+            detail,
+            "ERR_FAILED",
+        )
+    };
+    match reply {
+        Ok(NetworkReply::Resource(Ok((final_url, Bytes(bytes))))) => {
+            let final_url = Url::parse(&final_url)
+                .map_err(|e| broken(format!("{final_url} — invalid final address: {e}")))?;
+            Ok((final_url, bytes))
+        }
+        Ok(NetworkReply::Resource(Err(error))) => Err(error),
+        Ok(_) => Err(broken("unexpected answer from the browser".to_owned())),
+        Err(error) => Err(broken(error.to_string())),
+    }
+}
+
 impl Link {
     fn state(&self) -> std::sync::MutexGuard<'_, LinkState> {
         // Le processus de rendu n'a qu'un fil : le verrou n'est jamais
@@ -137,86 +161,58 @@ impl Link {
         initiator: Option<&Url>,
         kind: crate::loader::Resource,
     ) -> Result<(Url, Vec<u8>), LoadError> {
-        self.resource(
-            url,
-            NetworkRequest::Get {
-                url: url.to_string(),
-                initiator: initiator.map(Url::to_string),
-                kind: kind.code(),
-            },
-        )
+        self.resource(NetworkRequest::Get {
+            url: url.to_string(),
+            initiator: initiator.map(Url::to_string),
+            kind: kind.code(),
+        })
     }
 
-    /// Récupère plusieurs ressources à la fois par l'entremise du
-    /// navigateur ; les résultats sont rendus dans l'ordre de `urls`.
-    pub(crate) fn get_many(
+    /// Asks the browser for a resource without waiting; gives the number of
+    /// the request (see [`Link::resource_among`]).
+    pub(crate) fn ask(
         &self,
-        urls: &[Url],
+        url: &Url,
         initiator: &Url,
         kind: crate::loader::Resource,
-    ) -> Vec<Result<(Url, Vec<u8>), LoadError>> {
-        let broken = |url: &Url, detail: &dyn std::fmt::Display| {
-            LoadError::other(
-                tr(
-                    "This page could not be loaded",
-                    "La page n'a pas pu être chargée",
-                ),
-                format!("{url} — {detail}"),
-                "ERR_FAILED",
-            )
-        };
-        // Toutes les demandes partent, puis les réponses sont attendues.
-        let posted: Vec<Result<u64, ChannelError>> = urls
-            .iter()
-            .map(|url| {
-                self.post(NetworkRequest::Get {
-                    url: url.to_string(),
-                    initiator: Some(initiator.to_string()),
-                    kind: kind.code(),
-                })
-            })
-            .collect();
-        let mut replies: std::collections::HashMap<u64, NetworkReply> =
-            std::collections::HashMap::new();
-        let mut waiting = posted.iter().filter(|id| id.is_ok()).count();
-        let mut failure = None;
-        {
-            let mut state = self.state();
-            while waiting > 0 {
-                match state.receiver.recv() {
-                    Ok(ToRenderer::Network { id, reply })
-                        if posted.iter().any(|sent| sent.as_ref().ok() == Some(&id)) =>
-                    {
-                        replies.insert(id, reply);
-                        waiting -= 1;
-                    }
-                    Ok(other) => state.backlog.push_back(other),
-                    Err(error) => {
-                        failure = Some(error.to_string());
-                        break;
-                    }
+    ) -> Result<u64, ChannelError> {
+        self.post(NetworkRequest::Get {
+            url: url.to_string(),
+            initiator: Some(initiator.to_string()),
+            kind: kind.code(),
+        })
+    }
+
+    /// Waits for the answer to one of the `requests`, whichever comes
+    /// first, and gives its number. The other messages are put aside.
+    /// `None` if none has come and `wait` is not set.
+    pub(crate) fn resource_among(
+        &self,
+        requests: &HashMap<u64, u64>,
+        wait: bool,
+    ) -> Result<Option<(u64, crate::downloads::Fetched)>, ChannelError> {
+        let mut state = self.state();
+        // It may have come while another answer was awaited.
+        let early = state.backlog.iter().position(
+            |message| matches!(message, ToRenderer::Network { id, .. } if requests.contains_key(id)),
+        );
+        let mut message = early.and_then(|index| state.backlog.remove(index));
+        loop {
+            let received = match message.take() {
+                Some(message) => message,
+                None if wait => state.receiver.recv()?,
+                None => match state.receiver.recv_timeout(Duration::ZERO)? {
+                    Some(message) => message,
+                    None => return Ok(None),
+                },
+            };
+            match received {
+                ToRenderer::Network { id, reply } if requests.contains_key(&id) => {
+                    return Ok(Some((id, resource_of(Ok(reply)))));
                 }
+                other => state.backlog.push_back(other),
             }
         }
-        urls.iter()
-            .zip(posted)
-            .map(|(url, sent)| {
-                let id = sent.map_err(|error| broken(url, &error))?;
-                match replies.remove(&id) {
-                    Some(NetworkReply::Resource(Ok((final_url, Bytes(bytes))))) => {
-                        let final_url = Url::parse(&final_url)
-                            .map_err(|e| broken(url, &format!("invalid final address: {e}")))?;
-                        Ok((final_url, bytes))
-                    }
-                    Some(NetworkReply::Resource(Err(error))) => Err(error),
-                    Some(_) => Err(broken(url, &"unexpected answer from the browser")),
-                    None => Err(broken(
-                        url,
-                        &failure.as_deref().unwrap_or("the browser did not answer"),
-                    )),
-                }
-            })
-            .collect()
     }
 
     /// Demande une page par `POST` par l'entremise du navigateur.
@@ -225,38 +221,14 @@ impl Link {
         url: &Url,
         form: &rutilium_content::FormPost,
     ) -> Result<(Url, Vec<u8>), LoadError> {
-        self.resource(
-            url,
-            NetworkRequest::Post {
-                url: url.to_string(),
-                form: form.clone(),
-            },
-        )
+        self.resource(NetworkRequest::Post {
+            url: url.to_string(),
+            form: form.clone(),
+        })
     }
 
-    fn resource(&self, url: &Url, request: NetworkRequest) -> Result<(Url, Vec<u8>), LoadError> {
-        let broken = |detail: String| {
-            LoadError::other(
-                tr(
-                    "This page could not be loaded",
-                    "La page n'a pas pu être chargée",
-                ),
-                detail,
-                "ERR_FAILED",
-            )
-        };
-        match self.call(request) {
-            Ok(NetworkReply::Resource(Ok((final_url, Bytes(bytes))))) => {
-                let final_url = Url::parse(&final_url)
-                    .map_err(|e| broken(format!("{url} — invalid final address: {e}")))?;
-                Ok((final_url, bytes))
-            }
-            Ok(NetworkReply::Resource(Err(error))) => Err(error),
-            Ok(_) => Err(broken(format!(
-                "{url} — unexpected answer from the browser"
-            ))),
-            Err(error) => Err(broken(format!("{url} — {error}"))),
-        }
+    fn resource(&self, request: NetworkRequest) -> Result<(Url, Vec<u8>), LoadError> {
+        resource_of(self.call(request))
     }
 
     /// Sends a script's request through the browser and waits for the

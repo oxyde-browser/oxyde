@@ -2402,7 +2402,11 @@ impl Engine<'_> {
                 leading =
                     !avoids || self.float_fit(cursor, 1.0, needed, x, width).0 - cursor < 0.01;
             }
-            let mut top = clear.unwrap_or(cursor + gap.sum());
+            let mut top = clear.unwrap_or(if above.through {
+                strut.with(above.top).end()
+            } else {
+                cursor + gap.sum()
+            });
             if avoids {
                 // Une boîte qui établit son propre contexte se range à côté
                 // des flottants, ou dessous si elle n'y tient pas.
@@ -2412,14 +2416,14 @@ impl Engine<'_> {
                 band_w = (right - left).max(0.0);
             }
             self.strut = match clear {
-                _ if leading => strut.with(above.margins),
+                _ if leading => strut.with(above.top),
                 Some(clear) => Strut {
                     from: clear - above.top.sum(),
                     margins: above.top,
                 },
                 None => Strut {
                     from: cursor,
-                    margins: gap,
+                    margins: pending_margin.with(above.top),
                 },
             };
             let space = Space {
@@ -3549,6 +3553,20 @@ mod tests {
     }
 
     #[test]
+    fn an_empty_box_is_placed_without_its_bottom_margin() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0}</style><div style='height:10px'></div>\
+             <div id=z style='margin-bottom:5px'></div><section><div id=a style='margin-bottom:15px'></div></section>\
+             <div id=b style='margin:20px 0 30px'></div>\
+             <div id=c style='height:5px;overflow:clip;border-bottom:1px solid'>\
+             <p style='margin:40px 0;height:1px'></p></div>",
+            400.0,
+        );
+        let y = |id: &str| rect(&doc, &tree, id).y;
+        assert_eq!((y("z"), y("a"), y("b"), y("c")), (10.0, 25.0, 30.0, 50.0));
+    }
+
+    #[test]
     fn sibling_margins_collapse() {
         let (doc, tree) = layout(
             &format!(
@@ -3654,6 +3672,29 @@ mod tests {
             (width("none"), width("fixed"), width("grown")),
             (0.0, 250.0, 200.0)
         );
+    }
+
+    #[test]
+    fn a_safe_alignment_does_not_overflow_at_the_start() {
+        let offsets = |alignment: &str, width: u32| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>body{{margin:0}} #c{{display:flex; width:50px; height:20px;\
+                 place-content:{alignment}; align-items:{alignment}}}\
+                 #i{{flex:none; width:{width}px; height:10px}}</style>\
+                 <div id=c><div id=i></div></div>"
+                ),
+                300.0,
+            );
+            let item = rect(&doc, &tree, "i");
+            (item.x, item.y)
+        };
+        assert_eq!(offsets("center", 80), (-15.0, 5.0));
+        assert_eq!(offsets("unsafe center", 80), (-15.0, 5.0));
+        assert_eq!(offsets("safe center", 80), (0.0, 5.0));
+        assert_eq!(offsets("safe center", 20), (15.0, 5.0));
+        assert_eq!(offsets("safe end", 80), (0.0, 10.0));
+        assert_eq!(offsets("last baseline", 20), (0.0, 10.0));
     }
 
     #[test]

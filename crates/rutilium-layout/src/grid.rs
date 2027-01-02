@@ -1066,6 +1066,8 @@ impl Engine<'_> {
                 (false, false) => match alignment {
                     Alignment::End => free,
                     Alignment::Center => free / 2.0,
+                    Alignment::SafeEnd => free.max(0.0),
+                    Alignment::SafeCenter => free.max(0.0) / 2.0,
                     _ => 0.0,
                 },
             };

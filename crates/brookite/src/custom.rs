@@ -7,15 +7,19 @@
 //! contient `var()` attend la cascade : ses jetons sont substitués, puis
 //! analysés comme si la valeur avait été écrite ainsi.
 //!
-//! LIMITES CONNUES : pas de `@property` (ni type, ni valeur initiale, ni
-//! héritage désactivé) ; une déclaration invalide après substitution est
-//! ignorée, au lieu de valoir `unset` ; pas de `var()` dans les
-//! `@keyframes` ni dans les requêtes `@media` ; `env()` n'est pas lu.
+//! `@property` gives a custom property a syntax, an initial value, and says
+//! whether it is inherited (CSS Properties and Values API 1).
+//!
+//! LIMITES CONNUES : pas de `var()` dans les `@keyframes` ni dans les
+//! requêtes `@media` ; `env()` n'est pas lu. The value of a registered
+//! property is checked but kept as written: its `em` are those of the element
+//! that uses it, and it jumps in a transition or an animation.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use crate::style::{Rung, discards};
+use crate::stylesheet::{MediaList, Viewport};
 use crate::syntax::{Token, matching_close, split_top_level, trim};
 
 /// Valeur d'une propriété personnalisée : ses jetons, `var()` résolus.
@@ -32,24 +36,24 @@ const MAX_TOKENS: usize = 65_536;
 /// each run, out of the reach of an attack by collisions.
 type Table<K, V> = HashMap<K, V, foldhash::fast::RandomState>;
 
-/// Custom properties of an element, inheritance included.
+/// Custom properties that an element has and passes on.
 ///
 /// A design system declares them by the thousand on the root, then a few on
 /// many elements. An element therefore only keeps what it changes, above the
 /// properties of its parent, which it shares.
 #[derive(Clone, Default)]
-pub struct CustomProperties(Option<Arc<Layer>>);
+struct Layers(Option<Arc<Layer>>);
 
 struct Layer {
     /// Properties set here; `None`: not defined from here on, whatever the
     /// layers below say.
     own: Table<Arc<str>, Option<Tokens>>,
-    below: CustomProperties,
+    below: Layers,
     /// Number of properties defined, those of the layers below included.
     defined: usize,
 }
 
-impl std::fmt::Debug for CustomProperties {
+impl std::fmt::Debug for Layers {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         let names = self.layers().flat_map(|layer| layer.own.keys());
         let defined: std::collections::BTreeMap<&str, &Tokens> = names
@@ -69,7 +73,7 @@ fn same_value(a: Option<&Tokens>, b: Option<&Tokens>) -> bool {
     }
 }
 
-impl PartialEq for CustomProperties {
+impl PartialEq for Layers {
     fn eq(&self, other: &Self) -> bool {
         // Variables added to the root tell its old style from the new one,
         // and the question comes back for each element that inherits them.
@@ -109,18 +113,16 @@ impl PartialEq for CustomProperties {
     }
 }
 
-impl CustomProperties {
+impl Layers {
     /// Value of the property `name` (with its two dashes).
-    #[must_use]
-    pub fn get(&self, name: &str) -> Option<&Tokens> {
+    fn get(&self, name: &str) -> Option<&Tokens> {
         self.layers()
             .find_map(|layer| layer.own.get(name))?
             .as_ref()
     }
 
     /// True if no property is defined.
-    #[must_use]
-    pub fn is_empty(&self) -> bool {
+    fn is_empty(&self) -> bool {
         self.len() == 0
     }
 
@@ -180,6 +182,88 @@ impl CustomProperties {
             defined,
             below: below.clone(),
         })))
+    }
+}
+
+/// `None` for a property that has no value, not even its initial one.
+type Own = Arc<Table<Arc<str>, Option<Tokens>>>;
+
+/// Propriétés personnalisées d'un élément, héritage compris. Partagé entre
+/// un élément et ses descendants tant qu'aucun n'en déclare.
+#[derive(Clone, Debug, Default)]
+pub struct CustomProperties {
+    inherited: Layers,
+    /// Values of the element itself for the properties that are not
+    /// inherited.
+    own: Option<Own>,
+    /// Inherited properties that have no value although their rule gives an
+    /// initial one: those of syntax `*` with a reference to nothing.
+    void: Option<Arc<BTreeSet<Arc<str>>>>,
+    /// The `@property` rules of the document.
+    registry: Option<Arc<Registry>>,
+}
+
+/// True if both are the same, which shared pointers tell at once.
+fn same_shared<T: PartialEq>(a: Option<&Arc<T>>, b: Option<&Arc<T>>) -> bool {
+    match (a, b) {
+        (Some(a), Some(b)) => Arc::ptr_eq(a, b) || a == b,
+        (None, None) => true,
+        _ => false,
+    }
+}
+
+impl PartialEq for CustomProperties {
+    fn eq(&self, other: &Self) -> bool {
+        same_shared(self.own.as_ref(), other.own.as_ref())
+            && same_shared(self.void.as_ref(), other.void.as_ref())
+            && same_shared(self.registry.as_ref(), other.registry.as_ref())
+            && self.inherited == other.inherited
+    }
+}
+
+impl CustomProperties {
+    /// No value yet, in a document that has the rules of `registry`.
+    pub(crate) fn registered(registry: Option<Arc<Registry>>) -> Self {
+        Self {
+            registry,
+            ..Self::default()
+        }
+    }
+
+    /// Valeur de la propriété `name` (avec ses deux tirets).
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<&Tokens> {
+        if let Some(value) = self.own.as_ref().and_then(|own| own.get(name)) {
+            return value.as_ref();
+        }
+        self.inherited.get(name).or_else(|| self.initial(name))
+    }
+
+    /// The initial value of `name`, unless it was given none at all.
+    fn initial(&self, name: &str) -> Option<&Tokens> {
+        if self.void.as_ref().is_some_and(|void| void.contains(name)) {
+            return None;
+        }
+        self.rule(name)?.initial.as_ref()
+    }
+
+    fn rule(&self, name: &str) -> Option<&Registration> {
+        self.registry.as_ref()?.0.get(name)
+    }
+
+    /// The value of `name` in a child that says nothing of it.
+    fn passed_on(&self, name: &str) -> Option<&Tokens> {
+        match self.rule(name) {
+            Some(rule) if !rule.inherits => rule.initial.as_ref(),
+            Some(_) => self.inherited.get(name).or_else(|| self.initial(name)),
+            None => self.inherited.get(name),
+        }
+    }
+
+    /// Vrai si aucune propriété n'est définie.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.inherited.is_empty() && self.own.is_none()
     }
 }
 
@@ -289,10 +373,12 @@ pub(crate) fn substitute(
 enum Wide {
     /// `initial` : la propriété n'a pas de valeur.
     Initial,
-    /// `inherit`, `unset` et `revert` : la valeur héritée. Une propriété
-    /// personnalisée est héritée, et seules les feuilles de l'auteur en
-    /// déclarent : les trois mots-clés reviennent au même.
+    /// `inherit` : la valeur du parent.
     Inherit,
+    /// `unset` et `revert` : the value that an element without declaration
+    /// has. Seules les feuilles de l'auteur en déclarent : les deux
+    /// mots-clés reviennent au même.
+    Unset,
     /// `revert-layer` : la déclaration qui précède dans la cascade, made in
     /// another layer.
     RevertLayer,
@@ -306,7 +392,8 @@ fn wide_keyword(tokens: &[Token]) -> Option<Wide> {
     };
     match word.to_ascii_lowercase().as_str() {
         "initial" => Some(Wide::Initial),
-        "inherit" | "unset" | "revert" => Some(Wide::Inherit),
+        "inherit" => Some(Wide::Inherit),
+        "unset" | "revert" => Some(Wide::Unset),
         "revert-layer" => Some(Wide::RevertLayer),
         _ => None,
     }
@@ -337,7 +424,7 @@ impl Resolver<'_> {
             return done.clone();
         }
         let Some((&name, &last)) = self.last.get_key_value(name) else {
-            return self.inherited.get(name).cloned();
+            return self.inherited.passed_on(name).cloned();
         };
         if let Some(start) = self.stack.iter().position(|open| *open == name) {
             // Tout ce qui est ouvert depuis ce nom fait partie du cycle.
@@ -348,7 +435,14 @@ impl Resolver<'_> {
             return None;
         }
         self.stack.push(name);
-        let mut result = self.inherited.get(name).cloned();
+        let rule = self.inherited.rule(name);
+        let unset = self.inherited.passed_on(name).cloned();
+        // Invalid, a registered property counts as `unset`, save for the
+        // syntax `*`, which has no value then, like one without a rule.
+        let invalid = unset
+            .clone()
+            .filter(|_| rule.is_some_and(|rule| rule.syntax != Syntax::Any));
+        let mut result = unset.clone();
         // De la dernière déclaration vers la première, tant que
         // `revert-layer` renvoie à la précédente.
         let mut left: Option<Rung> = None;
@@ -370,20 +464,31 @@ impl Resolver<'_> {
             };
             match substituted.as_deref().map(wide_keyword) {
                 Some(Some(Wide::RevertLayer)) => left = Some(place),
-                Some(Some(Wide::Inherit)) => break,
-                Some(Some(Wide::Initial)) | None => {
-                    result = None;
+                Some(Some(Wide::Unset)) => break,
+                Some(Some(Wide::Inherit)) => {
+                    result = self.inherited.get(name).cloned();
+                    break;
+                }
+                Some(Some(Wide::Initial)) => {
+                    result = rule.and_then(|rule| rule.initial.clone());
+                    break;
+                }
+                None => {
+                    result = invalid.clone();
                     break;
                 }
                 Some(None) => {
-                    result = substituted;
+                    let fits = substituted
+                        .as_deref()
+                        .is_some_and(|value| rule.is_none_or(|rule| rule.syntax.accepts(value)));
+                    result = if fits { substituted } else { invalid.clone() };
                     break;
                 }
             }
         }
         self.stack.pop();
         if self.cyclic.contains(name) {
-            result = None;
+            result = invalid;
         }
         self.done.insert(name, result.clone());
         result
@@ -399,8 +504,12 @@ pub(crate) fn resolve(
     own: &[(&Arc<str>, &Tokens, Rung)],
     inherited: &CustomProperties,
 ) -> CustomProperties {
+    let mut resolved = CustomProperties {
+        own: None,
+        ..inherited.clone()
+    };
     if own.is_empty() {
-        return inherited.clone();
+        return resolved;
     }
     let mut last: Table<&str, usize> = Table::default();
     let before = own
@@ -420,15 +529,323 @@ pub(crate) fn resolve(
     let mut changes: Table<Arc<str>, Option<Tokens>> = Table::default();
     for (name, ..) in own {
         let value = resolver.value(name);
+        let rule = inherited.rule(name);
+        if rule.is_some_and(|rule| !rule.inherits) {
+            Arc::make_mut(resolved.own.get_or_insert_default()).insert(Arc::clone(name), value);
+            continue;
+        }
+        let void = value.is_none() && rule.is_some_and(|rule| rule.initial.is_some());
+        let known = resolved
+            .void
+            .as_ref()
+            .is_some_and(|all| all.contains(&***name));
+        if void != known {
+            let all = Arc::make_mut(resolved.void.get_or_insert_default());
+            if void {
+                all.insert(Arc::clone(name));
+            } else {
+                all.remove(&***name);
+            }
+            if all.is_empty() {
+                resolved.void = None;
+            }
+        }
         // A theme often declares again what the element inherits.
-        if !same_value(value.as_ref(), inherited.get(name)) {
+        if !same_value(value.as_ref(), inherited.inherited.get(name)) {
             changes.insert(Arc::clone(name), value);
         }
     }
-    if changes.is_empty() {
-        return inherited.clone();
+    if !changes.is_empty() {
+        resolved.inherited = inherited.inherited.with(changes);
     }
-    inherited.with(changes)
+    resolved
+}
+
+/// What an `@property` rule says of a custom property.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Registration {
+    /// Name of the property, with its two dashes.
+    pub(crate) name: Arc<str>,
+    syntax: Syntax,
+    inherits: bool,
+    initial: Option<Tokens>,
+    /// The `@media` rules around it.
+    media: Vec<MediaList>,
+}
+
+/// The `@property` rules of a document, by name.
+#[derive(Debug, Default, PartialEq)]
+pub(crate) struct Registry(HashMap<Arc<str>, Registration>);
+
+impl Registry {
+    /// `None` without any rule. The last rule of a name wins.
+    pub(crate) fn new<'a>(
+        rules: impl Iterator<Item = &'a Registration>,
+        viewport: Viewport,
+    ) -> Option<Arc<Self>> {
+        let table: HashMap<_, _> = rules
+            .filter(|rule| rule.media.iter().all(|media| media.matches(viewport)))
+            .map(|rule| (Arc::clone(&rule.name), rule.clone()))
+            .collect();
+        (!table.is_empty()).then(|| Arc::new(Self(table)))
+    }
+}
+
+/// Reads an `@property` rule; `None` if it is not valid: without `syntax` or
+/// `inherits`, or without an initial value that fits the syntax.
+pub(crate) fn parse_registration(
+    prelude: &[Token],
+    body: &[Token],
+    media: Vec<MediaList>,
+) -> Option<Registration> {
+    let [Token::Ident(name)] = trim(prelude) else {
+        return None;
+    };
+    if !name.starts_with("--") || name.len() < 3 {
+        return None;
+    }
+    let (mut syntax, mut inherits, mut initial) = (None, None, None);
+    for part in split_top_level(body, &Token::Semicolon) {
+        let [Token::Ident(descriptor), rest @ ..] = trim(part) else {
+            continue;
+        };
+        let [Token::Colon, value @ ..] = trim(rest) else {
+            continue;
+        };
+        let value = trim(value);
+        match (descriptor.to_ascii_lowercase().as_str(), value) {
+            ("syntax", [Token::Str(text)]) => syntax = Some(Syntax::parse(text)?),
+            ("inherits", [Token::Ident(word)]) if word.eq_ignore_ascii_case("true") => {
+                inherits = Some(true);
+            }
+            ("inherits", [Token::Ident(word)]) if word.eq_ignore_ascii_case("false") => {
+                inherits = Some(false);
+            }
+            ("initial-value", value) => initial = Some(Tokens::from(value)),
+            _ => {}
+        }
+    }
+    let syntax = syntax?;
+    let fits = match &initial {
+        Some(value) if syntax == Syntax::Any => !has_var(value),
+        Some(value) => {
+            !has_var(value)
+                && !value.iter().any(is_relative)
+                && wide_keyword(value).is_none()
+                && syntax.accepts(value)
+        }
+        None => syntax == Syntax::Any,
+    };
+    fits.then_some(Registration {
+        name: Arc::from(name.as_str()),
+        syntax,
+        inherits: inherits?,
+        initial,
+        media,
+    })
+}
+
+/// True for a length that hangs on a font, the window or a container.
+fn is_relative(token: &Token) -> bool {
+    const FIXED: [&str; 16] = [
+        "px", "cm", "mm", "q", "in", "pt", "pc", "deg", "grad", "rad", "turn", "s", "ms", "dpi",
+        "dpcm", "dppx",
+    ];
+    matches!(token, Token::Dimension(_, unit)
+        if !FIXED.iter().any(|fixed| unit.eq_ignore_ascii_case(fixed)))
+}
+
+/// Syntax of a registered property.
+#[derive(Clone, Debug, PartialEq)]
+enum Syntax {
+    /// `*`.
+    Any,
+    /// The value is one of these.
+    OneOf(Vec<Component>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Component {
+    kind: Kind,
+    /// What separates the items of a list: spaces (`+`) or commas (`#`).
+    list: Option<Separator>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Separator {
+    Space,
+    Comma,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Kind {
+    /// This very word.
+    Word(String),
+    Length,
+    Number,
+    Integer,
+    Percentage,
+    LengthPercentage,
+    Angle,
+    Time,
+    Resolution,
+    Color,
+    Image,
+    Url,
+    Text,
+    CustomIdent,
+    Transform,
+    TransformList,
+}
+
+impl Syntax {
+    fn parse(text: &str) -> Option<Self> {
+        let text = text.trim();
+        if text == "*" {
+            return Some(Self::Any);
+        }
+        let parse = |part: &str| {
+            let part = part.trim();
+            let (name, list) = match part.as_bytes().last()? {
+                b'+' => (&part[..part.len() - 1], Some(Separator::Space)),
+                b'#' => (&part[..part.len() - 1], Some(Separator::Comma)),
+                _ => (part, None),
+            };
+            let Some(data) = name.strip_prefix('<') else {
+                let word = name
+                    .chars()
+                    .all(|c| c.is_alphanumeric() || matches!(c, '-' | '_'));
+                let known = word && !name.is_empty();
+                return known.then(|| Component {
+                    kind: Kind::Word(name.to_owned()),
+                    list,
+                });
+            };
+            let kind = match data.strip_suffix('>')? {
+                "length" => Kind::Length,
+                "number" => Kind::Number,
+                "integer" => Kind::Integer,
+                "percentage" => Kind::Percentage,
+                "length-percentage" => Kind::LengthPercentage,
+                "angle" => Kind::Angle,
+                "time" => Kind::Time,
+                "resolution" => Kind::Resolution,
+                "color" => Kind::Color,
+                "image" => Kind::Image,
+                "url" => Kind::Url,
+                "string" => Kind::Text,
+                "custom-ident" => Kind::CustomIdent,
+                "transform-function" => Kind::Transform,
+                "transform-list" if list.is_none() => Kind::TransformList,
+                _ => return None,
+            };
+            Some(Component { kind, list })
+        };
+        text.split('|')
+            .map(parse)
+            .collect::<Option<Vec<_>>>()
+            .map(Self::OneOf)
+    }
+
+    /// True if `value` can be a value of this syntax.
+    fn accepts(&self, value: &[Token]) -> bool {
+        let Self::OneOf(components) = self else {
+            return true;
+        };
+        let value = trim(value);
+        components.iter().any(|component| {
+            let one = |item: &[Token]| component.kind.accepts(trim(item));
+            match component.list {
+                None if component.kind == Kind::TransformList => words(value)
+                    .into_iter()
+                    .all(|item| Kind::Transform.accepts(item)),
+                None => one(value),
+                Some(Separator::Space) => words(value).into_iter().all(one),
+                Some(Separator::Comma) => {
+                    split_top_level(value, &Token::Comma).into_iter().all(one)
+                }
+            }
+        })
+    }
+}
+
+/// The parts of `value` that spaces separate; one empty part if it is empty.
+fn words(value: &[Token]) -> Vec<&[Token]> {
+    let parts = split_top_level(value, &Token::Whitespace);
+    if value.is_empty() {
+        return vec![value];
+    }
+    parts.into_iter().filter(|part| !part.is_empty()).collect()
+}
+
+/// Math functions, whose type is not looked at.
+const MATH: [&str; 19] = [
+    "calc", "min", "max", "clamp", "round", "mod", "rem", "abs", "sign", "sin", "cos", "tan",
+    "asin", "acos", "atan", "atan2", "pow", "sqrt", "hypot",
+];
+
+impl Kind {
+    fn accepts(&self, value: &[Token]) -> bool {
+        let function = |names: &dyn Fn(&str) -> bool| {
+            matches!(value, [Token::Function(name), .., Token::CloseParen]
+                if names(&name.to_ascii_lowercase())
+                    && matching_close(value, 0) + 1 == value.len())
+        };
+        let math = || {
+            matches!(value, [Token::Calc(_) | Token::Math(_)])
+                || function(&|name| MATH.contains(&name))
+        };
+        let unit = |units: &[&str]| {
+            matches!(value, [Token::Dimension(_, unit)]
+                if units.iter().any(|known| unit.eq_ignore_ascii_case(known)))
+        };
+        let length = || {
+            matches!(value, [Token::Number(n)] if *n == 0.0)
+                || matches!(value, [Token::Dimension(..)])
+                    && !unit(&[
+                        "deg", "grad", "rad", "turn", "s", "ms", "dpi", "dpcm", "dppx", "x",
+                    ])
+        };
+        let percentage = || matches!(value, [Token::Percentage(_)]);
+        match self {
+            Self::Word(word) => matches!(value, [Token::Ident(found)] if found == word),
+            Self::Length => length() || math(),
+            Self::Number => matches!(value, [Token::Number(_)]) || math(),
+            Self::Integer => matches!(value, [Token::Number(n)] if n.fract() == 0.0) || math(),
+            Self::Percentage => percentage() || math(),
+            Self::LengthPercentage => length() || percentage() || math(),
+            Self::Angle => unit(&["deg", "grad", "rad", "turn"]) || math(),
+            Self::Time => unit(&["s", "ms"]) || math(),
+            Self::Resolution => unit(&["dpi", "dpcm", "dppx", "x"]) || math(),
+            Self::Color => {
+                matches!(value, [Token::Ident(word)] if word.eq_ignore_ascii_case("currentcolor"))
+                    || crate::values::parse_color(value)
+                        .is_some_and(|(_, used)| used == value.len())
+            }
+            Self::Image => {
+                matches!(value, [Token::Url(_)])
+                    || function(&|name| {
+                        name == "url" || name.ends_with("gradient") || name.ends_with("image-set")
+                    })
+            }
+            Self::Url => matches!(value, [Token::Url(_)]) || function(&|name| name == "url"),
+            Self::Text => matches!(value, [Token::Str(_)]),
+            Self::CustomIdent => matches!(value, [Token::Ident(_)]),
+            Self::Transform => function(&|name| {
+                [
+                    "matrix",
+                    "translate",
+                    "scale",
+                    "rotate",
+                    "skew",
+                    "perspective",
+                ]
+                .iter()
+                .any(|start| name.starts_with(start))
+            }),
+            Self::TransformList => false,
+        }
+    }
 }
 
 /// Texte CSS d'une suite de jetons (pour `getPropertyValue`).
@@ -602,8 +1019,34 @@ mod tests {
             state = state.wrapping_mul(1_103_515_245).wrapping_add(12_345) & 0x7fff_ffff;
             (state >> 8) % bound
         };
-        for _ in 0..60 {
-            let mut branch = vec![(CustomProperties::default(), HashMap::new())];
+        // In the second half, `--n0` to `--n4` are registered and not
+        // inherited, `--n5` to `--n9` registered and inherited.
+        let rules: Vec<Registration> = (0..10)
+            .filter_map(|n| {
+                let (inherits, initial) = if n < 5 { (false, "i") } else { (true, "j") };
+                parse_registration(
+                    &tokens(&format!("--n{n}")),
+                    &tokens(&format!(
+                        "syntax: '*'; inherits: {inherits}; initial-value: {initial}"
+                    )),
+                    Vec::new(),
+                )
+            })
+            .collect();
+        let window = Viewport {
+            width: 800.0,
+            height: 600.0,
+        };
+        for round in 0..120 {
+            let registered = round >= 60;
+            let registry = Registry::new(rules.iter().filter(|_| registered), window);
+            let root = CustomProperties::registered(registry);
+            let initial = |n: usize| match n {
+                0..5 if registered => Some("i".to_owned()),
+                5..10 if registered => Some("j".to_owned()),
+                _ => None,
+            };
+            let mut branch = vec![(root, HashMap::new())];
             for _ in 0..25 {
                 let (parent, model) = branch[draw(branch.len())].clone();
                 let mut model: HashMap<String, String> = model;
@@ -623,6 +1066,9 @@ mod tests {
                     .map(|(name, value)| (name.as_str(), value.as_str()))
                     .collect();
                 let before = model.clone();
+                if registered {
+                    model.retain(|name, _| !(0..5).any(|n| *name == format!("--n{n}")));
+                }
                 for (name, value) in &declared {
                     match value.as_str() {
                         "initial" => {
@@ -640,19 +1086,110 @@ mod tests {
                     }
                 }
                 let child = resolved(&list, &parent);
-                assert!(child.layers().count() <= 6);
+                assert!(child.inherited.layers().count() <= 6);
                 for n in 0..20 {
                     let name = format!("--n{n}");
-                    assert_eq!(text(&child, &name).as_ref(), model.get(&name));
+                    assert_eq!(
+                        text(&child, &name),
+                        model.get(&name).cloned().or(initial(n))
+                    );
                 }
-                assert_eq!(child.len(), model.len());
+                if !registered {
+                    assert_eq!(child.inherited.len(), model.len());
+                }
                 for (other, held) in &branch {
+                    if registered {
+                        // A value set to the initial one differs from none.
+                        assert!(child != *other || model == *held);
+                        continue;
+                    }
                     assert_eq!(child == *other, model == *held);
                     assert_eq!(*other == child, model == *held);
                 }
                 branch.push((child, model));
             }
         }
+    }
+
+    #[test]
+    fn registered_properties_have_a_type_and_an_initial_value() {
+        let rule =
+            |name: &str, body: &str| parse_registration(&tokens(name), &tokens(body), Vec::new());
+        assert!(rule("--a", "syntax: '<length>'; inherits: true").is_none());
+        assert!(
+            rule(
+                "--a",
+                "syntax: '<length>'; inherits: true; initial-value: red"
+            )
+            .is_none()
+        );
+        assert!(rule("--a", "syntax: '*'; initial-value: red").is_none());
+        assert!(
+            rule(
+                "--a",
+                "syntax: '<length>'; inherits: true; initial-value: 1em"
+            )
+            .is_none()
+        );
+        assert!(rule("a", "syntax: '*'; inherits: true").is_none());
+        let rules = [
+            rule(
+                "--own",
+                "syntax: '<length>'; inherits: false; initial-value: 1px",
+            ),
+            rule(
+                "--passed",
+                "syntax: '<color># | none'; inherits: true; initial-value: none",
+            ),
+            rule("--any", "syntax: '*'; inherits: false"),
+            rule("--all", "syntax: '*'; inherits: true; initial-value: a"),
+        ];
+        let window = Viewport {
+            width: 800.0,
+            height: 600.0,
+        };
+        let registry = Registry::new(rules.iter().flatten(), window);
+        let none = CustomProperties::registered(registry);
+        assert_eq!(text(&none, "--own").as_deref(), Some("1px"));
+        assert_eq!(text(&none, "--any"), None);
+        let parent = resolved(
+            &[
+                ("--own", "calc(2px * 2)"),
+                ("--passed", "red, rgb(1 2 3)"),
+                ("--any", "x"),
+                ("--sum", "var(--own) var(--any)"),
+            ],
+            &none,
+        );
+        assert_eq!(
+            text(&parent, "--passed").as_deref(),
+            Some("red, rgb(1 2 3)")
+        );
+        assert_eq!(text(&parent, "--sum").as_deref(), Some("calc(2px * 2) x"));
+        let child = resolved(&[("--passed", "12px"), ("--sum", "var(--own)")], &parent);
+        assert_eq!(text(&child, "--passed"), text(&parent, "--passed"));
+        assert_eq!(text(&child, "--sum").as_deref(), Some("1px"));
+        assert_eq!(text(&child, "--any"), None);
+        let asks = resolved(&[("--own", "inherit"), ("--passed", "initial")], &parent);
+        assert_eq!(text(&asks, "--own"), text(&parent, "--own"));
+        assert_eq!(text(&asks, "--passed").as_deref(), Some("none"));
+        // A reference to nothing: no value for `*`, not even the initial one.
+        let wrong = resolved(
+            &[
+                ("--own", "var(--no)"),
+                ("--any", "var(--no)"),
+                ("--all", "var(--no)"),
+                ("--sum", "var(--any, x) var(--all, y) var(--own, z)"),
+            ],
+            &parent,
+        );
+        assert_eq!(text(&wrong, "--sum").as_deref(), Some("x y 1px"));
+        assert_eq!(text(&parent, "--all").as_deref(), Some("a"));
+        for lost in [&wrong, &resolved(&[("--x", "1")], &wrong)] {
+            assert_eq!(text(lost, "--all"), None);
+        }
+        let back = resolved(&[("--all", "initial")], &wrong);
+        assert_eq!(text(&back, "--all").as_deref(), Some("a"));
     }
 
     #[test]

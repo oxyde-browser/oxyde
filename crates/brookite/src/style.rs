@@ -301,6 +301,10 @@ pub enum Alignment {
     End,
     /// `center`
     Center,
+    /// `safe end`: the end, or the start if the content would overflow.
+    SafeEnd,
+    /// `safe center`
+    SafeCenter,
     /// `baseline`
     Baseline,
     /// `space-between`
@@ -313,7 +317,16 @@ pub enum Alignment {
 
 impl Alignment {
     fn parse(word: &str) -> Self {
-        match word {
+        if let Some(position) = word.strip_prefix("safe ") {
+            return match Self::parse(position) {
+                Self::End => Self::SafeEnd,
+                Self::Center => Self::SafeCenter,
+                other => other,
+            };
+        }
+        match word.strip_prefix("unsafe ").unwrap_or(word) {
+            // LIMIT: baselines are not aligned with one another.
+            "last baseline" => Self::End,
             "stretch" => Self::Stretch,
             "flex-start" | "start" | "self-start" | "left" => Self::Start,
             "flex-end" | "end" | "self-end" | "right" => Self::End,
@@ -2185,7 +2198,13 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
         Longhand::JustifyContent => style.justify_content = Alignment::parse(ident),
         Longhand::AlignItems => style.align_items = Alignment::parse(ident),
         Longhand::AlignSelf => style.align_self = Alignment::parse(ident),
-        Longhand::AlignContent => style.align_content = Alignment::parse(ident),
+        Longhand::AlignContent => {
+            // As in Chromium, whole lines or rows do not go to the end.
+            style.align_content = match ident {
+                "last baseline" => Alignment::Baseline,
+                ident => Alignment::parse(ident),
+            };
+        }
         Longhand::RowGap => style.row_gap = size_of(&decl.value, fs, cx),
         Longhand::ColumnGap => style.column_gap = size_of(&decl.value, fs, cx),
         Longhand::GridTemplateColumns | Longhand::GridTemplateRows => {
@@ -2927,6 +2946,8 @@ struct Prepared {
     /// False if no rule has a `::before` or `::after` selector.
     generates: bool,
     layers: LayerNumbers,
+    /// The `@property` rules of the document.
+    registry: Option<Arc<crate::custom::Registry>>,
 }
 
 /// Cascade layers of the author sheets, in the order of the cascade.
@@ -3101,16 +3122,34 @@ fn index_sheet(sheet: &Stylesheet, viewport: Viewport) -> (RuleIndex, RuleIndex)
     )
 }
 
+/// The `@property` rules of `sheets`; those of a shadow tree do not count.
+fn registry_of(sheets: &[Stylesheet], viewport: Viewport) -> Option<Arc<crate::custom::Registry>> {
+    crate::custom::Registry::new(
+        sheets
+            .iter()
+            .filter(|sheet| sheet.scope.is_none() && !sheet.registered.is_empty())
+            .filter(|sheet| sheet.media.matches(viewport))
+            .flat_map(|sheet| sheet.registered.iter()),
+        viewport,
+    )
+}
+
 impl Prepared {
     fn new(sheets: &[Stylesheet], viewport: Viewport) -> Self {
         let indexes = sheets.iter().map(|sheet| index_sheet(sheet, viewport));
         let layers = LayerNumbers::new(sheets, viewport);
-        Self::with_indexes(indexes.unzip(), layers, viewport)
+        Self::with_indexes(
+            indexes.unzip(),
+            layers,
+            registry_of(sheets, viewport),
+            viewport,
+        )
     }
 
     fn with_indexes(
         (author, author_generated): (Vec<RuleIndex>, Vec<RuleIndex>),
         layers: LayerNumbers,
+        registry: Option<Arc<crate::custom::Registry>>,
         viewport: Viewport,
     ) -> Self {
         let (agent, agent_generated) = index_sheet(&UA_SHEET, viewport);
@@ -3125,6 +3164,7 @@ impl Prepared {
             author_generated,
             generates,
             layers,
+            registry,
         }
     }
 }
@@ -3318,7 +3358,12 @@ impl Kept {
         // A sheet that comes or goes can change the order of the layers that
         // the others share, and with it that of their rules.
         let layers = LayerNumbers::new(sheets, self.prepared.viewport);
-        (copies.iter().any(Option::is_some) && layers.agrees_with(&self.prepared.layers))
+        // Nor can it change the initial value of a custom property, which
+        // every element has.
+        let registry = registry_of(sheets, self.prepared.viewport);
+        (copies.iter().any(Option::is_some)
+            && layers.agrees_with(&self.prepared.layers)
+            && registry == self.prepared.registry)
             .then_some(copies)
     }
 
@@ -3356,7 +3401,8 @@ impl Kept {
             }
         }
         let layers = LayerNumbers::new(sheets, viewport);
-        self.prepared = Prepared::with_indexes(indexes, layers, viewport);
+        let registry = self.prepared.registry.take();
+        self.prepared = Prepared::with_indexes(indexes, layers, registry, viewport);
         self.sheets = sheets.to_vec();
         changed
     }
@@ -3755,7 +3801,11 @@ fn cascade(
     mut reuse: Option<&mut Reuse>,
 ) -> StyleMap {
     let viewport = prepared.viewport;
-    let initial = ComputedStyle::initial();
+    // The root element inherits the initial values of custom properties.
+    let initial = ComputedStyle {
+        custom: crate::custom::CustomProperties::registered(prepared.registry.clone()),
+        ..ComputedStyle::initial()
+    };
     let mut map = StyleMap {
         styles: vec![None; doc.len()],
         pseudo: HashMap::new(),
