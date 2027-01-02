@@ -253,18 +253,69 @@ pub(crate) struct Param {
 /// `Function.prototype.toString` : un intervalle du source analysé.
 #[derive(Clone)]
 pub(crate) struct SourceSpan {
-    pub(crate) text: Arc<[char]>,
+    pub(crate) text: Arc<SourceText>,
     pub(crate) start: usize,
     pub(crate) end: usize,
+}
+
+/// The text of a script, kept as long as its functions: one byte for most
+/// characters, and places still counted in characters.
+pub(crate) struct SourceText {
+    text: Box<str>,
+    /// Place in `text` of one character out of [`SourceText::STEP`]; empty
+    /// if each character is one byte.
+    marks: Vec<usize>,
+}
+
+impl SourceText {
+    const STEP: usize = 256;
+
+    pub(crate) fn new(source: &str) -> Self {
+        let marks = if source.is_ascii() {
+            Vec::new()
+        } else {
+            let places = source.char_indices().map(|(at, _)| at);
+            places.step_by(Self::STEP).collect()
+        };
+        Self {
+            text: source.into(),
+            marks,
+        }
+    }
+
+    /// Place in `text` of the character of rank `rank`, or the end.
+    fn place(&self, rank: usize) -> usize {
+        if self.marks.is_empty() {
+            return rank.min(self.text.len());
+        }
+        let Some(mark) = self.marks.get(rank / Self::STEP).copied() else {
+            return self.text.len();
+        };
+        let mut after = self.text.get(mark..).unwrap_or_default().char_indices();
+        let found = after.nth(rank % Self::STEP);
+        found.map_or(self.text.len(), |(at, _)| mark + at)
+    }
+
+    /// The characters from rank `start` up to `end`, not included.
+    pub(crate) fn between(&self, start: usize, end: usize) -> &str {
+        self.text
+            .get(self.place(start)..self.place(end))
+            .unwrap_or_default()
+    }
+
+    /// Line and column, from one, of the character of rank `rank`.
+    pub(crate) fn position(&self, rank: usize) -> (usize, usize) {
+        let before = self.between(0, rank);
+        let line = before.bytes().filter(|byte| *byte == b'\n').count() + 1;
+        let column = before.chars().rev().take_while(|c| *c != '\n').count() + 1;
+        (line, column)
+    }
 }
 
 impl SourceSpan {
     /// Le texte de l'intervalle.
     pub(crate) fn text(&self) -> String {
-        self.text
-            .get(self.start..self.end)
-            .map(|chars| chars.iter().collect())
-            .unwrap_or_default()
+        self.text.between(self.start, self.end).to_owned()
     }
 }
 
@@ -392,4 +443,38 @@ pub(crate) enum Stmt {
     /// `with (objet) instruction`.
     With(Expr, Box<Stmt>),
     Empty,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::SourceText;
+
+    #[test]
+    fn a_kept_source_counts_in_characters() {
+        for unit in ["ab\n", "é\u{1F600}x\n", "\u{2028}"] {
+            let source = unit.repeat(400);
+            let chars: Vec<char> = source.chars().collect();
+            let kept = SourceText::new(&source);
+            for (start, end) in [
+                (0, 0),
+                (1, 5),
+                (255, 257),
+                (256, 700),
+                (390, 5000),
+                (9000, 9001),
+            ] {
+                let end_known = end.min(chars.len());
+                let wanted: String = chars
+                    .get(start..end_known)
+                    .unwrap_or_default()
+                    .iter()
+                    .collect();
+                assert_eq!(kept.between(start, end), wanted, "{unit:?} {start} {end}");
+            }
+            let before = chars.get(..300).expect("long enough");
+            let line = before.iter().filter(|c| **c == '\n').count() + 1;
+            let column = before.iter().rev().take_while(|c| **c != '\n').count() + 1;
+            assert_eq!(kept.position(300), (line, column));
+        }
+    }
 }

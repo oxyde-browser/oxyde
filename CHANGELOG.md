@@ -171,6 +171,11 @@ of the version.
 - Scripts run faster: reading a global variable, a getter or a method of an array or of a string,
   calling a built-in function, `try`, `push`, `apply` and `Array.from` on a list of the page. On the
   recording of the Outlook page of microsoft.com, the content shows about 3 s sooner.
+- Scripts take less memory. What they no longer use is also freed while they wait for one another
+  through `call`, `apply`, `bind`, `new Promise(…)`, `forEach`, `map`, `filter`, `reduce` and the
+  like, however deeply these calls nest, and their source is kept in one byte for most characters
+  instead of four. On the recording of the Outlook page of microsoft.com, the browser takes about
+  160 MB less before the page is drawn.
 - The memory of scripts is freed while a script runs under a built-in function, such as a promise or
   `forEach`, and no longer only after it, and each object takes 120 bytes instead of 272. On the
   recording of the Outlook page of microsoft.com, the browser peaks at 1.4 GB instead of 2.4 GB.

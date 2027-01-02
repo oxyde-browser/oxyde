@@ -1202,6 +1202,12 @@ impl Heap {
             return ObjId(index);
         }
         let index = u32::try_from(self.objects.len()).unwrap_or(u32::MAX);
+        if self.objects.len() == self.objects.capacity() {
+            // By smaller steps than twice the size: this table is the largest
+            // of a page, and it does not shrink.
+            let step = (self.objects.len() / 4).max(1024);
+            self.objects.reserve_exact(step);
+        }
         self.objects.push(Some(object));
         if self.young.runs > 0 {
             self.young.objects.push(index);
@@ -1597,7 +1603,17 @@ impl Heap {
         upvalues.retain(|i| matches!(self.upvalues.get(*i as usize), Some(Some(_))));
         self.allocated_since_gc = 0;
         // Prochaine collecte quand le tas aura doublé, pour amortir le coût du marquage.
-        self.threshold = (self.live_objects() * 2).max(GC_MIN_THRESHOLD);
+        // After a collection limited to young objects, most of the others may
+        // be garbage that this one could not free: counting them as in use
+        // would put the next one off further each time.
+        let live = self.live_objects();
+        self.threshold = if young_only {
+            let young = self.young.objects.len();
+            let survivors = young.saturating_sub(self.young.start.objects);
+            self.threshold.max(survivors * 2).max(live / 2)
+        } else {
+            (live * 2).max(GC_MIN_THRESHOLD)
+        };
         self.collections += 1;
     }
 }

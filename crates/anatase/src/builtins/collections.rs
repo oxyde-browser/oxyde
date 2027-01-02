@@ -163,11 +163,14 @@ fn map_for_each(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let callback = callable(vm, &arg(args, 0))?;
     // Les entrées ajoutées pendant le parcours sont visitées aussi.
     let mut cursor = vm.collection_cursor(id);
-    while let Some((key, value)) = vm.collection_step(id, &mut cursor) {
-        vm.tick(1)?;
-        vm.call(&callback, &arg(args, 1), &[value, key, this.clone()])?;
-    }
-    Ok(Value::Undefined)
+    vm.repeat(|vm| {
+        while let Some((key, value)) = vm.collection_step(id, &mut cursor) {
+            vm.tick(1)?;
+            let list = vec![value, key, this.clone()];
+            vm.call_repeated(&callback, &arg(args, 1), list)?;
+        }
+        Ok(Value::Undefined)
+    })
 }
 
 /// Itérateur sur la `Map` ou le `Set` `id`.
@@ -249,11 +252,14 @@ fn set_for_each(vm: &mut Vm, this: &Value, args: &[Value]) -> JsResult {
     let id = this_set(vm, this)?;
     let callback = callable(vm, &arg(args, 0))?;
     let mut cursor = vm.collection_cursor(id);
-    while let Some((key, value)) = vm.collection_step(id, &mut cursor) {
-        vm.tick(1)?;
-        vm.call(&callback, &arg(args, 1), &[value, key, this.clone()])?;
-    }
-    Ok(Value::Undefined)
+    vm.repeat(|vm| {
+        while let Some((key, value)) = vm.collection_step(id, &mut cursor) {
+            vm.tick(1)?;
+            let list = vec![value, key, this.clone()];
+            vm.call_repeated(&callback, &arg(args, 1), list)?;
+        }
+        Ok(Value::Undefined)
+    })
 }
 
 fn set_values(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
