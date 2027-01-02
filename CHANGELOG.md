@@ -267,6 +267,10 @@ of the version.
 
 ### Fixed
 
+- Boxes out of flow without `top` or `left` stand where they should: aligned in a flex or grid container as
+  its only item would be, and under the line of text that they follow. The pieces of the animated logo of
+  Outlook hold together, and menus that open under a link no longer cover it. Such a box no longer breaks
+  the line either.
 - The `load` event of an image, a script or a frame no longer reaches the window: a script waiting
   for the whole page took each of them for it, and waited twice as many times after each. AlloCiné
   did nothing else for 90 seconds and stayed blank.

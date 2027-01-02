@@ -2955,18 +2955,24 @@ impl Engine<'_> {
                     // It would be on a line of its own, if it is inline.
                     let inline =
                         matches!(child_style.display, Display::Inline | Display::InlineBlock);
-                    let start = match style.text_align {
-                        TextAlign::Center | TextAlign::WebkitCenter if inline => width / 2.0,
-                        TextAlign::Right | TextAlign::WebkitRight | TextAlign::End if inline => {
-                            width
+                    let top = *cursor + pending_margin.sum().max(0.0);
+                    let static_x = if inline {
+                        let (left, right) = self.float_band(top, top + 1.0, x, width);
+                        match style.text_align {
+                            TextAlign::Center | TextAlign::WebkitCenter => {
+                                f32::midpoint(left, right)
+                            }
+                            TextAlign::Right | TextAlign::WebkitRight | TextAlign::End => right,
+                            _ => left,
                         }
-                        _ => 0.0,
+                    } else {
+                        x
                     };
                     let item = OutOfFlow {
                         node: n,
                         style: child_style,
-                        static_x: x + start + dx,
-                        static_y: *cursor + pending_margin.sum().max(0.0) + dy,
+                        static_x: static_x + dx,
+                        static_y: top + dy,
                         settled: Default::default(),
                         depth,
                     };
@@ -4407,6 +4413,66 @@ mod tests {
         let line = rect(&doc, &tree, "one").h;
         assert!((y("x") - y("one") - 2.0 * line).abs() < 0.5);
         assert!((y("y") - y("same")).abs() < 0.5);
+    }
+
+    #[test]
+    fn an_absolute_block_is_under_the_line_before_it_and_does_not_break_it() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0}p{margin:0;line-height:20px;position:relative}\
+                 i{position:absolute;display:block;width:9px;height:9px}</style>\
+             <p>text<i id=a></i></p><p><span>text<i id=b></i></span> tail</p>\
+             <p style='text-align:center'><i id=c></i>text</p><p>text<br><i id=d></i></p>",
+            400.0,
+        );
+        let place = |id: &str| (rect(&doc, &tree, id).x, rect(&doc, &tree, id).y);
+        assert_eq!(place("a"), (0.0, 20.0));
+        assert_eq!(place("b"), (0.0, 40.0));
+        assert_eq!(place("c"), (0.0, 40.0));
+        assert_eq!(place("d"), (0.0, 80.0));
+    }
+
+    #[test]
+    fn absolute_children_of_flex_and_grid_containers_are_aligned() {
+        let place = |container: &str, child: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>body{{margin:0}}div{{width:200px;height:100px;{container}}}\
+                     i{{position:absolute;width:20px;height:10px;{child}}}</style><div><i id=a></i></div>"
+                ),
+                400.0,
+            );
+            (rect(&doc, &tree, "a").x, rect(&doc, &tree, "a").y)
+        };
+        let center = "justify-content:center;align-items:center";
+        assert_eq!(place(&format!("display:flex;{center}"), ""), (90.0, 45.0));
+        let margins = place(&format!("display:flex;{center}"), "margin:0 0 20px 10px");
+        assert_eq!(margins, (95.0, 35.0));
+        let beside = place(&format!("display:flex;{center}"), "left:0");
+        assert_eq!(beside, (0.0, 45.0));
+        let column = "display:flex;flex-direction:column;justify-content:flex-end";
+        assert_eq!(place(column, "align-self:center"), (90.0, 90.0));
+        assert_eq!(
+            place("display:flex;flex-direction:row-reverse", ""),
+            (180.0, 0.0)
+        );
+        assert_eq!(
+            place("display:flex;flex-wrap:wrap-reverse", ""),
+            (0.0, 90.0)
+        );
+        let large = "width:300px;height:10px";
+        let safe = "display:flex;justify-content:safe center";
+        assert_eq!(place(safe, large), (0.0, 0.0));
+        assert_eq!(
+            place("display:flex;justify-content:center", large),
+            (-50.0, 0.0)
+        );
+        let grid = "display:grid;grid-template:30px 30px/60px 60px";
+        assert_eq!(
+            place(grid, "justify-self:end;align-self:center"),
+            (180.0, 45.0)
+        );
+        let holder = format!("{grid};padding:0 0 0 20px;position:relative");
+        assert_eq!(place(&holder, "justify-self:center"), (100.0, 0.0));
     }
 
     #[test]
