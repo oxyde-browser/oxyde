@@ -1821,6 +1821,9 @@ pub struct Page {
     /// The scripts of the document ran, and the window has not fired `load`
     /// yet.
     load_waits: bool,
+    /// The element that the address names is still to be brought into view;
+    /// where the window was scrolled for it, if it was.
+    reveal: Option<Option<(f32, f32)>>,
     /// Number of the sheet each `<link>` last heard of, by `load` or `error`.
     sheets_told: HashMap<NodeId, u64>,
     /// `<link rel=preload>` elements already told `load`, with the address
@@ -2400,6 +2403,7 @@ impl Page {
             }
         }
         let fonts = collect_fonts(&sheets, &base, Vec::new());
+        let names_a_place = url.fragment().is_some_and(|name| !name.is_empty());
         Self {
             url,
             base,
@@ -2449,6 +2453,7 @@ impl Page {
             next_node_sweep: NODE_SWEEP_MIN,
             link_events: Vec::new(),
             load_waits: false,
+            reveal: names_a_place.then_some(None),
             sheets_told: HashMap::new(),
             preloads_told: std::collections::HashSet::new(),
             preloads_scanned: None,
@@ -3438,7 +3443,10 @@ impl Page {
     /// page qui n'a aucun script.
     fn ensure_engine(&mut self) {
         if self.engine.is_none() {
-            self.engine = Some(self.new_engine());
+            let mut engine = self.new_engine();
+            engine.set_viewport(self.viewport.width, self.viewport.height);
+            engine.set_layout_env(self.layout_env());
+            self.engine = Some(engine);
         }
     }
 
@@ -4633,7 +4641,21 @@ impl Page {
         if engine.take_dirty() {
             self.dom_changed();
         }
-        if prevented { None } else { link }
+        if prevented {
+            return None;
+        }
+        let link = link?;
+        if !script::same_document(&self.url, &link) {
+            return Some(link);
+        }
+        // The link leads to another place of this page.
+        let engine = self.engine.as_mut()?;
+        engine.go_to_fragment(&mut self.doc, &link);
+        self.reveal = None;
+        if engine.take_dirty() {
+            self.dom_changed();
+        }
+        None
     }
 
     /// Titre du document (contenu de `<title>`, blancs normalisés).
@@ -4791,7 +4813,33 @@ impl Page {
         // La sélection aussi : ses points sont ceux de la page.
         self.refresh_selection();
         self.paint_find();
+        self.reveal_fragment();
         true
+    }
+
+    /// Scrolls to the element that the address names, while the page loads and
+    /// what comes moves it, unless the page was scrolled since.
+    fn reveal_fragment(&mut self) {
+        // The scripts still to run come with their own engine.
+        let (Some(last), true) = (self.reveal, self.scripts.is_empty()) else {
+            return;
+        };
+        if last.is_some_and(|last| last != self.scroll_offset()) {
+            self.reveal = None;
+            return;
+        }
+        self.ensure_engine();
+        let env = self.layout_env();
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_viewport(self.viewport.width, self.viewport.height);
+            engine.set_layout_env(env);
+            if engine.scroll_to_fragment(&mut self.doc) {
+                self.reveal = Some(Some(self.scroll_offset()));
+            }
+        }
+        if !self.load_waits && !self.load_is_held() {
+            self.reveal = None;
+        }
     }
 
     /// Rend les éléments `<svg>` de `roots` à la taille de leur boîte de
@@ -9895,6 +9943,62 @@ mod tests {
         p.update(&mut text, VIEWPORT);
         let (_, image) = p.svg_images.get(&first).expect("rendu gardé");
         assert_eq!(image.data().data.data().as_ptr(), before);
+    }
+
+    #[test]
+    fn scripts_read_backgrounds_shadows_and_spacing() {
+        let mut p = page(
+            "<body><div id=a style='background:linear-gradient(red,blue) no-repeat 50% 10px / cover;
+               box-shadow:1px 2px red;letter-spacing:2px;text-indent:10%'></div><p id=b></p>
+             <script>
+               const read = (id, names) => {
+                 const style = getComputedStyle(document.getElementById(id));
+                 return names.map((name) => style[name]).join('|');
+               };
+               document.body.setAttribute('data-out', read('a', ['backgroundImage',
+                 'backgroundPosition', 'backgroundSize', 'backgroundRepeat', 'boxShadow',
+                 'letterSpacing', 'textIndent']));
+               document.body.setAttribute('data-none', read('b', ['backgroundImage', 'boxShadow',
+                 'letterSpacing', 'verticalAlign']));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        let attribute = |name| doc.element(body).and_then(|body| body.attr(name));
+        assert_eq!(
+            attribute("data-out"),
+            Some(
+                "linear-gradient(rgb(255, 0, 0), rgb(0, 0, 255))|50% 10px|cover|no-repeat|\
+                 rgb(255, 0, 0) 1px 2px 0px 0px|2px|10%"
+            )
+        );
+        assert_eq!(attribute("data-none"), Some("none|none|normal|baseline"));
+    }
+
+    #[test]
+    fn a_style_read_before_an_animation_is_read_again_after() {
+        let mut p = page(
+            "<body><div id=a></div><script>
+               const a = document.getElementById('a');
+               const out = [getComputedStyle(a).opacity, a.offsetWidth >= 0];
+               const anim = a.animate({ opacity: [0, 1] }, { duration: 100, fill: 'both' });
+               for (const time of [50, 25]) {
+                 anim.currentTime = time;
+                 out.push(getComputedStyle(a).opacity);
+               }
+               anim.cancel();
+               out.push(getComputedStyle(a).opacity);
+               document.body.setAttribute('data-out', out.join(' '));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some("1 true 0.5 0.25 1")
+        );
     }
 
     #[test]

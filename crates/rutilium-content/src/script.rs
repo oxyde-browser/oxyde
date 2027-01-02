@@ -35,6 +35,7 @@ mod dom_ops;
 mod events;
 mod focus;
 pub(crate) use focus::{is_text_area, is_text_input};
+mod backgrounds;
 mod frames;
 mod geometry;
 mod lists;
@@ -2343,7 +2344,9 @@ fn element_click(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     // Comme un clic de l'utilisateur : la case se coche, le bouton envoie.
     // Mais l'événement vient d'un script : il n'est pas « de confiance ».
-    activate(vm, node, None, false);
+    if !activate(vm, node, None, false) {
+        follow_link(vm, node)?;
+    }
     Ok(Value::Undefined)
 }
 
@@ -3198,6 +3201,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("utf8Bytes", 1, bytes::utf8_bytes)),
         Value::Object(vm.new_function("base64Encode", 1, bytes::base64_encode)),
         Value::Object(vm.new_function("base64Decode", 1, bytes::base64_decode)),
+        Value::Object(vm.new_function("scrollToFragment", 0, geometry::scroll_to_fragment)),
+        Value::Object(vm.new_function("scrollWindow", 2, geometry::window_scroll_to)),
     ];
     let hooks = vm.call(&prelude, &Value::Undefined, &helpers)?;
     vm.add_root(hooks.clone());
@@ -3310,13 +3315,15 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         bytes_to_text.clone(),
         text_to_bytes.clone(),
         is_disturbed,
+        Value::Object(vm.new_function("fetchNow", 2, fetch_now)),
     ];
-    let fetch = vm.call(&factory, &Value::Undefined, &helpers)?;
+    let made = vm.call(&factory, &Value::Undefined, &helpers)?;
+    let (fetch, fetch_now) = (vm.get(&made, "fetch")?, vm.get(&made, "fetchNow")?);
     // `XMLHttpRequest`, écrit en JavaScript : le script rend une fabrique
     // qui reçoit le `fetch` du moteur ; une page qui remplace
     // `window.fetch` ne change pas son comportement.
     let factory = vm.eval_shared_script(include_str!("script/xhr.js"))?;
-    let xhr = vm.call(&factory, &Value::Undefined, std::slice::from_ref(&fetch))?;
+    let xhr = vm.call(&factory, &Value::Undefined, &[fetch.clone(), fetch_now])?;
     vm.define_hidden(global, "XMLHttpRequest", xhr);
     vm.define_hidden(global, "fetch", fetch);
     // `crypto.subtle`.
@@ -3902,6 +3909,25 @@ impl ScriptEngine {
         });
     }
 
+    /// Goes to `url`, an address of this document that names an element of it:
+    /// see [`same_document`].
+    pub(crate) fn go_to_fragment(&mut self, doc: &mut Document, url: &Url) {
+        self.run(doc, |vm| {
+            if let Err(thrown) = to_fragment(vm, url, false) {
+                report(vm, &thrown);
+            }
+        });
+    }
+
+    /// Scrolls to the element that the address of the page names, if it is
+    /// there.
+    pub(crate) fn scroll_to_fragment(&mut self, doc: &mut Document) -> bool {
+        self.run(doc, |vm| {
+            geometry::scroll_to_fragment(vm, &Value::Undefined, &[])
+                .is_ok_and(|found| found == Value::Bool(true))
+        })
+    }
+
     /// Clic sur `node` : comportement d'activation (case cochée, bouton de
     /// formulaire) autour de l'événement `click`. Renvoie `true` si un script
     /// a annulé l'action par défaut.
@@ -4454,6 +4480,39 @@ fn outgoing(vm: &mut Vm, args: &[Value]) -> JsResult<Result<Outgoing, String>> {
     }))
 }
 
+/// The request that the page sends for `request`, if it may send it.
+fn page_request(h: &DomHost, request: Outgoing) -> Result<crate::FetchRequest, String> {
+    let url = h
+        .url
+        .join(&request.address)
+        .map_err(|error| format!("invalid address ({error})"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!(
+            "protocol '{}' is not available to scripts",
+            url.scheme()
+        ));
+    }
+    let initiator = h.initiator();
+    let document = initiator.origin();
+    let cross_origin = !document.is_tuple() || document != url.origin();
+    // `Origin` accompagne toute requête vers une autre origine, et
+    // toute requête qui n'est ni `GET` ni `HEAD`.
+    let origin = (cross_origin || !matches!(request.method.as_str(), "GET" | "HEAD"))
+        .then(|| document.ascii_serialization());
+    let needs_preflight =
+        cross_origin && crate::cors::needs_preflight(&request.method, &request.headers);
+    Ok(crate::FetchRequest {
+        id: NEXT_FETCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        initiator,
+        url,
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+        origin,
+        needs_preflight,
+    })
+}
+
 fn fetch(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let (promise, resolve, reject) = vm.promise_with_resolvers();
     let request = match outgoing(vm, args)? {
@@ -4466,40 +4525,17 @@ fn fetch(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let Some(h) = host(vm) else {
         return Ok(promise);
     };
-    let refusal = match h.url.join(&request.address) {
-        Err(error) => Some(format!("invalid address ({error})")),
-        Ok(url) if !matches!(url.scheme(), "http" | "https") => Some(format!(
-            "protocol '{}' is not available to scripts",
-            url.scheme()
-        )),
+    let request = page_request(h, request);
+    let refusal = match request {
+        Err(message) => Some(message),
         Ok(_) if h.fetches.len() >= MAX_PENDING_FETCHES => {
             Some("too many requests in progress".to_owned())
         }
-        Ok(url) => {
-            let id = NEXT_FETCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let initiator = h.initiator();
-            let document = initiator.origin();
-            let cross_origin = !document.is_tuple() || document != url.origin();
-            // `Origin` accompagne toute requête vers une autre origine, et
-            // toute requête qui n'est ni `GET` ni `HEAD`.
-            let origin = (cross_origin || !matches!(request.method.as_str(), "GET" | "HEAD"))
-                .then(|| document.ascii_serialization());
-            let needs_preflight =
-                cross_origin && crate::cors::needs_preflight(&request.method, &request.headers);
-            h.fetch_queue.push(crate::FetchRequest {
-                id,
-                initiator,
-                url: url.clone(),
-                method: request.method,
-                headers: request.headers,
-                body: request.body,
-                origin,
-                needs_preflight,
-            });
+        Ok(request) => {
             h.fetches.insert(
-                id,
+                request.id,
                 PendingFetch {
-                    url,
+                    url: request.url.clone(),
                     resolve: resolve.clone(),
                     reject: reject.clone(),
                     script: None,
@@ -4507,6 +4543,7 @@ fn fetch(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                     realm: h.realm,
                 },
             );
+            h.fetch_queue.push(request);
             None
         }
     };
@@ -4519,6 +4556,31 @@ fn fetch(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         }
     }
     Ok(promise)
+}
+
+/// `fetchNow(address, options)`: like `fetch`, but the page waits for the
+/// answer, which is returned; throws if there is none. For the synchronous
+/// requests of `XMLHttpRequest`, through the embedder's synchronous fetcher.
+fn fetch_now(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let answer = match outgoing(vm, args)? {
+        Err(message) => Err(message),
+        Ok(request) => match host(vm) {
+            None => Err("the page is gone".to_owned()),
+            Some(h) => page_request(h, request).and_then(|request| {
+                let fetcher = h
+                    .blocking_fetcher
+                    .clone()
+                    .ok_or("synchronous requests are not available")?;
+                let response = fetcher(&request)?;
+                check_same_origin(&request.initiator, &response)?;
+                Ok((request, response))
+            }),
+        },
+    };
+    match answer {
+        Ok((request, response)) => make_response(vm, &request.initiator, &request.url, response),
+        Err(message) => Err(vm.error("TypeError", &message)),
+    }
 }
 
 /// Politique de même origine : une réponse d'une autre origine n'est lisible
@@ -4833,6 +4895,11 @@ fn navigate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                     frames::go(vm, target, url);
                     return Ok(Value::Undefined);
                 }
+                "assign" | "replace" if same_document(&h.url, &url) => {
+                    let replace = &*kind == "replace";
+                    to_fragment(vm, &url, replace)?;
+                    return Ok(Value::Undefined);
+                }
                 _ => crate::Navigation::Load {
                     url,
                     replace: &*kind == "replace",
@@ -4845,6 +4912,68 @@ fn navigate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         h.navigations.push(request);
     }
     Ok(Value::Undefined)
+}
+
+/// True if going from `current` to `url` only changes the fragment: the
+/// document stays.
+pub(crate) fn same_document(current: &Url, url: &Url) -> bool {
+    let without = |url: &Url| {
+        let mut url = url.clone();
+        url.set_fragment(None);
+        url
+    };
+    url.fragment().is_some() && without(current) == without(url)
+}
+
+/// Goes to `url`, which [`same_document`] has accepted.
+fn to_fragment(vm: &mut Vm, url: &Url, replace: bool) -> JsResult {
+    let Some(hooks) = host(vm).and_then(|h| h.hooks.clone()) else {
+        return Ok(Value::Undefined);
+    };
+    let go = vm.get(&hooks, "toFragment")?;
+    vm.call(
+        &go,
+        &hooks,
+        &[Value::string(url.as_str()), Value::Bool(replace)],
+    )
+}
+
+/// Follows the link that holds `node`, for a click that a script made: the
+/// embedder follows those of the user.
+fn follow_link(vm: &mut Vm, node: NodeId) -> JsResult<()> {
+    let Some(h) = host(vm) else { return Ok(()) };
+    let link = std::iter::once(node)
+        .chain(h.doc.ancestors(node))
+        .find(|node| h.doc.element(*node).is_some_and(|e| e.is_html("a")))
+        .and_then(|link| h.doc.element(link));
+    let Some((link, href)) = link.and_then(|link| Some((link, link.attr("href")?))) else {
+        return Ok(());
+    };
+    // LIMIT: a file to save is not saved, nor a page opened in another tab.
+    let elsewhere = link
+        .attr("target")
+        .is_some_and(|target| target.eq_ignore_ascii_case("_blank"));
+    if link.attr("download").is_some() || elsewhere {
+        return Ok(());
+    }
+    let base = document_base(&h.doc, &h.url);
+    let Ok(url) = Url::parse(&base)
+        .unwrap_or_else(|_| h.url.clone())
+        .join(href)
+    else {
+        return Ok(());
+    };
+    if !matches!(url.scheme(), "http" | "https" | "file") {
+        return Ok(());
+    }
+    let target = Value::string(link.attr("target").unwrap_or_default());
+    let request = [
+        Value::string("assign"),
+        Value::string(url.as_str()),
+        Value::Undefined,
+        target,
+    ];
+    navigate(vm, &Value::Undefined, &request).map(|_| ())
 }
 
 // ---- URL -------------------------------------------------------------------------
