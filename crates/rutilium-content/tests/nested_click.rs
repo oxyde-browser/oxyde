@@ -134,3 +134,43 @@ fn enter_on_a_focused_link_opens_it() {
         assert_eq!(page.take_navigations().len(), opened, "{listener}");
     }
 }
+
+#[test]
+fn a_label_only_names_a_control() {
+    for html in [
+        "<label id=t for=t>x</label>",
+        "<label id=t for=u>x</label><label id=u for=t>y</label>",
+        "<label id=t for=u>x</label><input type=hidden id=u>",
+        "<label id=t for=u>x</label><b id=u><input></b>",
+    ] {
+        assert_eq!(
+            out(html, "at('t').click(); log.push(at('t').control)"),
+            "click:t  ",
+            "{html}"
+        );
+    }
+}
+
+#[test]
+fn what_is_interactive_in_a_label_keeps_the_click() {
+    for inside in [
+        "<details id=t>x</details>",
+        "<img usemap='#m' id=t>",
+        "<object id=t></object>",
+        "<video controls id=t></video>",
+    ] {
+        let html = format!("<label><input type=checkbox id=c>{inside}</label>");
+        assert_eq!(out(&html, "at('t').click()"), "click:t ", "{inside}");
+    }
+}
+
+#[test]
+fn a_link_to_where_the_page_is_sends_popstate_alone() {
+    assert_eq!(
+        out(
+            "<a href='#x' id=t>go</a>",
+            "history.replaceState({n: 1}, '', '#x'); at('t').click(); log.push(history.state)"
+        ),
+        "click:t popstate:window!  #x"
+    );
+}

@@ -1271,9 +1271,12 @@
     form: ownerForm,
     htmlFor: text("for"),
     control: accessor(function () {
-      const target = this.getAttribute("for");
-      if (target !== null) return document.getElementById(target);
-      return this.querySelector("input, select, textarea, button");
+      const labelable = "button, input:not([type=hidden i]), meter, output, progress, select, textarea";
+      const id = this.getAttribute("for");
+      if (id === null) return this.querySelector(labelable);
+      const tree = this.getRootNode();
+      const named = typeof tree.getElementById === "function" ? tree.getElementById(id) : null;
+      return named !== null && named.matches(labelable) ? named : null;
     }),
   });
 
@@ -1334,12 +1337,14 @@
     const element = target.nodeType === 1 ? target : target.parentElement;
     return element ? element.closest(ACTIVE) : null;
   }
-  // The label that a click on `target` activates: not when `target` is in a
-  // field of this label, which has the click already.
+  // What has a click for itself, in a label.
+  const INTERACTIVE = "audio[controls], details, embed, iframe, img[usemap], object, select, textarea, video[controls]";
+  // The label that a click on `target` activates: not when `target` is in
+  // something of this label that has the click already.
   function labelOf(target) {
     const found = nearest(target);
     if (found === null || found.localName !== "label") return null;
-    const field = (target.nodeType === 1 ? target : target.parentElement).closest("select, textarea");
+    const field = (target.nodeType === 1 ? target : target.parentElement).closest(INTERACTIVE);
     return field !== null && found.contains(field) ? null : found;
   }
   // Contrôle activé par un clic sur `target` : lui-même, ou le bouton qui le

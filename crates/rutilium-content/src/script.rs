@@ -5072,10 +5072,15 @@ fn link_around(vm: &mut Vm, node: NodeId) -> Option<NodeId> {
 /// of the user.
 fn follow_link(vm: &mut Vm, link: Option<NodeId>) -> JsResult<()> {
     let Some(h) = host(vm) else { return Ok(()) };
+    let connected = link.is_some_and(|link| h.doc.is_connected(link));
     let link = link.and_then(|link| h.doc.element(link));
     let Some((link, href)) = link.and_then(|link| Some((link, link.attr("href")?))) else {
         return Ok(());
     };
+    // An `<area>` out of the page is no part of an image any more.
+    if link.is_html("area") && !connected {
+        return Ok(());
+    }
     // LIMIT: a file to save is not saved, nor a page opened in another tab.
     let elsewhere = link
         .attr("target")

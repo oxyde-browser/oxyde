@@ -1369,6 +1369,10 @@
       navigate(replace ? "replaceState" : "pushState", href);
       fireTrusted(global, new global.PopStateEvent("popstate", { state: null }));
       fireLater(new global.HashChangeEvent("hashchange", { oldURL: before, newURL: href }));
+    } else {
+      // The same entry again, without its state.
+      sessionEntries[position].state = null;
+      fireTrusted(global, new global.PopStateEvent("popstate", { state: null }));
     }
     scrollToFragment();
   }
