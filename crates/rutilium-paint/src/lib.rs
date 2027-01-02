@@ -1170,7 +1170,7 @@ fn content_wrappers(b: &BoxFragment) -> (Option<DisplayItem>, Option<u32>) {
         return (None, None);
     }
     let clip = DisplayItem::PushClip {
-        rect: rutilium_layout::padding_box(b),
+        rect: rutilium_layout::clip_rect(b),
         radius: clip_radius(b),
     };
     // Zone défilante : `overflow: clip` découpe sans défiler.
@@ -1319,7 +1319,7 @@ fn paint_box(
     if clips {
         // Découpe à la boîte de marge intérieure.
         list.items.push(DisplayItem::PushClip {
-            rect: port,
+            rect: rutilium_layout::clip_rect(b),
             radius: clip_radius(b),
         });
     }
@@ -2218,14 +2218,14 @@ mod tests {
             "<style>body{margin:0}
                #bloc{height:500px; margin-top:40px}
                #haut{position:sticky; top:10px; height:20px}
-               #bas{position:sticky; bottom:0; height:20px; margin-top:800px}
+               #bas{position:sticky; bottom:0; height:20px}
                #libre{position:sticky; height:20px}
                #zone{overflow:auto; height:100px; margin-top:50px}
                #dedans{position:sticky; top:0; height:10px; margin-top:30px}
              </style>
              <div id=bloc><div id=haut></div><div id=libre></div></div>
              <div id=zone><div id=dedans></div><div style='height:400px'></div></div>
-             <div id=bas></div>",
+             <div style='height:800px'></div><div id=bas></div>",
         );
         let stickies: Vec<Sticky> = list
             .items

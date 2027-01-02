@@ -11,8 +11,8 @@ use rutilium_dom::{Document, NodeId};
 use rutilium_text::parley::PositionedLayoutItem;
 
 use crate::{
-    BoxFragment, Fragment, Holder, LayoutTree, Rect, TextFragment, box_transform, clips_content,
-    padding_box,
+    BoxFragment, Fragment, Holder, LayoutTree, Rect, TextFragment, box_transform, clip_rect,
+    clips_content,
 };
 
 /// Décalage de défilement d'un élément ; `None` désigne la fenêtre.
@@ -133,7 +133,7 @@ impl Search<'_> {
     fn clip(&self, b: &BoxFragment) -> Option<Clip> {
         clips_content(&b.style).then(|| {
             let offset = b.node.map_or((0.0, 0.0), |node| (self.scroll)(Some(node)));
-            (padding_box(b), offset)
+            (clip_rect(b), offset)
         })
     }
 

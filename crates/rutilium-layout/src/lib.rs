@@ -496,6 +496,21 @@ pub fn padding_box(b: &BoxFragment) -> Rect {
     }
 }
 
+/// Where `b` lets its content show: its padding box, without limit on an axis
+/// whose `overflow` is `visible`, next to `clip` on the other.
+#[must_use]
+pub fn clip_rect(b: &BoxFragment) -> Rect {
+    const FAR: f32 = 1.0e5;
+    let mut rect = padding_box(b);
+    if b.style.overflow_x == brookite::Overflow::Visible {
+        (rect.x, rect.w) = (rect.x - FAR, rect.w + 2.0 * FAR);
+    }
+    if b.style.overflow_y == brookite::Overflow::Visible {
+        (rect.y, rect.h) = (rect.y - FAR, rect.h + 2.0 * FAR);
+    }
+    rect
+}
+
 /// Taille du contenu défilable de `b`, mesurée depuis le coin de sa boîte de
 /// marge intérieure : au moins cette boîte, agrandie jusqu'au bord des
 /// descendants qui en débordent vers la droite ou vers le bas.
