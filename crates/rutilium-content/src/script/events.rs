@@ -1036,10 +1036,18 @@ pub(super) fn dispatch_event(vm: &mut Vm, this: &Value, args: &[Value]) -> JsRes
         }
         _ => None,
     };
+    // A click that does not bubble never reaches the link around its target.
+    let bubbles = flag(vm, event, BUBBLES);
+    let link = node
+        .and_then(|node| super::link_around(vm, node))
+        .filter(|link| bubbles || node == Some(*link));
     let canceled = match node {
-        Some(node) => super::with_activation(vm, node, |vm| fire(vm, target, event)),
+        Some(node) => super::with_activation(vm, node, false, |vm| fire(vm, target, event)),
         None => fire(vm, target, event),
     };
+    if !canceled {
+        super::follow_link(vm, link)?;
+    }
     Ok(Value::Bool(!canceled))
 }
 

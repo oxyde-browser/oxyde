@@ -90,20 +90,33 @@ pub(super) fn focus_target(doc: &Document, node: NodeId) -> Option<NodeId> {
     None
 }
 
-/// The control of the `<label>` element `label`.
+/// Whether a `<label>` can name `node` (HTML Standard §4.10.2).
+fn is_labelable(doc: &Document, node: NodeId) -> bool {
+    doc.element(node).is_some_and(|e| {
+        let hidden = || {
+            e.attr("type")
+                .is_some_and(|kind| kind.eq_ignore_ascii_case("hidden"))
+        };
+        [
+            "button", "meter", "output", "progress", "select", "textarea",
+        ]
+        .iter()
+        .any(|name| e.is_html(name))
+            || e.is_html("input") && !hidden()
+    })
+}
+
+/// The control of the `<label>` element `label`: the element that it names, if
+/// it is a control. LIMIT: not a custom element, even one made for forms.
 pub(crate) fn labeled_control(doc: &Document, label: NodeId) -> Option<NodeId> {
     match doc.element(label)?.attr("for") {
-        Some(id) => doc
-            .descendants(doc.root())
-            .find(|n| doc.element(*n).is_some_and(|e| e.attr("id") == Some(id))),
-        None => doc.descendants(label).find(|n| {
-            doc.element(*n).is_some_and(|e| {
-                matches!(
-                    e.name.as_str(),
-                    "input" | "select" | "textarea" | "button" | "meter" | "output" | "progress"
-                )
-            })
-        }),
+        Some(id) => {
+            let root = doc.ancestors(label).last()?;
+            doc.descendants(root)
+                .find(|n| doc.element(*n).is_some_and(|e| e.attr("id") == Some(id)))
+                .filter(|n| is_labelable(doc, *n))
+        }
+        None => doc.descendants(label).find(|n| is_labelable(doc, *n)),
     }
 }
 
@@ -645,7 +658,7 @@ pub(super) fn default_key(vm: &mut Vm, input: &crate::KeyInput<'_>) {
     let text_input = is_text_input(&h.doc, node);
     let activates = match name.as_str() {
         "button" => matches!(input.key, "Enter" | " "),
-        "a" => input.key == "Enter",
+        "a" | "area" => input.key == "Enter",
         "input" => !text_input && matches!(input.key, "Enter" | " "),
         _ => false,
     };
@@ -675,6 +688,11 @@ pub(super) fn default_key(vm: &mut Vm, input: &crate::KeyInput<'_>) {
     } else if name == "textarea" {
         edit_input(vm, node, input);
     } else if activates {
-        super::activate(vm, node, None, true);
+        let link = super::link_around(vm, node);
+        if !super::activate(vm, node, None, true)
+            && let Err(thrown) = super::follow_link(vm, link)
+        {
+            super::report(vm, &thrown);
+        }
     }
 }

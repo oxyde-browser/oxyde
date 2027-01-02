@@ -1340,7 +1340,7 @@
 
   // ---- location (HTML Standard §7.2.4) ----------------------------------------------------------------------------------------------------
   const here = () => parseUrl(locationHref());
-  const fireLater = (event) => startTimer(() => global.dispatchEvent(event), 0);
+  const fireLater = (event) => startTimer(() => fireTrusted(global, event), 0);
   // Changement de fragment : même document, événement `hashchange`.
   function setHash(value) {
     const before = locationHref();
@@ -1367,7 +1367,12 @@
         position++;
       }
       navigate(replace ? "replaceState" : "pushState", href);
+      fireTrusted(global, new global.PopStateEvent("popstate", { state: null }));
       fireLater(new global.HashChangeEvent("hashchange", { oldURL: before, newURL: href }));
+    } else {
+      // The same entry again, without its state.
+      sessionEntries[position].state = null;
+      fireTrusted(global, new global.PopStateEvent("popstate", { state: null }));
     }
     scrollToFragment();
   }
@@ -2631,7 +2636,7 @@
       keepPlace();
       position = Math.min(Math.max(position + delta, 0), sessionEntries.length - 1);
       const after = locationHref();
-      global.dispatchEvent(new global.PopStateEvent("popstate", { state: sessionEntries[position].state }));
+      fireTrusted(global, new global.PopStateEvent("popstate", { state: sessionEntries[position].state }));
       if (historyObject.scrollRestoration !== "manual") {
         const place = sessionEntries[position].place;
         if (place !== undefined) scrollWindow(...place);
@@ -2639,7 +2644,7 @@
       }
       const strip = (href) => href.replace(/#.*$/, "");
       if (before !== after && strip(before) === strip(after)) {
-        global.dispatchEvent(new global.HashChangeEvent("hashchange", { oldURL: before, newURL: after }));
+        fireTrusted(global, new global.HashChangeEvent("hashchange", { oldURL: before, newURL: after }));
       }
     },
   };
