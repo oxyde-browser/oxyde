@@ -246,7 +246,7 @@ impl Engine<'_> {
             let (left, right) = self.float_band(top, top + height, x, width);
             let state = breaker.state_mut();
             state.set_line_x(left - x);
-            state.set_line_max_advance((right - left).max(0.0));
+            state.set_line_max_advance((right - left).max(0.0) + crate::SLACK);
             let Some(data) = breaker.break_next() else {
                 break;
             };

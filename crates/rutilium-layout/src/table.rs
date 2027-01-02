@@ -21,7 +21,7 @@ use std::sync::Arc;
 use brookite::{BorderStyle, ComputedStyle, Display, Edges, Size, VerticalAlign};
 use rutilium_dom::NodeId;
 
-use crate::{BoxFragment, Engine, Fragment, OutOfFlow, Rect, Space, Width, edges_px, px};
+use crate::{BoxFragment, Engine, Fragment, OutOfFlow, Rect, Space, Width, edges_px, fitting, px};
 
 /// Nombre maximal de colonnes d'un tableau.
 const MAX_COLUMNS: usize = 1000;
@@ -504,7 +504,7 @@ impl Engine<'_> {
         };
         self.floats = outer_floats;
         self.out_of_flow.truncate(waiting);
-        let max = self.max_content_of(style, &children, unbounded).ceil();
+        let max = fitting(self.max_content_of(style, &children, unbounded));
         let min = self.min_content_of(node, style, &children).min(max);
         self.cell_sizes.insert(key, (min, max));
         (min, max)

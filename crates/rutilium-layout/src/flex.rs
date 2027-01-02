@@ -18,7 +18,7 @@ use brookite::{Alignment, ComputedStyle, FlexWrap, Overflow, Position, Size};
 use rutilium_dom::NodeId;
 
 use crate::{
-    BoxFragment, Engine, Fragment, OutOfFlow, Rect, Space, Width, edges_px, resolve_height,
+    BoxFragment, Engine, Fragment, OutOfFlow, Rect, Space, Width, edges_px, fitting, resolve_height,
 };
 
 /// Élément flexible en cours de mise en page.
@@ -657,7 +657,7 @@ impl Engine<'_> {
             self.out_of_flow.truncate(waiting);
             if row {
                 let widths = layout.layout.calculate_content_widths();
-                return (widths.max.ceil(), widths.min.ceil());
+                return (fitting(widths.max), fitting(widths.min));
             }
             let h = layout.layout.height();
             return (h, h);
@@ -816,12 +816,7 @@ impl Engine<'_> {
             let used_w = if row || cross.is_some() {
                 w
             } else {
-                layout
-                    .layout
-                    .calculate_content_widths()
-                    .max
-                    .ceil()
-                    .min(width)
+                fitting(layout.layout.calculate_content_widths().max).min(width)
             };
             let h = fixed_h.unwrap_or_else(|| layout.layout.height());
             item.fragment = Some(BoxFragment {
@@ -1004,7 +999,7 @@ impl Engine<'_> {
                     })
                     .collect();
                 if compressed.is_empty() {
-                    return t.layout.calculate_content_widths().min.ceil();
+                    return fitting(t.layout.calculate_content_widths().min);
                 }
                 let mut layout = (*t.layout).clone();
                 for inline in layout.inline_boxes_mut() {
@@ -1012,7 +1007,7 @@ impl Engine<'_> {
                         inline.width = *width;
                     }
                 }
-                layout.calculate_content_widths().min.ceil()
+                fitting(layout.calculate_content_widths().min)
             }
             Fragment::Box(b) => {
                 let margins = b.style.margin.left.resolve(0.0).unwrap_or(0.0)
