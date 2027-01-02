@@ -3921,6 +3921,44 @@ mod tests {
     }
 
     #[test]
+    fn the_text_of_an_image_that_failed_takes_its_place() {
+        let size = |doctype: &str, image: &str, given: Option<(f32, f32)>| {
+            let doc = rutilium_html::parse_document(&format!(
+                "{doctype}<style>div{{font:10px/20px monospace}}</style><div><img id=a {image}></div>"
+            ));
+            let viewport = Viewport {
+                width: 300.0,
+                height: 600.0,
+            };
+            let sheets = brookite::collect_style_elements(&doc);
+            let styles = brookite::compute_styles(&doc, &sheets, viewport);
+            let mut text = TextContext::new();
+            let tree = layout_document(&doc, &styles, &mut text, viewport, &|node| {
+                let image = doc.element(node).is_some_and(|el| el.is_html("img"));
+                given.filter(|_| image)
+            });
+            let found = rect(&doc, &tree, "a");
+            (found.w, found.h)
+        };
+        let failed = Some(MISSING_IMAGE);
+        let standard = "<!doctype html>";
+        let sized = "width=100 height=50 alt='some words'";
+        let (width, height) = size(standard, "alt='some words'", failed);
+        assert!(width > 20.0 && height > 19.0, "{width} {height}");
+        // The size that the page gives to the image is not that of its text.
+        assert_eq!(size(standard, sized, failed), (width, height));
+        // Out of a line, it is.
+        let block = format!("{sized} style='display:block'");
+        assert_eq!(size(standard, &block, failed), (100.0, 50.0));
+        // It stays as long as the image may come, or without a text.
+        assert_eq!(size(standard, sized, None), (100.0, 50.0));
+        let bare = "width=100 height=50 title=words";
+        assert_eq!(size(standard, bare, failed), (100.0, 50.0));
+        assert_eq!(size("", sized, failed), (100.0, 50.0));
+        assert_eq!(size(standard, "alt='some words'", None).0, 0.0);
+    }
+
+    #[test]
     fn min_and_max_width_may_be_those_of_the_content() {
         let width = |outer: &str, own: &str| {
             let (doc, tree) = layout(

@@ -1128,6 +1128,7 @@ fn computed_display(style: &ComputedStyle, item: bool) -> &'static str {
                 display_name(style.display)
             }
             _ if block => "block",
+            _ if style.replaced_inline => "inline",
             display => display_name(display),
         };
     };

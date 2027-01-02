@@ -670,6 +670,9 @@ pub struct ComputedStyle {
     pub grid_container: bool,
     /// `display: flow-root`: floats and margins stay inside the box.
     pub flow_root: bool,
+    /// `display: inline` of a replaced element (an image, a frame): it is laid
+    /// out as an inline block, which `display` says.
+    pub replaced_inline: bool,
     /// `grid-template-columns`
     pub grid_template_columns: Arc<TrackList<Size>>,
     /// `grid-template-rows`
@@ -849,6 +852,7 @@ impl ComputedStyle {
             flex_container: false,
             grid_container: false,
             flow_root: false,
+            replaced_inline: false,
             grid_template_columns: Arc::clone(&NO_TRACKS),
             grid_template_rows: Arc::clone(&NO_TRACKS),
             grid_auto_columns: Arc::clone(&NO_SIZES),
@@ -1375,6 +1379,7 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
             style.flex_container = from.flex_container;
             style.grid_container = from.grid_container;
             style.flow_root = from.flow_root;
+            style.replaced_inline = from.replaced_inline;
         }
         Longhand::Color => style.color = from.color,
         Longhand::BackgroundColor => style.background_color = from.background_color,
@@ -1661,12 +1666,13 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             style.flex_container = style.legacy_box || matches!(ident, "flex" | "inline-flex");
             style.grid_container = matches!(ident, "grid" | "inline-grid");
             style.flow_root = ident == "flow-root";
+            style.replaced_inline = ident == "-rutilium-replaced";
             style.display = match ident {
                 "none" => Display::None,
                 "block" | "flow-root" => Display::Block,
                 "inline" => Display::Inline,
                 "inline-block" | "inline-flex" | "inline-grid" | "inline-table"
-                | "-webkit-inline-box" => Display::InlineBlock,
+                | "-rutilium-replaced" | "-webkit-inline-box" => Display::InlineBlock,
                 "list-item" => Display::ListItem,
                 "flex" | "-webkit-box" => Display::Flex,
                 "grid" => Display::Grid,

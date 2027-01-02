@@ -87,9 +87,9 @@ th { text-align: center; }
 col { display: table-column; }
 colgroup { display: table-column-group; }
 
-img, button, input, select, textarea, video, canvas, iframe, object, embed, svg {
-  display: inline-block;
-}
+button, input, select, textarea { display: inline-block; }
+/* `inline`, laid out as an inline block. */
+img, video, canvas, iframe, object, embed, svg { display: -rutilium-replaced; }
 button, input, select, textarea {
   font-size: 13.333px;
   color: black;

@@ -2,14 +2,15 @@
 
 use std::sync::Arc;
 
-use brookite::{Display, Size, SizeKeyword};
+use brookite::{Display, Float, Overflow, Size, SizeKeyword};
 use rutilium_dom::QuirksMode;
 
 use crate::{Engine, MISSING_IMAGE};
 
 impl Engine<'_> {
     /// Notes the text of each image that failed, and makes its box that of an
-    /// element that holds this text: the size of the image does not apply.
+    /// element that holds this text. The size of the image only applies if it
+    /// is not in a line.
     ///
     /// An image without `alt` keeps its box if it has a width and a height. In
     /// quirks mode, one with an `alt` does too.
@@ -38,19 +39,31 @@ impl Engine<'_> {
             else {
                 continue;
             };
+            let text = text.to_owned();
+            let item = self
+                .doc
+                .flat_parent(node)
+                .and_then(|parent| self.style(parent))
+                .is_some_and(|parent| crate::holds_items(parent));
+            let inline = (style.replaced_inline || style.display == Display::Inline)
+                && style.float == Float::None
+                && !style.is_out_of_flow()
+                && !item;
             let sized = style.width != Size::Auto && style.height != Size::Auto;
             if sized && (quirks || alt.is_none()) {
                 continue;
             }
-            let text = text.to_owned();
             let mut shown = (**style).clone();
-            (shown.width, shown.height) = (Size::Auto, Size::Auto);
-            shown.width_keyword = SizeKeyword::None;
-            shown.aspect_ratio = None;
-            (shown.flex_container, shown.grid_container) = (false, false);
-            if shown.display == Display::Inline {
+            if inline {
+                (shown.width, shown.height) = (Size::Auto, Size::Auto);
+                shown.width_keyword = SizeKeyword::None;
+                shown.aspect_ratio = None;
                 shown.display = Display::InlineBlock;
+            } else {
+                // The text does not go out of the box of the image.
+                (shown.overflow_x, shown.overflow_y) = (Overflow::Clip, Overflow::Clip);
             }
+            (shown.flex_container, shown.grid_container) = (false, false);
             self.limits.insert(node, Arc::new(shown));
             self.missing.insert(node, text);
         }
