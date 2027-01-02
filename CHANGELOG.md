@@ -295,6 +295,10 @@ of the version.
 
 ### Fixed
 
+- A frame of another site no longer sends the cookies of the user when it opens a `WebSocket` or an
+  `EventSource`: these connections take the cookies kept apart for the site of the page, like its other
+  requests. An `EventSource` that is redirected to another origin takes no cookie there unless the page
+  asks for it, says where it comes from, and each origin on the way must allow the page.
 - A click acts on the nearest thing that it can act on: a button with its own action, a box to check or the
   label of a field inside a link no longer also opens the link, and a link inside a label no longer checks
   the box. The click on a label reaches its field as a click of its own, which the scripts of many sites

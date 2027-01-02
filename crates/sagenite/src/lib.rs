@@ -35,11 +35,11 @@ use hyper::{Method, Request, StatusCode};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, RootCertStore};
-pub use stream::StreamEvent;
+pub use stream::{OpenResponse, StreamEvent};
 use tokio::net::TcpStream;
 use tokio_rustls::TlsConnector;
 pub use url::Url;
-pub use websocket::{SocketEvent, SocketHandle};
+pub use websocket::{SocketEvent, SocketHandle, SocketRequest};
 
 /// Nombre maximal de redirections suivies (même valeur que Chromium).
 const MAX_REDIRECTS: usize = 20;

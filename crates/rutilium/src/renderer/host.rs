@@ -318,9 +318,6 @@ impl SiteLock {
     /// another does, and it cannot follow the user from one to the next;
     /// nor does it see the cookies its site has as a page. Without a top
     /// site, it has none at all. This is the one place that decides it.
-    ///
-    /// LIMIT: the cookies sent when a frame opens a WebSocket do not
-    /// follow this rule yet.
     fn cookies(&self) -> CookieScope {
         match (&self.top, self.embedded) {
             (_, false) => CookieScope::User,
@@ -910,14 +907,17 @@ impl RemotePage {
             }
         };
         let sender = self.sender.clone();
-        self.sockets.apply(command, move |id| {
-            Box::new(move |event| {
-                // Le processus de rendu a pu disparaître entre-temps.
-                let _ = sender.send(&ToRenderer::Socket {
-                    id,
-                    news: event.into(),
-                });
-            })
+        let cookies = locked(&self.lock).cookies();
+        crate::network::with_cookie_scope(cookies, || {
+            self.sockets.apply(command, move |id| {
+                Box::new(move |event| {
+                    // Le processus de rendu a pu disparaître entre-temps.
+                    let _ = sender.send(&ToRenderer::Socket {
+                        id,
+                        news: event.into(),
+                    });
+                })
+            });
         });
     }
 

@@ -223,6 +223,10 @@ enum Call {
         url: String,
         document: String,
         protocols: Vec<String>,
+        /// No cookie goes along.
+        anonymous: bool,
+        /// The jar its cookies come from, as for [`Call::Cookies`].
+        partition: Option<String>,
     },
     SocketText {
         socket: u64,
@@ -250,7 +254,7 @@ ipc_enum!(Call {
     0 => Send(request),
     1 => Cookies { document, partition },
     2 => SetCookie { document, text, partition },
-    3 => SocketOpen { socket, url, document, protocols },
+    3 => SocketOpen { socket, url, document, protocols, anonymous, partition },
     4 => SocketText { socket, text },
     5 => SocketBinary { socket, bytes },
     6 => SocketClose { socket, code, reason },
@@ -339,13 +343,15 @@ fn cancel_stream(socket: u64) -> bool {
 /// est bien un flux d'événements, morceaux, puis fermeture (voir
 /// [`rutilium_content::SocketCommand`] pour le sens des codes).
 ///
-/// `credentials`: cookies go to another origin too, if it accepts them.
+/// `credentials`: whether cookies go to another origin too, if it accepts
+/// them. `cookies`: those the document takes part in.
 fn serve_stream(
     socket: u64,
     url: Url,
     document: Url,
     last_event_id: Option<String>,
-    credentials: bool,
+    credentials: rutilium_content::Credentials,
+    cookies: CookieScope,
 ) {
     let cancelled = Arc::new(AtomicBool::new(false));
     served_streams()
@@ -364,67 +370,81 @@ fn serve_stream(
                 cancel_stream(socket);
                 return announce(socket, close(1006, false));
             };
-            let cross_origin = url.origin() != document.origin();
-            let origin = document.origin().ascii_serialization();
-            let mut headers = vec![
-                ("accept".to_owned(), "text/event-stream".to_owned()),
-                ("cache-control".to_owned(), "no-cache".to_owned()),
-            ];
-            if let Some(last) = last_event_id {
-                headers.push(("last-event-id".to_owned(), last));
-            }
-            if cross_origin {
-                headers.push(("origin".to_owned(), origin.clone()));
-            }
-            let request = HttpRequest {
-                headers,
-                initiator: Some(document),
-                // LIMIT: a redirection to another origin gets the cookies
-                // that it may have as well.
-                anonymous: cross_origin && !credentials,
-                ..HttpRequest::get(&url)
+            let mut opened = None;
+            let mut broken = false;
+            let request = rutilium_content::FetchRequest {
+                id: 0,
+                url,
+                method: "GET".to_owned(),
+                // Those of the closure below are the browser's own: no
+                // server is asked beforehand whether it takes them.
+                headers: Vec::new(),
+                body: Vec::new(),
+                initiator: document,
+                mode: rutilium_content::FetchMode::Cors,
+                credentials,
+                redirect: rutilium_content::RedirectMode::Follow,
             };
-            let flag = Arc::clone(&cancelled);
-            client.stream(&request, &cancelled, &mut |event| match event {
-                StreamEvent::Head {
-                    status,
-                    headers,
-                    crossed,
-                    ..
-                } => {
-                    let header = |wanted: &str| {
-                        headers
-                            .iter()
-                            .find(|(name, _)| name.eq_ignore_ascii_case(wanted))
-                            .map(|(_, value)| value.as_str())
-                    };
-                    let event_stream = header("content-type").is_some_and(|kind| {
-                        kind.split(';')
-                            .next()
-                            .unwrap_or_default()
-                            .trim()
-                            .eq_ignore_ascii_case("text/event-stream")
-                    });
-                    // Une autre origine doit autoriser la lecture.
-                    // After a redirection through one, it is asked too.
-                    let allowed = !(cross_origin || crossed)
-                        || rutilium_content::origin_allowed(&headers, &origin, credentials).is_ok();
-                    if status == 200 && event_stream && allowed {
-                        announce(
-                            socket,
-                            SocketEvent::Open {
-                                protocol: String::new(),
-                            },
-                        );
-                    } else {
-                        // Refus définitif : le code d'état s'il dit
-                        // pourquoi, sinon une faute de protocole.
-                        flag.store(true, Ordering::Relaxed);
-                        cancel_stream(socket);
-                        let code = if status == 200 { 1002 } else { status };
-                        announce(socket, close(code, false));
-                    }
+            // The redirections are followed as those of `fetch`: each
+            // address gets the cookies and the `Origin` it has a right to,
+            // and must allow the page if the request left its origin.
+            let answer = rutilium_content::follow(&request, |step| {
+                if cancelled.load(Ordering::Relaxed) {
+                    return Err("nobody listens any more".to_owned());
                 }
+                let mut headers = vec![
+                    ("accept".to_owned(), "text/event-stream".to_owned()),
+                    ("cache-control".to_owned(), "no-cache".to_owned()),
+                ];
+                if let Some(last) = &last_event_id {
+                    headers.push(("last-event-id".to_owned(), last.clone()));
+                }
+                headers.extend(step.headers);
+                let sent = client.open(&HttpRequest {
+                    method: step.method,
+                    headers,
+                    body: step.body,
+                    initiator: Some(request.initiator.clone()),
+                    anonymous: cookies == CookieScope::Nothing || !step.with_cookies,
+                    partition: cookies.partition(),
+                    ..HttpRequest::get(&step.url)
+                });
+                let mut response = sent.map_err(|error| {
+                    broken = true;
+                    error.to_string()
+                })?;
+                let answer = rutilium_content::FetchResponse {
+                    url: step.url,
+                    status: response.status,
+                    headers: std::mem::take(&mut response.headers),
+                    body: Vec::new(),
+                    kind: rutilium_content::ResponseKind::Basic,
+                };
+                opened = Some(response);
+                Ok(answer)
+            });
+            let refused = match &answer {
+                Ok(answer) if answer.status == 200 && is_event_stream(&answer.headers) => None,
+                // Refus définitif : le code d'état s'il dit pourquoi, sinon
+                // une faute de protocole.
+                Ok(answer) if answer.status != 200 => Some(answer.status),
+                Err(_) if broken => Some(1006),
+                Ok(_) | Err(_) => Some(1002),
+            };
+            if cancelled.load(Ordering::Relaxed) {
+                return;
+            }
+            let Some(response) = opened.filter(|_| refused.is_none()) else {
+                cancel_stream(socket);
+                return announce(socket, close(refused.unwrap_or(1006), false));
+            };
+            announce(
+                socket,
+                SocketEvent::Open {
+                    protocol: String::new(),
+                },
+            );
+            client.read(response, &cancelled, &mut |event| match event {
                 StreamEvent::Chunk(bytes) => announce(socket, SocketEvent::Binary(bytes)),
                 StreamEvent::End => {
                     cancel_stream(socket);
@@ -440,6 +460,15 @@ fn serve_stream(
         cancel_stream(socket);
         announce(socket, close(1006, false));
     }
+}
+
+/// True if `headers` announce a stream of events.
+fn is_event_stream(headers: &[(String, String)]) -> bool {
+    headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("content-type"))
+        .and_then(|(_, value)| value.split(';').next())
+        .is_some_and(|kind| kind.trim().eq_ignore_ascii_case("text/event-stream"))
 }
 
 /// Dans le processus réseau : de quoi envoyer au navigateur les nouvelles
@@ -472,7 +501,13 @@ fn announce(socket: u64, event: SocketEvent) {
 }
 
 /// Ouvre la connexion WebSocket `socket` dans ce processus.
-fn serve_socket(socket: u64, url: &str, document: &str, protocols: &[String]) {
+fn serve_socket(
+    socket: u64,
+    url: &str,
+    document: &str,
+    protocols: Vec<String>,
+    cookies: CookieScope,
+) {
     let failed = || {
         announce(
             socket,
@@ -491,13 +526,18 @@ fn serve_socket(socket: u64, url: &str, document: &str, protocols: &[String]) {
         // Un flux d'événements, annoncé comme une connexion.
         // The list of protocols carries the last identifier received, then
         // `include` if the page asks for cookies.
-        let credentials = protocols.get(1).is_some_and(|word| word == "include");
+        let credentials = match protocols.get(1) {
+            Some(word) if word == "include" => rutilium_content::Credentials::Include,
+            _ => rutilium_content::Credentials::SameOrigin,
+        };
         return serve_stream(
             socket,
             url,
             document,
-            protocols.first().cloned(),
+            // Without one, `include` may still follow an empty one.
+            protocols.into_iter().next().filter(|last| !last.is_empty()),
             credentials,
+            cookies,
         );
     }
     if !matches!(url.scheme(), "ws" | "wss") {
@@ -508,9 +548,18 @@ fn serve_socket(socket: u64, url: &str, document: &str, protocols: &[String]) {
     let mut served = served_sockets()
         .lock()
         .unwrap_or_else(PoisonError::into_inner);
-    let handle = client.open_socket(&url, &document, protocols, move |event| {
-        announce(socket, event);
-    });
+    let handle = client.open_socket(
+        sagenite::SocketRequest {
+            url,
+            document,
+            protocols,
+            anonymous: cookies == CookieScope::Nothing,
+            partition: cookies.partition(),
+        },
+        move |event| {
+            announce(socket, event);
+        },
+    );
     served.insert(socket, handle);
 }
 
@@ -532,8 +581,11 @@ fn serve_here(call: Call) -> Answer {
             url,
             document,
             protocols,
+            anonymous,
+            partition,
         } => {
-            serve_socket(socket, &url, &document, &protocols);
+            let cookies = CookieScope::new(anonymous, partition);
+            serve_socket(socket, &url, &document, protocols, cookies);
             Answer::Done
         }
         Call::SocketText { socket, text } => {
@@ -903,6 +955,8 @@ pub(crate) fn open_socket(
             url: url.to_string(),
             document: document.to_string(),
             protocols: protocols.to_vec(),
+            anonymous: is_without_cookies(),
+            partition: cookie_partition(),
         })
     };
     if opened.is_err() {
@@ -931,6 +985,25 @@ pub(crate) enum CookieScope {
     Partition(String),
 }
 
+impl CookieScope {
+    /// The scope that a [`Call`] tells in two parts.
+    fn new(anonymous: bool, partition: Option<String>) -> Self {
+        match partition {
+            _ if anonymous => Self::Nothing,
+            Some(key) => Self::Partition(key),
+            None => Self::User,
+        }
+    }
+
+    /// The name of the jar kept apart, if it is one.
+    fn partition(&self) -> Option<String> {
+        match self {
+            Self::Partition(key) => Some(key.clone()),
+            Self::User | Self::Nothing => None,
+        }
+    }
+}
+
 thread_local! {
     /// The cookies of the document this thread serves (see
     /// [`set_cookie_scope`]).
@@ -945,6 +1018,15 @@ pub(crate) fn set_cookie_scope(scope: CookieScope) {
     COOKIES.with(|cookies| *cookies.borrow_mut() = scope);
 }
 
+/// Runs `act` with the cookies of `scope`, then gives the thread back those
+/// it had: for a thread that serves several documents in turn.
+pub(crate) fn with_cookie_scope<R>(scope: CookieScope, act: impl FnOnce() -> R) -> R {
+    let before = COOKIES.with(|cookies| cookies.replace(scope));
+    let result = act();
+    set_cookie_scope(before);
+    result
+}
+
 /// True if the requests of this thread go without cookies.
 pub(crate) fn is_without_cookies() -> bool {
     COOKIES.with(|cookies| *cookies.borrow() == CookieScope::Nothing)
@@ -952,10 +1034,7 @@ pub(crate) fn is_without_cookies() -> bool {
 
 /// The jar kept apart that the requests of this thread use, if any.
 pub(crate) fn cookie_partition() -> Option<String> {
-    COOKIES.with(|cookies| match &*cookies.borrow() {
-        CookieScope::Partition(key) => Some(key.clone()),
-        CookieScope::User | CookieScope::Nothing => None,
-    })
+    COOKIES.with(|cookies| cookies.borrow().partition())
 }
 
 /// Envoie une requête HTTP et suit ses redirections.
@@ -1252,6 +1331,153 @@ mod tests {
                 clean: false
             }
         );
+    }
+
+    /// Answers the first `count` requests it gets with what `answer` gives,
+    /// and hands the requests over.
+    fn answers(
+        count: usize,
+        answer: impl Fn(&str) -> String + Send + 'static,
+    ) -> (u16, mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = listener.local_addr().expect("address").port();
+        let (sender, requests) = mpsc::channel();
+        std::thread::spawn(move || {
+            for stream in listener.incoming().take(count) {
+                let mut stream = stream.expect("connection");
+                let mut request = Vec::new();
+                let mut byte = [0u8; 1];
+                while !request.ends_with(b"\r\n\r\n") {
+                    stream.read_exact(&mut byte).expect("request");
+                    request.push(byte[0]);
+                }
+                let request = String::from_utf8_lossy(&request).to_ascii_lowercase();
+                let head = answer(&request);
+                sender.send(request).expect("request");
+                stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 {head}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                        .as_bytes(),
+                    )
+                    .expect("answer");
+            }
+        });
+        (port, requests)
+    }
+
+    /// The first news of a stream opened at `url` by `document`.
+    fn first_news(url: &str, document: &Url, last: &[String]) -> SocketEvent {
+        let (sender, events) = mpsc::channel();
+        let url = Url::parse(url).expect("url");
+        let _stream = open_socket(&url, document, last, move |event| {
+            let _ = sender.send(event);
+        });
+        events
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("news")
+    }
+
+    fn opened() -> SocketEvent {
+        SocketEvent::Open {
+            protocol: String::new(),
+        }
+    }
+
+    #[test]
+    fn a_redirected_stream_takes_its_cookies_to_its_own_origin_only() {
+        const STREAM: &str = "200 OK\r\nContent-Type: text/event-stream";
+        // Cookies do not tell the ports of a host apart; origins do.
+        let (other, seen) = answers(4, |request| {
+            let allowed = if request.starts_with("get /closed") {
+                ""
+            } else if request.starts_with("get /named") {
+                "\r\nAccess-Control-Allow-Credentials: true\r\nAccess-Control-Allow-Origin: "
+            } else {
+                "\r\nAccess-Control-Allow-Origin: *"
+            };
+            let origin = request
+                .lines()
+                .find_map(|line| line.strip_prefix("origin: "))
+                .filter(|_| allowed.ends_with(": "))
+                .unwrap_or_default();
+            format!("{STREAM}{allowed}{origin}")
+        });
+        let (own, asked) = answers(4, move |request| {
+            let path = request.split(' ').nth(1).unwrap_or_default();
+            format!("302 Found\r\nLocation: http://127.0.0.1:{other}{path}")
+        });
+        let document = Url::parse(&format!("http://127.0.0.1:{own}/page")).expect("url");
+        client()
+            .expect("client")
+            .set_cookie_from_script_in(None, &document, "flux=1");
+        let address = |path: &str| format!("http://127.0.0.1:{own}{path}");
+        let include = [String::new(), "include".to_owned()];
+        let origin = format!("origin: http://127.0.0.1:{own}\r\n");
+        let next = |requests: &mpsc::Receiver<String>| {
+            requests
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .expect("request")
+        };
+
+        assert_eq!(first_news(&address("/any"), &document, &[]), opened());
+        let first = next(&asked);
+        assert!(first.contains("flux=1"), "{first}");
+        assert!(!first.contains("origin: "), "{first}");
+        let second = next(&seen);
+        assert!(!second.contains("cookie: "), "{second}");
+        assert!(second.contains(&origin), "{second}");
+        // No identifier was received yet: none is sent, not even an empty one.
+        assert!(!second.contains("last-event-id"), "{second}");
+
+        // Where the page asks for them, they go along, and then the other
+        // origin must name the page.
+        assert!(matches!(
+            first_news(&address("/any"), &document, &include),
+            SocketEvent::Close { code: 1002, .. }
+        ));
+        next(&asked);
+        let second = next(&seen);
+        assert!(second.contains("flux=1"), "{second}");
+        assert!(!second.contains("last-event-id"), "{second}");
+        assert_eq!(
+            first_news(&address("/named"), &document, &include),
+            opened()
+        );
+        next(&asked);
+        next(&seen);
+
+        // An origin that does not allow the page is not read.
+        assert!(matches!(
+            first_news(&address("/closed"), &document, &[]),
+            SocketEvent::Close { code: 1002, .. }
+        ));
+    }
+
+    #[test]
+    fn a_stream_has_the_cookies_of_its_document() {
+        let (port, seen) = answers(3, |_| {
+            "200 OK\r\nContent-Type: text/event-stream".to_owned()
+        });
+        let document = Url::parse(&format!("http://127.0.0.1:{port}/page")).expect("url");
+        let client = client().expect("client");
+        client.set_cookie_from_script_in(None, &document, "whose=user");
+        client.set_cookie_from_script_in(Some("top.test"), &document, "whose=frame");
+        let asked = |scope: CookieScope| {
+            let news = with_cookie_scope(scope, || first_news(document.as_str(), &document, &[]));
+            assert_eq!(news, opened());
+            seen.recv_timeout(std::time::Duration::from_secs(10))
+                .expect("request")
+        };
+        assert!(asked(CookieScope::User).contains("whose=user"));
+        let frame = asked(CookieScope::Partition("top.test".to_owned()));
+        assert!(frame.contains("whose=frame") && !frame.contains("whose=user"));
+        assert!(!asked(CookieScope::Nothing).contains("cookie: "));
+        // The thread has its own again.
+        assert!(!is_without_cookies() && cookie_partition().is_none());
     }
 
     #[test]
