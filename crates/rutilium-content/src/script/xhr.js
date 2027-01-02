@@ -3,11 +3,13 @@
 // avec le `fetch` d'origine : une page qui remplace `window.fetch` ne change
 // pas le comportement de `XMLHttpRequest`.
 //
-// LIMITES CONNUES : pas de requête synchrone ; pas d'événements de
-// progression intermédiaires ; `withCredentials` est sans effet (pas de
+// `fetchNow` waits for the answer: it serves synchronous requests, whose page
+// is blocked as in other browsers.
+//
+// LIMITES CONNUES : pas d'événements de progression intermédiaires ; `withCredentials` est sans effet (pas de
 // cookies) ; `responseText` reste lisible quel que soit `responseType` ;
 // le texte est lu en UTF-8 sauf encodage annoncé par l'en-tête.
-(function (fetch) {
+(function (fetch, fetchNow) {
   "use strict";
   const EventTargetBase = EventTarget;
   const EventCtor = Event;
@@ -42,6 +44,10 @@
   function invalidState(message) {
     return new Error("InvalidStateError: " + message);
   }
+  const Exception = DOMException;
+  const Decoder = TextDecoder;
+  // A page cannot ask for a type or a time limit with a synchronous request.
+  const inWindow = () => typeof document === "object";
 
   class XMLHttpRequest extends EventTargetBase {
     #method = "GET";
@@ -55,6 +61,7 @@
     // Change à chaque `open()` ou `abort()` : une réponse d'une requête
     // précédente est alors ignorée.
     #generation = 0;
+    #waits = false;
 
     readyState = UNSENT;
     status = 0;
@@ -72,9 +79,11 @@
       if (arguments.length < 2) {
         throw new TypeError("XMLHttpRequest.open: the method and the address are required");
       }
-      if (async === false) {
-        throw new Error("InvalidAccessError: synchronous requests are not supported");
+      const waits = !async;
+      if (waits && inWindow() && (this.timeout !== 0 || this.responseType !== "")) {
+        throw new Exception("a synchronous request has no timeout nor type", "InvalidAccessError");
       }
+      this.#waits = waits;
       this.#generation++;
       stopTimer(this.#timer);
       this.#method = String(method);
@@ -108,6 +117,10 @@
       const init = { method: this.#method, headers: this.#headers };
       const bodiless = /^(GET|HEAD)$/i.test(this.#method);
       if (body !== null && body !== undefined && !bodiless) init.body = body;
+      if (this.#waits) {
+        this.#sendNow(init);
+        return;
+      }
       this.#fire("loadstart");
       if (!current()) return;
       if (this.timeout > 0) {
@@ -121,12 +134,7 @@
       fetch(this.#url, init)
         .then((response) => {
           if (!current()) return undefined;
-          this.status = response.status;
-          this.statusText = response.statusText;
-          this.responseURL = response.url;
-          const headers = [];
-          response.headers.forEach((value, name) => headers.push([name, value]));
-          this.#responseHeaders = headers;
+          this.#head(response);
           this.#state(HEADERS_RECEIVED);
           const kind = this.responseType;
           if (kind === "arraybuffer" || kind === "blob") {
@@ -144,26 +152,64 @@
             if (!current()) return;
             this.#state(LOADING);
             if (!current()) return;
-            this.responseText = text;
-            if (kind === "json") {
-              try {
-                this.response = parseJSON(text);
-              } catch {
-                this.response = null;
-              }
-            } else if (kind === "document") {
-              this.responseXML = parseDocument(text, mime, true);
-              this.response = this.responseXML;
-            } else {
-              this.response = text;
-              this.responseXML = parseDocument(text, mime, false);
-            }
+            this.#read(text, mime);
             this.#finish("load");
           });
         })
         .catch(() => {
           if (current()) this.#finish("error");
         });
+    }
+
+    // The only events are the last `readystatechange`, `load` and `loadend`.
+    #sendNow(init) {
+      let answer;
+      try {
+        answer = fetchNow(this.#url, init);
+      } catch (thrown) {
+        this.#sent = false;
+        this.readyState = DONE;
+        throw new Exception("the request failed: " + (thrown?.message ?? thrown), "NetworkError");
+      }
+      this.#head(answer);
+      const kind = this.responseType;
+      if (kind === "arraybuffer") {
+        this.response = answer.bytes.buffer;
+      } else if (kind === "blob") {
+        const type = answer.headers.get("content-type") ?? "";
+        this.response = new Blob([answer.bytes], { type });
+      } else {
+        const mime = this.#mime ?? answer.headers.get("content-type") ?? "";
+        this.#read(new Decoder().decode(answer.bytes), mime);
+      }
+      this.#finish("load");
+    }
+
+    #head(response) {
+      this.status = response.status;
+      this.statusText = response.statusText;
+      this.responseURL = response.url;
+      const headers = [];
+      response.headers.forEach((value, name) => headers.push([name, value]));
+      this.#responseHeaders = headers;
+    }
+
+    #read(text, mime) {
+      const kind = this.responseType;
+      this.responseText = text;
+      if (kind === "json") {
+        try {
+          this.response = parseJSON(text);
+        } catch {
+          this.response = null;
+        }
+      } else if (kind === "document") {
+        this.responseXML = parseDocument(text, mime, true);
+        this.response = this.responseXML;
+      } else {
+        this.response = text;
+        this.responseXML = parseDocument(text, mime, false);
+      }
     }
 
     abort() {

@@ -12,6 +12,8 @@ of the version.
 
 ### Added
 
+- Synchronous requests: `XMLHttpRequest` with `open(method, url, false)`, which was refused and left blank
+  the pages that rely on it.
 - `safe` and `unsafe` alignments (`justify-content: safe center`), and `first baseline` and
   `last baseline`: these declarations were ignored.
 - `@import` in style sheets, with its layer, its `supports()` and its media conditions.

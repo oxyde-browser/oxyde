@@ -7,6 +7,7 @@
 //   blobUrlPut(adresse, octets, type) -> faux si le registre est plein ;
 //   blobUrlGet(adresse)    -> [octets, type], ou null ;
 //   blobUrlDelete(adresse).
+// `nativeFetchNow` is the `fetch` of the engine that waits for the answer.
 //
 // Les octets voyagent entre le moteur et ce script sous forme de « chaînes
 // binaires » : un caractère de code 0 à 255 par octet.
@@ -16,7 +17,7 @@
 // l'adresse ; les requêtes ne sont pas mises en cache ; `Request.signal`
 // n'interrompt pas une requête déjà partie ; une adresse `blob:` ne se lit
 // que par `fetch`, `XMLHttpRequest` et `Worker` (pas par `<img src>`).
-(function (nativeFetch, blobUrlPut, blobUrlGet, blobUrlDelete) {
+(function (nativeFetch, blobUrlPut, blobUrlGet, blobUrlDelete, nativeFetchNow) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -528,5 +529,25 @@
       answered.then(resolve, reject);
     });
   }
-  return fetch;
+
+  // For a synchronous `XMLHttpRequest`: the answer itself, or an exception.
+  function fetchNow(input, init) {
+    const request = new Request(input, init);
+    const headers = new global.Headers();
+    if (request.url.startsWith("blob:")) {
+      const found = request.method === "GET" ? blobUrlGet(request.url) : null;
+      if (found === null) throw new TypeError("blob: address unknown or revoked");
+      if (found[1] !== "") headers.append("content-type", found[1]);
+      headers.append("content-length", String(found[0].length));
+      return { status: 200, statusText: "OK", url: request.url, headers, bytes: fromBinary(found[0]) };
+    }
+    const body = bodyOf(request);
+    const options = { method: request.method, headers: [...request.headers] };
+    if (body.bytes !== null) options.binaryBody = toBinary(body.bytes);
+    const raw = nativeFetchNow(request.url, options);
+    raw.headers.forEach((value, name) => headers.append(name, value));
+    const bytes = fromBinary(raw.binary());
+    return { status: raw.status, statusText: raw.statusText, url: raw.url, headers, bytes };
+  }
+  return { fetch, fetchNow };
 })
