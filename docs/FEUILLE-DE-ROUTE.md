@@ -891,7 +891,7 @@ the page display, can one sign in, can one perform the main action?
       Limitations: left-to-right text only, without `letterSpacing` or color glyphs; no
       shadows, filters or layers; `isPointInStroke` returns false; no conic gradient; a
       radial gradient with a non-zero start circle is approximated; a pattern always repeats
-      in both directions; neither video nor SVG image as a source; neither WebGL nor
+      in both directions; neither video nor SVG image as a source; no
       `bitmaprenderer`; an `OffscreenCanvas` cannot be passed to a worker; PNG only as
       output; colors in 8-bit sRGB. Not tried by hand in the window.
 - [x] `postMessage` between windows (a page, its frames, their parent): the event carries
@@ -949,8 +949,8 @@ the page display, can one sign in, can one perform the main action?
       `WebSocket` connections.
       Limitations: `withCredentials` has no effect; the reconnection delay does not grow
       after repeated failures; each stream occupies a thread of the network service; only
-      `gzip` and `deflate` are decompressed as a stream; `fetch` still does not read its
-      responses as a stream (`Response.body` stays `null`); as for `WebSocket`, no end-to-end
+      `gzip` and `deflate` are decompressed as a stream; `Response.body` of `fetch` gives its
+      pieces once the whole response has come; as for `WebSocket`, no end-to-end
       test between processes and no trial on a real site.
 - [x] Public suffix list (publicsuffix.org, version of 14 November 2026, ICANN and private
       sections, embedded in `sagenite`): it sets the registrable domain of a host, hence the
@@ -1312,7 +1312,17 @@ End of milestone 7: the screens of the mock-up that are missing.
 - [ ] `<audio>` and `<video>`: MP4 and WebM containers, AV1 and VP9 (Rust decoders), H.264
       through the Windows decoder, AAC and Opus, subtitles, full screen.
 - [ ] Web Audio; `MediaSource` (adaptive playback); capture (`getUserMedia`).
-- [ ] WebGL, then WebGPU.
+- [x] WebGL 1 and 2 (`crates/rutilium-webgl`): drawn by the processor, in Rust, inside the process
+      of the page, which gets no access to the graphics card; the same code will serve the mobile
+      version. Fifteen scenes of three.js r148 (shadows, reflections, skinning, morphing, instancing,
+      transparency, render targets) match Chromium: 0.01 to 1.1 levels of difference per component on
+      average, on outlines mostly. Replayed home page of GitHub: the character shows and looks at the
+      mouse, at 22 frames a second on four cores without a graphics card, of which 21 ms a frame for
+      WebGL.
+      Limitations: no compressed textures; a video uploads as one transparent pixel; all the images of
+      a framebuffer have the same size; a shader that runs too long loses its context; each frame of a
+      canvas lays the whole page out again. The Khronos conformance tests have not been run.
+- [ ] WebGPU.
 - [ ] WebRTC.
 - [ ] Protected content (EME): to be decided, there is no free module.
 

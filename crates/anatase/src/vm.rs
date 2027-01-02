@@ -1010,7 +1010,7 @@ impl Vm {
     ///
     /// # Errors
     /// `RangeError` que le script ne peut pas rattraper, comme pour le bytecode.
-    pub(crate) fn tick(&mut self, steps: u64) -> JsResult<()> {
+    pub fn tick(&mut self, steps: u64) -> JsResult<()> {
         if self.spend(steps) {
             return Ok(());
         }

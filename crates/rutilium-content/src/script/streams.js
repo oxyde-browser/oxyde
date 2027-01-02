@@ -5,7 +5,10 @@
 // LIMITES CONNUES : pas de flux d'octets (`type: "bytes"`, lecteurs BYOB) ;
 // pas de contre-pression (les stratégies de file sont acceptées et ignorées,
 // `desiredSize` vaut 1 tant que le flux est ouvert) ; `pipeTo` ignore ses
-// options ; `Response.body` n'est pas un flux.
+// options.
+//
+// Gives `isDisturbed(stream)`: whether something was read from the stream, or
+// it was cancelled; undefined if it is not a `ReadableStream`.
 (function () {
   "use strict";
   const global = globalThis;
@@ -96,6 +99,7 @@
     read() {
       const state = this.#state;
       if (state === null) return Promise.reject(new TypeError("ReadableStream: reader released"));
+      state.disturbed = true;
       if (state.queue.length > 0) {
         const value = state.queue.shift();
         if (state.closing && state.queue.length === 0) finish(state);
@@ -120,6 +124,7 @@
     }
   }
   function cancel(state, reason) {
+    state.disturbed = true;
     if (state.status !== "readable") return Promise.resolve(undefined);
     state.queue.length = 0;
     finish(state);
@@ -133,7 +138,7 @@
       if (source.type !== undefined) throw new RangeError("ReadableStream: byte streams are not supported");
       const state = {
         source, queue: [], waiting: [], status: "readable", closing: false, locked: false,
-        pulling: false, reason: undefined, closed: deferred(), controller: null,
+        disturbed: false, pulling: false, reason: undefined, closed: deferred(), controller: null,
       };
       state.controller = new ReadableStreamDefaultController(state);
       readable.set(this, state);
@@ -387,4 +392,5 @@
     size(chunk) { return chunk?.byteLength; }
   }
   expose("ByteLengthQueuingStrategy", ByteLengthQueuingStrategy);
+  return (stream) => readable.get(stream)?.disturbed;
 })();
