@@ -59,6 +59,8 @@ of the version.
   inline block by that of a block over it; a `z-index` counts through a positioned box that has none;
   a menu or a dialog in `position: fixed` stays under what covers the box it is written in, and is as
   translucent as that box. Clicks follow the same order.
+- Faster pages with many shadowed or blurred gradients of the same look: the picture of the blur is
+  made once for all.
 - The pointer reaches what is painted under it: a sticky header that has moved with the scrolling, a
   box above another one (`z-index`), the element that owns a `::before` or `::after`. It goes through
   hidden boxes and those with `pointer-events: none`. Scripts see sticky boxes where they are, and

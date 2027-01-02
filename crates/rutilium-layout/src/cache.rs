@@ -16,14 +16,16 @@
 //! The same memory serves within one layout, where flex, grid and
 //! shrink-to-fit containers lay their content out several times.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use brookite::{ComputedStyle, Display, PseudoElement, StyleMap, Viewport};
+use brookite::{ComputedStyle, Display, Overflow, PseudoElement, StyleMap, Viewport};
 use rutilium_dom::{Change, Document, NodeId};
 use rutilium_text::TextContext;
 
 use crate::margins::Margins;
+use crate::window::{body_of, window_overflow};
 use crate::{
     BoxFragment, Engine, GridTracks, IntrinsicSize, LayoutTree, MAX_DEPTH, MAX_SHRINK_DEPTH,
     OutOfFlow, Space, Width,
@@ -107,6 +109,16 @@ pub struct LayoutCache {
     /// The last layout, and whether the document still gives the very same.
     last: Option<LayoutTree>,
     unchanged: bool,
+    /// The last answer of [`window_overflow`]: what it was asked for, and
+    /// the styles and the `overflow` it gave.
+    window: Option<Window>,
+}
+
+/// See [`LayoutCache::window_overflow`].
+struct Window {
+    asked: (StyleMap, Option<NodeId>),
+    styles: StyleMap,
+    overflow: (Overflow, Overflow),
 }
 
 impl std::fmt::Debug for LayoutCache {
@@ -126,6 +138,33 @@ impl LayoutCache {
         self.generated_base = 0;
         self.last = None;
         self.unchanged = false;
+    }
+
+    /// [`window_overflow`], kept as long as the styles are the same ones: they
+    /// are copied when the page gives its `overflow` to the window, and the
+    /// copy would pass for a change.
+    pub fn window_overflow<'a>(
+        &mut self,
+        doc: &Document,
+        styles: &'a StyleMap,
+    ) -> ((Overflow, Overflow), Cow<'a, StyleMap>) {
+        let body = body_of(doc);
+        if let Some(known) = &self.window
+            && known.asked.1 == body
+            && known.asked.0.is_same(styles)
+        {
+            return (known.overflow, Cow::Owned(known.styles.clone()));
+        }
+        let (overflow, found) = window_overflow(doc, styles);
+        self.window = match &found {
+            Cow::Owned(copied) => Some(Window {
+                asked: (styles.clone(), body),
+                styles: copied.clone(),
+                overflow,
+            }),
+            Cow::Borrowed(_) => None,
+        };
+        (overflow, found)
     }
 
     /// Index of the first node of generated content in the copy of a
