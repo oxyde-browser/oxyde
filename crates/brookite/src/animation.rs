@@ -479,6 +479,7 @@ fn all_longhands() -> Vec<Longhand> {
         Longhand::VerticalAlign,
         Longhand::AspectRatio,
         Longhand::Transform,
+        Longhand::Filter,
         Longhand::Translate,
         Longhand::Rotate,
         Longhand::Scale,
@@ -654,6 +655,69 @@ fn lerp_transform(a: Option<&Functions>, b: Option<&Functions>, t: f32) -> Optio
         *slot = lerp(*x, *y, t);
     }
     Some(vec![TransformFunction::Matrix(out)].into())
+}
+
+type Filters = [crate::filter::Filter<f32>];
+
+/// `filter` between `a` and `b`; `None` if the two lists do not hold the same
+/// functions in the same order. `none` stands for functions without effect.
+#[expect(clippy::option_option, reason = "`none` is a value of the property")]
+fn lerp_filter(a: Option<&Filters>, b: Option<&Filters>, t: f32) -> Option<Option<Arc<Filters>>> {
+    use crate::filter::Filter;
+    let neutral = |function: &Filter<f32>| match function {
+        Filter::Blur(_) => Filter::Blur(0.0),
+        Filter::Amount(kind, _) => Filter::Amount(*kind, kind.neutral()),
+        Filter::HueRotate(_) => Filter::HueRotate(0.0),
+        Filter::DropShadow { .. } => Filter::DropShadow {
+            dx: 0.0,
+            dy: 0.0,
+            blur: 0.0,
+            color: Some(Color::TRANSPARENT),
+        },
+        Filter::Reference(_) => function.clone(),
+    };
+    if a.is_none() && b.is_none() {
+        return Some(None);
+    }
+    // The shorter list is completed with functions that change nothing.
+    let mut a = a.map_or_else(Vec::new, <[_]>::to_vec);
+    let mut b = b.map_or_else(Vec::new, <[_]>::to_vec);
+    a.extend(b.iter().skip(a.len()).map(neutral).collect::<Vec<_>>());
+    b.extend(a.iter().skip(b.len()).map(neutral).collect::<Vec<_>>());
+    let between = |(x, y): (&Filter<f32>, &Filter<f32>)| {
+        Some(match (x.clone(), y.clone()) {
+            (Filter::Blur(x), Filter::Blur(y)) => Filter::Blur(lerp(x, y, t).max(0.0)),
+            (Filter::Amount(kind, x), Filter::Amount(other, y)) if kind == other => {
+                Filter::Amount(kind, lerp(x, y, t).max(0.0))
+            }
+            (Filter::HueRotate(x), Filter::HueRotate(y)) => Filter::HueRotate(lerp(x, y, t)),
+            (
+                Filter::DropShadow {
+                    dx,
+                    dy,
+                    blur,
+                    color: Some(color),
+                },
+                Filter::DropShadow {
+                    dx: to_dx,
+                    dy: to_dy,
+                    blur: to_blur,
+                    color: Some(to_color),
+                },
+            ) => Filter::DropShadow {
+                dx: lerp(dx, to_dx, t),
+                dy: lerp(dy, to_dy, t),
+                blur: lerp(blur, to_blur, t).max(0.0),
+                color: Some(lerp_color(color, to_color, t)),
+            },
+            _ => return None,
+        })
+    };
+    a.iter()
+        .zip(&b)
+        .map(between)
+        .collect::<Option<Arc<Filters>>>()
+        .map(Some)
 }
 
 /// Écrit dans `out` la valeur de `property` interpolée entre `from` et `to`
@@ -832,6 +896,10 @@ fn interpolate(
         Longhand::Transform => {
             out.transform = lerp_transform(from.transform.as_deref(), to.transform.as_deref(), t);
         }
+        Longhand::Filter => match lerp_filter(from.filter.as_deref(), to.filter.as_deref(), t) {
+            Some(filter) => out.filter = filter,
+            None => discrete(out),
+        },
         Longhand::Translate => out.translate = lerp_single(from.translate, to.translate, t),
         Longhand::Rotate => out.rotate = lerp_single(from.rotate, to.rotate, t),
         Longhand::Scale => out.scale = lerp_single(from.scale, to.scale, t),
@@ -2073,5 +2141,20 @@ mod tests {
             ..spec
         };
         assert!(animator.add_script_animation(node, &bad, 0.0).is_err());
+    }
+
+    #[test]
+    fn the_shorter_list_of_filters_is_completed() {
+        use crate::filter::{Filter, FilterKind};
+        let short: Arc<Filters> = Arc::from([Filter::Blur(2.0)]);
+        let long: Arc<Filters> =
+            Arc::from([Filter::Blur(4.0), Filter::Amount(FilterKind::Invert, 1.0)]);
+        let half = [Filter::Blur(3.0), Filter::Amount(FilterKind::Invert, 0.5)];
+        for (from, to) in [(&short, &long), (&long, &short)] {
+            let between = lerp_filter(Some(from), Some(to), 0.5);
+            assert_eq!(between.flatten().as_deref(), Some(&half[..]));
+        }
+        let other: Arc<Filters> = Arc::from([Filter::HueRotate(1.0)]);
+        assert_eq!(lerp_filter(Some(&short), Some(&other), 0.5), None);
     }
 }

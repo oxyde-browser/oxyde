@@ -11,7 +11,7 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use brookite::{Color, Viewport};
 use rutilium_compositor::{ROOT_SCROLLER, ScrollTree};
@@ -29,6 +29,7 @@ use super::protocol::{
     SocketOrder, ToRenderer, pack_modifiers,
 };
 use crate::lang::tr;
+use crate::late::LivePage;
 use crate::loader::{self, LoadError};
 use crate::network::CookieScope;
 
@@ -1817,17 +1818,27 @@ pub(crate) fn is_remote(url: &Url) -> bool {
     matches!(url.scheme(), "http" | "https" | "file" | "data") || url.as_str() == "about:crash"
 }
 
+/// A page of this process looks that often whether what it waits for has
+/// arrived.
+const LOOK_EVERY: Duration = Duration::from_millis(16);
+
 /// Page d'un onglet.
 #[derive(Debug)]
 pub(crate) enum PageHost {
     /// Dans ce processus : pages internes, mode mono-processus, tests.
-    Local(Box<Page>),
+    Local(Box<LivePage>),
     /// Dans un processus de rendu.
     Remote(Box<RemotePage>),
 }
 
 impl From<Page> for PageHost {
     fn from(page: Page) -> Self {
+        Self::Local(Box::new(page.into()))
+    }
+}
+
+impl From<LivePage> for PageHost {
+    fn from(page: LivePage) -> Self {
         Self::Local(Box::new(page))
     }
 }
@@ -1885,7 +1896,7 @@ impl PageHost {
             Self::Local(page) => {
                 let redraw = page.tick(now);
                 loader::report_console(page);
-                loader::load_late_resources(page) || redraw
+                page.bring() || redraw
             }
             Self::Remote(page) => page.pump(),
         }
@@ -1893,7 +1904,11 @@ impl PageHost {
 
     pub(crate) fn next_wake(&mut self) -> Option<Instant> {
         match self {
-            Self::Local(page) => page.next_wake(),
+            // Nothing wakes the window when a resource of the page arrives.
+            Self::Local(page) => {
+                let looked = page.waits().then(|| Instant::now() + LOOK_EVERY);
+                page.next_wake().into_iter().chain(looked).min()
+            }
             // Le processus de rendu tient ses propres minuteurs et réveille
             // le navigateur quand il a une image.
             Self::Remote(_) => None,

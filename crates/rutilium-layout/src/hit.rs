@@ -66,7 +66,7 @@ pub fn hits(
 
 /// True if the box is painted in the layer of the positioned boxes of the
 /// stacking context around it, and not at its place in the flow: it is
-/// positioned or transformed (even if nothing moves), or it is an item of a
+/// positioned, filtered or transformed (even if nothing moves), or it is an item of a
 /// flex or grid container with a `z-index`.
 #[must_use]
 pub fn stacks(b: &BoxFragment) -> bool {
@@ -75,7 +75,10 @@ pub fn stacks(b: &BoxFragment) -> bool {
             .transform_matrix(b.border_box.w, b.border_box.h)
             .is_some()
     };
-    b.style.is_positioned() || b.style.is_stacked_item() || transformed()
+    b.style.is_positioned()
+        || b.style.is_stacked_item()
+        || b.style.filter.is_some()
+        || transformed()
 }
 
 /// What is painted at its place in the flow, in one order for the whole
