@@ -387,6 +387,10 @@ of the version.
   an error, as the standard asks. The page froze for good.
 - The background images of `@media` rules are chosen for the width of the window from the start: those
   of a narrow screen were downloaded first, whatever the window, and the others came after them.
+- A line break in the text of a flex or grid item stays in that text: the entries of the menu of
+  service-public.fr were cut into pieces set side by side.
+- An SVG picture that only has a `viewBox`, as wide as a container that fits its content, is 300 pixels
+  wide: the logo of service-public.fr did not show.
 
 ## 0.1.0-alpha.1 — unreleased
 

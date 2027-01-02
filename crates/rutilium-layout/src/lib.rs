@@ -1998,7 +1998,14 @@ impl Engine<'_> {
             // Their attributes are presentational hints.
             Some((300.0, 150.0, false))
         } else if element.name == "svg"
-            && let (Some(room), Some(ratio)) = (available, style.aspect_ratio)
+            && let Some(ratio) = style.aspect_ratio
+            // A percentage is not the room that is there, and where it has no
+            // meaning yet the picture counts for its default width.
+            && let Some(room) = if style.width == Size::Auto {
+                available
+            } else {
+                Some(300.0)
+            }
         {
             // A `viewBox` or `aspect-ratio` alone: a ratio without a size.
             Some((room, room / ratio, true))
@@ -3894,6 +3901,46 @@ mod tests {
             height("<textarea placeholder=hint></textarea>"),
             height("<textarea></textarea>")
         );
+    }
+
+    #[test]
+    fn a_line_break_stays_in_the_text_of_a_flex_or_grid_item() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;font:10px/20px sans-serif} .f{display:flex} .g{display:grid}
+               i{width:10px;height:10px}</style>
+             <div class=f id=row>one<br>two<i id=after></i></div>
+             <div class=g id=grid>one<br>two<wbr>three</div>
+             <div class=f id=hidden>one<br style='display:none'>two</div>
+             <div class=f id=two>one<i id=between></i><br>two</div>",
+            800.0,
+        );
+        // One item of two lines, then the next one on the same row.
+        assert_eq!(rect(&doc, &tree, "row").h, 40.0);
+        let after = rect(&doc, &tree, "after");
+        assert!(after.y == 0.0 && after.x > 0.0, "{after:?}");
+        assert_eq!(rect(&doc, &tree, "grid").h, 40.0);
+        assert_eq!(rect(&doc, &tree, "hidden").h, 20.0);
+        // The break opens the text that follows it.
+        assert_eq!(rect(&doc, &tree, "two").h, 40.0);
+    }
+
+    #[test]
+    fn a_picture_with_only_a_ratio_has_a_default_width() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0} svg{display:block;width:100%} .f{display:flex}</style>
+             <div class=f><div id=item><svg id=a viewBox='0 0 30 10'></svg></div></div>
+             <div style='width:120px'><svg id=b viewBox='0 0 30 10'></svg></div>
+             <div style='width:120px'><svg id=c style='width:auto' viewBox='0 0 30 10'></svg></div>",
+            800.0,
+        );
+        let size = |id: &str| {
+            let r = rect(&doc, &tree, id);
+            (r.w, r.h)
+        };
+        assert_eq!(rect(&doc, &tree, "item").w, 300.0);
+        assert_eq!(size("a"), (300.0, 100.0));
+        assert_eq!(size("b"), (120.0, 40.0));
+        assert_eq!(size("c"), (120.0, 40.0));
     }
 
     #[test]

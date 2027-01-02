@@ -1158,7 +1158,7 @@ impl Engine<'_> {
         };
         let anonymous = Arc::new(ComputedStyle::inherit_from(style));
         for child in children {
-            if self.doc.text(*child).is_some() {
+            if self.is_text_item(*child) {
                 text.push(*child);
                 continue;
             }

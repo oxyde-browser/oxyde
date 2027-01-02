@@ -454,6 +454,19 @@ impl Engine<'_> {
         (fragments, content_height.max(0.0))
     }
 
+    /// Whether `child`, in a flex or grid container, goes with the text around
+    /// it in one anonymous item: a line break is not a box.
+    pub(crate) fn is_text_item(&self, child: NodeId) -> bool {
+        self.doc.text(child).is_some()
+            || self
+                .doc
+                .element(child)
+                .is_some_and(|el| el.is_html("br") || el.is_html("wbr"))
+                && self
+                    .style(child)
+                    .is_some_and(|style| style.display != brookite::Display::None)
+    }
+
     /// Éléments flexibles de `children` : les éléments, et les suites de
     /// texte non vides, chacune dans un élément anonyme. Les boîtes hors flux
     /// sont mises en attente avec pour position statique l'origine du contenu.
@@ -513,7 +526,7 @@ impl Engine<'_> {
                         && !child.is_out_of_flow()
                 })
                 && !self.is_block_level(*child, depth);
-            if self.doc.text(*child).is_some() || goes_with_text {
+            if self.is_text_item(*child) || goes_with_text {
                 text.push(*child);
                 continue;
             }
