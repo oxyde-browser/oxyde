@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 pub use anatase::ConsoleMessage;
 pub use brookite::Viewport;
 use brookite::{Color, StyleMap, Stylesheet, parse_stylesheet};
-use rutilium_dom::{Document, NodeId};
+use rutilium_dom::{Change, Document, NodeId};
 pub use rutilium_html::encoding;
 use rutilium_layout::LayoutTree;
 use rutilium_paint::DisplayList;
@@ -543,6 +543,9 @@ pub(crate) struct LayoutEnv {
 struct SnapshotSheets {
     /// What the sheets were read from (see [`sheet_sources`]).
     key: u64,
+    /// Document and version at which that was true.
+    document: u64,
+    version: u64,
     sheets: std::sync::Arc<Vec<Stylesheet>>,
     /// The attributes those sheets, or the browser's own, may read.
     attributes: std::sync::Arc<HashSet<String>>,
@@ -644,6 +647,38 @@ fn is_sheet_off(doc: &Document, node: NodeId) -> bool {
     !doc.sheet_text(node).is_empty()
 }
 
+/// True if nothing that [`sheet_sources`] reads changed in `doc` since
+/// `version`. What it does not know counts as a change.
+fn same_sheet_sources(doc: &Document, version: u64) -> bool {
+    let source = |node: NodeId| {
+        doc.element(node)
+            .is_some_and(|el| brookite::is_style_element(el) || el.is_html("link"))
+    };
+    // The text of an element is that of everything inside.
+    let in_source = |node: NodeId| source(node) || doc.ancestors(node).any(source);
+    let holds_source = |top: NodeId| {
+        std::iter::once(top)
+            .chain(doc.descendants(top))
+            .any(|node| source(node) || doc.is_freed(node) || doc.shadow_root(node).is_some())
+    };
+    doc.changes_since(version).is_some_and(|mut changes| {
+        changes.all(|change| match change {
+            // A script that edits a sheet changes the state of its element.
+            Change::Attribute { node, .. } | Change::State(node) => !source(*node),
+            Change::Text(node) => !in_source(*node),
+            Change::Children {
+                parent,
+                added,
+                removed,
+                ..
+            } => {
+                !in_source(*parent) && !added.iter().chain(removed).any(|node| holds_source(*node))
+            }
+            Change::Shadow(_) => false,
+        })
+    })
+}
+
 /// The usable style sheets of `doc` and the attributes they read, parsed
 /// again only when the document names other sheets than at the last call:
 /// a script that reads geometry in a loop does not pay for parsing and
@@ -655,12 +690,17 @@ fn snapshot_sheets(
     std::sync::Arc<Vec<Stylesheet>>,
     std::sync::Arc<HashSet<String>>,
 ) {
-    let key = sheet_sources(doc, &env.base);
     let mut kept = env
         .snapshot
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(snapshot) = kept.as_ref().filter(|snapshot| snapshot.key == key) {
+    let (document, version) = (doc.identity(), doc.version());
+    let known = kept.as_ref().filter(|snapshot| {
+        snapshot.document == document && same_sheet_sources(doc, snapshot.version)
+    });
+    let key = known.map_or_else(|| sheet_sources(doc, &env.base), |snapshot| snapshot.key);
+    if let Some(snapshot) = kept.as_mut().filter(|snapshot| snapshot.key == key) {
+        (snapshot.document, snapshot.version) = (document, version);
         return (
             std::sync::Arc::clone(&snapshot.sheets),
             std::sync::Arc::clone(&snapshot.attributes),
@@ -677,6 +717,8 @@ fn snapshot_sheets(
         .collect();
     let snapshot = kept.insert(SnapshotSheets {
         key,
+        document,
+        version,
         sheets: std::sync::Arc::new(sheets),
         attributes: std::sync::Arc::new(attributes),
     });
@@ -1625,6 +1667,9 @@ pub struct Page {
     svg_images: HashMap<NodeId, (u64, Image)>,
     /// Images de fond et leur chargement.
     backgrounds: Backgrounds,
+    /// What their last search looked through: the document at a version,
+    /// its sheets and the window.
+    searched: Option<(u64, Vec<Stylesheet>, Viewport)>,
     /// Vrai une fois les styles calculés au moins une fois.
     styled: bool,
     /// Type MIME du document s'il est en XML ; `None` pour du HTML.
@@ -2307,6 +2352,7 @@ impl Page {
             embedded: false,
             sandbox: Sandbox::default(),
             backgrounds: Backgrounds::default(),
+            searched: None,
             styled: false,
             import_map: std::sync::Arc::new(import_map),
             modules: HashMap::new(),
@@ -2593,10 +2639,23 @@ impl Page {
         // calculés ; avant la première peinture, ils le sont ici.
         if !self.styled {
             let sheets = usable_sheets(&self.sheets);
-            let styles = self
-                .animations
-                .still_styles(&self.doc, &sheets, self.viewport);
-            self.backgrounds.discover(&self.doc, &styles, &self.base);
+            // Asked after each resource that arrives, most often for nothing.
+            let same = self
+                .searched
+                .as_ref()
+                .is_some_and(|(version, known, viewport)| {
+                    *version == self.doc.version()
+                        && *viewport == self.viewport
+                        && known.len() == sheets.len()
+                        && known.iter().zip(&sheets).all(|(a, b)| a.is_copy_of(b))
+                });
+            if !same {
+                let styles = self
+                    .animations
+                    .still_styles(&self.doc, &sheets, self.viewport);
+                self.backgrounds.discover(&self.doc, &styles, &self.base);
+                self.searched = Some((self.doc.version(), sheets, self.viewport));
+            }
         }
         self.discover_frame_resources();
         let mut nodes: Vec<(&NodeId, &ImageSlot)> = self
@@ -9769,6 +9828,69 @@ mod tests {
             &read("a { color: red }").rules
         ));
         assert_eq!(sheets.lock().sheets.len(), 1, "the other is forgotten");
+    }
+
+    #[test]
+    fn the_journal_tells_when_the_sheets_may_have_changed() {
+        let base = Url::parse("https://a.test/").expect("address");
+        let mut state = 7u64;
+        let mut below = |n: usize| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            usize::try_from(state % n as u64).unwrap_or(0)
+        };
+        let (mut same, mut other) = (0, 0);
+        for _ in 0..100 {
+            let mut doc = rutilium_html::parse_document(
+                "<!doctype html><style>a { top: 0 }</style><link rel=stylesheet href=a.css>\
+                 <div><p>text<style>b { top: 0 }</style></div><template><p></p></template>",
+            );
+            let mut nodes: Vec<NodeId> = doc.descendants(doc.root()).collect();
+            let (mut version, mut key) = (doc.version(), sheet_sources(&doc, &base));
+            for _ in 0..60 {
+                let node = nodes[below(nodes.len())];
+                let element = doc.element(node).is_some();
+                match below(9) {
+                    0 if element => {
+                        doc.set_attr(node, ["media", "href", "class"][below(3)], "print");
+                    }
+                    1 if element => doc.set_sheet_text(node, Some("i { top: 0 }")),
+                    2 if element => drop(doc.attach_shadow(node, true)),
+                    3 => doc.set_text(node, ["x { top: 0 }", ""][below(2)]),
+                    4 if element => {
+                        let tag = ["style", "link", "p"][below(3)];
+                        let new =
+                            doc.create_element(tag, rutilium_dom::Namespace::Html, Vec::new());
+                        doc.append_child(node, new);
+                        nodes.push(new);
+                    }
+                    5 if element => {
+                        let text = doc.create_text("u { top: 0 }");
+                        doc.append_child(node, text);
+                        nodes.push(text);
+                    }
+                    6 => doc.detach(node),
+                    7 => {
+                        let target = nodes[below(nodes.len())];
+                        if doc.element(target).is_some() && !doc.contains(node, target) {
+                            doc.append_child(target, node);
+                        }
+                    }
+                    _ if element => doc.set_attr(node, "class", "a"),
+                    _ => {}
+                }
+                let now = sheet_sources(&doc, &base);
+                if same_sheet_sources(&doc, version) {
+                    assert_eq!(key, now);
+                    same += 1;
+                } else {
+                    other += 1;
+                }
+                (version, key) = (doc.version(), now);
+            }
+        }
+        assert!(same > 500 && other > 500, "{same} {other}");
     }
 
     #[test]

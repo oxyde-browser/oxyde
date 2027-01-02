@@ -152,10 +152,14 @@ pub(crate) fn layout(
         cache.generated_base(doc.len());
     }
     cache.prepare(doc, styles, text, viewport, intrinsic);
+    if let Some(tree) = cache.same_layout() {
+        return tree;
+    }
     let Some((copy, extended)) = materialize(doc, styles, cache) else {
-        return rutilium_layout::layout_document_cached(
-            doc, styles, text, viewport, intrinsic, cache,
-        );
+        let tree =
+            rutilium_layout::layout_document_cached(doc, styles, text, viewport, intrinsic, cache);
+        cache.keep_layout(&tree);
+        return tree;
     };
     let known = doc.len();
     // Un nœud ajouté à la copie n'a pas de taille propre, et `intrinsic` ne
@@ -164,6 +168,7 @@ pub(crate) fn layout(
     let mut tree =
         rutilium_layout::layout_document_cached(&copy, &extended, text, viewport, &guarded, cache);
     tree.forget_nodes_from(known);
+    cache.keep_layout(&tree);
     tree
 }
 
@@ -270,7 +275,8 @@ mod tests {
                 format!("class {class} on {node:?}")
             }
             3 => {
-                let name = ["title", "slot", "name", "colspan", "alt"][random.below(5)];
+                let name =
+                    ["title", "slot", "name", "colspan", "alt", "id", "data-x"][random.below(7)];
                 let value = ["", "2", "word"][random.below(3)];
                 doc.set_attr(node, name, value);
                 format!("{name}={value} on {node:?}")

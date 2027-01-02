@@ -7,7 +7,9 @@ use rutilium_dom::{Document, Namespace, NodeId};
 use crate::animation::Animator;
 use crate::container::ContainerSizes;
 use crate::selector::PseudoElement;
-use crate::style::{StyleCache, StyleMap, compute_styles, compute_styles_cached};
+use crate::style::{
+    PARTIAL, StyleCache, StyleMap, compute_styles, compute_styles_at, compute_styles_cached,
+};
 use crate::stylesheet::{Stylesheet, Viewport, parse_stylesheet};
 
 const VIEWPORT: Viewport = Viewport {
@@ -694,4 +696,62 @@ fn a_new_sheet_only_counts_for_what_it_reaches() {
         after.get(found[1]).expect("in the test page").color,
         crate::Color::rgb(0, 0, 255)
     );
+}
+
+/// Effects that start, stop and replace one another with the classes.
+const MOVING: &str = "
+    @keyframes grow { from { width: 1px } to { width: 9px; color: red } }
+    @keyframes fade { from { opacity: 0 } 50% { opacity: .3 } }
+    .a { transition: width 40ms, color 30ms 10ms; width: 30px } .b { animation: grow 50ms 2 }
+    .c { animation: fade 30ms infinite alternate; font-size: 20px } .b .c { transition: all 20ms }
+    p { transition: font-size 25ms; width: 3em } .a .c { animation: none } #x { animation: grow 20ms forwards }
+    .a > * { width: 50px; color: blue } .b::before { content: 'b'; width: 2em }
+";
+
+#[test]
+fn animated_styles_computed_on_a_few_elements_are_the_full_ones() {
+    PARTIAL.with(|count| count.set(0));
+    for seed in 1..=200u64 {
+        let mut random = Random(seed.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut doc = rutilium_html::parse_document(
+            "<!doctype html><body><div class=a><p class=b><span class=c>t</span></p><p>u</p></div>\
+             <form><input required><fieldset><legend><input></legend></fieldset></form>\
+             <div id=x><p><span>v</span></p></div>",
+        );
+        let sheets = [some_rules(SHEET, &mut random), parse_stylesheet(MOVING)];
+        let mut nodes: Vec<NodeId> = doc
+            .descendants(doc.root())
+            .filter(|n| doc.element(*n).is_some_and(|e| !e.is_html("html")))
+            .collect();
+        let mut cache = StyleCache::default();
+        let (mut kept, mut full) = (Animator::default(), Animator::default());
+        let mut now = 0.0;
+        for step in 0..60 {
+            let mut done = format!("seed {seed} step {step}:");
+            // A script builds an element, and may not show it at once.
+            if random.below(4) == 0 {
+                doc.create_element("p", Namespace::Html, Vec::new());
+            }
+            for _ in 0..random.below(3) {
+                done += " ";
+                done += &mutate(&mut doc, &mut nodes, &mut random);
+            }
+            now += [0.0, 3.0, 11.0, 30.0][random.below(4)];
+            let cached =
+                compute_styles_cached(&doc, &sheets, VIEWPORT, Some((&mut kept, now)), &mut cache);
+            let fresh = compute_styles_at(&doc, &sheets, VIEWPORT, &mut full, now);
+            assert_same(&doc, &cached, &fresh, &done);
+            assert_eq!(kept.needs_frames(), full.needs_frames(), "{done}");
+            assert_eq!(kept.is_effective(), full.is_effective(), "{done}");
+            let sorted = |animator: &mut Animator| {
+                let events = animator.take_events();
+                let mut events: Vec<_> = events.iter().map(|e| format!("{e:?}")).collect();
+                events.sort();
+                events
+            };
+            assert_eq!(sorted(&mut kept), sorted(&mut full), "{done}");
+        }
+    }
+    let partial = PARTIAL.with(std::cell::Cell::get);
+    assert!(partial > 2_000, "{partial} computations on a few elements");
 }

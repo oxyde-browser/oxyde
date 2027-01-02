@@ -128,6 +128,8 @@ of the version.
 - A page no longer stops while its images, or the style sheets, fonts and frames its scripts add, are on
   their way: its timers, its requests and your clicks go on. The window fires `load` once they are in,
   those added by scripts included.
+- A script that changes one thing and reads a position right away no longer has the whole page worked
+  out again: the page that Outlook opens on shows about a sixth sooner.
 - A script that asks the window or the document for a name that nothing bears no longer has the whole
   document searched after each change.
 - Scripts are ready to run sooner: the ten megabytes of YouTube's main script take about a third less

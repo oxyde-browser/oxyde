@@ -3039,7 +3039,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             named: NamedElements::default(),
             layout_env: None,
             geometry: None,
-            layout_cache: rutilium_layout::LayoutCache::default(),
+            layout_cache: rutilium_layout::LayoutCache::for_measures(),
             selectors: HashMap::new(),
             text: None,
             computed_proto: None,
