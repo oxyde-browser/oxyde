@@ -12,6 +12,8 @@ fn page(style: &str, body: &str) -> Page {
     let base = Url::parse("https://example.org/").expect("address");
     let html = format!("<!doctype html><style>body{{margin:0}}{style}</style>{body}");
     let mut page = Page::from_html(base, &html);
+    page.run_scripts();
+    page.load_ready_frames();
     let viewport = Viewport {
         width: 400.0,
         height: 300.0,
@@ -101,16 +103,13 @@ fn a_fixed_box_stays_in_place_when_its_frame_scrolls() {
         )
     };
     let mut free = page("", &frame("html { height: 100% }"));
-    assert!(free.wheel(10.0, 10.0, 0.0, 50.0));
-    let held = free
-        .display_list()
-        .items
-        .iter()
-        .find_map(|item| match item {
-            DisplayItem::PushSticky(sticky) => Some(sticky.offset((0.0, 50.0))),
-            _ => None,
-        });
+    let list = free.display_list();
+    let held = list.items.iter().find_map(|item| match item {
+        DisplayItem::PushSticky(sticky) => Some(sticky.offset((0.0, 50.0))),
+        _ => None,
+    });
     assert_eq!(held, Some((0.0, 50.0)));
+    assert!(free.wheel(10.0, 10.0, 0.0, 50.0));
 
     let mut still = page("", &frame("html { overflow: hidden }"));
     assert!(!still.wheel(10.0, 10.0, 0.0, 50.0));
