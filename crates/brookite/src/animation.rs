@@ -424,6 +424,10 @@ pub struct Animator {
     /// Styles de base du calcul en cours.
     current: Vec<Option<Arc<ComputedStyle>>>,
     elements: HashMap<NodeId, ElementState>,
+    /// Elements whose style had an effect over it at the last computation.
+    covered: Vec<NodeId>,
+    /// The computation under way only looks at some elements.
+    partial: bool,
     events: Vec<AnimationEvent>,
     /// Vrai si une animation ou une transition avance avec le temps.
     running: bool,
@@ -1198,10 +1202,37 @@ impl Animator {
         self.current = vec![None; len];
         self.running = false;
         self.effective = false;
+        self.covered.clear();
+    }
+
+    /// Prepares a computation of some elements only, which are at least
+    /// those of [`Animator::followed`]: no element came nor went.
+    pub(crate) fn begin_again(&mut self, len: usize) {
+        self.previous.resize(len, None);
+        self.partial = true;
+        self.running = false;
+        self.effective = false;
+        self.covered.clear();
+    }
+
+    /// The elements whose style can change though nothing else did.
+    pub(crate) fn followed(&self) -> impl Iterator<Item = NodeId> + '_ {
+        let moving = self
+            .elements
+            .iter()
+            .filter(|(_, state)| !state.animations.is_empty() || !state.transitions.is_empty())
+            .map(|(node, _)| node);
+        moving
+            .chain(self.scripted.keys())
+            .chain(&self.covered)
+            .copied()
     }
 
     /// Clôt un calcul de style : oublie les éléments disparus.
     pub(crate) fn end(&mut self) {
+        if std::mem::take(&mut self.partial) {
+            return;
+        }
         let current = std::mem::take(&mut self.current);
         self.elements
             .retain(|node, _| current.get(node.index()).is_some_and(Option::is_some));
@@ -1239,7 +1270,12 @@ impl Animator {
         now: f64,
     ) -> Arc<ComputedStyle> {
         let previous = self.previous.get(node.index()).cloned().flatten();
-        if let Some(slot) = self.current.get_mut(node.index()) {
+        let bases = if self.partial {
+            &mut self.previous
+        } else {
+            &mut self.current
+        };
+        if let Some(slot) = bases.get_mut(node.index()) {
             *slot = Some(Arc::clone(&base));
         }
         let has_state = self.elements.contains_key(&node);
@@ -1344,6 +1380,7 @@ impl Animator {
         let result = match out {
             Some(style) => {
                 self.effective = true;
+                self.covered.push(node);
                 Arc::new(style)
             }
             None => Arc::clone(&base),

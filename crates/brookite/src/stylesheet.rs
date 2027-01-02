@@ -276,7 +276,8 @@ impl Stylesheet {
     /// `media` attribute: the same
     /// rules, in the same tree. Two sheets parsed from the same text apart
     /// are not.
-    pub(crate) fn is_copy_of(&self, other: &Self) -> bool {
+    #[must_use]
+    pub fn is_copy_of(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.rules, &other.rules)
             && Arc::ptr_eq(&self.keyframes, &other.keyframes)
             && self.scope == other.scope

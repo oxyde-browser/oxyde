@@ -19,7 +19,7 @@ use std::process::ExitCode;
 use std::time::Instant;
 
 use rutilium_content::{Page, Url};
-use rutilium_gpu::{Gpu, GpuScene, Transform, append_scrolled};
+use rutilium_gpu::{Area, Gpu, GpuScene, Transform, append_scrolled};
 use rutilium_text::TextContext;
 
 use crate::{CHILD_BUDGET, MAX_TICKS, ORIGIN, VIEWPORT, open, serve, serve_resources};
@@ -281,6 +281,12 @@ fn shoot(suite: &Path, rel: &str, renderer: &mut Renderer) -> Result<Shot, Strin
         &mut scene,
         page.display_list(),
         Transform::translate((-f64::from(scroll_x), -f64::from(scroll_y))),
+        Area {
+            x: 0.0,
+            y: 0.0,
+            w: WIDTH as f32,
+            h: HEIGHT as f32,
+        },
         &|id| page.scroll_of(id),
     );
     let pixels = renderer

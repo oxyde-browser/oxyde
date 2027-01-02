@@ -38,6 +38,18 @@ fn what_is_painted_above_takes_the_pointer() {
             "x",
         ),
         ("<i id=x class=a></i><i id=y class='a top'></i>", "y"),
+        // At the same `z-index`, the order of the document counts, and not
+        // that of the boxes: `x` is laid out with the page, after the rest.
+        (
+            "<div style='height:40px'><section id=x class='a top'></section></div>
+             <i id=y class=a style='position:relative;top:-40px'></i>",
+            "y",
+        ),
+        (
+            "<i id=y class=a style='position:relative'></i>
+             <section><i id=x class='a top'></i></section>",
+            "x",
+        ),
         // What the pointer goes through, and what it does not.
         (
             "<i id=x class=a></i><i id=y class='a top' style='pointer-events:none'></i>",
@@ -99,4 +111,27 @@ fn a_sticky_box_is_where_the_scrolling_puts_it() {
          }";
     // The margin stays in the section too.
     assert_eq!(said(html, script), ["60,60,h", "5,105,h", "-10,230,"]);
+}
+
+#[test]
+fn a_style_that_moves_nothing_changes_what_takes_the_pointer() {
+    let html = "<i id=x class=a></i><i id=y class='a top'></i>";
+    let script = "const say = () => console.log(at(10, 10));
+         say(); y.style.pointerEvents = 'none'; say(); y.style.pointerEvents = ''; say();
+         y.style.visibility = 'hidden'; say(); y.style.visibility = ''; say();";
+    assert_eq!(said(html, script), ["y", "x", "y", "x", "y"]);
+}
+
+#[test]
+fn generated_content_is_that_of_its_element_when_the_document_grows() {
+    let html = "<style>b::before, p::after { content: 'generated' }</style>
+         <p id=y><b id=x></b></p><i id=z class=a></i>";
+    let script = "const y0 = y.getBoundingClientRect(), say = () => {
+           const loose = made.filter(e => e.getBoundingClientRect().width > 0).length;
+           console.log(at(5, y0.top + 5), loose);
+         }, made = [];
+         const grow = () => { for (let n = 0; n < 400; n++) made.push(document.createElement('u')); };
+         say(); grow(); say(); z.style.color = 'red'; say(); grow();
+         z.style.height = '50px'; say(); scrollTo(0, 1); scrollTo(0, 0); say();";
+    assert_eq!(said(html, script), ["x 0"; 5]);
 }

@@ -423,6 +423,12 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
     let mut scene = GpuScene::new();
     // Les scripts de la page voient la taille de la fenêtre dès le chargement.
     loader::set_viewport_hint(w, h);
+    let window = rutilium_paint::Rect {
+        x: 0.0,
+        y: 0.0,
+        w,
+        h,
+    };
     let clear = if args.page_only && args.multi_process {
         network::use_process();
         let input = args.target.as_deref().unwrap_or("about:newtab");
@@ -462,6 +468,7 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
             &mut scene,
             page.display_list(),
             Transform::translate((-f64::from(scroll_x), -f64::from(scroll_y))),
+            window,
             &|id| page.scroll_of(id),
         );
         page.background()
@@ -500,6 +507,7 @@ fn screenshot(args: &Args, output: &Path) -> Result<()> {
             &mut scene,
             page.display_list(),
             Transform::translate((-f64::from(scroll_x), -f64::from(scroll_y))),
+            window,
             &|id| page.scroll_of(id),
         );
         page.background()
