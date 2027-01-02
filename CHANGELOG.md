@@ -121,6 +121,8 @@ of the version.
 
 - Scripts are ready to run sooner: the ten megabytes of YouTube's main script take about a third less
   time to read and compile.
+- A server that closes its HTTP/2 connections every few requests no longer makes Rutilium open more of
+  them than it needs.
 - Pages load sooner over a real network. A server gets at most six connections at a time, and a single
   one when it speaks HTTP/2, instead of up to sixteen handshakes at once; scripts, fonts, images and
   frames are asked for as soon as the page names them, instead of one kind after the other. Scripts
