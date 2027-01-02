@@ -12,6 +12,8 @@
 mod cors;
 #[path = "generated/dom.rs"]
 mod dom_idl;
+#[cfg(test)]
+mod pointer_tests;
 mod pseudo;
 mod sandbox;
 mod script;
@@ -866,6 +868,11 @@ impl Animations {
         (styles, time)
     }
 
+    /// True if the changes of `doc` may give another style to an element.
+    fn outdated(&self, doc: &Document) -> bool {
+        self.lock().cache.is_outdated(doc)
+    }
+
     /// True if the last styles hang on the size of a container.
     fn asks_containers(&self) -> bool {
         self.lock().cache.asks_containers()
@@ -1007,7 +1014,7 @@ fn fingerprint(doc: &Document, viewport: Viewport) -> u64 {
         doc.node(node).parent.map(NodeId::index).hash(&mut hasher);
         match &doc.node(node).data {
             rutilium_dom::NodeData::Element(element) => {
-                (0u8, &element.name, &element.prefix).hash(&mut hasher);
+                (doc.states(node), &element.name, &element.prefix).hash(&mut hasher);
                 for attribute in &element.attrs {
                     (&attribute.name, &attribute.value).hash(&mut hasher);
                 }
@@ -1019,6 +1026,14 @@ fn fingerprint(doc: &Document, viewport: Viewport) -> u64 {
         }
     }
     hasher.finish()
+}
+
+/// `node` and what is around it as it is shown, shadow trees included, up to
+/// its document.
+fn shown_around(doc: &Document, node: NodeId) -> impl Iterator<Item = NodeId> + '_ {
+    std::iter::successors(Some(node), |node| {
+        doc.flat_parent(*node).or(doc.node(*node).parent)
+    })
 }
 
 /// Feuilles de style utilisables parmi `slots`.
@@ -1813,6 +1828,9 @@ pub struct Page {
     /// Element of a frame's document that the pointer is over, when it is
     /// over a frame drawn by the page.
     hovered_in_frame: Option<NodeId>,
+    /// The elements that match `:hover`, and those that match `:active`.
+    under_pointer: Vec<NodeId>,
+    pressed: Vec<NodeId>,
     /// Nombre de nœuds vivants à partir duquel la page cherche des nœuds
     /// détachés à libérer (voir [`Page::free_detached_nodes`]).
     next_node_sweep: usize,
@@ -2451,6 +2469,8 @@ impl Page {
             copied: None,
             hovered: None,
             hovered_in_frame: None,
+            under_pointer: Vec::new(),
+            pressed: Vec::new(),
             next_node_sweep: NODE_SWEEP_MIN,
             link_events: Vec::new(),
             load_waits: false,
@@ -3909,6 +3929,8 @@ impl Page {
             .chain(self.script_nodes.iter())
             .chain(self.hovered.iter())
             .chain(self.hovered_in_frame.iter())
+            .chain(&self.under_pointer)
+            .chain(&self.pressed)
             .copied()
             .chain(self.frames.iter().map(|frame| frame.element))
             .collect();
@@ -4180,7 +4202,11 @@ impl Page {
     /// Élément visé par un événement de souris au point (`x`, `y`) de la
     /// page : celui sous le pointeur, ou celui qui contient le texte visé.
     fn mouse_target(&self, x: f32, y: f32) -> Option<NodeId> {
-        let node = self.node_at(x, y)?;
+        self.element_around(self.node_at(x, y)?)
+    }
+
+    /// `node` if it is an element, or the one around it.
+    fn element_around(&self, node: NodeId) -> Option<NodeId> {
         std::iter::once(node)
             .chain(self.doc.ancestors(node))
             .find(|n| self.doc.element(*n).is_some())
@@ -4215,29 +4241,92 @@ impl Page {
     /// sont rejoints (et de leurs équivalents `pointer…`). Renvoie `true`
     /// si la page doit être redessinée.
     ///
-    /// Une page sans script ne reçoit rien : personne n'écoute.
+    /// Une page sans script ne reçoit rien : personne n'écoute. The elements
+    /// under the pointer match `:hover`.
     ///
-    /// LIMITES : `:hover` ne suit pas le pointeur ; la sortie du pointeur
-    /// hors de la page n'est pas signalée ; `offsetX` et `offsetY` valent
-    /// `pageX` et `pageY` au lieu d'être relatifs à la cible.
+    /// LIMITES : `offsetX` et `offsetY` valent `pageX` et `pageY` au lieu
+    /// d'être relatifs à la cible ; `:hover` does not follow the content that
+    /// moves under a pointer that stays still.
     pub fn mouse_move(&mut self, input: &MouseInput) -> bool {
-        if self.engine.is_none() {
-            return false;
+        self.pointer_to(Some((input.x, input.y)), input)
+    }
+
+    /// The pointer left the page: what it was on hears `mouseout` and
+    /// `mouseleave`, and no longer matches `:hover`. Returns `true` if the page
+    /// is to be drawn again.
+    pub fn mouse_leave(&mut self, input: &MouseInput) -> bool {
+        self.pointer_to(None, input)
+    }
+
+    /// The elements that match `:hover` when the pointer is on `target`: this
+    /// one and those around it, as they are shown, with the control of a label.
+    fn pointed_chain(&self, target: Option<NodeId>) -> Vec<NodeId> {
+        let doc = &self.doc;
+        let mut chain: Vec<NodeId> = target
+            .into_iter()
+            .flat_map(|node| shown_around(doc, node))
+            .filter(|node| doc.element(*node).is_some())
+            .collect();
+        let control = (chain.iter())
+            .find(|node| doc.element(**node).is_some_and(|e| e.is_html("label")))
+            .and_then(|label| script::labeled_control(doc, *label))
+            .filter(|control| !chain.contains(control));
+        chain.extend(control);
+        chain
+    }
+
+    /// Gives the state `flag`, `:hover` or `:active`, to the elements of `new`
+    /// and takes it from the others. The page is only styled again if one of
+    /// its rules looks at that.
+    fn set_pointed(&mut self, flag: u8, new: Vec<NodeId>) {
+        let held = if flag == rutilium_dom::STATE_HOVER {
+            &mut self.under_pointer
+        } else {
+            &mut self.pressed
+        };
+        if *held == new {
+            return;
         }
-        let target = self.mouse_target(input.x, input.y);
+        let old = std::mem::replace(held, new.clone());
+        for node in old.iter().filter(|node| !new.contains(node)) {
+            self.doc.set_state(*node, flag, false);
+        }
+        for node in &new {
+            self.doc.set_state(*node, flag, true);
+        }
+        // The documents of the frames are styled apart.
+        let framed = |list: &[NodeId]| {
+            let root = Some(self.doc.root());
+            (list.iter()).any(|node| shown_around(&self.doc, *node).last() != root)
+        };
+        if !self.dirty && (self.animations.outdated(&self.doc) || framed(&old) || framed(&new)) {
+            self.dirty = true;
+        }
+    }
+
+    /// The pointer goes to the point `at` of the page, or out of it.
+    fn pointer_to(&mut self, at: Option<(f32, f32)>, input: &MouseInput) -> bool {
+        let before = self.dirty;
+        let under = at.and_then(|at| Some((self.node_at(at.0, at.1)?, at)));
+        let target = under.and_then(|(node, _)| self.element_around(node));
+        let inner = under.and_then(|(node, at)| self.frame_target(node, at));
+        let mut chain = self.pointed_chain(target);
+        chain.extend(self.pointed_chain(inner.map(|(node, _)| node)));
+        self.set_pointed(rutilium_dom::STATE_HOVER, chain);
+        if self.engine.is_none() {
+            return self.dirty && !before;
+        }
         let pointer = MouseInput {
             buttons: self.buttons,
             detail: 0,
             ..self.client_input(input)
         };
-        let before = self.dirty;
         let old = self.hovered;
         self.hover(old, target, &pointer);
         self.hovered = target;
         // Over a frame drawn by the page, the pointer moves in the frame's
         // document: its elements are entered and left there, at the point
         // of the frame's own viewport, and the page hears no move.
-        let inner = self.frame_target(input.x, input.y);
         let in_frame = inner.map_or(pointer, |(_, local)| MouseInput {
             x: local.0,
             y: local.1,
@@ -4247,6 +4336,7 @@ impl Page {
         self.hover(old, new, &in_frame);
         self.hovered_in_frame = new;
         match new {
+            _ if at.is_none() => false,
             Some(node) => {
                 self.fire_mouse(&["pointermove", "mousemove"], Some(node), None, &in_frame)
             }
@@ -4293,13 +4383,10 @@ impl Page {
 
     /// Element of the document of a frame under the point (`x`, `y`) of
     /// the page, and that point in the frame's own viewport.
-    fn frame_target(&self, x: f32, y: f32) -> Option<(NodeId, (f32, f32))> {
-        let element = self.node_at(x, y)?;
+    /// `element` is what the page has there.
+    fn frame_target(&self, element: NodeId, (x, y): (f32, f32)) -> Option<(NodeId, (f32, f32))> {
         let (inner, local) = self.frame_node_at(element, x, y)?;
-        let inner = std::iter::once(inner)
-            .chain(self.doc.ancestors(inner))
-            .find(|n| self.doc.element(*n).is_some())?;
-        Some((inner, local))
+        Some((self.element_around(inner)?, local))
     }
 
     /// Bouton `input.button` enfoncé (`down`) ou relâché au point
@@ -4322,21 +4409,31 @@ impl Page {
             self.buttons &= !bit;
             self.released = *input;
         }
-        if self.engine.is_none() {
-            return false;
+        let before = self.dirty;
+        let under = self.node_at(input.x, input.y);
+        let mut target = under.and_then(|node| self.element_around(node));
+        let inner = under.and_then(|node| self.frame_target(node, (input.x, input.y)));
+        if input.button == 0 {
+            let mut chain = Vec::new();
+            if down {
+                chain = self.pointed_chain(target);
+                chain.extend(self.pointed_chain(inner.map(|(node, _)| node)));
+            }
+            self.set_pointed(rutilium_dom::STATE_ACTIVE, chain);
         }
-        let mut target = self.mouse_target(input.x, input.y);
+        if self.engine.is_none() {
+            return self.dirty && !before;
+        }
         let mut pointer = MouseInput {
             buttons: self.buttons,
             ..self.client_input(input)
         };
         // Over a frame drawn by the page, the button is pressed in the
         // frame's document.
-        if let Some((inner, local)) = self.frame_target(input.x, input.y) {
+        if let Some((inner, local)) = inner {
             target = Some(inner);
             (pointer.x, pointer.y) = local;
         }
-        let before = self.dirty;
         let kinds: &[&str] = if down {
             &["pointerdown", "mousedown"]
         } else {

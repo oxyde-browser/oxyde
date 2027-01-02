@@ -797,6 +797,12 @@ impl Document {
             .is_some_and(|state| state & flag != 0)
     }
 
+    /// The states of the element `node`, one bit each.
+    #[must_use]
+    pub fn states(&self, node: NodeId) -> u8 {
+        self.states.get(&node).copied().unwrap_or(0)
+    }
+
     /// Vrai si le document porte au moins un arbre fantôme.
     #[must_use]
     pub fn has_shadow_roots(&self) -> bool {
@@ -1235,6 +1241,9 @@ impl Document {
             let node = copy.push(data);
             copy.append_child(parent, node);
             origins.push((node, source));
+            if let Some(states) = self.states.get(&source) {
+                copy.states.insert(node, *states);
+            }
             if let Some((text, css)) = self.sheet_texts.get(&source) {
                 copy.sheet_texts.insert(node, (text.clone(), css.clone()));
             }

@@ -701,10 +701,6 @@ impl Stale {
         marked.filter_map(|(index, _)| doc.id_from_index(index))
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        !self.nodes.contains(&true)
-    }
-
     pub(crate) fn insert(&mut self, node: NodeId) {
         if let Some(slot) = self.nodes.get_mut(node.index()) {
             *slot = true;

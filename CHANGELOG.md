@@ -12,6 +12,9 @@ of the version.
 
 ### Added
 
+- Styles follow the user: `:hover` and `:active` match what is under the pointer, `:focus-visible` the focus
+  that comes from the keyboard, and `:target` the place that the address names. Menus that open under the
+  pointer do so, and buttons and links change when pointed at.
 - Links to a place of the same page (`#section`) scroll to it, instead of loading the page again at its
   top. So do `location.hash` and `location.href = '#…'`, a page opens at the place its address names, and
   back and forward return to where the page was. `link.click()` in a script follows the link.
