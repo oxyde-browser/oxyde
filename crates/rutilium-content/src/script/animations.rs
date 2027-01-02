@@ -8,6 +8,8 @@ use std::sync::Arc;
 use anatase::{JsResult, Value, Vm};
 use brookite::ScriptAnimation;
 
+use rutilium_dom::NodeId;
+
 use super::{arg, host, node_arg};
 
 /// Nombre maximal d'images clés d'une animation.
@@ -45,10 +47,11 @@ fn id_of(value: f64) -> Option<u64> {
     (1.0..9.0e15).contains(&value).then_some(value as u64)
 }
 
-/// La page doit être restylée : une animation a changé.
-fn invalidate(vm: &mut Vm) {
+/// The page is to be styled again: an animation of `node` changed.
+fn invalidate(vm: &mut Vm, node: NodeId) {
     if let Some(h) = host(vm) {
         h.dirty = true;
+        super::geometry::forget_style(h, node);
     }
 }
 
@@ -90,7 +93,7 @@ pub(super) fn animate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let added = animations.script(|animator, now| animator.add_script_animation(node, &spec, now));
     match added {
         Ok(id) => {
-            invalidate(vm);
+            invalidate(vm, node);
             // Un identifiant reste bien en deçà de 2^53.
             #[expect(clippy::cast_precision_loss, reason = "compteur d'animations")]
             let id = id as f64;
@@ -119,6 +122,7 @@ pub(super) fn control(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
             _ => Value::Bool(false),
         });
     };
+    let target = animations.script(|animator, _| animator.script_animation_target(id));
     let outcome = animations.script(|animator, now| match operation.as_str() {
         "state" => Value::Number(f64::from(animator.script_animation_state(id, now))),
         "time" => animator
@@ -131,8 +135,8 @@ pub(super) fn control(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         "cancel" => Value::Bool(animator.cancel_script_animation(id)),
         _ => Value::Undefined,
     });
-    if !matches!(operation.as_str(), "state" | "time") {
-        invalidate(vm);
+    if let Some(node) = target.filter(|_| !matches!(operation.as_str(), "state" | "time")) {
+        invalidate(vm, node);
     }
     Ok(outcome)
 }
