@@ -12,7 +12,8 @@
 
 use std::any::Any;
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError};
 
 use indexmap::IndexMap;
 
@@ -427,6 +428,9 @@ pub struct Vm {
     pub(crate) script_url: JsStr,
     /// Exception à lever à la prochaine instruction (reprise par `throw()`).
     pending_throw: Option<Value>,
+    /// Functions compiled again after their code was given back.
+    #[cfg(test)]
+    pub(crate) compiled_again: usize,
     /// Repères dans les dernières chaînes lues par indice (voir
     /// [`StringCursor`]) ; la plus récente en dernier.
     string_cursors: Vec<StringCursor>,
@@ -883,6 +887,8 @@ impl Vm {
             iteration_intrinsics: None,
             script_url: Arc::from(""),
             pending_throw: None,
+            #[cfg(test)]
+            compiled_again: 0,
             string_cursors: Vec::new(),
             watch_count: 0,
             traced_errors: std::collections::HashSet::new(),
@@ -1288,7 +1294,7 @@ impl Vm {
 
     /// Frees what cannot be reached any more; with `young_only`, only among
     /// what the innermost nested run created (see [`Heap::enter_run`]).
-    fn collect(&mut self, young_only: bool) {
+    pub(crate) fn collect(&mut self, young_only: bool) {
         let modified = self.modified_roots();
         let intr = self.intrinsics;
         let fixed = [
@@ -1387,6 +1393,9 @@ impl Vm {
             .chain(self.frames.iter().filter_map(|f| f.this_cell))
             .collect();
         self.heap.collect(roots.into_iter(), &open, young_only);
+        if !young_only {
+            self.heap.drop_idle_code();
+        }
     }
 
     // ---- Création d'objets -------------------------------------------------
@@ -1959,6 +1968,10 @@ impl Vm {
             return Err(self.type_error("the called value is not a function"));
         };
         let proto = Arc::clone(&c.proto);
+        let now = self.heap.periods;
+        if proto.used.load(Ordering::Relaxed) != now {
+            proto.used.store(now, Ordering::Relaxed);
+        }
         if !construct && matches!(proto.kind, FunctionKind::ClassConstructor { .. }) {
             return Err(self.type_error("a class constructor must be called with 'new'"));
         }
@@ -2011,6 +2024,40 @@ impl Vm {
             scope,
             prev_realm,
         });
+        Ok(())
+    }
+
+    /// Gives its code back to the function that starts, and that has none left
+    /// (see [`crate::heap::Heap::drop_idle_code`]).
+    fn compile_again(&mut self) -> JsResult<()> {
+        let Some(frame) = self.frames.last() else {
+            return Ok(());
+        };
+        let (closure, empty) = (frame.closure, Arc::clone(&frame.proto));
+        let Some(again) = &empty.again else {
+            return Ok(());
+        };
+        let mut again = again.lock().unwrap_or_else(PoisonError::into_inner);
+        let proto = match again.upgrade() {
+            Some(proto) => proto,
+            None => match crate::compiler::compile_again(&empty) {
+                Ok(proto) => Arc::new(proto),
+                Err(error) => return Err(self.error("SyntaxError", &error.message)),
+            },
+        };
+        #[cfg(test)]
+        {
+            self.compiled_again += usize::from(again.strong_count() == 0);
+        }
+        *again = Arc::downgrade(&proto);
+        proto.used.store(self.heap.periods, Ordering::Relaxed);
+        if let Kind::Closure(function) = &mut self.heap.get_mut(closure).kind {
+            function.proto = Arc::clone(&proto);
+        }
+        if let Some(frame) = self.frames.last_mut() {
+            frame.proto = proto;
+            frame.pc = 0;
+        }
         Ok(())
     }
 
@@ -3654,6 +3701,7 @@ impl Vm {
             frame.pc += 1;
             match op {
                 Op::Nop => {}
+                Op::CompileAgain => self.compile_again()?,
                 Op::PrivateSymbol { dst, name } => {
                     let name = self.name(name);
                     let id = self.next_symbol;

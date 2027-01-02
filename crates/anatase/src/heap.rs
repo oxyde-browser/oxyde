@@ -1132,6 +1132,10 @@ const GC_WORK: u32 = 16;
 /// a page that loads needs several in a row, and frees much.
 const GC_SPARE: Duration = Duration::from_millis(500);
 
+/// Time between two counts of the functions no longer called. A page that
+/// loads still calls many of those it has just left.
+const PERIOD: Duration = Duration::from_secs(5);
+
 /// Objects that a nested run creates, at least, before what it left behind is
 /// looked for.
 const YOUNG_MIN_THRESHOLD: usize = 16_384;
@@ -1174,6 +1178,11 @@ pub(crate) struct Heap {
     nursery: usize,
     /// Nombre de passages du ramasse-miettes (pour les tests et le diagnostic).
     pub(crate) collections: usize,
+    /// Periods so far: see [`Heap::drop_idle_code`].
+    pub(crate) periods: u32,
+    period_began: Instant,
+    /// Length of a period, at least: [`PERIOD`], but in tests.
+    pub(crate) period: Duration,
     /// Royaume courant, inscrit dans chaque objet créé.
     pub(crate) realm: u16,
     /// Vrai pendant l'installation d'un royaume : les objets sont créés à la
@@ -1265,6 +1274,9 @@ impl Heap {
             nursery: YOUNG_MIN_THRESHOLD,
             upvalue_epochs: Vec::new(),
             collections: 0,
+            periods: 0,
+            period_began: Instant::now(),
+            period: PERIOD,
             realm: 0,
             append_only: false,
             young: Young::default(),
@@ -1408,6 +1420,73 @@ impl Heap {
         self.upvalues
             .get_mut(id.0 as usize)
             .and_then(Option::as_mut)
+    }
+
+    /// Gives back the code of the functions that were not called for a few
+    /// periods, which end with a full collection: most of a large page is
+    /// called once or never. What stays compiles it again if the function is
+    /// called after all.
+    pub(crate) fn drop_idle_code(&mut self) {
+        if self.period_began.elapsed() < self.period {
+            return;
+        }
+        self.period_began = Instant::now();
+        self.periods = self.periods.saturating_add(1);
+        let now = self.periods;
+        let idle = |proto: &FunctionProto| {
+            proto.recipe.is_some()
+                && proto.again.is_none()
+                && now.saturating_sub(proto.used.load(Ordering::Relaxed)) > proto.patience
+        };
+        let mut closures: Vec<(usize, usize)> = (self.objects.iter().enumerate())
+            .filter_map(|(at, object)| match &object.as_ref()?.kind {
+                Kind::Closure(closure) if idle(&closure.proto) => {
+                    Some((Arc::as_ptr(&closure.proto).addr(), at))
+                }
+                _ => None,
+            })
+            .collect();
+        closures.sort_unstable();
+        // A function also held by the code it stands in goes after it: hence
+        // the turns, as many as functions are nested.
+        loop {
+            let before = closures.len();
+            let mut kept = Vec::new();
+            for group in closures.chunk_by(|a, b| a.0 == b.0) {
+                if !self.drop_code(group) {
+                    kept.extend_from_slice(group);
+                }
+            }
+            closures = kept;
+            if closures.is_empty() || closures.len() == before {
+                break;
+            }
+        }
+    }
+
+    fn closure_at(&mut self, at: usize) -> Option<&mut Closure> {
+        match &mut self.objects.get_mut(at)?.as_mut()?.kind {
+            Kind::Closure(closure) => Some(closure),
+            _ => None,
+        }
+    }
+
+    /// Gives back the code shared by the closures of `group`, unless
+    /// something else holds it.
+    fn drop_code(&mut self, group: &[(usize, usize)]) -> bool {
+        let Some(first) = group.first().and_then(|(_, at)| self.closure_at(*at)) else {
+            return false;
+        };
+        if Arc::strong_count(&first.proto) != group.len() {
+            return false;
+        }
+        let empty = Arc::new(first.proto.without_code());
+        for (_, at) in group {
+            if let Some(closure) = self.closure_at(*at) {
+                closure.proto = Arc::clone(&empty);
+            }
+        }
+        true
     }
 
     /// True if enough objects were created for a collection of any kind.

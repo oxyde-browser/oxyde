@@ -193,7 +193,7 @@ of the version.
 - Reading a property that neither `window` nor `document` has no longer searches the whole page each
   time, which scripts do thousands of times on the Outlook page of microsoft.com and on YouTube.
 - CSS variables cost less: an element keeps the ones it changes instead of a copy of all those it
-  inherits, and an object of a script with eight properties or less no longer carries a hash table.
+  inherits, and an object of a script with twenty properties or less no longer carries a hash table.
   On recordings, the Outlook page of microsoft.com shows its content after about 25 s instead of
   28 s and peaks at 0.9 GB instead of 1.4 GB, and GitHub shows after 3.6 s instead of 4.3 s.
 - Scripts run faster: reading a global variable, a getter or a method of an array or of a string,
@@ -208,6 +208,10 @@ of the version.
 - Pages with many script objects take less memory: what their scripts no longer use is freed sooner,
   and compiled scripts take no more room than they need. On recordings, before the page is drawn,
   Vimeo takes about 50 MB less, Twitch 40 and Outlook 20.
+- A page kept open takes less memory. Objects made alike share the names of their properties, and the
+  code of functions that were not called for ten seconds or more is given back, to be compiled again
+  if they are called after all. On a recording of YouTube's search page in a window, scrolled for
+  75 s, the scripts and the page take 616 MB instead of 688.
 - Pages receive the data they ask the network for much faster: texts and bytes were converted one
   character at a time by a script, in `fetch`, `TextEncoder`, `TextDecoder`, `btoa`, `atob`,
   `WebSocket`, `crypto.subtle` and canvases. The memory of scripts is freed without going through the whole
