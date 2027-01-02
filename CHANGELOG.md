@@ -59,6 +59,10 @@ of the version.
   inline block by that of a block over it; a `z-index` counts through a positioned box that has none;
   a menu or a dialog in `position: fixed` stays under what covers the box it is written in, and is as
   translucent as that box. Clicks follow the same order.
+- Borders in every style: `dashed`, `dotted`, `double`, `groove`, `ridge`, `inset` and `outset`. Sides of
+  two colours share the corner along a slant, so the arrows that pages make of borders are triangles.
+- Old pages: `bordercolor`, `frameborder`, the `color`, `size` and `noshade` of a rule, colours without `#`.
+  A frame has a border by default.
 - `getComputedStyle` gives the `display` of the box that is made: `block` for a floating `span`, `flex`
   for an `inline-flex` item; and the width and height of such a box.
 - `all`, `revert` and `transition-behavior: allow-discrete`. A transition no longer delays a change

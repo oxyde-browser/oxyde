@@ -64,7 +64,7 @@ hr {
   margin-bottom: 0.5em;
   margin-left: auto;
   margin-right: auto;
-  border: 1px inset gray;
+  border: 1px inset;
   color: gray;
 }
 
