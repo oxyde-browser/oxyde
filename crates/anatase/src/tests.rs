@@ -4773,3 +4773,42 @@ fn entries_and_copies_of_ordinary_objects() {
         )
     );
 }
+
+#[test]
+fn a_script_keeps_what_older_objects_lead_to() {
+    let mut vm = Vm::new();
+    let result = vm
+        .eval(
+            "const kept = []; for (let i = 0; i < 30000; i++) kept.push({ i, next: null });
+             const calls = []; const byKey = new Map();
+             for (let i = 0; i < 200000; i++) {
+               const made = { i, list: [{ i }] };
+               if (i % 7 === 0) {
+                 kept[i % 30000].next = made;
+                 byKey.set(i % 30000, { made });
+                 const last = { i }; calls[i % 1000] = () => last.i;
+               }
+             }
+             let wrong = 0;
+             for (const { i, next } of kept)
+               if (next && (next.i % 30000 !== i || next.list[0].i !== next.i
+                 || byKey.get(i).made !== next)) wrong++;
+             calls.forEach((call, i) => { if (call() % 1000 !== i) wrong++; });
+             wrong + ' ' + kept.filter((o) => o.next).length",
+        )
+        .expect("the script runs");
+    assert!(vm.collections() > 5, "{} collections", vm.collections());
+    assert_eq!(vm.display(&result), "0 28572");
+}
+
+#[test]
+fn a_large_heap_does_not_keep_as_much_garbage_as_objects() {
+    let mut vm = Vm::new();
+    vm.eval(
+        "const kept = []; for (let i = 0; i < 150000; i++) kept.push({});
+         for (let i = 0; i < 200000; i++) ({});",
+    )
+    .expect("the script runs");
+    let live = vm.live_objects();
+    assert!((150_000..240_000).contains(&live), "{live} objects");
+}
