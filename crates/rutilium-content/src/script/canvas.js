@@ -18,7 +18,9 @@
 //   canvasDecode(id, octets)          -> décode une image dans une surface neuve et rend
 //                                        « largeur hauteur », ou null ;
 //   canvasText(id, texte, police, placement, peinture, état, trait) ;
-//   canvasMeasure(texte, police)      -> « largeur montée descente », ou null.
+//   canvasMeasure(texte, police)      -> « largeur montée descente », ou null ;
+//   toBinary(bytes) and fromBinary(text): an `ArrayBuffer` or a view to a
+//       binary string, and a binary string to a `Uint8Array`.
 //
 // LIMITES CONNUES : le texte se dessine sur une ligne, de gauche à droite
 // (`direction` est retenu sans effet), sans `letterSpacing`, `wordSpacing`
@@ -34,11 +36,13 @@
 // changer la taille d'un canevas par `setAttribute` avec la même valeur ne
 // l'efface pas.
 (function (canvasId, canvasResize, canvasFill, canvasStroke, canvasClip, canvasImage, canvasGetPixels,
-  canvasPutPixels, canvasPng, canvasSourceSize, parseCssColor, canvasDecode, canvasText, canvasMeasure) {
+  canvasPutPixels, canvasPng, canvasSourceSize, parseCssColor, canvasDecode, canvasText, canvasMeasure,
+  toBinary, fromBinary) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
   const DOMException = global.DOMException;
+  const setBytes = Function.prototype.call.bind(Object.getPrototypeOf(Uint8Array.prototype).set);
   const TAU = 2 * Math.PI;
   const finite = (...values) => values.every((value) => Number.isFinite(value));
   const tag = (ctor, name) => {
@@ -46,13 +50,6 @@
   };
   const expose = (name, value) => {
     define(global, name, { value, writable: true, enumerable: false, configurable: true });
-  };
-  const toBinary = (bytes) => {
-    let out = "";
-    for (let i = 0; i < bytes.length; i += 8192) {
-      out += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192));
-    }
-    return out;
   };
 
   // ---- Matrices : [a, b, c, d, e, f], x' = a·x + c·y + e, y' = b·x + d·y + f -----------
@@ -1050,8 +1047,7 @@
       const id = this.#surface();
       const pixels = id === null ? null : canvasGetPixels(id, sx, sy, sw, sh);
       if (pixels !== null) {
-        const data = image.data;
-        for (let i = 0; i < pixels.length; i++) data[i] = pixels.charCodeAt(i);
+        setBytes(image.data, fromBinary(pixels));
       }
       return image;
     }
@@ -1208,8 +1204,7 @@
           callback(null);
           return;
         }
-        const bytes = new Uint8Array(png.length);
-        for (let i = 0; i < png.length; i++) bytes[i] = png.charCodeAt(i);
+        const bytes = fromBinary(png);
         callback(new global.Blob([bytes], { type: "image/png" }));
       }, 0);
     },
@@ -1264,8 +1259,7 @@
           reject(new DOMException("canvas without a surface", "IndexSizeError"));
           return;
         }
-        const bytes = new Uint8Array(png.length);
-        for (let i = 0; i < png.length; i++) bytes[i] = png.charCodeAt(i);
+        const bytes = fromBinary(png);
         resolve(new global.Blob([bytes], { type: "image/png" }));
       });
     }
