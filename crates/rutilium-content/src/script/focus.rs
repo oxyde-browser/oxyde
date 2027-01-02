@@ -84,19 +84,44 @@ pub(super) fn focus_target(doc: &Document, node: NodeId) -> Option<NodeId> {
             continue;
         };
         if element.is_html("label") {
-            let control = match element.attr("for") {
-                Some(id) => doc
-                    .descendants(doc.root())
-                    .find(|n| doc.element(*n).is_some_and(|e| e.attr("id") == Some(id))),
-                None => doc.descendants(candidate).find(|n| {
-                    doc.element(*n)
-                        .is_some_and(|e| matches!(e.name.as_str(), "input" | "select" | "textarea"))
-                }),
-            };
-            return control.filter(|n| focusable(doc, *n));
+            return labeled_control(doc, candidate).filter(|n| focusable(doc, *n));
         }
     }
     None
+}
+
+/// The control of the `<label>` element `label`.
+pub(crate) fn labeled_control(doc: &Document, label: NodeId) -> Option<NodeId> {
+    match doc.element(label)?.attr("for") {
+        Some(id) => doc
+            .descendants(doc.root())
+            .find(|n| doc.element(*n).is_some_and(|e| e.attr("id") == Some(id))),
+        None => doc.descendants(label).find(|n| {
+            doc.element(*n).is_some_and(|e| {
+                matches!(
+                    e.name.as_str(),
+                    "input" | "select" | "textarea" | "button" | "meter" | "output" | "progress"
+                )
+            })
+        }),
+    }
+}
+
+/// The element that has the focus matches `:focus-visible` if it is written
+/// in, or if the user was last at the keyboard.
+pub(super) fn show_focus(h: &mut super::DomHost) {
+    let Some(node) = h.doc.focus() else {
+        return;
+    };
+    let written = is_text_input(&h.doc, node)
+        || is_text_area(&h.doc, node)
+        || (h.doc.element(node)).is_some_and(|e| e.has_attr("contenteditable"));
+    let visible = h.keyboard || written;
+    if h.doc.has_state(node, rutilium_dom::STATE_FOCUS_VISIBLE) != visible {
+        h.doc
+            .set_state(node, rutilium_dom::STATE_FOCUS_VISIBLE, visible);
+        h.dirty = true;
+    }
 }
 
 /// Valeur d'un champ de texte, pour savoir à la perte du focus si elle a changé.
@@ -125,7 +150,12 @@ pub(super) fn move_focus(vm: &mut Vm, target: Option<NodeId>) {
     let value = target.and_then(|node| text_value(&h.doc, node));
     // Le curseur se place en fin de valeur.
     let caret = value.as_deref().map_or(0, str::len);
+    if let Some(old) = old {
+        h.doc
+            .set_state(old, rutilium_dom::STATE_FOCUS_VISIBLE, false);
+    }
     h.doc.set_focus(target, caret);
+    show_focus(h);
     h.focus_value = value;
     h.dirty = true;
     if let Some(old) = old {

@@ -12,6 +12,9 @@ of the version.
 
 ### Added
 
+- Styles follow the user: `:hover` and `:active` match what is under the pointer, `:focus-visible` the focus
+  that comes from the keyboard, and `:target` the place that the address names. Menus that open under the
+  pointer do so, and buttons and links change when pointed at.
 - WebGL 1 and 2: 3D scenes and animated backgrounds show, like the character of the GitHub home page,
   which follows the mouse with its eyes. They are drawn by the processor, inside the isolated process
   of the tab, without access to the graphics card.
