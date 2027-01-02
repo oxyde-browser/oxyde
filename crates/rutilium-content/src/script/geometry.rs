@@ -1411,8 +1411,6 @@ fn computed_value(vm: &mut Vm, data: u64, name: &str) -> Option<String> {
 /// LIMITE : les navigateurs énumèrent toutes les propriétés longues qu'ils
 /// connaissent ; ici seulement celles dont la valeur est servie.
 const COMPUTED_NAMES: &[&str] = &[
-    "-webkit-box-orient",
-    "-webkit-line-clamp",
     "animation-delay",
     "animation-direction",
     "animation-duration",
@@ -1513,6 +1511,8 @@ const COMPUTED_NAMES: &[&str] = &[
     "white-space",
     "width",
     "z-index",
+    "-webkit-box-orient",
+    "-webkit-line-clamp",
 ];
 
 /// Propriété `key` d'un objet rendu par `getComputedStyle`.

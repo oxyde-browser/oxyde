@@ -86,3 +86,48 @@ fn a_page_shown_while_it_loads_ends_up_the_same() {
     assert_eq!(shown.title(), other.title());
     assert_eq!(shown.content_size(), other.content_size());
 }
+
+/// The images of the page, which arrive after its scripts.
+struct Late(Vec<Url>);
+
+impl Progress for Late {
+    fn is_due(&mut self) -> bool {
+        false
+    }
+
+    fn show(&mut self, _page: &mut Page) {}
+
+    fn holds_load(&self) -> bool {
+        !self.0.is_empty()
+    }
+
+    fn bring_images(&mut self, page: &mut Page) {
+        for url in std::mem::take(&mut self.0) {
+            page.set_image(&url, None);
+        }
+    }
+}
+
+#[test]
+fn the_window_waits_for_the_images_and_the_scripts_do_not() {
+    let url = Url::parse("https://example.test/").expect("address");
+    let mut page = Page::from_html(
+        url,
+        "<!doctype html><img src=a.png><script>
+           const image = document.querySelector('img');
+           const note = (what) => document.title += `${what} ${image.complete};`;
+           note('script');
+           image.onerror = () => note('image');
+           document.addEventListener('DOMContentLoaded', () => note('ready'));
+           addEventListener('load', () => note('window'));
+         </script>",
+    );
+    page.set_viewport(VIEWPORT);
+    let mut late = Late(page.pending_images());
+    assert_eq!(late.0.len(), 1);
+    page.run_scripts_showing(&mut late);
+    assert_eq!(
+        page.title(),
+        "script false;ready false;image true;window true;"
+    );
+}
