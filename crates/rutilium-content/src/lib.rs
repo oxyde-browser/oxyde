@@ -21,7 +21,7 @@ mod srcset;
 mod svg;
 pub mod wire;
 
-pub use cors::preflight_allows;
+pub use cors::{Credentials, FetchMode, RedirectMode, ResponseKind, Step, follow, origin_allowed};
 
 use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
@@ -171,15 +171,15 @@ pub struct FetchRequest {
     pub headers: Vec<(String, String)>,
     /// Corps de la requête ; vide s'il n'y en a pas.
     pub body: Vec<u8>,
-    /// Valeur de l'en-tête `Origin` à envoyer, s'il en faut un.
-    pub origin: Option<String>,
-    /// Adresse du document qui émet la requête (pour le choix des cookies).
+    /// Adresse du document qui émet la requête : elle décide des cookies, et
+    /// son origine de ce qu'il peut lire.
     pub initiator: Url,
-    /// La requête vise une autre origine et sort des requêtes « simples » :
-    /// l'embarqueur doit d'abord envoyer une requête `OPTIONS` munie de
-    /// [`FetchRequest::preflight_headers`] et soumettre la réponse à
-    /// [`preflight_allows`].
-    pub needs_preflight: bool,
+    /// What an answer from another origin is good for.
+    pub mode: FetchMode,
+    /// Whether the cookies take part in it.
+    pub credentials: Credentials,
+    /// What becomes of a redirection.
+    pub redirect: RedirectMode,
 }
 
 /// Touche du clavier, telle que la décrivent les UI Events.
@@ -300,6 +300,10 @@ pub struct FetchResponse {
     pub headers: Vec<(String, String)>,
     /// Corps.
     pub body: Vec<u8>,
+    /// What the script may know of it, as [`follow`] found out on the way.
+    /// An embedder that sends requests otherwise says `Basic`: the page then
+    /// decides from the addresses and the headers alone.
+    pub kind: ResponseKind,
 }
 
 /// Synchronous read of a resource by the embedder, for what a script waits
@@ -6291,6 +6295,7 @@ mod tests {
                         .map(|(n, v)| ((*n).to_owned(), (*v).to_owned()))
                         .collect(),
                     body: body.as_bytes().to_vec(),
+                    kind: crate::ResponseKind::Basic,
                 })
             };
         assert!(p.complete_fetch(
@@ -6579,24 +6584,19 @@ mod tests {
             ]
         );
         assert_eq!(requests[0].body, b"{}");
-        assert_eq!(requests[0].origin.as_deref(), Some("https://exemple.test"));
-        assert!(!requests[0].needs_preflight);
+        assert_eq!(
+            requests[0].initiator.as_str(),
+            "https://exemple.test/dossier/page.html"
+        );
         // Autre origine, requête simple : type de contenu par défaut.
         assert_eq!(
             requests[1].headers,
             [pair("content-type", "text/plain;charset=UTF-8")]
         );
-        assert!(!requests[1].needs_preflight);
-        // Autre origine, méthode et en-tête hors liste : pré-vérification.
-        assert!(requests[2].needs_preflight);
-        assert_eq!(
-            requests[2].preflight_headers(),
-            [
-                pair("Access-Control-Request-Method", "PUT"),
-                pair("Access-Control-Request-Headers", "x-a"),
-                pair("Origin", "https://exemple.test"),
-            ]
-        );
+        // Autre origine, méthode et en-tête hors liste : pré-vérification, see
+        // `cors`.
+        assert_eq!(requests[2].method, "PUT");
+        assert_eq!(requests[2].headers, [pair("x-a", "1")]);
     }
 
     #[test]
@@ -6733,6 +6733,7 @@ mod tests {
                 status: 201,
                 headers: vec![("x-essai".to_owned(), "oui".to_owned())],
                 body: b"fait".to_vec(),
+                kind: crate::ResponseKind::Basic,
             }),
         ));
         assert_eq!(
@@ -7484,6 +7485,7 @@ mod tests {
                 status,
                 headers: Vec::new(),
                 body: body.as_bytes().to_vec(),
+                kind: crate::ResponseKind::Basic,
             })
         };
         // Une autre origine sans en-tête CORS : un script se charge quand même.
@@ -7822,6 +7824,7 @@ mod tests {
                         status: 200,
                         headers: Vec::new(),
                         body,
+                        kind: crate::ResponseKind::Basic,
                     }),
                 );
             }
@@ -7901,6 +7904,7 @@ mod tests {
                 status,
                 headers: Vec::new(),
                 body: body.as_bytes().to_vec(),
+                kind: crate::ResponseKind::Basic,
             })
         };
         let mut asked = Vec::new();
@@ -9981,6 +9985,7 @@ mod tests {
                         body: found
                             .map(|(_, body)| body.as_bytes().to_vec())
                             .unwrap_or_default(),
+                        kind: crate::ResponseKind::Basic,
                     }),
                 );
             }
@@ -12047,6 +12052,7 @@ mod tests {
                     status: 200,
                     headers: vec![("content-type".to_owned(), kind.to_owned())],
                     body: body.as_bytes().to_vec(),
+                    kind: crate::ResponseKind::Basic,
                 }),
             );
         }

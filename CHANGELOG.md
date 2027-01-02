@@ -169,6 +169,11 @@ of the version.
 
 ### Changed
 
+- Requests that scripts send to other origins follow the rules of the Fetch standard at every step. A
+  redirection through another origin is no longer forgotten, and the preflight is asked again after it;
+  cookies go to another origin only if the script asks for it, and the server must then accept this
+  origin by name; scripts see only the headers that the server exposes. `mode`, `credentials` and
+  `redirect` of `fetch`, and `withCredentials`, have an effect.
 - A page no longer stops while its images, or the style sheets, fonts and frames its scripts add, are on
   their way: its timers, its requests and your clicks go on. The window fires `load` once they are in,
   those added by scripts included.

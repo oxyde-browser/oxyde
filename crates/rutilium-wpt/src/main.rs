@@ -519,12 +519,14 @@ fn serve(suite: &Path, page: &mut Page, encoding: Encoding) -> bool {
                     content_type(request.url.path()).to_owned(),
                 )],
                 body,
+                kind: rutilium_content::ResponseKind::Basic,
             }),
             None => Ok(FetchResponse {
                 url: request.url.clone(),
                 status: 404,
                 headers: Vec::new(),
                 body: Vec::new(),
+                kind: rutilium_content::ResponseKind::Basic,
             }),
         };
         page.complete_fetch(request.id, result);

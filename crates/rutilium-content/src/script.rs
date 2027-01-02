@@ -4338,6 +4338,9 @@ struct PendingFetch {
     /// Realm of the window that asked: the response is checked against its
     /// origin and handed to it, whichever window is current when it comes.
     realm: usize,
+    /// What the script may read of the answer.
+    mode: crate::FetchMode,
+    credentials: crate::Credentials,
 }
 
 /// Rejette la promesse d'un `fetch` avec une `TypeError`.
@@ -4403,6 +4406,9 @@ struct Outgoing {
     method: String,
     headers: Vec<(String, String)>,
     body: Vec<u8>,
+    mode: crate::FetchMode,
+    credentials: crate::Credentials,
+    redirect: crate::RedirectMode,
 }
 
 fn outgoing(vm: &mut Vm, args: &[Value]) -> JsResult<Result<Outgoing, String>> {
@@ -4437,6 +4443,28 @@ fn outgoing(vm: &mut Vm, args: &[Value]) -> JsResult<Result<Outgoing, String>> {
             }
             crate::cors::normalize_method(&name)
         }
+    };
+    // `fetch.js` has checked these words.
+    let word = |vm: &mut Vm, name: &str| -> JsResult<String> {
+        Ok(match member(vm, name)? {
+            Value::String(word) => word.to_string(),
+            _ => String::new(),
+        })
+    };
+    let mode = match word(vm, "mode")?.as_str() {
+        "no-cors" => crate::FetchMode::NoCors,
+        "same-origin" => crate::FetchMode::SameOrigin,
+        _ => crate::FetchMode::Cors,
+    };
+    let credentials = match word(vm, "credentials")?.as_str() {
+        "omit" => crate::Credentials::Omit,
+        "include" => crate::Credentials::Include,
+        _ => crate::Credentials::SameOrigin,
+    };
+    let redirect = match word(vm, "redirect")?.as_str() {
+        "error" => crate::RedirectMode::Error,
+        "manual" => crate::RedirectMode::Manual,
+        _ => crate::RedirectMode::Follow,
     };
     let header_source = member(vm, "headers")?;
     let mut headers = match request_headers(vm, &header_source)? {
@@ -4494,6 +4522,9 @@ fn outgoing(vm: &mut Vm, args: &[Value]) -> JsResult<Result<Outgoing, String>> {
         method,
         headers,
         body,
+        mode,
+        credentials,
+        redirect,
     }))
 }
 
@@ -4509,24 +4540,27 @@ fn page_request(h: &DomHost, request: Outgoing) -> Result<crate::FetchRequest, S
             url.scheme()
         ));
     }
-    let initiator = h.initiator();
-    let document = initiator.origin();
-    let cross_origin = !document.is_tuple() || document != url.origin();
-    // `Origin` accompagne toute requête vers une autre origine, et
-    // toute requête qui n'est ni `GET` ni `HEAD`.
-    let origin = (cross_origin || !matches!(request.method.as_str(), "GET" | "HEAD"))
-        .then(|| document.ascii_serialization());
-    let needs_preflight =
-        cross_origin && crate::cors::needs_preflight(&request.method, &request.headers);
+    let mut headers = request.headers;
+    if request.mode == crate::FetchMode::NoCors {
+        // Another origin is not asked: nothing out of the ordinary goes there.
+        if !matches!(request.method.as_str(), "GET" | "HEAD" | "POST") {
+            return Err(format!(
+                "method '{}' is not allowed in 'no-cors' mode",
+                request.method
+            ));
+        }
+        headers.retain(|(name, value)| crate::cors::is_safelisted(name, value));
+    }
     Ok(crate::FetchRequest {
         id: NEXT_FETCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
-        initiator,
+        initiator: h.initiator(),
         url,
         method: request.method,
-        headers: request.headers,
+        headers,
         body: request.body,
-        origin,
-        needs_preflight,
+        mode: request.mode,
+        credentials: request.credentials,
+        redirect: request.redirect,
     })
 }
 
@@ -4558,6 +4592,8 @@ fn fetch(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                     script: None,
                     module: None,
                     realm: h.realm,
+                    mode: request.mode,
+                    credentials: request.credentials,
                 },
             );
             h.fetch_queue.push(request);
@@ -4589,43 +4625,58 @@ fn fetch_now(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                     .clone()
                     .ok_or("synchronous requests are not available")?;
                 let response = fetcher(&request)?;
-                check_same_origin(&request.initiator, &response)?;
+                let response = readable(
+                    &request.initiator,
+                    (request.mode, request.credentials),
+                    response,
+                )?;
                 Ok((request, response))
             }),
         },
     };
     match answer {
-        Ok((request, response)) => make_response(vm, &request.initiator, &request.url, response),
+        Ok((request, response)) => make_response(vm, &request.url, response),
         Err(message) => Err(vm.error("TypeError", &message)),
     }
 }
 
-/// Politique de même origine : une réponse d'une autre origine n'est lisible
-/// que si son serveur l'autorise par `Access-Control-Allow-Origin`.
-///
-/// LIMITE : la requête ne porte pas d'en-tête `Origin` ; un serveur qui
-/// n'autorise que les origines qu'il reconnaît répondra donc sans autorisation.
-fn check_same_origin(document: &Url, response: &crate::FetchResponse) -> Result<(), String> {
+/// Politique de même origine : ce qu'un script de `document` peut lire de
+/// `response`. The embedder has checked each step of the request
+/// ([`crate::follow`]); if it says nothing of it, the last one is checked here.
+fn readable(
+    document: &Url,
+    (mode, credentials): (crate::FetchMode, crate::Credentials),
+    mut response: crate::FetchResponse,
+) -> Result<crate::FetchResponse, String> {
+    use crate::{FetchMode, ResponseKind};
     let origin = document.origin();
-    if origin.is_tuple() && origin == response.url.origin() {
-        return Ok(());
+    let include = credentials == crate::Credentials::Include;
+    let own = origin.is_tuple() && origin == response.url.origin();
+    if response.kind == ResponseKind::Basic && !own {
+        response.kind = match mode {
+            FetchMode::NoCors => ResponseKind::Opaque,
+            FetchMode::Cors | FetchMode::SameOrigin => {
+                crate::origin_allowed(&response.headers, &origin.ascii_serialization(), include)
+                    .map_err(|what| {
+                        let host = response.url.host_str().unwrap_or("the remote host");
+                        format!("response from {host} {what}")
+                    })?;
+                ResponseKind::Cors
+            }
+        };
     }
-    let allowed = response
-        .headers
-        .iter()
-        .filter(|(name, _)| name.eq_ignore_ascii_case("access-control-allow-origin"))
-        .any(|(_, value)| {
-            let value = value.trim();
-            value == "*" || value == origin.ascii_serialization()
-        });
-    if allowed {
-        Ok(())
-    } else {
-        Err(format!(
-            "response from {} blocked by the same-origin policy (no Access-Control-Allow-Origin header allows it)",
-            response.url.host_str().unwrap_or("the remote host")
-        ))
+    match response.kind {
+        ResponseKind::Basic => {}
+        ResponseKind::Cors => {
+            response.headers = crate::cors::exposed_headers(response.headers, include);
+        }
+        ResponseKind::Opaque | ResponseKind::OpaqueRedirect => {
+            response.status = 0;
+            response.headers.clear();
+            response.body.clear();
+        }
     }
+    Ok(response)
 }
 
 fn settle_fetch(vm: &mut Vm, id: u64, result: Result<crate::FetchResponse, String>) {
@@ -4653,7 +4704,7 @@ fn settle_fetch(vm: &mut Vm, id: u64, result: Result<crate::FetchResponse, Strin
             .map(|h| h.initiator());
         let checked = result.and_then(|response| {
             if let Some(nowhere) = &opaque {
-                check_same_origin(nowhere, &response)?;
+                return readable(nowhere, (pending.mode, pending.credentials), response);
             }
             Ok(response)
         });
@@ -4667,12 +4718,10 @@ fn settle_fetch(vm: &mut Vm, id: u64, result: Result<crate::FetchResponse, Strin
     };
     vm.remove_root(&pending.resolve);
     vm.remove_root(&pending.reject);
-    let checked = result.and_then(|response| {
-        check_same_origin(&document, &response)?;
-        Ok(response)
-    });
+    let checked = result
+        .and_then(|response| readable(&document, (pending.mode, pending.credentials), response));
     let outcome = match checked {
-        Ok(response) => make_response(vm, &document, &pending.url, response)
+        Ok(response) => make_response(vm, &pending.url, response)
             .and_then(|object| vm.call(&pending.resolve, &Value::Undefined, &[object])),
         Err(message) => reject_fetch(vm, &pending.reject, &message).map(|()| Value::Undefined),
     };
@@ -4683,14 +4732,9 @@ fn settle_fetch(vm: &mut Vm, id: u64, result: Result<crate::FetchResponse, Strin
 }
 
 /// Objet `Response` remis au script.
-fn make_response(
-    vm: &mut Vm,
-    document: &Url,
-    requested: &Url,
-    response: crate::FetchResponse,
-) -> JsResult {
+fn make_response(vm: &mut Vm, requested: &Url, response: crate::FetchResponse) -> JsResult {
+    use crate::ResponseKind;
     let object = Value::Object(vm.new_object());
-    let same_origin = document.origin() == response.url.origin();
     vm.set(
         &object,
         "ok",
@@ -4698,16 +4742,25 @@ fn make_response(
     )?;
     vm.set(&object, "status", Value::Number(f64::from(response.status)))?;
     vm.set(&object, "statusText", Value::string(""))?;
-    vm.set(&object, "url", Value::string(response.url.as_str()))?;
+    let opaque = response.kind == ResponseKind::Opaque;
+    let mut url = response.url.clone();
+    url.set_fragment(None);
+    let url = if opaque { "" } else { url.as_str() };
+    vm.set(&object, "url", Value::string(url))?;
     vm.set(
         &object,
         "redirected",
-        Value::Bool(*requested != response.url),
+        Value::Bool(!opaque && *requested != response.url),
     )?;
     vm.set(
         &object,
         "type",
-        Value::string(if same_origin { "basic" } else { "cors" }),
+        Value::string(match response.kind {
+            ResponseKind::Basic => "basic",
+            ResponseKind::Cors => "cors",
+            ResponseKind::Opaque => "opaque",
+            ResponseKind::OpaqueRedirect => "opaqueredirect",
+        }),
     )?;
 
     // En-têtes : paires (nom, valeur) à plat dans les données des fonctions.

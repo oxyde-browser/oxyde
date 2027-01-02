@@ -202,6 +202,10 @@ pub struct HttpRequest {
     /// from those the same frame has under another site, and its answers
     /// are cached apart too. `None`: the user's cookies.
     pub partition: Option<String>,
+    /// True to get a redirection as an answer like any other, with its
+    /// `Location` header, and not to follow it: the caller has a say on each
+    /// step.
+    pub single: bool,
 }
 
 impl HttpRequest {
@@ -216,6 +220,7 @@ impl HttpRequest {
             initiator: None,
             anonymous: false,
             partition: None,
+            single: false,
         }
     }
 }
@@ -920,17 +925,19 @@ impl Client {
                 }
             });
         }
-        if matches!(
-            status,
-            StatusCode::MOVED_PERMANENTLY
-                | StatusCode::FOUND
-                | StatusCode::SEE_OTHER
-                | StatusCode::TEMPORARY_REDIRECT
-                | StatusCode::PERMANENT_REDIRECT
-        ) && let Some(location) = response
-            .headers()
-            .get(header::LOCATION)
-            .and_then(|v: &HeaderValue| v.to_str().ok())
+        if !request.single
+            && matches!(
+                status,
+                StatusCode::MOVED_PERMANENTLY
+                    | StatusCode::FOUND
+                    | StatusCode::SEE_OTHER
+                    | StatusCode::TEMPORARY_REDIRECT
+                    | StatusCode::PERMANENT_REDIRECT
+            )
+            && let Some(location) = response
+                .headers()
+                .get(header::LOCATION)
+                .and_then(|v: &HeaderValue| v.to_str().ok())
         {
             let next = url
                 .join(location)
@@ -1393,6 +1400,7 @@ mod tests {
             initiator: None,
             anonymous: false,
             partition: None,
+            single: false,
         };
         let response = client.send(&request).expect("réponse");
         let text = String::from_utf8_lossy(&response.body).into_owned();
@@ -1418,6 +1426,7 @@ mod tests {
             initiator: None,
             anonymous: false,
             partition: None,
+            single: false,
         };
         let response = client.send(&request).expect("réponse");
         let text = String::from_utf8_lossy(&response.body).into_owned();
@@ -1479,6 +1488,30 @@ mod tests {
         let bare = ask(None, None);
         assert!(!bare.contains("sec-fetch"), "{bare}");
         assert!(bare.contains("|accept: */*"), "{bare}");
+    }
+
+    #[test]
+    fn a_single_step_gives_the_redirection_itself() {
+        let port = serve(1, |_| {
+            "HTTP/1.1 302 Found\r\nLocation: /elsewhere\r\nX-Seen: yes\r\nContent-Length: 0\r\n\r\n"
+                .to_owned()
+        });
+        let url = Url::parse(&format!("http://127.0.0.1:{port}/")).expect("url");
+        let client = Client::new().expect("client");
+        let response = client
+            .send(&HttpRequest {
+                single: true,
+                ..HttpRequest::get(&url)
+            })
+            .expect("answer");
+        assert_eq!((response.status, response.url), (302, url));
+        let has = |name: &str, value: &str| {
+            response
+                .headers
+                .iter()
+                .any(|(n, v)| n == name && v == value)
+        };
+        assert!(has("location", "/elsewhere") && has("x-seen", "yes"));
     }
 
     #[test]

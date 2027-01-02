@@ -108,6 +108,7 @@ struct WireRequest {
     initiator: Option<String>,
     anonymous: bool,
     partition: Option<String>,
+    single: bool,
 }
 ipc_struct!(WireRequest {
     method,
@@ -116,7 +117,8 @@ ipc_struct!(WireRequest {
     body,
     initiator,
     anonymous,
-    partition
+    partition,
+    single
 });
 
 /// Réponse HTTP sur le fil.
@@ -336,7 +338,15 @@ fn cancel_stream(socket: u64) -> bool {
 /// `document`, et l'annonce comme une connexion : ouverture si la réponse
 /// est bien un flux d'événements, morceaux, puis fermeture (voir
 /// [`rutilium_content::SocketCommand`] pour le sens des codes).
-fn serve_stream(socket: u64, url: Url, document: Url, last_event_id: Option<String>) {
+///
+/// `credentials`: cookies go to another origin too, if it accepts them.
+fn serve_stream(
+    socket: u64,
+    url: Url,
+    document: Url,
+    last_event_id: Option<String>,
+    credentials: bool,
+) {
     let cancelled = Arc::new(AtomicBool::new(false));
     served_streams()
         .lock()
@@ -369,12 +379,18 @@ fn serve_stream(socket: u64, url: Url, document: Url, last_event_id: Option<Stri
             let request = HttpRequest {
                 headers,
                 initiator: Some(document),
+                // LIMIT: a redirection to another origin gets the cookies
+                // that it may have as well.
+                anonymous: cross_origin && !credentials,
                 ..HttpRequest::get(&url)
             };
             let flag = Arc::clone(&cancelled);
             client.stream(&request, &cancelled, &mut |event| match event {
                 StreamEvent::Head {
-                    status, headers, ..
+                    status,
+                    headers,
+                    crossed,
+                    ..
                 } => {
                     let header = |wanted: &str| {
                         headers
@@ -390,9 +406,9 @@ fn serve_stream(socket: u64, url: Url, document: Url, last_event_id: Option<Stri
                             .eq_ignore_ascii_case("text/event-stream")
                     });
                     // Une autre origine doit autoriser la lecture.
-                    let allowed = !cross_origin
-                        || header("access-control-allow-origin")
-                            .is_some_and(|value| value == "*" || value == origin);
+                    // After a redirection through one, it is asked too.
+                    let allowed = !(cross_origin || crossed)
+                        || rutilium_content::origin_allowed(&headers, &origin, credentials).is_ok();
                     if status == 200 && event_stream && allowed {
                         announce(
                             socket,
@@ -473,7 +489,16 @@ fn serve_socket(socket: u64, url: &str, document: &str, protocols: &[String]) {
     };
     if matches!(url.scheme(), "http" | "https") {
         // Un flux d'événements, annoncé comme une connexion.
-        return serve_stream(socket, url, document, protocols.first().cloned());
+        // The list of protocols carries the last identifier received, then
+        // `include` if the page asks for cookies.
+        let credentials = protocols.get(1).is_some_and(|word| word == "include");
+        return serve_stream(
+            socket,
+            url,
+            document,
+            protocols.first().cloned(),
+            credentials,
+        );
     }
     if !matches!(url.scheme(), "ws" | "wss") {
         return failed();
@@ -578,6 +603,7 @@ fn serve_here(call: Call) -> Answer {
                     initiator,
                     anonymous: request.anonymous,
                     partition: request.partition,
+                    single: request.single,
                 })
                 .map_err(|e| NetFailure::from(&e))?;
             Ok(WireResponse {
@@ -953,6 +979,7 @@ fn send_unrecorded(request: &HttpRequest) -> Result<NetResponse, NetFailure> {
         initiator: request.initiator.as_ref().map(Url::to_string),
         anonymous: request.anonymous,
         partition: request.partition.clone(),
+        single: request.single,
     };
     match call(Call::Send(wire))? {
         Answer::Response(Ok(response)) => Ok(NetResponse {
@@ -1237,6 +1264,7 @@ mod tests {
             initiator: None,
             anonymous: false,
             partition: None,
+            single: false,
         });
         match serve_here(call) {
             Answer::Response(Err(failure)) => assert!(failure.text.contains("protocol refused")),
@@ -1250,6 +1278,7 @@ mod tests {
             initiator: None,
             anonymous: false,
             partition: None,
+            single: false,
         });
         assert!(matches!(serve_here(call), Answer::Response(Err(_))));
     }

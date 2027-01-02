@@ -35,6 +35,7 @@ fn run(script: &str, fetcher: bool) -> String {
                 status: 200,
                 headers: vec![("x-a".to_owned(), "b".to_owned())],
                 body,
+                kind: rutilium_content::ResponseKind::Basic,
             })
         }));
     }
@@ -106,6 +107,7 @@ fn the_text_is_read_in_the_encoding_of_the_answer() {
             status: 200,
             headers: vec![("content-type".to_owned(), kind.to_owned())],
             body: body.to_vec(),
+            kind: rutilium_content::ResponseKind::Basic,
         }
     };
     let mut p = Page::from_html(Url::parse("https://example.test/").expect("url"), html);
