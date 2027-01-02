@@ -1323,13 +1323,16 @@ impl Engine<'_> {
             // a rien à descendre, et la position d'une boîte hors flux
             // qu'elle contiendrait ne doit pas bouger.
             let content_h = natural - pad.top - pad.bottom - bw.top - bw.bottom;
-            let baseline = (cell.style.vertical_align == VerticalAlign::Baseline)
-                .then(|| {
-                    first_baseline(&fragment.children)
-                        .map(|line| line - fragment.border_box.y)
-                        .or_else(|| (content_h > 0.0).then_some(natural - pad.bottom - bw.bottom))
-                })
-                .flatten();
+            let baseline = (!matches!(
+                cell.style.vertical_align,
+                VerticalAlign::Top | VerticalAlign::Middle | VerticalAlign::Bottom
+            ))
+            .then(|| {
+                first_baseline(&fragment.children)
+                    .map(|line| line - fragment.border_box.y)
+                    .or_else(|| (content_h > 0.0).then_some(natural - pad.bottom - bw.bottom))
+            })
+            .flatten();
             placed.push(Placed {
                 fragment,
                 out_of_flow,

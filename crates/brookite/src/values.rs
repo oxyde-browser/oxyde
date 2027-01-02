@@ -650,7 +650,7 @@ pub fn parse_color(tokens: &[Token]) -> Option<(ParsedColor, usize)> {
     }
 }
 
-fn named_color(name: &str) -> Option<Color> {
+pub(crate) fn named_color(name: &str) -> Option<Color> {
     let (r, g, b) = match name {
         "transparent" => return Some(Color::TRANSPARENT),
         "aliceblue" => (240, 248, 255),

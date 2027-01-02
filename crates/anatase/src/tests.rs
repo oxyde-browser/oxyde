@@ -2716,6 +2716,40 @@ fn garbage_collection_runs_under_native_functions() {
     assert_eq!(run(&mut vm, "read().v[0] + a[0].v[0]"), "8");
 }
 
+#[test]
+fn a_call_through_call_gives_receiver_and_arguments() {
+    let mut vm = Vm::new();
+    for (source, expected) in [
+        (
+            "function f(a, b) { 'use strict'; return [this, a, b, arguments.length].join(); } [f.call(), f.call(1), f.call(1, 2), f.call(1, 2, 3, 4)].join('|')",
+            ",,,0|1,,,0|1,2,,1|1,2,3,3",
+        ),
+        (
+            "const g = (a, b) => a + '-' + b; [g.call(0, 1), g.call(0, 1, 2)].join('|')",
+            "1-undefined|1-2",
+        ),
+        (
+            "const has = Object.prototype.hasOwnProperty; [has.call({ a: 1 }, 'a'), has.call([], 'a'), Math.max.call(null, 1, 5, 3)].join()",
+            "true,false,5",
+        ),
+        (
+            "const call = Function.prototype.call; [call.call(String, null, 7), call.call(call, String, null, 8), typeof call.call(function () { return this; }, 'x')].join()",
+            "7,8,object",
+        ),
+        (
+            "try { Function.prototype.call.call({}, 1); } catch (e) { e.name }",
+            "TypeError",
+        ),
+        (
+            "Function.prototype.call = function () { return 'mine'; }; (() => 1).call(2)",
+            "mine",
+        ),
+    ] {
+        let value = vm.eval(&format!("{{ {source} }}")).expect("valid script");
+        assert_eq!(vm.display(&value), expected, "{source}");
+    }
+}
+
 /// Functions that only pass a call on do not hold the collector back, even
 /// one inside the other and when what is to be freed is older than the
 /// innermost one.
