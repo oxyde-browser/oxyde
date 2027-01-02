@@ -1115,13 +1115,7 @@ impl Engine<'_> {
         let content_height = height.unwrap_or(natural).max(0.0);
         // A grid that is also the containing block gives its padding too.
         // LIMIT: the area that the box names (`grid-area`) is not used.
-        let around = if style.position == brookite::Position::Static {
-            crate::Edges::default()
-        } else {
-            crate::edges_px(style.padding, width)
-        };
-        let room_width = width + around.left + around.right;
-        let room_height = content_height + around.top + around.bottom;
+        let padding = crate::edges_px(style.padding, width);
         for waiting in &mut self.out_of_flow[waiting] {
             let justify = match waiting.style.justify_self {
                 Alignment::Normal => style.justify_items,
@@ -1131,6 +1125,14 @@ impl Engine<'_> {
                 Alignment::Normal => style.align_items,
                 own => own,
             };
+            let fixed = waiting.style.position == brookite::Position::Fixed;
+            let around = if style.is_positioned() && !fixed || style.holds_out_of_flow() {
+                padding
+            } else {
+                crate::Edges::default()
+            };
+            let room_width = width + around.left + around.right;
+            let room_height = content_height + around.top + around.bottom;
             waiting.settled = [
                 crate::Settled::new(justify, true, false, room_width),
                 crate::Settled::new(align, false, false, room_height),

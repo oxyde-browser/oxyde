@@ -632,8 +632,6 @@ struct OutOfFlow {
 struct Settled {
     /// Share of the free space before the box.
     share: f32,
-    /// The box does not go past the start when it is larger than the room.
-    safe: bool,
     /// Size of the room.
     room: f32,
 }
@@ -643,12 +641,12 @@ impl Settled {
     /// may turn around (see [`brookite::Alignment::along`]).
     fn new(alignment: brookite::Alignment, horizontal: bool, reversed: bool, room: f32) -> Self {
         use brookite::Alignment as A;
-        let (share, safe) = match alignment.along(horizontal, reversed) {
-            A::Center => (0.5, false),
-            A::SafeCenter | A::SpaceAround | A::SpaceEvenly => (0.5, true),
-            A::End => (1.0, false),
-            A::SafeEnd => (1.0, true),
-            _ => (0.0, false),
+        // `safe` is for the containing block, which is often larger than the
+        // room: it does not count, as in Chromium.
+        let share = match alignment.along(horizontal, reversed) {
+            A::Center | A::SafeCenter | A::SpaceAround | A::SpaceEvenly => 0.5,
+            A::End | A::SafeEnd => 1.0,
+            _ => 0.0,
         };
         // A lone baseline is at the top, whatever the direction.
         let share = if reversed && alignment != A::Baseline {
@@ -656,13 +654,12 @@ impl Settled {
         } else {
             share
         };
-        Self { share, safe, room }
+        Self { share, room }
     }
 
     /// Offset of a box that takes `size` of the room, margins included.
     fn offset(self, size: f32) -> f32 {
-        let free = self.room - size;
-        self.share * if self.safe { free.max(0.0) } else { free }
+        self.share * (self.room - size)
     }
 }
 
@@ -4460,8 +4457,6 @@ mod tests {
             (0.0, 90.0)
         );
         let large = "width:300px;height:10px";
-        let safe = "display:flex;justify-content:safe center";
-        assert_eq!(place(safe, large), (0.0, 0.0));
         assert_eq!(
             place("display:flex;justify-content:center", large),
             (-50.0, 0.0)
