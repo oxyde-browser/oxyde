@@ -38,6 +38,8 @@ pub struct Holder {
     anchored: bool,
     /// True for the root element itself.
     root: bool,
+    /// How the boxes around that keep their children in space turn them.
+    depth: Option<brookite::Solid>,
 }
 
 impl Holder {
@@ -57,6 +59,7 @@ impl Holder {
             block: port,
             anchored: false,
             root: true,
+            depth: None,
         }
     }
 
@@ -72,6 +75,7 @@ impl Holder {
         let holds = style.is_transformed() || style.holds_out_of_flow() && !self.root;
         inner.anchored |= style.position == Position::Fixed || holds;
         inner.root = false;
+        inner.depth = style.keeps_depth().then(|| self.in_space(b));
         // The containing block of a part of a table is the table.
         if !matches!(style.display, Display::TableRow | Display::TableRowGroup) {
             inner.block = content_box(b);
@@ -90,6 +94,24 @@ impl Holder {
             };
         }
         inner
+    }
+
+    /// Transformation of `b` with the boxes around that it turns with.
+    ///
+    /// LIMIT: only the way the box faces is right, and not its place.
+    fn in_space(&self, b: &BoxFragment) -> brookite::Solid {
+        let own = b
+            .style
+            .transform_solid(b.border_box.w, b.border_box.h)
+            .unwrap_or(brookite::Solid::IDENTITY);
+        self.depth.map_or(own, |around| around.then_inner(own))
+    }
+
+    /// False if `b` only shows its front (`backface-visibility: hidden`), and
+    /// turns its back.
+    #[must_use]
+    pub fn shows(&self, b: &BoxFragment) -> bool {
+        !b.style.hides_back || !self.in_space(b).faces_away()
     }
 
     /// The same, for a box painted inside a fixed one.

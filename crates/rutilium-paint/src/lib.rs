@@ -1452,6 +1452,9 @@ fn paint_box<'a>(
         return;
     }
     let holder = list.holder();
+    if !holder.shows(b) {
+        return;
+    }
     let fixed = holder.is_fixed(b);
     if fixed {
         list.items.push(DisplayItem::PushFixed);

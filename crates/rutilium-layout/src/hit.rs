@@ -146,6 +146,9 @@ impl Search<'_> {
         first: bool,
         (x, y): (f32, f32),
     ) -> Option<NodeId> {
+        if !holder.shows(b) {
+            return None;
+        }
         // Une boîte fixe ne suit pas le défilement de la fenêtre.
         let (x, y) = if holder.is_fixed(b) {
             let (sx, sy) = (self.scroll)(None);

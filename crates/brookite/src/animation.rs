@@ -30,7 +30,7 @@ use crate::style::{
 use crate::stylesheet::Stylesheet;
 use crate::svg::{SvgPaint, SvgStyle};
 use crate::syntax::{Token, matching_close, split_top_level, tokenize, trim};
-use crate::transform::TransformFunction;
+use crate::transform::{Affine, Solid, TransformFunction};
 use crate::values::Color;
 
 /// Fonction de temporisation (`ease`, `cubic-bezier()`, `steps()`…).
@@ -605,9 +605,28 @@ fn neutral(function: &TransformFunction<Size>) -> TransformFunction<Size> {
         TransformFunction::Scale(..) => TransformFunction::Scale(1.0, 1.0),
         TransformFunction::Rotate(_) => TransformFunction::Rotate(0.0),
         TransformFunction::Skew(..) => TransformFunction::Skew(0.0, 0.0),
-        TransformFunction::Matrix(_) => {
-            TransformFunction::Matrix(crate::transform::Affine::IDENTITY.0)
+        TransformFunction::Matrix(_) => TransformFunction::Matrix(Affine::IDENTITY.0),
+        TransformFunction::Translate3(..) => {
+            TransformFunction::Translate3(Size::Px(0.0), Size::Px(0.0), Size::Px(0.0))
         }
+        TransformFunction::Scale3(_) => TransformFunction::Scale3([1.0; 3]),
+        TransformFunction::Turn(axis, _) => TransformFunction::Turn(*axis, 0.0),
+        // Seen from infinitely far.
+        TransformFunction::Perspective(_) | TransformFunction::Solid(_) => {
+            TransformFunction::Solid(Solid::IDENTITY.0)
+        }
+    }
+}
+
+/// The function in space that does what `function` does in the plane, if it
+/// has one.
+fn in_space(function: &TransformFunction<Size>) -> TransformFunction<Size> {
+    match *function {
+        TransformFunction::Translate(x, y) => TransformFunction::Translate3(x, y, Size::Px(0.0)),
+        TransformFunction::Scale(x, y) => TransformFunction::Scale3([x, y, 1.0]),
+        TransformFunction::Rotate(angle) => TransformFunction::Turn([0.0, 0.0, 1.0], angle),
+        TransformFunction::Matrix(m) => TransformFunction::Solid(Solid::from(Affine(m)).0),
+        other => other,
     }
 }
 
@@ -636,8 +655,57 @@ fn lerp_function(
             }
             TransformFunction::Matrix(out)
         }
+        (a, b) => return lerp_in_space(&in_space(a), &in_space(b), t),
+    })
+}
+
+fn lerp_in_space(
+    a: &TransformFunction<Size>,
+    b: &TransformFunction<Size>,
+    t: f32,
+) -> Option<TransformFunction<Size>> {
+    Some(match (a, b) {
+        (TransformFunction::Translate3(ax, ay, az), TransformFunction::Translate3(bx, by, bz)) => {
+            TransformFunction::Translate3(
+                lerp_size(*ax, *bx, t)?,
+                lerp_size(*ay, *by, t)?,
+                lerp_size(*az, *bz, t)?,
+            )
+        }
+        (TransformFunction::Scale3(a), TransformFunction::Scale3(b)) => {
+            TransformFunction::Scale3(std::array::from_fn(|i| lerp(a[i], b[i], t)))
+        }
+        // No turn has the axis of the other.
+        (TransformFunction::Turn(a, from), TransformFunction::Turn(b, to))
+            if a == b || *from == 0.0 || *to == 0.0 =>
+        {
+            TransformFunction::Turn(if *to == 0.0 { *a } else { *b }, lerp(*from, *to, t))
+        }
+        (TransformFunction::Turn(a, from), TransformFunction::Turn(b, to)) => {
+            lerp_solid(&Solid::turn(*a, *from), &Solid::turn(*b, *to), t)
+        }
+        (
+            TransformFunction::Perspective(_) | TransformFunction::Solid(_),
+            TransformFunction::Perspective(_) | TransformFunction::Solid(_),
+        ) => lerp_solid(&product(&[*a]), &product(&[*b]), t),
         _ => return None,
     })
+}
+
+/// LIMIT: coefficient by coefficient, and not by decomposition.
+fn lerp_solid(a: &Solid, b: &Solid, t: f32) -> TransformFunction<Size> {
+    TransformFunction::Solid(std::array::from_fn(|i| lerp(a.0[i], b.0[i], t)))
+}
+
+/// Matrix of a list of functions, percentages counting for zero.
+fn product(list: &Functions) -> Solid {
+    let style = ComputedStyle {
+        transform: Some(list.into()),
+        ..ComputedStyle::initial()
+    };
+    style
+        .transform_functions_matrix(0.0, 0.0)
+        .unwrap_or(Solid::IDENTITY)
 }
 
 /// Interpole `translate`, `rotate` ou `scale` ; `none` vaut la valeur
@@ -675,22 +743,14 @@ fn lerp_transform(a: Option<&Functions>, b: Option<&Functions>, t: f32) -> Optio
     }
     // Formes différentes : chaque liste est ramenée à sa matrice (les
     // pourcentages de translation comptant pour zéro).
-    let matrix = |list: &[TransformFunction<Size>]| {
-        let style = ComputedStyle {
-            transform: Some(list.into()),
-            ..ComputedStyle::initial()
-        };
-        style
-            .transform_functions_matrix(0.0, 0.0)
-            .unwrap_or(crate::transform::Affine::IDENTITY)
-            .0
+    let (a, b) = (product(&a), product(&b));
+    let between = match lerp_solid(&a, &b, t) {
+        TransformFunction::Solid(m) if a.is_flat() && b.is_flat() => {
+            TransformFunction::Matrix(Solid(m).plane().0)
+        }
+        other => other,
     };
-    let (ma, mb) = (matrix(&a), matrix(&b));
-    let mut out = [0.0; 6];
-    for (slot, (x, y)) in out.iter_mut().zip(ma.iter().zip(&mb)) {
-        *slot = lerp(*x, *y, t);
-    }
-    Some(vec![TransformFunction::Matrix(out)].into())
+    Some(vec![between].into())
 }
 
 type Filters = [crate::filter::Filter<f32>];

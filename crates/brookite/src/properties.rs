@@ -86,6 +86,8 @@ pub enum Longhand {
     OverscrollX,
     OverscrollY,
     ObjectFit,
+    TransformStyle,
+    BackfaceVisibility,
     ObjectPosition,
     ContainerType,
     ContainerName,
@@ -450,6 +452,8 @@ fn list_longhands() -> Vec<Longhand> {
         Longhand::OverscrollX,
         Longhand::OverscrollY,
         Longhand::ObjectFit,
+        Longhand::TransformStyle,
+        Longhand::BackfaceVisibility,
         Longhand::ObjectPosition,
         Longhand::ContainerType,
         Longhand::ContainerName,
@@ -2054,6 +2058,14 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                 _ => None,
             }
         }
+        "transform-style" => single(
+            Longhand::TransformStyle,
+            keyword(tokens, &["flat", "preserve-3d"]),
+        ),
+        "backface-visibility" | "-webkit-backface-visibility" => single(
+            Longhand::BackfaceVisibility,
+            keyword(tokens, &["visible", "hidden"]),
+        ),
         "object-fit" => single(
             Longhand::ObjectFit,
             keyword(tokens, &["fill", "contain", "cover", "none", "scale-down"]),
