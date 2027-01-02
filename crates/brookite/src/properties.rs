@@ -88,6 +88,9 @@ pub enum Longhand {
     ObjectFit,
     TransformStyle,
     BackfaceVisibility,
+    Perspective,
+    PerspectiveOriginX,
+    PerspectiveOriginY,
     ObjectPosition,
     ContainerType,
     ContainerName,
@@ -454,6 +457,9 @@ fn list_longhands() -> Vec<Longhand> {
         Longhand::ObjectFit,
         Longhand::TransformStyle,
         Longhand::BackfaceVisibility,
+        Longhand::Perspective,
+        Longhand::PerspectiveOriginX,
+        Longhand::PerspectiveOriginY,
         Longhand::ObjectPosition,
         Longhand::ContainerType,
         Longhand::ContainerName,
@@ -1939,6 +1945,30 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                 (Longhand::TransformOriginY, Value::Length(y)),
             ])
         }
+        "perspective" | "-webkit-perspective" => single(
+            Longhand::Perspective,
+            keyword(tokens, &["none"]).or_else(|| match components(tokens).as_slice() {
+                [one] => match parse_length(one)? {
+                    Length::Percent(_) => None,
+                    Length::Px(distance) if distance < 0.0 => None,
+                    distance => Some(Value::Length(distance)),
+                },
+                _ => None,
+            }),
+        ),
+        "perspective-origin" | "-webkit-perspective-origin" => {
+            let (x, y) = if let Some(w) = wide {
+                (w.clone(), w)
+            } else {
+                let parts = components(tokens);
+                let (x, y) = transform_origin(tokens).filter(|_| parts.len() <= 2)?;
+                (Value::Length(x), Value::Length(y))
+            };
+            Some(vec![
+                (Longhand::PerspectiveOriginX, x),
+                (Longhand::PerspectiveOriginY, y),
+            ])
+        }
         "box-sizing" => single(
             Longhand::BoxSizing,
             keyword(tokens, &["content-box", "border-box"]),
@@ -2536,6 +2566,7 @@ mod tests {
             "outline",
             "overflow",
             "padding",
+            "perspective-origin",
             "text-decoration",
             "transform-origin",
             "transition",

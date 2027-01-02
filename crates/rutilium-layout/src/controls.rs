@@ -197,6 +197,7 @@ impl Engine<'_> {
             backdrop.background_color = shown.background_color;
             rows.push(Fragment::Box(BoxFragment {
                 forgotten: None,
+                adrift: false,
                 node: Some(option),
                 style: Arc::new(backdrop),
                 border_box: rect,
@@ -211,6 +212,7 @@ impl Engine<'_> {
         border.z_index = Some(i32::MAX);
         Fragment::Box(BoxFragment {
             forgotten: None,
+            adrift: false,
             node: Some(node),
             style: Arc::new(border),
             border_box: frame,
@@ -368,6 +370,7 @@ impl Engine<'_> {
         style.border_radius = [(brookite::Size::Px(radius), brookite::Size::Px(radius)); 4];
         Fragment::Box(BoxFragment {
             forgotten: None,
+            adrift: false,
             node: None,
             style: Arc::new(style),
             border_box: rect,

@@ -521,6 +521,9 @@ fn all_longhands() -> Vec<Longhand> {
         Longhand::Scale,
         Longhand::TransformOriginX,
         Longhand::TransformOriginY,
+        Longhand::Perspective,
+        Longhand::PerspectiveOriginX,
+        Longhand::PerspectiveOriginY,
     ];
     all.extend(crate::properties::CORNERS.map(Longhand::BorderRadius));
     for side in sides {
@@ -675,21 +678,65 @@ fn lerp_in_space(
         (TransformFunction::Scale3(a), TransformFunction::Scale3(b)) => {
             TransformFunction::Scale3(std::array::from_fn(|i| lerp(a[i], b[i], t)))
         }
-        // No turn has the axis of the other.
-        (TransformFunction::Turn(a, from), TransformFunction::Turn(b, to))
-            if a == b || *from == 0.0 || *to == 0.0 =>
-        {
-            TransformFunction::Turn(if *to == 0.0 { *a } else { *b }, lerp(*from, *to, t))
-        }
         (TransformFunction::Turn(a, from), TransformFunction::Turn(b, to)) => {
-            lerp_solid(&Solid::turn(*a, *from), &Solid::turn(*b, *to), t)
+            let (axis, angle) = lerp_turn((*a, *from), (*b, *to), t);
+            TransformFunction::Turn(axis, angle)
         }
+        // The distance is not what changes evenly, its inverse is.
         (
             TransformFunction::Perspective(_) | TransformFunction::Solid(_),
             TransformFunction::Perspective(_) | TransformFunction::Solid(_),
-        ) => lerp_solid(&product(&[*a]), &product(&[*b]), t),
+        ) => {
+            let (a, b) = (product(&[*a]), product(&[*b]));
+            let TransformFunction::Solid(mut m) = lerp_solid(&a, &b, t) else {
+                return None;
+            };
+            m[11] = m[11].clamp(-1.0, 0.0);
+            TransformFunction::Solid(m)
+        }
         _ => return None,
     })
+}
+
+/// Rotation between two others, each an axis and an angle: the angle changes
+/// if they share their axis, and the shortest way is taken otherwise.
+fn lerp_turn(a: ([f32; 3], f32), b: ([f32; 3], f32), t: f32) -> ([f32; 3], f32) {
+    let unit = |(axis, angle): ([f32; 3], f32)| {
+        let length = axis.iter().map(|v| v * v).sum::<f32>().sqrt();
+        if length > 0.0 {
+            (axis.map(|v| v / length), angle)
+        } else {
+            ([0.0, 0.0, 1.0], 0.0)
+        }
+    };
+    let ((a, from), (b, to)) = (unit(a), unit(b));
+    let same = a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-4);
+    if same || from == 0.0 || to == 0.0 {
+        let axis = if to == 0.0 { a } else { b };
+        return (axis, lerp(from, to, t));
+    }
+    // Quaternions: the sine of half the angle along the axis, and its cosine.
+    let quaternion = |axis: [f32; 3], angle: f32| {
+        let (sin, cos) = (angle / 2.0).sin_cos();
+        [axis[0] * sin, axis[1] * sin, axis[2] * sin, cos]
+    };
+    let (qa, mut qb) = (quaternion(a, from), quaternion(b, to));
+    let mut dot: f32 = qa.iter().zip(&qb).map(|(a, b)| a * b).sum();
+    if dot < 0.0 {
+        (qb, dot) = (qb.map(|v| -v), -dot);
+    }
+    if dot >= 1.0 {
+        return (a, from);
+    }
+    let angle = t * dot.acos();
+    let share = angle.sin() / (1.0 - dot * dot).sqrt();
+    let kept = angle.cos() - dot * share;
+    let [x, y, z, w]: [f32; 4] = std::array::from_fn(|i| qa[i] * kept + qb[i] * share);
+    let sin = (x * x + y * y + z * z).sqrt();
+    if sin == 0.0 {
+        return (a, 0.0);
+    }
+    ([x / sin, y / sin, z / sin], 2.0 * sin.atan2(w))
 }
 
 /// LIMIT: coefficient by coefficient, and not by decomposition.
@@ -731,26 +778,34 @@ fn lerp_transform(a: Option<&Functions>, b: Option<&Functions>, t: f32) -> Optio
         (None, Some(b)) => (b.iter().map(neutral).collect(), b.to_vec()),
         (Some(a), Some(b)) => (a.to_vec(), b.to_vec()),
     };
-    if a.len() == b.len() {
-        let pairs: Option<Vec<_>> = a
-            .iter()
-            .zip(&b)
-            .map(|(x, y)| lerp_function(x, y, t))
-            .collect();
-        if let Some(list) = pairs {
-            return Some(list.into());
-        }
+    // One by one as long as they are of the same kind; the shorter list ends
+    // with functions that do nothing.
+    let mut list = Vec::new();
+    for at in 0..a.len().max(b.len()) {
+        let next = match (a.get(at), b.get(at)) {
+            (Some(x), Some(y)) => lerp_function(x, y, t),
+            (Some(x), None) => lerp_function(x, &neutral(x), t),
+            (None, Some(y)) => lerp_function(&neutral(y), y, t),
+            (None, None) => None,
+        };
+        let Some(next) = next else { break };
+        list.push(next);
     }
-    // Formes différentes : chaque liste est ramenée à sa matrice (les
-    // pourcentages de translation comptant pour zéro).
-    let (a, b) = (product(&a), product(&b));
+    let done = list.len();
+    if done == a.len().max(b.len()) {
+        return Some(list.into());
+    }
+    // The rest of each list is a matrix, where percentages count for zero.
+    let rest = |list: &Functions| product(list.get(done..).unwrap_or_default());
+    let (a, b) = (rest(&a), rest(&b));
     let between = match lerp_solid(&a, &b, t) {
         TransformFunction::Solid(m) if a.is_flat() && b.is_flat() => {
             TransformFunction::Matrix(Solid(m).plane().0)
         }
         other => other,
     };
-    Some(vec![between].into())
+    list.push(between);
+    Some(list.into())
 }
 
 type Filters = [crate::filter::Filter<f32>];
@@ -943,6 +998,22 @@ fn interpolate(
             Some(value) => out.transform_origin.1 = value,
             None => discrete(out),
         },
+        Longhand::Perspective => match (from.perspective, to.perspective) {
+            (Some(a), Some(b)) => out.perspective = Some(lerp(a, b, t).max(0.0)),
+            _ => discrete(out),
+        },
+        Longhand::PerspectiveOriginX => {
+            match size(from.perspective_origin.0, to.perspective_origin.0) {
+                Some(value) => out.perspective_origin.0 = value,
+                None => discrete(out),
+            }
+        }
+        Longhand::PerspectiveOriginY => {
+            match size(from.perspective_origin.1, to.perspective_origin.1) {
+                Some(value) => out.perspective_origin.1 = value,
+                None => discrete(out),
+            }
+        }
         Longhand::FlexBasis => match (from.flex_basis, to.flex_basis) {
             (Some(a), Some(b)) => match size(a, b) {
                 Some(value) => out.flex_basis = Some(value),
@@ -1394,6 +1465,9 @@ fn longhand_name(property: Longhand) -> String {
         Longhand::Inset(s) => side(s).to_owned(),
         Longhand::BorderSpacingH | Longhand::BorderSpacingV => "border-spacing".to_owned(),
         Longhand::TransformOriginX | Longhand::TransformOriginY => "transform-origin".to_owned(),
+        Longhand::PerspectiveOriginX | Longhand::PerspectiveOriginY => {
+            "perspective-origin".to_owned()
+        }
         other => {
             // `BackgroundColor` → `background-color`.
             let debug = format!("{other:?}");
@@ -2478,6 +2552,22 @@ pub fn parse_transition_shorthand(tokens: &[Token]) -> Option<Vec<TransitionEntr
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn turns_in_space_take_the_shortest_way() {
+        let (x, y) = ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]);
+        // The same axis: the angle changes, by as many turns as it says.
+        let (axis, angle) = lerp_turn((x, 0.0), ([2.0, 0.0, 0.0], 8.0), 0.25);
+        assert_eq!((axis, angle), (x, 2.0));
+        // No turn has the axis of the other.
+        assert_eq!(lerp_turn((x, 0.0), (y, 1.0), 0.5), (y, 0.5));
+        // Between two axes, half way is on both sides alike.
+        let quarter = std::f32::consts::FRAC_PI_2;
+        let (axis, angle) = lerp_turn((x, quarter), (y, quarter), 0.5);
+        assert!((axis[0] - axis[1]).abs() < 1e-6 && axis[2].abs() < 1e-6);
+        // cos(angle / 2) is √(2/3).
+        assert!((angle - 1.230_959).abs() < 1e-4, "{angle}");
+    }
 
     #[test]
     fn easing_curves() {

@@ -12,8 +12,8 @@ use rutilium_dom::{Document, NodeId};
 use rutilium_text::parley::PositionedLayoutItem;
 
 use crate::{
-    Adopted, BoxFragment, Fragment, Holder, Layer, LayoutTree, Rect, TextFragment, box_transform,
-    clip_rect, clips_content, layers, makes_context, stacks,
+    Adopted, BoxFragment, Fragment, Holder, Layer, LayoutTree, Rect, TextFragment, clip_rect,
+    clips_content, layers, makes_context, stacks,
 };
 
 /// Décalage de défilement d'un élément ; `None` désigne la fenêtre.
@@ -146,7 +146,8 @@ impl Search<'_> {
         first: bool,
         (x, y): (f32, f32),
     ) -> Option<NodeId> {
-        if !holder.shows(b) {
+        let shown = holder.shows(b);
+        if !shown && !b.style.keeps_depth() {
             return None;
         }
         // Une boîte fixe ne suit pas le défilement de la fenêtre.
@@ -160,7 +161,7 @@ impl Search<'_> {
         let (sx, sy) = holder.shift(b, self.scroll);
         let (x, y) = (x - sx, y - sy);
         // Boîte transformée : le point est ramené dans son repère d'origine.
-        let (x, y) = match box_transform(b) {
+        let (x, y) = match holder.transform(b) {
             Some(matrix) => matrix.inverse()?.apply(x, y),
             None => (x, y),
         };
@@ -194,7 +195,11 @@ impl Search<'_> {
                     .find_map(|phase| self.in_flow(&b.children, &inner, phase, content?))
             })
             .or_else(|| found[..below].iter().rev().find_map(layer));
-        content.or_else(|| b.border_box.contains(x, y).then(|| self.own(b)).flatten())
+        content.or_else(|| {
+            (shown && b.border_box.contains(x, y))
+                .then(|| self.own(b))
+                .flatten()
+        })
     }
 
     /// Node at `point` in what `phase` paints of `children`, at their place

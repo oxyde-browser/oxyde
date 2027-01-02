@@ -636,7 +636,10 @@ pub fn append_scrolled(
                     (peniko::Gradient::new_radial((cx, cy), rx), Some(squash))
                 } else {
                     (
-                        peniko::Gradient::new_linear(point(fill.start), point(fill.end)),
+                        peniko::Gradient::new_linear(
+                            point(fill.start),
+                            gradient_end(transform, point(fill.start), point(fill.end)),
+                        ),
                         None,
                     )
                 };
@@ -819,6 +822,28 @@ pub use rutilium_paint::Rect as Area;
 pub use vello::Scene as GpuScene;
 pub use vello::kurbo::Affine as Transform;
 
+/// End to give to a linear gradient so that it looks right once transformed.
+///
+/// Vello draws the lines of one color perpendicular to the axis *after* the
+/// transform. A skew, or a scale that is not the same both ways, does not keep
+/// right angles: the axis is changed to the one that gives the right lines.
+fn gradient_end(transform: Affine, start: (f64, f64), end: (f64, f64)) -> (f64, f64) {
+    let [a, b, c, d, _, _] = transform.as_coeffs();
+    let (dx, dy) = (end.0 - start.0, end.1 - start.1);
+    let (length, det) = (dx * dx + dy * dy, a * d - b * c);
+    // What the gradient gains for a step to the right and a step down on the
+    // screen, both multiplied by `length * det`.
+    let (right, down) = (d * dx - b * dy, a * dy - c * dx);
+    let steepness = right * right + down * down;
+    if steepness == 0.0 || det == 0.0 || !steepness.is_finite() {
+        return end;
+    }
+    // The shortest way on the screen from one end to the other, then back in
+    // the space of the box.
+    let (x, y) = (right * length / steepness, down * length / steepness);
+    (start.0 + d * x - c * y, start.1 + a * y - b * x)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -865,6 +890,33 @@ mod tests {
         });
         assert_eq!(scene.encoding().n_open_clips, 0, "every layer is closed");
         scene.encoding().n_paths as usize
+    }
+
+    #[test]
+    fn a_gradient_keeps_its_lines_under_a_skew() {
+        let (start, end) = ((10.0, 20.0), (40.0, 60.0));
+        let near = |a: (f64, f64), b: (f64, f64)| (a.0 - b.0).hypot(a.1 - b.1) < 1e-9;
+        // Right angles are kept: nothing to change.
+        let turned = Affine::rotate(0.7) * Affine::scale(3.0) * Affine::FLIP_Y;
+        assert!(near(gradient_end(turned, start, end), end));
+        for skewed in [
+            Affine::new([2.0, 0.0, 0.0, 0.5, 7.0, 9.0]),
+            Affine::new([0.7, 0.45, -0.7, 0.45, 0.0, 0.0]),
+            Affine::new([1.0, 0.0, 1.5, 1.0, 0.0, 0.0]),
+        ] {
+            let moved = gradient_end(skewed, start, end);
+            // The new end is on the line of the last color…
+            let along = (moved.0 - start.0) * 30.0 + (moved.1 - start.1) * 40.0;
+            assert!((along - 2500.0).abs() < 1e-6, "{along}");
+            // … and that line is perpendicular to the axis on the screen.
+            let axis = skewed * vello::kurbo::Point::new(moved.0, moved.1)
+                - skewed * vello::kurbo::Point::new(start.0, start.1);
+            let line = skewed * vello::kurbo::Point::new(-40.0, 30.0)
+                - skewed * vello::kurbo::Point::ORIGIN;
+            assert!(axis.dot(line).abs() < 1e-6);
+        }
+        let flat = Affine::scale_non_uniform(1.0, 0.0);
+        assert!(near(gradient_end(flat, start, end), end));
     }
 
     #[test]

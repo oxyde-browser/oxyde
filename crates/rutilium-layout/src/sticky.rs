@@ -6,10 +6,12 @@
 //! not moved; an item of a grid is held in the whole grid, not in its area;
 //! an inline element does not stick.
 
-use brookite::{ComputedStyle, Display, Overflow, Position, Size};
+use brookite::{Affine, ComputedStyle, Display, Overflow, Position, Size, Solid};
 use rutilium_dom::NodeId;
 
-use crate::{BoxFragment, Rect, ScrollOffsets, clips_content, padding_box, scrollable_extent};
+use crate::{
+    BoxFragment, Rect, ScrollOffsets, box_transform, clips_content, padding_box, scrollable_extent,
+};
 
 /// [`Sticky::scroller`] of what never scrolls.
 pub const STILL: u32 = u32::MAX - 1;
@@ -38,8 +40,22 @@ pub struct Holder {
     anchored: bool,
     /// True for the root element itself.
     root: bool,
-    /// How the boxes around that keep their children in space turn them.
-    depth: Option<brookite::Solid>,
+    /// Depth that the box around gives to its children.
+    space: Option<Space>,
+}
+
+/// Depth that a box gives to its children.
+#[derive(Clone, Copy, Debug)]
+struct Space {
+    /// What turns them, in the coordinates of the page.
+    solid: Solid,
+    /// What is drawn of it already, by the boxes around.
+    drawn: Affine,
+}
+
+/// True if no coefficient of `m` is out of proportion.
+fn small(m: Affine) -> bool {
+    m.0[..4].iter().all(|v| v.abs() < 1.1e3)
 }
 
 impl Holder {
@@ -59,7 +75,7 @@ impl Holder {
             block: port,
             anchored: false,
             root: true,
-            depth: None,
+            space: None,
         }
     }
 
@@ -75,7 +91,10 @@ impl Holder {
         let holds = style.is_transformed() || style.holds_out_of_flow() && !self.root;
         inner.anchored |= style.position == Position::Fixed || holds;
         inner.root = false;
-        inner.depth = style.keeps_depth().then(|| self.in_space(b));
+        // A box that no element makes does not flatten what it holds.
+        if b.node.or(b.forgotten).is_some() {
+            inner.space = self.space_in(b);
+        }
         // The containing block of a part of a table is the table.
         if !matches!(style.display, Display::TableRow | Display::TableRowGroup) {
             inner.block = content_box(b);
@@ -96,22 +115,98 @@ impl Holder {
         inner
     }
 
-    /// Transformation of `b` with the boxes around that it turns with.
-    ///
-    /// LIMIT: only the way the box faces is right, and not its place.
-    fn in_space(&self, b: &BoxFragment) -> brookite::Solid {
+    /// Depth that the box around gives to `b`.
+    fn around(&self, b: &BoxFragment) -> Option<Space> {
+        self.space.filter(|_| !b.adrift)
+    }
+
+    /// Where `b` goes in space, with the boxes around that it turns with, in
+    /// the coordinates of the page. `None` if it stays in the page.
+    fn in_space(&self, b: &BoxFragment) -> Option<Solid> {
+        let r = b.border_box;
         let own = b
             .style
-            .transform_solid(b.border_box.w, b.border_box.h)
-            .unwrap_or(brookite::Solid::IDENTITY);
-        self.depth.map_or(own, |around| around.then_inner(own))
+            .transform_solid(r.w, r.h)
+            .map(|m| m.around(r.x, r.y));
+        match (self.around(b), own) {
+            (Some(around), Some(own)) => Some(around.solid.then_inner(own)),
+            (around, own) => own.or(around.map(|around| around.solid)),
+        }
+    }
+
+    /// Depth that `b` gives to its children.
+    fn space_in(&self, b: &BoxFragment) -> Option<Space> {
+        let (r, style) = (b.border_box, &b.style);
+        let perspective = style
+            .perspective_solid(r.w, r.h)
+            .map(|m| m.around(r.x, r.y));
+        if !style.keeps_depth() {
+            // Flat itself, its children start anew from its plane.
+            return perspective.map(|solid| Space {
+                solid,
+                drawn: Affine::IDENTITY,
+            });
+        }
+        let solid = self.in_space(b).unwrap_or(Solid::IDENTITY);
+        Some(Space {
+            solid: perspective.map_or(solid, |inner| solid.then_inner(inner)),
+            drawn: self.drawn(b).unwrap_or(Affine::IDENTITY),
+        })
+    }
+
+    /// Transformation of the page that stands for the place of `b` in space.
+    fn drawn(&self, b: &BoxFragment) -> Option<Affine> {
+        /// What is seen edge on keeps this much of its height, when its
+        /// children turn with it: they may well face the reader, and are
+        /// drawn from there.
+        const EDGE: f32 = 1e-3;
+        let r = b.border_box;
+        let plane = self.in_space(b)?.plane_over(r.x, r.y, r.w, r.h);
+        if b.style.keeps_depth() && plane.inverse().is_none_or(|m| !small(m)) {
+            let (x, y) = plane.apply(r.x + r.w / 2.0, r.y + r.h / 2.0);
+            let slant = |v: f32| if v.abs() < EDGE { EDGE } else { v };
+            let [a, _, _, d, ..] = plane.0;
+            return Some(
+                Affine::translate(x, y)
+                    .then_inner(Affine([slant(a), 0.0, 0.0, slant(d), 0.0, 0.0]))
+                    .then_inner(Affine::translate(-r.x - r.w / 2.0, -r.y - r.h / 2.0)),
+            );
+        }
+        Some(plane)
+    }
+
+    /// Transformation of `b` inside the box around it, in the coordinates of
+    /// the page; `None` if it has none.
+    #[must_use]
+    pub fn transform(&self, b: &BoxFragment) -> Option<Affine> {
+        let Some(around) = self.around(b) else {
+            return if b.style.keeps_depth() {
+                self.drawn(b).filter(|_| b.style.is_transformed())
+            } else {
+                box_transform(b)
+            };
+        };
+        let mut own = around.drawn.inverse()?.then_inner(self.drawn(b)?);
+        // Turned one way then back: what is lost in between does not show.
+        for (v, step) in own.0.iter_mut().zip([1e-6, 1e-6, 1e-6, 1e-6, 1e-3, 1e-3]) {
+            if (*v - v.round()).abs() < step {
+                *v = v.round();
+            }
+        }
+        let still = own
+            .0
+            .iter()
+            .zip(Affine::IDENTITY.0)
+            .zip([1e-4, 1e-4, 1e-4, 1e-4, 1e-2, 1e-2])
+            .all(|((v, same), step)| (v - same).abs() < step);
+        (b.style.is_transformed() || !still).then_some(own)
     }
 
     /// False if `b` only shows its front (`backface-visibility: hidden`), and
     /// turns its back.
     #[must_use]
     pub fn shows(&self, b: &BoxFragment) -> bool {
-        !b.style.hides_back || !self.in_space(b).faces_away()
+        !b.style.hides_back || !self.in_space(b).is_some_and(Solid::faces_away)
     }
 
     /// The same, for a box painted inside a fixed one.

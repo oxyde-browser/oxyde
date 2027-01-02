@@ -4,10 +4,9 @@
 //! The functions of a box compose in space ([`Solid`]), and the box is then
 //! flattened onto the page ([`Solid::plane`]).
 //!
-//! KNOWN LIMITS: each box is flattened by itself, `transform-style:
-//! preserve-3d` only telling which way its children face; `perspective()` is
-//! exact at the origin of the box only, and the `perspective` property has no
-//! effect.
+//! KNOWN LIMITS: a box seen in perspective stays a parallelogram; the boxes that turn together in space are painted in
+//! their order on the page, and not by depth; the third value of
+//! `transform-origin` has no effect.
 
 use crate::syntax::{Token, matching_close, split_top_level, trim};
 use crate::values::{Length, parse_length};
@@ -151,7 +150,10 @@ impl Solid {
             return Self::IDENTITY;
         }
         let [x, y, z] = axis.map(|v| v / length);
+        // A right angle leaves nothing of a side.
+        let clean = |v: f32| if v.abs() < 2e-6 { 0.0 } else { v };
         let (sin, cos) = radians.sin_cos();
+        let (sin, cos) = (clean(sin), clean(cos));
         let rest = 1.0 - cos;
         Self([
             x * x * rest + cos,
@@ -194,8 +196,59 @@ impl Solid {
         Self(out)
     }
 
-    /// Effect on the page of a box of the page, seen from the front. With a
-    /// perspective, the plane transformation closest to it at the origin.
+    /// The same transformation, with (`x`, `y`) for origin.
+    #[must_use]
+    pub fn around(self, x: f32, y: f32) -> Self {
+        Self::translate(x, y, 0.0)
+            .then_inner(self)
+            .then_inner(Self::translate(-x, -y, 0.0))
+    }
+
+    /// Effect on the page of its rectangle that starts at (`x`, `y`) and is
+    /// `w` × `h` large. A perspective makes it a trapezium: the parallelogram
+    /// closest to its corners stands for it.
+    #[must_use]
+    pub fn plane_over(self, x: f32, y: f32, w: f32, h: f32) -> Affine {
+        let m = self.0;
+        if (m[3], m[7]) == (0.0, 0.0) {
+            return self.plane();
+        }
+        let corner = |x: f32, y: f32| {
+            let depth = m[3] * x + m[7] * y + m[15];
+            (depth > 1e-3).then(|| {
+                let at = |row: usize| (m[row] * x + m[4 + row] * y + m[12 + row]) / depth;
+                [at(0), at(1)]
+            })
+        };
+        let corners = (
+            corner(x, y),
+            corner(x + w, y),
+            corner(x, y + h),
+            corner(x + w, y + h),
+        );
+        let (Some(a), Some(b), Some(c), Some(d)) = corners else {
+            return self.plane_at(x + w / 2.0, y + h / 2.0);
+        };
+        if w <= 0.0 || h <= 0.0 {
+            return self.plane_at(x, y);
+        }
+        let across = |i: usize| (b[i] - a[i] + d[i] - c[i]) / (2.0 * w);
+        let down = |i: usize| (c[i] - a[i] + d[i] - b[i]) / (2.0 * h);
+        let middle = |i: usize| (a[i] + b[i] + c[i] + d[i]) / 4.0;
+        let (right, below) = ([across(0), across(1)], [down(0), down(1)]);
+        let start = |i: usize| middle(i) - right[i] * (x + w / 2.0) - below[i] * (y + h / 2.0);
+        Affine([right[0], right[1], below[0], below[1], start(0), start(1)])
+    }
+
+    /// Effect on the page of what surrounds its point (`x`, `y`).
+    fn plane_at(self, x: f32, y: f32) -> Affine {
+        // What holds at the origin, moved there and back.
+        self.then_inner(Self::translate(x, y, 0.0))
+            .plane()
+            .then_inner(Affine::translate(-x, -y))
+    }
+
+    /// The same at the origin.
     #[must_use]
     pub fn plane(self) -> Affine {
         let m = self.0;
@@ -220,9 +273,13 @@ impl Solid {
     #[must_use]
     pub fn is_flat(self) -> bool {
         let m = self.0;
-        [m[2], m[3], m[6], m[7], m[8], m[9], m[11], m[14]] == [0.0; 8]
-            && m[10] == 1.0
-            && m[15] == 1.0
+        // A whole turn leaves a little behind it.
+        let none = |v: f32| v.abs() < 1e-6;
+        [m[2], m[3], m[6], m[7], m[8], m[9], m[11], m[14]]
+            .into_iter()
+            .all(none)
+            && none(m[10] - 1.0)
+            && none(m[15] - 1.0)
     }
 
     /// True if it shows the back of a box of the page.
@@ -412,7 +469,7 @@ pub fn parse_transform(tokens: &[Token]) -> Option<Vec<TransformFunction<Length>
             ("perspective", 1) => match args[0] {
                 // No perspective.
                 Token::Ident(word) if word.eq_ignore_ascii_case("none") => {
-                    TransformFunction::Scale3([1.0; 3])
+                    TransformFunction::Solid(Solid::IDENTITY.0)
                 }
                 _ => match lengths?[0] {
                     Length::Percent(_) => return None,
@@ -617,5 +674,15 @@ mod tests {
         // Half way to the eye, it is twice as large.
         let near = Solid::perspective(100.0).then_inner(Solid::translate(10.0, 0.0, 50.0));
         assert!(close(near.plane(), Affine([2.0, 0.0, 0.0, 2.0, 20.0, 0.0])));
+        // The side that comes closer is taller: what stands for the box is as
+        // wide as it is, and as tall as the middle of its two sides.
+        let door = Solid::perspective(200.0)
+            .then_inner(Solid::turn([0.0, 1.0, 0.0], 45.0_f32.to_radians()))
+            .around(100.0, 50.0);
+        let (_, _, w, h) = door
+            .plane_over(0.0, 0.0, 200.0, 100.0)
+            .bounds(0.0, 0.0, 200.0, 100.0);
+        assert!((w - 161.6).abs() < 0.1, "{w}");
+        assert!((h - 114.3).abs() < 0.1, "{h}");
     }
 }

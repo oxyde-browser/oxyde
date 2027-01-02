@@ -147,7 +147,7 @@ fn collect(
                 matrix = compose(matrix, Affine::translate(x, y));
                 shift = (shift.0 + x, shift.1 + y);
             }
-            if let Some(own) = rutilium_layout::box_transform(b) {
+            if let Some(own) = holder.transform(b) {
                 matrix = compose(matrix, own);
             }
             let mut inner = matrix;
@@ -160,6 +160,12 @@ fn collect(
                 if let Some(matrix) = matrix {
                     let r = b.border_box;
                     let (x, y, w, h) = matrix.bounds(r.x, r.y, r.w, r.h);
+                    // Turned one way then back, a box keeps its size.
+                    let whole = |v: f32| {
+                        let near = (v * 64.0).round() / 64.0;
+                        if (v - near).abs() < 1e-4 { near } else { v }
+                    };
+                    let (x, y, w, h) = (whole(x), whole(y), whole(w), whole(h));
                     let bounds = Rect { x, y, w, h };
                     out.transformed
                         .entry(index(node))
@@ -1698,7 +1704,15 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
                     }
                 }
                 Some(brookite::TransformFunction::Translate3(x, y, z)) => {
-                    format!("{} {} {}", part(x), part(y), part(z))
+                    if matches!(z, Size::Px(0.0)) {
+                        if matches!(y, Size::Px(0.0)) {
+                            part(x)
+                        } else {
+                            format!("{} {}", part(x), part(y))
+                        }
+                    } else {
+                        format!("{} {} {}", part(x), part(y), part(z))
+                    }
                 }
                 _ => "none".to_owned(),
             }
@@ -1714,6 +1728,9 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
                     let axis = match (x == 0.0, y == 0.0, z == 0.0) {
                         (false, true, true) if x > 0.0 => "x".to_owned(),
                         (true, false, true) if y > 0.0 => "y".to_owned(),
+                        (true, true, false) if z > 0.0 => {
+                            return Some(format!("{}deg", degrees(radians)));
+                        }
                         _ => format!("{x} {y} {z}"),
                     };
                     format!("{axis} {}deg", degrees(radians))
@@ -1724,9 +1741,20 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
         "scale" => match style.scale {
             Some(brookite::TransformFunction::Scale(x, y)) if x == y => format!("{x}"),
             Some(brookite::TransformFunction::Scale(x, y)) => format!("{x} {y}"),
+            Some(brookite::TransformFunction::Scale3([x, y, 1.0])) if x == y => format!("{x}"),
+            Some(brookite::TransformFunction::Scale3([x, y, 1.0])) => format!("{x} {y}"),
             Some(brookite::TransformFunction::Scale3([x, y, z])) => format!("{x} {y} {z}"),
             _ => "none".to_owned(),
         },
+        "perspective" | "-webkit-perspective" => style.perspective.map_or("none".to_owned(), px),
+        "perspective-origin" | "-webkit-perspective-origin" => {
+            let (w, h) = rect.map_or((0.0, 0.0), |r| (r.w, r.h));
+            format!(
+                "{} {}",
+                px(style.perspective_origin.0.resolve(w).unwrap_or(0.0)),
+                px(style.perspective_origin.1.resolve(h).unwrap_or(0.0))
+            )
+        }
         "transform-origin" => {
             let (w, h) = rect.map_or((0.0, 0.0), |r| (r.w, r.h));
             format!(
@@ -2063,6 +2091,8 @@ const COMPUTED_NAMES: &[&str] = &[
     "padding-left",
     "padding-right",
     "padding-top",
+    "perspective",
+    "perspective-origin",
     "pointer-events",
     "position",
     "right",
@@ -2086,6 +2116,7 @@ const COMPUTED_NAMES: &[&str] = &[
     "top",
     "transform",
     "transform-origin",
+    "transform-style",
     "transition-behavior",
     "transition-delay",
     "transition-duration",
