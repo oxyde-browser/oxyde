@@ -2,12 +2,13 @@
 //!
 //! The renderer has no filters. Those that change colours are applied to each
 //! item of the group: for opaque items the result is the same. Blurs are
-//! drawn by other means: a rectangle becomes a blurred shadow, a picture, a
-//! gradient or a border is blurred beforehand, and a text is drawn several
-//! times around its place.
+//! drawn by other means: a rectangle becomes a blurred shadow, pictures,
+//! gradients, borders and shapes that touch one another are blurred
+//! beforehand, and a text is drawn several times around its place.
 //!
-//! LIMITS: the edge of a clip is not blurred; `url()` has no effect; the
-//! content of a frame drawn by another process is left as it is.
+//! LIMITS: the edge of a scrolled or hidden area is not blurred; `url()` has
+//! no effect; the content of a frame drawn by another process is left as it
+//! is.
 
 use std::cell::RefCell;
 
@@ -54,10 +55,7 @@ pub(crate) fn apply(filters: &[Filter<f32>], text: Color, items: &mut Vec<Displa
         match *filter {
             Filter::Blur(deviation) if deviation > 0.0 => {
                 let deviation = deviation.min(LONGEST);
-                *items = std::mem::take(items)
-                    .into_iter()
-                    .flat_map(|item| blur(item, deviation))
-                    .collect();
+                *items = blur_all(std::mem::take(items), deviation);
             }
             Filter::DropShadow {
                 dx,
@@ -69,9 +67,7 @@ pub(crate) fn apply(filters: &[Filter<f32>], text: Color, items: &mut Vec<Displa
                 if tint.a == 0 {
                     continue;
                 }
-                let mut group = vec![DisplayItem::PushTransform {
-                    matrix: [1.0, 0.0, 0.0, 1.0, dx, dy],
-                }];
+                let mut shadow = Vec::new();
                 for item in items.iter() {
                     if matches!(
                         item,
@@ -81,12 +77,15 @@ pub(crate) fn apply(filters: &[Filter<f32>], text: Color, items: &mut Vec<Displa
                     }
                     let mut item = item.clone();
                     change(&mut item, Effect::Tint(tint));
-                    if blur > 0.0 {
-                        group.extend(self::blur(item, blur));
-                    } else {
-                        group.push(item);
-                    }
+                    shadow.push(item);
                 }
+                if blur > 0.0 {
+                    shadow = blur_all(shadow, blur);
+                }
+                let mut group = vec![DisplayItem::PushTransform {
+                    matrix: [1.0, 0.0, 0.0, 1.0, dx, dy],
+                }];
+                group.append(&mut shadow);
                 group.push(DisplayItem::PopTransform);
                 group.append(items);
                 *items = group;
@@ -178,6 +177,312 @@ fn between(from: Color, to: Color, share: f32) -> Color {
     }
 }
 
+/// Most shapes blurred as one.
+const TOGETHER: usize = 64;
+
+/// A shape whose colour is known at each point, with the clip it is under.
+struct Flat {
+    item: DisplayItem,
+    clip: Option<(Rect, Radii)>,
+    /// What shows of it.
+    place: Rect,
+}
+
+/// Shapes that touch one another, and what is written over them.
+#[derive(Default)]
+struct Together {
+    shapes: Vec<Flat>,
+    whole: Option<Rect>,
+    over: Vec<DisplayItem>,
+}
+
+/// The items that stand for `items` blurred. Shapes that touch one another
+/// are blurred as one: what is behind them would show through the seams
+/// otherwise.
+fn blur_all(items: Vec<DisplayItem>, deviation: f32) -> Vec<DisplayItem> {
+    let mut out = Vec::new();
+    let mut run = Together::default();
+    let mut items = items.into_iter().peekable();
+    let mut waiting = Vec::new();
+    while let Some(item) = items.next() {
+        match item {
+            DisplayItem::PushClip { rect, radius } => {
+                // A clip that holds shapes only is one more edge to blur.
+                while let Some(next) = items.next_if(|next| flat_place(next).is_some()) {
+                    waiting.push(next);
+                }
+                if matches!(items.peek(), Some(DisplayItem::PopClip)) {
+                    items.next();
+                    for item in waiting.drain(..) {
+                        run.add(item, Some((rect, radius)), deviation, &mut out);
+                    }
+                } else {
+                    run.finish(deviation, &mut out);
+                    out.push(DisplayItem::PushClip { rect, radius });
+                    for item in waiting.drain(..) {
+                        run.add(item, None, deviation, &mut out);
+                    }
+                }
+            }
+            item if flat_place(&item).is_some() => run.add(item, None, deviation, &mut out),
+            DisplayItem::Glyphs(_) | DisplayItem::Path { .. } if run.whole.is_some() => {
+                run.over.push(item);
+            }
+            item => {
+                run.finish(deviation, &mut out);
+                out.extend(blur(item, deviation));
+            }
+        }
+    }
+    run.finish(deviation, &mut out);
+    out
+}
+
+impl Together {
+    fn add(
+        &mut self,
+        item: DisplayItem,
+        clip: Option<(Rect, Radii)>,
+        deviation: f32,
+        out: &mut Vec<DisplayItem>,
+    ) {
+        let Some(place) = flat_place(&item) else {
+            return;
+        };
+        let place = clip.map_or(Some(place), |(clip, _)| common(place, clip));
+        let Some(place) = place else {
+            return;
+        };
+        let near = |whole: Rect| common(grown(whole, (1.0, 1.0)), place).is_some();
+        if self.shapes.len() >= TOGETHER
+            || !self.whole.is_some_and(near)
+            || self.over.iter().any(|item| is_in(item, place))
+        {
+            self.finish(deviation, out);
+        }
+        self.whole = Some(self.whole.map_or(place, |whole| {
+            let (x, y) = (whole.x.min(place.x), whole.y.min(place.y));
+            Rect {
+                x,
+                y,
+                w: (whole.x + whole.w).max(place.x + place.w) - x,
+                h: (whole.y + whole.h).max(place.y + place.h) - y,
+            }
+        }));
+        self.shapes.push(Flat { item, clip, place });
+    }
+
+    /// Adds to `out` what stands for the shapes and what is over them.
+    fn finish(&mut self, deviation: f32, out: &mut Vec<DisplayItem>) {
+        let Self {
+            shapes,
+            whole,
+            over,
+        } = std::mem::take(self);
+        let Some(whole) = whole else {
+            return;
+        };
+        // The shadow of a box stops at its edge, which is now blurred.
+        if let Some(DisplayItem::Shadow {
+            hole, hole_radius, ..
+        }) = out.last_mut()
+            && common(*hole, whole) == Some(*hole)
+            && hides(&shapes, *hole)
+        {
+            *hole = Rect::default();
+            *hole_radius = Radii::default();
+        }
+        if let [
+            Flat {
+                clip: None, item, ..
+            },
+        ] = &shapes[..]
+            && !matches!(item, DisplayItem::Pattern { .. })
+        {
+            out.extend(
+                shapes
+                    .into_iter()
+                    .flat_map(|flat| blur(flat.item, deviation)),
+            );
+        } else {
+            let key: Vec<String> = shapes.iter().map(Flat::key).collect();
+            out.extend(blurred_shape(whole, deviation, &key, |x, y| {
+                color_at(&shapes, whole.x + x, whole.y + y)
+            }));
+        }
+        out.extend(over.into_iter().flat_map(|item| blur(item, deviation)));
+    }
+}
+
+/// True if nothing shows through `shapes` in `area`, its corners aside.
+fn hides(shapes: &[Flat], area: Rect) -> bool {
+    [
+        (0.5, 0.5),
+        (0.5, 0.02),
+        (0.5, 0.98),
+        (0.02, 0.5),
+        (0.98, 0.5),
+    ]
+    .iter()
+    .all(|(across, down)| {
+        color_at(shapes, area.x + area.w * across, area.y + area.h * down)
+            .is_some_and(|color| color.a >= 254)
+    })
+}
+
+/// What `shapes` draw at a point of the page, the last one on top.
+fn color_at(shapes: &[Flat], x: f32, y: f32) -> Option<Color> {
+    let mut seen = [0.0_f32; 4];
+    for color in shapes.iter().rev().filter_map(|flat| flat.color(x, y)) {
+        let share = (1.0 - seen[3]) * f32::from(color.a) / 255.0;
+        seen[0] += f32::from(color.r) * share;
+        seen[1] += f32::from(color.g) * share;
+        seen[2] += f32::from(color.b) * share;
+        seen[3] += share;
+        if seen[3] >= 0.999 {
+            break;
+        }
+    }
+    let [r, g, b, a] = seen;
+    (a > 0.0).then(|| Color {
+        r: byte(r / a),
+        g: byte(g / a),
+        b: byte(b / a),
+        a: byte(a * 255.0),
+    })
+}
+
+/// The part common to two rectangles, if any.
+fn common(a: Rect, b: Rect) -> Option<Rect> {
+    let (x, y) = (a.x.max(b.x), a.y.max(b.y));
+    let (w, h) = (
+        (a.x + a.w).min(b.x + b.w) - x,
+        (a.y + a.h).min(b.y + b.h) - y,
+    );
+    (w > 0.0 && h > 0.0).then_some(Rect { x, y, w, h })
+}
+
+/// True if the text or the path `item` may have ink in `place`.
+fn is_in(item: &DisplayItem, place: Rect) -> bool {
+    match item {
+        DisplayItem::Glyphs(run) => {
+            let place = grown(place, (run.size, run.size));
+            run.glyphs
+                .iter()
+                .any(|glyph| place.contains(glyph.x, glyph.y))
+        }
+        _ => true,
+    }
+}
+
+/// The place of an item whose colour is known at each point.
+fn flat_place(item: &DisplayItem) -> Option<Rect> {
+    match item {
+        DisplayItem::Rect { rect, .. }
+        | DisplayItem::StrokeRect { rect, .. }
+        | DisplayItem::Gradient { rect, .. }
+        | DisplayItem::Pattern { rect, .. }
+        | DisplayItem::Image { rect, .. } => {
+            (rect.w > 0.0 && rect.h > 0.0 && rect.w.max(rect.h) < LONGEST).then_some(*rect)
+        }
+        _ => None,
+    }
+}
+
+impl Flat {
+    /// Tells it from another shape.
+    fn key(&self) -> String {
+        let shape = match &self.item {
+            DisplayItem::Image { rect, image } => format!("{} {rect:?}", image.data().data.id()),
+            DisplayItem::Pattern {
+                rect,
+                radius,
+                image,
+                origin,
+                size,
+            } => format!(
+                "{} {rect:?} {radius:?} {origin:?} {size:?}",
+                image.data().data.id()
+            ),
+            other => format!("{other:?}"),
+        };
+        format!("{shape} {:?}", self.clip)
+    }
+
+    /// What it draws at the point (`x`, `y`) of the page.
+    fn color(&self, x: f32, y: f32) -> Option<Color> {
+        if !self.place.contains(x, y)
+            || self
+                .clip
+                .is_some_and(|(clip, radius)| !inside(x - clip.x, y - clip.y, clip, radius))
+        {
+            return None;
+        }
+        let rect = flat_place(&self.item)?;
+        let (dx, dy) = (x - rect.x, y - rect.y);
+        match &self.item {
+            DisplayItem::Rect { color, radius, .. } => {
+                inside(dx, dy, rect, *radius).then_some(*color)
+            }
+            DisplayItem::StrokeRect {
+                color,
+                width,
+                radius,
+                ..
+            } => stroked(dx, dy, rect, *width, *radius).then_some(*color),
+            DisplayItem::Gradient { radius, fill, .. } => {
+                inside(dx, dy, rect, *radius).then(|| gradient_color(fill, x, y))
+            }
+            DisplayItem::Image { image, .. } => pixel_at(image, dx / rect.w, dy / rect.h),
+            DisplayItem::Pattern {
+                radius,
+                image,
+                origin,
+                size,
+                ..
+            } => {
+                let along = |at: f32, tile: f32| (at / tile.max(1.0e-3)).rem_euclid(1.0);
+                inside(dx, dy, rect, *radius)
+                    .then(|| {
+                        pixel_at(
+                            image,
+                            along(x - origin.0, size.0),
+                            along(y - origin.1, size.1),
+                        )
+                    })
+                    .flatten()
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Pixel of `image` at a place given from 0 to 1 on each side.
+fn pixel_at(image: &Image, across: f32, down: f32) -> Option<Color> {
+    let (w, h) = (image.width() as usize, image.height() as usize);
+    let along = |at: f32, side: usize| count((at * real(side)).floor()).min(side.saturating_sub(1));
+    let at = (along(down, h) * w + along(across, w)) * 4;
+    let [r, g, b, a] = *image.data().data.data().get(at..at + 4)?.first_chunk()?;
+    Some(Color { r, g, b, a })
+}
+
+/// Whether the point (`x`, `y`), from the corner of `rect`, is in the border
+/// of `width` drawn inside it.
+fn stroked(x: f32, y: f32, rect: Rect, width: f32, radius: Radii) -> bool {
+    let hole = Rect {
+        w: rect.w - 2.0 * width,
+        h: rect.h - 2.0 * width,
+        ..rect
+    };
+    let (dx, dy) = (x - width, y - width);
+    let hollow = dx > 0.0
+        && dy > 0.0
+        && dx < hole.w
+        && dy < hole.h
+        && inside(dx, dy, hole, radius.inset([width; 4]));
+    !hollow && inside(x, y, rect, radius)
+}
+
 /// The items that stand for `item` blurred.
 fn blur(mut item: DisplayItem, deviation: f32) -> Vec<DisplayItem> {
     // `box-shadow` counts twice the standard deviation.
@@ -213,20 +518,8 @@ fn blur(mut item: DisplayItem, deviation: f32) -> Vec<DisplayItem> {
             radius,
         } => {
             let (rect, radius, color, width) = (*rect, *radius, *color, *width);
-            let hole = Rect {
-                w: rect.w - 2.0 * width,
-                h: rect.h - 2.0 * width,
-                ..rect
-            };
-            let hole_radius = radius.inset([width; 4]);
             return blurred_shape(rect, deviation, &(radius, color, width), |x, y| {
-                let (dx, dy) = (x - width, y - width);
-                let hollow = dx > 0.0
-                    && dy > 0.0
-                    && dx < hole.w
-                    && dy < hole.h
-                    && inside(dx, dy, hole, hole_radius);
-                (!hollow && inside(x, y, rect, radius)).then_some(color)
+                stroked(x, y, rect, width, radius).then_some(color)
             });
         }
         DisplayItem::Glyphs(_) | DisplayItem::Path { .. } => return scattered(&item, deviation),
@@ -416,18 +709,20 @@ fn blurred_shape(
     }
     let size = (rect.w, rect.h);
     let (grid, margin) = blur_grid(size, (1024, 1024), deviation);
+    // Several points in each pixel: a border may be thinner. A large picture
+    // has small pixels.
+    let points = if grid.0 * grid.1 > 1 << 17 { 2 } else { 4 };
     // No picture has the number zero.
     let key = (0, format!("{rect:?} {deviation} {key:?}"));
     let image = kept(key, || {
         blurred(size, grid, deviation, |column, row| {
-            // Several points in each pixel: a border may be thinner.
             let mut sum = [0.0_f32; 4];
-            for point in 0..16_usize {
+            for point in 0..points * points {
                 let along = |index: usize, part: usize, side: usize, length: f32| {
-                    (real(index) + (real(part) + 0.5) / 4.0) / real(side) * length
+                    (real(index) + (real(part) + 0.5) / real(points)) / real(side) * length
                 };
-                let x = along(column, point % 4, grid.0, rect.w);
-                let y = along(row, point / 4, grid.1, rect.h);
+                let x = along(column, point % points, grid.0, rect.w);
+                let y = along(row, point / points, grid.1, rect.h);
                 if let Some(Color { r, g, b, a }) = color(x, y) {
                     let alpha = f32::from(a) / 255.0;
                     sum[0] += f32::from(r) * alpha;
@@ -436,7 +731,7 @@ fn blurred_shape(
                     sum[3] += f32::from(a);
                 }
             }
-            sum.map(|channel| channel / 16.0)
+            sum.map(|channel| channel / real(points * points))
         })
     });
     image
@@ -621,6 +916,58 @@ mod tests {
             color,
             radius: Radii::default(),
         }
+    }
+
+    #[test]
+    fn shapes_side_by_side_are_blurred_as_one() {
+        let at = |x: f32| DisplayItem::Rect {
+            rect: Rect {
+                x,
+                y: 0.0,
+                w: 50.0,
+                h: 100.0,
+            },
+            color: RED,
+            radius: Radii::default(),
+        };
+        let mut items = vec![at(0.0), at(50.0), at(300.0)];
+        apply(&[Filter::Blur(5.0)], RED, &mut items);
+        let [
+            DisplayItem::Image { rect, image },
+            DisplayItem::Shadow { .. },
+        ] = &items[..]
+        else {
+            panic!("{items:?}");
+        };
+        // At the seam, nothing shows through.
+        let (w, h) = (image.width() as usize, image.height() as usize);
+        let pixels = image.data().data.data();
+        assert_eq!((rect.x + rect.w / 2.0).round(), 50.0);
+        assert!(pixels[(h / 2 * w + w / 2) * 4 + 3] >= 254);
+        assert!(pixels[3] < 10);
+    }
+
+    #[test]
+    fn a_clip_around_shapes_is_blurred_with_them() {
+        let clip = Rect {
+            x: 10.0,
+            y: 10.0,
+            w: 10.0,
+            h: 20.0,
+        };
+        let mut items = vec![
+            DisplayItem::PushClip {
+                rect: clip,
+                radius: Radii::default(),
+            },
+            square(RED),
+            DisplayItem::PopClip,
+        ];
+        apply(&[Filter::Blur(2.0)], RED, &mut items);
+        let [DisplayItem::Image { rect, .. }] = &items[..] else {
+            panic!("{items:?}");
+        };
+        assert!(rect.x < 10.0 && rect.x + rect.w > 20.0 && rect.w < 30.0);
     }
 
     #[test]
