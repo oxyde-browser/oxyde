@@ -15,6 +15,10 @@ of the version.
 - Styles follow the user: `:hover` and `:active` match what is under the pointer, `:focus-visible` the focus
   that comes from the keyboard, and `:target` the place that the address names. Menus that open under the
   pointer do so, and buttons and links change when pointed at.
+- Boxes turn in space: `rotateX`, `rotateY`, `rotate3d`, `translateZ`, `perspective()` and `matrix3d()` in
+  `transform`, and the properties `perspective`, `perspective-origin`, `transform-style: preserve-3d` and
+  `backface-visibility`. Cards that flip over show one side at a time, and the envelope of the animated logo
+  of Outlook opens and closes.
 - WebGL 1 and 2: 3D scenes and animated backgrounds show, like the character of the GitHub home page,
   which follows the mouse with its eyes. They are drawn by the processor, inside the isolated process
   of the tab, without access to the graphics card.
@@ -278,6 +282,7 @@ of the version.
 
 ### Fixed
 
+- Linear gradients keep their direction in a box that is skewed or squashed by a `transform`.
 - Boxes out of flow without `top` or `left` stand where they should: aligned in a flex or grid container as
   its only item would be, and under the line of text that they follow. The pieces of the animated logo of
   Outlook hold together, and menus that open under a link no longer cover it. Such a box no longer breaks

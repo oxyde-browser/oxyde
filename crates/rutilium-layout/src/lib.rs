@@ -4507,15 +4507,21 @@ mod tests {
                 ),
                 400.0,
             );
-            let node = doc.element_by_id("a").expect("a");
-            let root = tree.root.as_ref().and_then(Fragment::as_box).expect("root");
+            let Some(Fragment::Box(root)) = &tree.root else {
+                panic!("no root")
+            };
+            let is_a = |b: &BoxFragment| {
+                b.node
+                    .and_then(|n| doc.element(n))
+                    .is_some_and(|e| e.attr("id") == Some("a"))
+            };
             let mut found = None;
             walk(
                 root,
                 Holder::window((400.0, 300.0)),
                 Affine::IDENTITY,
                 &mut |b, matrix, seen| {
-                    if b.node == Some(node) {
+                    if is_a(b) {
                         let r = b.border_box;
                         let (x, _, w, _) = matrix.bounds(r.x, r.y, r.w, r.h);
                         found = Some((x.round(), w.round(), seen));
@@ -4535,8 +4541,10 @@ mod tests {
                 .map_or(around, |own| around.then_inner(own));
             visit(b, matrix, holder.shows(b));
             let holder = holder.inside(b);
-            for child in b.children.iter().filter_map(Fragment::as_box) {
-                walk(child, holder, matrix, visit);
+            for child in b.children.iter() {
+                if let Fragment::Box(child) = child {
+                    walk(child, holder, matrix, visit);
+                }
             }
         }
         use brookite::Affine;
@@ -5848,10 +5856,13 @@ mod tests {
         let matrix = box_transform(a).expect("transformation");
         assert_eq!(matrix.apply(0.0, 0.0), (220.0, 100.0));
         assert_eq!(matrix.apply(100.0, 50.0), (420.0, 200.0));
-        // Une rotation hors du plan ne déplace rien, mais la boîte reste « transformée ».
+        // Turned to be seen edge on: nothing is left of its height.
         let b = find(&doc, root, "b").expect("fragment");
         assert!(b.style.is_transformed());
-        assert!(box_transform(b).expect("transformation").is_identity());
+        let (_, _, w, h) = box_transform(b)
+            .expect("transformation")
+            .bounds(0.0, 0.0, 10.0, 10.0);
+        assert!((w - 10.0).abs() < 1e-4 && h < 1e-4, "{w} {h}");
         let c = find(&doc, root, "c").expect("fragment");
         assert!(!c.style.is_transformed());
     }
