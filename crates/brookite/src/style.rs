@@ -471,6 +471,11 @@ pub enum BorderStyle {
     Solid,
     Dashed,
     Dotted,
+    Double,
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
 }
 
 /// Puce de liste.
@@ -1792,6 +1797,11 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 "none" | "hidden" => BorderStyle::None,
                 "dashed" => BorderStyle::Dashed,
                 "dotted" => BorderStyle::Dotted,
+                "double" => BorderStyle::Double,
+                "groove" => BorderStyle::Groove,
+                "ridge" => BorderStyle::Ridge,
+                "inset" => BorderStyle::Inset,
+                "outset" => BorderStyle::Outset,
                 _ => BorderStyle::Solid,
             },
         ),

@@ -12,6 +12,7 @@
 //! pas dans la liste, il est appliqué à la composition.
 
 mod background;
+mod borders;
 mod corners;
 mod filter;
 pub mod wire;
@@ -1574,67 +1575,13 @@ fn paint_decorations(list: &mut DisplayList, b: &BoxFragment) {
     background::paint_background(list, b);
 
     let bw = style.border_widths();
-    let radius = Radii::of(&style.border_radius, r);
-    let colors =
-        [Side::Top, Side::Right, Side::Bottom, Side::Left].map(|s| style.border_color_of(s));
-    let uniform = bw.top == bw.right
-        && bw.top == bw.bottom
-        && bw.top == bw.left
-        && colors.iter().all(|c| *c == colors[0]);
-    if uniform && bw.top > 0.0 {
-        if colors[0].a > 0 {
-            list.items.push(DisplayItem::StrokeRect {
-                rect: r,
-                color: colors[0],
-                width: bw.top,
-                radius,
-            });
-        }
-    } else if radius.is_round() {
-        let widths = [bw.top, bw.right, bw.bottom, bw.left];
-        corners::paint_uneven_borders(list, r, radius, widths, colors);
-    } else {
-        list.rect(
-            Rect {
-                x: r.x,
-                y: r.y,
-                w: r.w,
-                h: bw.top,
-            },
-            colors[0],
-            0.0,
-        );
-        list.rect(
-            Rect {
-                x: r.x + r.w - bw.right,
-                y: r.y,
-                w: bw.right,
-                h: r.h,
-            },
-            colors[1],
-            0.0,
-        );
-        list.rect(
-            Rect {
-                x: r.x,
-                y: r.y + r.h - bw.bottom,
-                w: r.w,
-                h: bw.bottom,
-            },
-            colors[2],
-            0.0,
-        );
-        list.rect(
-            Rect {
-                x: r.x,
-                y: r.y,
-                w: bw.left,
-                h: r.h,
-            },
-            colors[3],
-            0.0,
-        );
-    }
+    let sides = [Side::Top, Side::Right, Side::Bottom, Side::Left];
+    let border = borders::Border {
+        widths: [bw.top, bw.right, bw.bottom, bw.left],
+        colors: sides.map(|side| style.border_color_of(side)),
+        styles: sides.map(|side| style.border_style.get(side)),
+    };
+    borders::paint(list, r, Radii::of(&style.border_radius, r), border);
 }
 
 /// Image or frame that a box shows.
