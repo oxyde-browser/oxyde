@@ -416,8 +416,7 @@ impl Engine<'_> {
         x: f32,
         y: f32,
         width: f32,
-        line_height: f32,
-        wraps: bool,
+        (line_height, wraps): (f32, bool),
         last: Option<usize>,
     ) {
         let mut rank = 0;

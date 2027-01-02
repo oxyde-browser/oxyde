@@ -3448,7 +3448,7 @@ impl Engine<'_> {
             }
         } else {
             let height = style.line_height_px();
-            self.break_lines_around_floats(&mut layout, x, y, width, height, root_wraps, None);
+            self.break_lines_around_floats(&mut layout, x, y, width, (height, root_wraps), None);
         }
         if let Some(last) = box_past_the_end(&layout) {
             let height = style.line_height_px();
@@ -3457,8 +3457,7 @@ impl Engine<'_> {
                 x,
                 y,
                 width,
-                height,
-                root_wraps,
+                (height, root_wraps),
                 Some(last),
             );
         }
