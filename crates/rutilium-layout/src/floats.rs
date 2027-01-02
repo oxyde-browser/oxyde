@@ -25,6 +25,10 @@ use crate::{Engine, Fragment, Rect, Space, Width, edges_px};
 /// Trials of lines inside each other: each level lays out its boxes twice.
 const MAX_LINE_TRIALS: usize = 3;
 
+/// Lengths are to the 64th of a pixel in other browsers: two that differ by less
+/// are the same.
+const PIXEL_PART: f32 = 1.0 / 64.0;
+
 /// The line that a float comes in the middle of.
 #[derive(Clone, Copy)]
 pub(crate) struct LineBefore {
@@ -290,7 +294,7 @@ impl Engine<'_> {
         let outer_h = fragment.border_box.h + margin.top + margin.bottom;
         let top = before.map_or(top, |line| {
             let (left, right) = self.float_band(line.top, line.bottom, x, width);
-            if right - left - line.used >= outer_w - crate::SLACK {
+            if right - left - line.used >= outer_w - PIXEL_PART {
                 line.top
             } else {
                 line.bottom
