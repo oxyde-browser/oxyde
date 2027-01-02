@@ -47,6 +47,9 @@ of the version.
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
 - `disabled` on `<link rel=stylesheet>`, `<style>` and style sheets: a sheet turned off no longer
   applies. Style sheets wrapped in `<!-- -->` keep their first rule.
+- A page whose `<html>` or `<body>` has a fixed height (`height: 100%`) scrolls as far as its content
+  goes, sideways too if a box overflows, and `overflow` on these two elements is that of the window:
+  `hidden` keeps the page still under an open dialog, without hiding the dialog itself.
 - The pointer reaches what is painted under it: a sticky header that has moved with the scrolling, a
   box above another one (`z-index`), the element that owns a `::before` or `::after`. It goes through
   hidden boxes and those with `pointer-events: none`. Scripts see sticky boxes where they are, and

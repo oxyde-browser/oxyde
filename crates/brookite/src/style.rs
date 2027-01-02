@@ -2853,6 +2853,13 @@ impl StyleMap {
         self.pseudo.get(&(id.index(), which))
     }
 
+    /// Gives the element `id`, which has a style already, the style `style`.
+    pub fn replace(&mut self, id: NodeId, style: ComputedStyle) {
+        if let Some(known) = self.styles.get_mut(id.index()) {
+            *known = Some(Arc::new(style));
+        }
+    }
+
     /// Vrai si au moins un pseudo-élément a un contenu : `::before` ou
     /// `::after`.
     #[must_use]

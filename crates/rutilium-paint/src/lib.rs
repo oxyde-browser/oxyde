@@ -337,7 +337,8 @@ pub struct Scroller {
 pub struct DisplayList {
     /// Primitives.
     pub items: Vec<DisplayItem>,
-    /// Zones défilantes, chacune après celle qui la contient.
+    /// Zones défilantes, chacune après celle qui la contient. The window comes
+    /// last, as [`ROOT_SCROLLER`], if the page holds its scrolling.
     pub scrollers: Vec<Scroller>,
     /// Width and height of the painted document.
     pub extent: (f32, f32),
@@ -619,6 +620,24 @@ fn paint_canvas(
     list.order = Vec::new();
     list.backgrounds = BackgroundImages::new();
     list.extent = (tree.width, tree.height);
+    let held = |overflow: Overflow| matches!(overflow, Overflow::Hidden | Overflow::Clip);
+    let wheel = (!held(tree.overflow.0), !held(tree.overflow.1));
+    if wheel != (true, true) {
+        // After the others, whose ranks do not change.
+        list.scrollers.push(Scroller {
+            id: ROOT_SCROLLER,
+            parent: None,
+            port: Rect {
+                x: 0.0,
+                y: 0.0,
+                w: viewport.width,
+                h: viewport.height,
+            },
+            content: list.extent,
+            wheel,
+            chain: (true, true),
+        });
+    }
     list
 }
 

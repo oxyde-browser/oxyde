@@ -33,6 +33,8 @@ pub struct ScrollTree {
     version: u64,
     /// Zones dont le décalage a changé depuis le dernier relevé.
     changed: Vec<u32>,
+    /// Axes on which the user cannot scroll the window: `overflow: hidden`.
+    held: (bool, bool),
 }
 
 impl ScrollTree {
@@ -96,6 +98,10 @@ impl ScrollTree {
     /// et ceux des zones disparues sont oubliés.
     pub fn update(&mut self, scrollers: &[Scroller], viewport: (f32, f32), content: (f32, f32)) {
         self.scrollers = scrollers.to_vec();
+        self.held = (false, false);
+        if let Some(window) = self.scrollers.pop_if(|last| last.id == ROOT_SCROLLER) {
+            self.held = (!window.wheel.0, !window.wheel.1);
+        }
         self.viewport = viewport;
         self.content = content;
         let ids: Vec<u32> = self.offsets.keys().copied().collect();
@@ -204,7 +210,9 @@ impl ScrollTree {
             current = scroller.parent;
         }
         let max = self.limit(ROOT_SCROLLER).unwrap_or((0.0, 0.0));
-        self.scroll_to(ROOT_SCROLLER, root_x + dx, root_y + dy, max)
+        let to_x = if self.held.0 { root_x } else { root_x + dx };
+        let to_y = if self.held.1 { root_y } else { root_y + dy };
+        self.scroll_to(ROOT_SCROLLER, to_x, to_y, max)
             .then_some(ROOT_SCROLLER)
     }
 

@@ -732,12 +732,20 @@ pub(super) fn property(vm: &mut Vm, node: NodeId, key: &str) -> Option<JsResult>
             // jusqu'au bord des descendants qui en débordent vers la droite
             // ou vers le bas.
             let geometry = h.geometry.as_ref()?;
+            if is_root {
+                let (shown, whole) = if key == "scrollWidth" {
+                    (viewport.0, geometry.tree.width)
+                } else {
+                    (viewport.1, geometry.tree.height)
+                };
+                return Some(Ok(number(whole.max(shown).round())));
+            }
             // Zone qui découpe : l'étendue de son contenu défilable.
             // (`overflow` ne s'applique pas à un élément en ligne.)
             if let Some((width, height, _, _)) = geometry
                 .extents
                 .get(&index(node))
-                .filter(|_| !is_root && style.display != Display::Inline)
+                .filter(|_| style.display != Display::Inline)
             {
                 let value = if key == "scrollWidth" {
                     *width
