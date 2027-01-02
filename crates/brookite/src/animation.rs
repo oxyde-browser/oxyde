@@ -20,8 +20,11 @@ use std::sync::Arc;
 
 use rutilium_dom::NodeId;
 
+use crate::background::BoxShadow;
 use crate::properties::{Declaration, Longhand, Side, parse_declarations};
-use crate::style::{ComputedStyle, Context, LineHeight, Size, Visibility, apply, copy_property};
+use crate::style::{
+    ComputedStyle, Context, Display, LineHeight, Size, Visibility, apply, copy_property,
+};
 use crate::stylesheet::Stylesheet;
 use crate::syntax::{Token, matching_close, split_top_level, tokenize, trim};
 use crate::transform::TransformFunction;
@@ -219,6 +222,8 @@ pub struct TransitionStyle {
     pub delays: Vec<f32>,
     /// `transition-timing-function`
     pub easings: Vec<Easing>,
+    /// `transition-behavior`: true for `allow-discrete`.
+    pub discrete: Vec<bool>,
 }
 
 /// Élément de rang `index` d'une liste répétée à la demande, comme le veut
@@ -472,6 +477,7 @@ fn all_longhands() -> Vec<Longhand> {
         Longhand::ZIndex,
         Longhand::Visibility,
         Longhand::Opacity,
+        Longhand::BoxShadow,
         Longhand::FlexGrow,
         Longhand::FlexShrink,
         Longhand::FlexBasis,
@@ -726,15 +732,17 @@ fn lerp_filter(a: Option<&Filters>, b: Option<&Filters>, t: f32) -> Option<Optio
 
 /// Écrit dans `out` la valeur de `property` interpolée entre `from` et `to`
 /// à l'avancement `t` ; une propriété qui ne s'interpole pas bascule à
-/// mi-course.
+/// mi-course. False for such a one.
 fn interpolate(
     property: Longhand,
     from: &ComputedStyle,
     to: &ComputedStyle,
     t: f32,
     out: &mut ComputedStyle,
-) {
+) -> bool {
+    let smooth = std::cell::Cell::new(true);
     let discrete = |out: &mut ComputedStyle| {
+        smooth.set(false);
         copy_property(out, if t < 0.5 { from } else { to }, property);
     };
     let size = |a: Size, b: Size| lerp_size(a, b, t);
@@ -907,8 +915,111 @@ fn interpolate(
         Longhand::Translate => out.translate = lerp_single(from.translate, to.translate, t),
         Longhand::Rotate => out.rotate = lerp_single(from.rotate, to.rotate, t),
         Longhand::Scale => out.scale = lerp_single(from.scale, to.scale, t),
+        Longhand::BoxShadow => {
+            match lerp_shadows(
+                (from.box_shadow.as_deref(), from.color),
+                (to.box_shadow.as_deref(), to.color),
+                t,
+            ) {
+                Some(shadows) => out.box_shadow = shadows,
+                None => discrete(out),
+            }
+        }
+        // The box shows until the end, or from the start (CSS Display 4).
+        Longhand::Display if t > 0.0 && t < 1.0 => {
+            discrete(out);
+            if out.display == Display::None {
+                let shown = if from.display == Display::None {
+                    to
+                } else {
+                    from
+                };
+                copy_property(out, shown, property);
+            }
+        }
         _ => discrete(out),
     }
+    smooth.get()
+}
+
+/// True if no transition applies to `property`, whatever its behaviour.
+fn is_still(property: Longhand) -> bool {
+    let name = longhand_name(property);
+    name.starts_with("animation-") || name.starts_with("transition-")
+}
+
+/// True if `property` goes from `from` to `to` without a transition: no value
+/// stands between the two.
+fn is_discrete(property: Longhand, from: &ComputedStyle, to: &ComputedStyle) -> bool {
+    // LIMIT: these have values in between, which are not computed. They change
+    // halfway, and the page gets the events that it waits for.
+    let unknown = matches!(
+        property,
+        Longhand::BackgroundImage
+            | Longhand::BackgroundPosition
+            | Longhand::BackgroundSize
+            | Longhand::MaskImage
+            | Longhand::MaskPosition
+            | Longhand::MaskSize
+            | Longhand::ObjectPosition
+            | Longhand::GridTemplateColumns
+            | Longhand::GridTemplateRows
+            | Longhand::LetterSpacing
+            | Longhand::WordSpacing
+            | Longhand::TextIndent
+            | Longhand::Fill
+            | Longhand::FillOpacity
+            | Longhand::Stroke
+            | Longhand::StrokeWidth
+            | Longhand::StrokeOpacity
+            | Longhand::StrokeMiterlimit
+            | Longhand::StrokeDasharray
+            | Longhand::StrokeDashoffset
+    );
+    !unknown && !interpolate(property, from, to, 0.25, &mut from.clone())
+}
+
+/// Shadows between those of `a` and of `b`, each with the colour of its text;
+/// `None` if an inner one faces an outer one.
+fn lerp_shadows(
+    a: (Option<&[BoxShadow<Size>]>, Color),
+    b: (Option<&[BoxShadow<Size>]>, Color),
+    t: f32,
+) -> Option<Option<Arc<[BoxShadow<Size>]>>> {
+    let list = |(shadows, color): (Option<&[BoxShadow<Size>]>, Color)| -> Vec<_> {
+        let with_color = |shadow: &BoxShadow<Size>| BoxShadow {
+            color: Some(shadow.color.unwrap_or(color)),
+            ..*shadow
+        };
+        shadows.unwrap_or_default().iter().map(with_color).collect()
+    };
+    let neutral = |shadow: &BoxShadow<Size>| BoxShadow {
+        dx: Size::Px(0.0),
+        dy: Size::Px(0.0),
+        blur: Size::Px(0.0),
+        spread: Size::Px(0.0),
+        color: Some(Color::TRANSPARENT),
+        inset: shadow.inset,
+    };
+    let (mut a, mut b) = (list(a), list(b));
+    a.extend(b.iter().skip(a.len()).map(neutral).collect::<Vec<_>>());
+    b.extend(a.iter().skip(b.len()).map(neutral).collect::<Vec<_>>());
+    let between = |(x, y): (&BoxShadow<Size>, &BoxShadow<Size>)| {
+        (x.inset == y.inset).then_some(())?;
+        Some(BoxShadow {
+            dx: lerp_size(x.dx, y.dx, t)?,
+            dy: lerp_size(x.dy, y.dy, t)?,
+            blur: match lerp_size(x.blur, y.blur, t)? {
+                Size::Px(blur) => Size::Px(blur.max(0.0)),
+                other => other,
+            },
+            spread: lerp_size(x.spread, y.spread, t)?,
+            color: Some(lerp_color(x.color?, y.color?, t)),
+            inset: x.inset,
+        })
+    };
+    let shadows = a.iter().zip(&b).map(between).collect::<Option<Vec<_>>>()?;
+    Some((!shadows.is_empty()).then(|| shadows.into()))
 }
 
 /// Vrai si `property` n'a pas la même valeur dans `a` et dans `b`.
@@ -1413,7 +1524,9 @@ impl Animator {
             return;
         }
         // Un élément qui n'était pas rendu n'a pas de valeur d'où partir.
-        if previous.display == crate::style::Display::None {
+        // One that a transition of `display` still shows has one.
+        let shows = |style: &Arc<ComputedStyle>| style.display != Display::None;
+        if !shows(previous) && !state.output.as_ref().is_some_and(shows) {
             state.transitions.clear();
             return;
         }
@@ -1427,7 +1540,12 @@ impl Animator {
                 if name == "none" {
                     continue;
                 }
-                for property in self.longhands_of(name) {
+                let mut longhands = self.longhands_of(name);
+                if name == "all" && cycled(&spec.discrete, index, false) {
+                    longhands = crate::properties::all_longhands();
+                    longhands.retain(|longhand| !is_still(*longhand));
+                }
+                for property in longhands {
                     covered.retain(|(known, _)| *known != property);
                     covered.push((property, index));
                 }
@@ -1466,6 +1584,9 @@ impl Animator {
             let duration = cycled(&spec.durations, index, 0.0).max(0.0);
             let delay = cycled(&spec.delays, index, 0.0);
             if duration + delay <= 0.0 || !differs(property, &shown, base) {
+                continue;
+            }
+            if !cycled(&spec.discrete, index, false) && is_discrete(property, &shown, base) {
                 continue;
             }
             let name = longhand_name(property);
@@ -1785,6 +1906,8 @@ pub const DIRECTIONS: &[&str] = &["normal", "reverse", "alternate", "alternate-r
 pub const FILL_MODES: &[&str] = &["none", "forwards", "backwards", "both"];
 /// Valeurs de `animation-play-state`.
 pub const PLAY_STATES: &[&str] = &["running", "paused"];
+/// Values of `transition-behavior`.
+pub const BEHAVIORS: &[&str] = &["normal", "allow-discrete"];
 
 /// Une animation du raccourci `animation`.
 #[derive(Clone, Debug, PartialEq)]
@@ -1905,6 +2028,8 @@ pub struct TransitionEntry {
     pub delay: f32,
     /// `transition-timing-function`
     pub easing: Easing,
+    /// `transition-behavior`
+    pub behavior: String,
 }
 
 /// Analyse le raccourci `transition` : une entrée par propriété.
@@ -1916,8 +2041,9 @@ pub fn parse_transition_shorthand(tokens: &[Token]) -> Option<Vec<TransitionEntr
             duration: 0.0,
             delay: 0.0,
             easing: Easing::EASE,
+            behavior: BEHAVIORS[0].to_owned(),
         };
-        let (mut times, mut easing, mut named) = (0, false, false);
+        let (mut times, mut easing, mut named, mut behaves) = (0, false, false, false);
         let mut at = 0;
         while at < part.len() {
             let token = &part[at];
@@ -1944,6 +2070,12 @@ pub fn parse_transition_shorthand(tokens: &[Token]) -> Option<Vec<TransitionEntr
             } else if !easing && let Some(value) = Easing::parse(piece) {
                 entry.easing = value;
                 easing = true;
+            } else if let [Token::Ident(word)] = piece
+                && !behaves
+                && let Some(known) = BEHAVIORS.iter().find(|b| word.eq_ignore_ascii_case(b))
+            {
+                entry.behavior = (*known).to_owned();
+                behaves = true;
             } else if let [Token::Ident(word)] = piece
                 && !named
             {
@@ -2106,6 +2238,46 @@ mod tests {
         assert_eq!(kinds, ["transitionrun", "transitionstart", "transitionend"]);
         let last = animator.take_events();
         assert!(last.is_empty());
+    }
+
+    #[test]
+    fn keywords_change_at_once_unless_told_otherwise() {
+        let page = |behavior: &str, class: &str| {
+            format!(
+                "<style>#t {{ text-align: left; transition: all 1s linear {behavior} }}
+                 #t.b {{ text-align: right; display: none; box-shadow: 10px 0 4px black }}
+                 </style><div id=t class='{class}'>"
+            )
+        };
+        let mut animator = Animator::new();
+        style_at(&page("", "a"), &mut animator, 0.0, "t");
+        let style = style_at(&page("", "b"), &mut animator, 100.0, "t");
+        assert_eq!(
+            (style.text_align, style.display),
+            (crate::TextAlign::Right, Display::None)
+        );
+        let names: Vec<String> = animator.take_events().into_iter().map(|e| e.name).collect();
+        assert!(names.iter().all(|name| name == "box-shadow"), "{names:?}");
+
+        let mut animator = Animator::new();
+        let mut at = |class: &str, now: f64| {
+            style_at(&page("allow-discrete", class), &mut animator, now, "t")
+        };
+        at("a", 0.0);
+        at("b", 100.0);
+        let style = at("b", 500.0);
+        assert_eq!(
+            (style.text_align, style.display),
+            (crate::TextAlign::Left, Display::Block)
+        );
+        let shadow = style.box_shadow.as_ref().expect("a shadow")[0];
+        assert_eq!((shadow.dx, shadow.blur), (Size::Px(4.0), Size::Px(1.6)));
+        let style = at("b", 700.0);
+        assert_eq!(
+            (style.text_align, style.display),
+            (crate::TextAlign::Right, Display::Block)
+        );
+        assert_eq!(at("b", 1200.0).display, Display::None);
     }
 
     #[test]

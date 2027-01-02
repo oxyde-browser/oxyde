@@ -145,6 +145,7 @@ pub enum Longhand {
     TransitionDuration,
     TransitionDelay,
     TransitionTimingFunction,
+    TransitionBehavior,
     TransformBox,
     /// Propriété personnalisée (`--nom`) : son nom est dans la valeur.
     Custom,
@@ -273,8 +274,11 @@ pub enum Value {
     Inherit,
     /// `initial`
     Initial,
-    /// `unset` / `revert`
+    /// `unset`
     Unset,
+    /// `revert`: the declarations of the page have no effect, and those of the
+    /// browser apply.
+    Revert,
     /// `revert-layer` : la déclaration est sans effet, celles qui la
     /// précèdent dans la cascade valent (les couches ne sont pas distinguées).
     RevertLayer,
@@ -389,6 +393,145 @@ pub(crate) fn parse_value(
 
 type Pairs = Vec<(Longhand, Value)>;
 
+/// The longhands that `all` stands for: every property but the custom ones.
+pub(crate) fn all_longhands() -> Vec<Longhand> {
+    let mut all = vec![
+        Longhand::Display,
+        Longhand::Color,
+        Longhand::BackgroundColor,
+        Longhand::FontSize,
+        Longhand::FontWeight,
+        Longhand::FontStyle,
+        Longhand::FontFamily,
+        Longhand::LineHeight,
+        Longhand::TextAlign,
+        Longhand::WhiteSpace,
+        Longhand::TextDecorationLine,
+        Longhand::Width,
+        Longhand::Height,
+        Longhand::MinWidth,
+        Longhand::MaxWidth,
+        Longhand::MinHeight,
+        Longhand::MaxHeight,
+        Longhand::BoxSizing,
+        Longhand::ListStyleType,
+        Longhand::Position,
+        Longhand::Float,
+        Longhand::Clear,
+        Longhand::ZIndex,
+        Longhand::OverflowX,
+        Longhand::OverflowY,
+        Longhand::OverscrollX,
+        Longhand::OverscrollY,
+        Longhand::ObjectFit,
+        Longhand::ObjectPosition,
+        Longhand::ContainerType,
+        Longhand::ContainerName,
+        Longhand::Visibility,
+        Longhand::PointerEvents,
+        Longhand::Opacity,
+        Longhand::FlexDirection,
+        Longhand::FlexWrap,
+        Longhand::FlexGrow,
+        Longhand::FlexShrink,
+        Longhand::FlexBasis,
+        Longhand::JustifyContent,
+        Longhand::AlignItems,
+        Longhand::AlignSelf,
+        Longhand::AlignContent,
+        Longhand::Order,
+        Longhand::RowGap,
+        Longhand::ColumnGap,
+        Longhand::GridTemplateColumns,
+        Longhand::GridTemplateRows,
+        Longhand::GridAutoColumns,
+        Longhand::GridAutoRows,
+        Longhand::GridAutoFlow,
+        Longhand::GridRowStart,
+        Longhand::GridRowEnd,
+        Longhand::GridColumnStart,
+        Longhand::GridColumnEnd,
+        Longhand::GridTemplateAreas,
+        Longhand::JustifyItems,
+        Longhand::JustifySelf,
+        Longhand::TextOverflow,
+        Longhand::LineClamp,
+        Longhand::BoxOrient,
+        Longhand::BorderSpacingH,
+        Longhand::BorderSpacingV,
+        Longhand::BorderCollapse,
+        Longhand::TableLayout,
+        Longhand::CaptionSide,
+        Longhand::VerticalAlign,
+        Longhand::AspectRatio,
+        Longhand::Transform,
+        Longhand::Filter,
+        Longhand::Translate,
+        Longhand::Rotate,
+        Longhand::Scale,
+        Longhand::TransformOriginX,
+        Longhand::TransformOriginY,
+        Longhand::AnimationName,
+        Longhand::AnimationDuration,
+        Longhand::AnimationDelay,
+        Longhand::AnimationTimingFunction,
+        Longhand::AnimationIterationCount,
+        Longhand::AnimationDirection,
+        Longhand::AnimationFillMode,
+        Longhand::AnimationPlayState,
+        Longhand::TransitionProperty,
+        Longhand::TransitionDuration,
+        Longhand::TransitionDelay,
+        Longhand::TransitionTimingFunction,
+        Longhand::TransitionBehavior,
+        Longhand::TransformBox,
+        Longhand::TextTransform,
+        Longhand::LetterSpacing,
+        Longhand::WordSpacing,
+        Longhand::TextIndent,
+        Longhand::TextIndentEachLine,
+        Longhand::WordBreak,
+        Longhand::OverflowWrap,
+        Longhand::Content,
+        Longhand::BackgroundImage,
+        Longhand::BackgroundPosition,
+        Longhand::BackgroundSize,
+        Longhand::BackgroundRepeat,
+        Longhand::BackgroundOrigin,
+        Longhand::BackgroundClip,
+        Longhand::MaskImage,
+        Longhand::MaskPosition,
+        Longhand::MaskSize,
+        Longhand::MaskRepeat,
+        Longhand::BoxShadow,
+        Longhand::Fill,
+        Longhand::Stroke,
+        Longhand::StrokeWidth,
+        Longhand::FillOpacity,
+        Longhand::StrokeOpacity,
+        Longhand::StopColor,
+        Longhand::StopOpacity,
+        Longhand::FillRule,
+        Longhand::StrokeLinecap,
+        Longhand::StrokeLinejoin,
+        Longhand::StrokeMiterlimit,
+        Longhand::StrokeDasharray,
+        Longhand::StrokeDashoffset,
+    ];
+    all.extend(CORNERS.map(Longhand::BorderRadius));
+    for side in [Side::Top, Side::Right, Side::Bottom, Side::Left] {
+        all.extend([
+            Longhand::Margin(side),
+            Longhand::Padding(side),
+            Longhand::BorderWidth(side),
+            Longhand::BorderColor(side),
+            Longhand::BorderStyle(side),
+            Longhand::Inset(side),
+        ]);
+    }
+    all
+}
+
 fn css_wide(tokens: &[Token]) -> Option<Value> {
     let [Token::Ident(word)] = tokens else {
         return None;
@@ -396,7 +539,8 @@ fn css_wide(tokens: &[Token]) -> Option<Value> {
     match word.to_ascii_lowercase().as_str() {
         "inherit" => Some(Value::Inherit),
         "initial" => Some(Value::Initial),
-        "unset" | "revert" => Some(Value::Unset),
+        "unset" => Some(Value::Unset),
+        "revert" => Some(Value::Revert),
         "revert-layer" => Some(Value::RevertLayer),
         _ => None,
     }
@@ -1642,11 +1786,12 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
             animation::parse_easings(tokens).map(Value::Easings),
         ),
         "transition" | "-webkit-transition" => {
-            const ALL: [Longhand; 4] = [
+            const ALL: [Longhand; 5] = [
                 Longhand::TransitionProperty,
                 Longhand::TransitionDuration,
                 Longhand::TransitionDelay,
                 Longhand::TransitionTimingFunction,
+                Longhand::TransitionBehavior,
             ];
             if let Some(w) = wide {
                 return Some(ALL.iter().map(|l| (*l, w.clone())).collect());
@@ -1669,8 +1814,16 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                     Longhand::TransitionTimingFunction,
                     Value::Easings(entries.iter().map(|e| e.easing).collect()),
                 ),
+                (
+                    Longhand::TransitionBehavior,
+                    Value::Names(entries.iter().map(|e| e.behavior.clone()).collect()),
+                ),
             ])
         }
+        "transition-behavior" => single(
+            Longhand::TransitionBehavior,
+            animation::parse_names(tokens, animation::BEHAVIORS).map(Value::Names),
+        ),
         "transform" | "-webkit-transform" => single(
             Longhand::Transform,
             crate::transform::parse_transform(tokens).map(Value::Transform),
@@ -1838,6 +1991,11 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
                 ]),
                 _ => None,
             }
+        }
+        "all" => {
+            let wide = wide?;
+            let every = all_longhands().into_iter();
+            Some(every.map(|longhand| (longhand, wide.clone())).collect())
         }
         "overscroll-behavior" => {
             if let Some(w) = wide {
@@ -2313,6 +2471,33 @@ mod tests {
 
     fn decls(s: &str) -> Vec<Declaration> {
         parse_declarations(&tokenize(s))
+    }
+
+    #[test]
+    fn all_stands_for_every_property() {
+        let every = all_longhands();
+        for name in [
+            "animation",
+            "background",
+            "border",
+            "border-radius",
+            "font",
+            "flex",
+            "grid",
+            "inset",
+            "margin",
+            "mask",
+            "outline",
+            "overflow",
+            "padding",
+            "text-decoration",
+            "transform-origin",
+            "transition",
+        ] {
+            for declaration in parse_declarations(&tokenize(&format!("{name}: inherit"))) {
+                assert!(every.contains(&declaration.property), "{name}");
+            }
+        }
     }
 
     #[test]

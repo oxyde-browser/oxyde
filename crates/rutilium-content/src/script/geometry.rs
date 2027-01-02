@@ -1468,6 +1468,20 @@ fn resolved(style: &ComputedStyle, rect: Option<Rect>, base: f32, name: &str) ->
         ),
         "transition-duration" => times(style.transition.as_ref().map(|t| t.durations.as_slice())),
         "transition-delay" => times(style.transition.as_ref().map(|t| t.delays.as_slice())),
+        "transition-behavior" => match style.transition.as_ref().map(|t| &t.discrete) {
+            Some(list) if !list.is_empty() => list
+                .iter()
+                .map(|discrete| {
+                    if *discrete {
+                        "allow-discrete"
+                    } else {
+                        "normal"
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join(", "),
+            _ => "normal".to_owned(),
+        },
         "transition-timing-function" => {
             easings(style.transition.as_ref().map(|t| t.easings.as_slice()))
         }
@@ -1857,6 +1871,7 @@ const COMPUTED_NAMES: &[&str] = &[
     "top",
     "transform",
     "transform-origin",
+    "transition-behavior",
     "transition-delay",
     "transition-duration",
     "transition-property",

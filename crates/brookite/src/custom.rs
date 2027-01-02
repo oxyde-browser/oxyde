@@ -452,7 +452,7 @@ impl Resolver<'_> {
                 break;
             };
             next = self.before.get(index).copied().flatten();
-            if left.is_some_and(|from| discards(from, place)) {
+            if left.is_some_and(|from| discards(from, place, false)) {
                 continue;
             }
             let substituted = if has_var(raw) {
