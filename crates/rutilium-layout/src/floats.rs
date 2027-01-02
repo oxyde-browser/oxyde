@@ -18,7 +18,7 @@ use std::sync::Arc;
 use brookite::{Clear, ComputedStyle, Display, Float, Overflow};
 use rutilium_dom::NodeId;
 use rutilium_text::TextLayout;
-use rutilium_text::parley::{BreakReason, YieldData};
+use rutilium_text::parley::{BreakReason, InlineBox, InlineBoxKind, VerticalAlign, YieldData};
 
 use crate::{Engine, Fragment, Rect, Space, Width, edges_px};
 
@@ -29,6 +29,10 @@ const MAX_LINE_TRIALS: usize = 3;
 /// are the same.
 const PIXEL_PART: f32 = 1.0 / 64.0;
 
+/// The content of a line that ends in the middle of a word is laid out again
+/// with what follows it, but for that many nodes.
+const MAX_WORD_NODES: usize = 32;
+
 /// The line that a float comes in the middle of.
 #[derive(Clone, Copy)]
 pub(crate) struct LineBefore {
@@ -36,6 +40,45 @@ pub(crate) struct LineBefore {
     bottom: f32,
     /// Width of what it holds already.
     used: f32,
+    /// True if a space that is not counted in that width comes next.
+    spaced: bool,
+}
+
+impl LineBefore {
+    /// The box that stands for what the line holds already, and whether a space
+    /// follows it.
+    pub(crate) fn start(&self) -> (InlineBox, bool) {
+        let held = InlineBox {
+            id: crate::ANCHOR_BASE - 1,
+            kind: InlineBoxKind::InFlow,
+            index: 0,
+            width: self.used,
+            height: self.bottom - self.top,
+            baseline: None,
+            vertical_align: VerticalAlign::TOP,
+        };
+        (held, self.spaced)
+    }
+}
+
+/// The last line known of a run of inline content, kept from one float to the
+/// next: what comes before is not laid out again.
+#[derive(Default)]
+pub(crate) struct RunLines {
+    /// First node of the run, and the number of those already laid out.
+    run: Option<(NodeId, usize)>,
+    line: Option<LineBefore>,
+}
+
+/// How the content before a float ends.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// With a `<br>`.
+    Line,
+    /// With a word that may go on after the float.
+    Word,
+    /// With something that a line may break after.
+    Apart,
 }
 
 /// Nombre maximal de reprises pour placer une même ligne à côté de flottants.
@@ -182,11 +225,13 @@ impl Engine<'_> {
     }
 
     /// Lays out `run`, the content of the lines before a float, to know the
-    /// last of them. `first` is true if they start the block.
+    /// last of them. `first` is true if they start the block. Only what came
+    /// since the last float is, after the line that `known` holds.
     #[expect(clippy::too_many_arguments, reason = "explicit content box")]
     pub(crate) fn line_before_float(
         &mut self,
         run: &[NodeId],
+        known: &mut RunLines,
         style: &Arc<ComputedStyle>,
         parent: NodeId,
         (x, y): (f32, f32),
@@ -194,15 +239,25 @@ impl Engine<'_> {
         first: bool,
         depth: usize,
     ) -> Option<LineBefore> {
+        let start = *run.first()?;
+        if known.run.is_none_or(|(node, _)| node != start) {
+            *known = RunLines::default();
+        }
+        let from = known.run.map_or(0, |(_, count)| count);
+        let (before, new) = (known.line, run.get(from..)?);
         let mut waiting = Vec::new();
         if self.line_trials >= MAX_LINE_TRIALS
-            || run
+            || new
                 .iter()
                 .all(|node| self.makes_no_line(*node, style.white_space, &mut waiting, depth))
         {
-            return None;
+            let spaced = new.iter().any(|node| self.doc.text(*node).is_some());
+            if let Some(line) = &mut known.line {
+                line.spaced |= spaced && line.used > 0.0;
+            }
+            return before;
         }
-        let indent = if first || style.text_indent_each_line {
+        let indent = if (first && before.is_none()) || style.text_indent_each_line {
             crate::first_line_indent(style, width)
         } else {
             0.0
@@ -210,56 +265,75 @@ impl Engine<'_> {
         let (waiting, floats) = (self.out_of_flow.len(), self.floats.len());
         let clamp = self.clamp.take();
         self.line_trials += 1;
-        let text = self.layout_inline(run, style, parent, x, y, (width, height), indent, depth);
+        self.line_start = before.filter(|line| line.used > 0.0);
+        let top = before.map_or(y, |line| line.top);
+        let text = self.layout_inline(new, style, parent, x, top, (width, height), indent, depth);
         self.line_trials -= 1;
         self.clamp = clamp;
         self.out_of_flow.truncate(waiting);
         self.floats.truncate(floats);
         let line = text.layout.lines().last()?;
         let metrics = line.metrics();
-        let bottom = y + metrics.block_max_coord;
-        let ended = run
+        let bottom = top + metrics.block_max_coord;
+        let mut spaced = false;
+        let end = new
             .iter()
             .rev()
-            .find_map(|node| self.ends_line(*node, depth))
-            .unwrap_or(false);
-        Some(if ended || line.break_reason() == BreakReason::Explicit {
+            .find_map(|node| self.end_of(*node, &mut spaced, depth))
+            .unwrap_or(End::Apart);
+        let line = if end == End::Line || line.break_reason() == BreakReason::Explicit {
             LineBefore {
                 top: bottom,
                 bottom,
                 used: 0.0,
+                spaced: false,
             }
         } else {
             LineBefore {
-                top: y + metrics.block_min_coord,
+                top: top + metrics.block_min_coord,
                 bottom,
                 used: metrics.advance - metrics.hanging_advance,
+                spaced: spaced && style.white_space.collapses(),
             }
-        })
+        };
+        if end != End::Word || spaced || new.len() > MAX_WORD_NODES {
+            *known = RunLines {
+                run: Some((start, run.len())),
+                line: Some(line),
+            };
+        }
+        Some(line)
     }
 
-    /// Whether `node`, the last content of a line, ends it with a `<br>`; none
-    /// if it has no content.
-    fn ends_line(&self, node: NodeId, depth: usize) -> Option<bool> {
+    /// How `node`, the last content before a float, ends; none if it has no
+    /// content. `spaced` becomes true if a space comes after that content.
+    fn end_of(&self, node: NodeId, spaced: &mut bool, depth: usize) -> Option<End> {
         if let Some(text) = self.doc.text(node) {
-            return (!text.trim_ascii().is_empty()).then_some(false);
+            *spaced |= text.ends_with(|c: char| c.is_ascii_whitespace());
+            return (!text.trim_ascii().is_empty()).then_some(End::Word);
         }
         let style = self.style(node)?;
         if style.is_out_of_flow() {
             return None;
         }
         if style.display != Display::Inline {
-            return Some(false);
+            return Some(End::Apart);
         }
-        if self.doc.element(node)?.is_html("br") {
-            return Some(true);
+        let element = self.doc.element(node)?;
+        if element.is_html("br") {
+            return Some(End::Line);
         }
         let mut children = Vec::new();
         self.flow_children(node, &mut children, depth);
-        children
+        let inside = children
             .into_iter()
             .rev()
-            .find_map(|child| self.ends_line(child, depth + 1))
+            .find_map(|child| self.end_of(child, spaced, depth + 1));
+        // An image has a box and no content.
+        inside.or_else(|| {
+            (!self.makes_no_line(node, style.white_space, &mut Vec::new(), depth))
+                .then_some(End::Apart)
+        })
     }
 
     /// Met en page le flottant `node` et le place dans la boîte de contenu
@@ -334,7 +408,8 @@ impl Engine<'_> {
     /// Coupe les lignes de `layout`, d'origine (`x`, `y`) et de largeur
     /// `width`, en raccourcissant celles qui passent à côté d'un flottant ;
     /// `line_height` est la hauteur de ligne attendue. `last` is the rank of the
-    /// line to stop at, when what follows holds nothing.
+    /// line to stop at, when what follows holds nothing. `wraps` is false in a
+    /// block whose text does not wrap: its lines never go down under a float.
     pub(crate) fn break_lines_around_floats(
         &self,
         layout: &mut TextLayout,
@@ -342,6 +417,7 @@ impl Engine<'_> {
         y: f32,
         width: f32,
         line_height: f32,
+        wraps: bool,
         last: Option<usize>,
     ) {
         let mut rank = 0;
@@ -374,7 +450,8 @@ impl Engine<'_> {
                 )]
                 let real = (line.line_y_end - line.line_y_start) as f32;
                 let content = line.metrics.advance - line.metrics.hanging_advance;
-                if content > right - left + 0.5
+                if wraps
+                    && content > right - left + 0.5
                     && let Some(next) = self.float_next_edge(top)
                 {
                     // Le premier mot ne tient pas à côté du flottant : la
