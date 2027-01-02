@@ -2036,10 +2036,14 @@ impl Engine<'_> {
         style.width == Size::Auto
             && style.aspect_ratio.is_some()
             && self.doc.element(node).is_some_and(|el| {
-                el.is_html("iframe")
-                    || el.is_html("video")
-                    || (el.name == "svg" && (self.intrinsic)(node).is_none())
+                el.is_html("iframe") || el.is_html("video") || self.is_picture_without_size(node)
             })
+    }
+
+    /// Whether `node` is an SVG picture that has no width of its own.
+    pub(crate) fn is_picture_without_size(&self, node: NodeId) -> bool {
+        self.doc.element(node).is_some_and(|el| el.name == "svg")
+            && (self.intrinsic)(node).is_none()
     }
 
     /// Border-box width that the replaced element or form control `b` has by
@@ -3930,7 +3934,11 @@ mod tests {
             "<style>body{margin:0} svg{display:block;width:100%} .f{display:flex}</style>
              <div class=f><div id=item><svg id=a viewBox='0 0 30 10'></svg></div></div>
              <div style='width:120px'><svg id=b viewBox='0 0 30 10'></svg></div>
-             <div style='width:120px'><svg id=c style='width:auto' viewBox='0 0 30 10'></svg></div>",
+             <div style='width:120px'><svg id=c style='width:auto' viewBox='0 0 30 10'></svg></div>
+             <div class=f style='width:200px'><svg id=d viewBox='0 0 30 10'></svg>
+               <i id=beside style='width:30px;height:10px'></i></div>
+             <div class=f style='width:200px'><svg id=e viewBox='0 0 30 10'></svg>
+               <svg viewBox='0 0 30 10'></svg></div>",
             800.0,
         );
         let size = |id: &str| {
@@ -3941,6 +3949,11 @@ mod tests {
         assert_eq!(size("a"), (300.0, 100.0));
         assert_eq!(size("b"), (120.0, 40.0));
         assert_eq!(size("c"), (120.0, 40.0));
+        // It is no wider than that, and shrinks to nothing beside others.
+        assert!((size("d").0 - 173.9).abs() < 0.1, "{:?}", size("d"));
+        let beside = rect(&doc, &tree, "beside");
+        assert!((beside.w - 26.1).abs() < 0.1, "{beside:?}");
+        assert_eq!(size("e").0, 100.0);
     }
 
     #[test]

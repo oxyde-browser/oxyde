@@ -773,12 +773,12 @@ impl Engine<'_> {
         let min = if self.intrinsic_size(node, &style).is_some() {
             // Élément remplacé ou champ de formulaire : sa taille par défaut.
             // A control sized by its container shrinks with it; an image keeps
-            // its natural width as its content size.
+            // its natural width as its content size, if it has one.
             let keeps_ratio = self
                 .intrinsic_dimensions(node, &style, None)
                 .is_some_and(|(_, _, ratio)| ratio);
             self.compressed_width(&fragment)
-                .filter(|_| !keeps_ratio)
+                .filter(|_| !keeps_ratio || self.is_picture_without_size(node))
                 .unwrap_or(fragment.border_box.w)
         } else {
             inner_min + item.main_extras
