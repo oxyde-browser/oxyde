@@ -90,6 +90,8 @@ struct App {
     /// Sélection de texte en cours à la souris : onglet, et point de la
     /// fenêtre où le bouton a été enfoncé.
     selecting: Option<(usize, (f32, f32))>,
+    /// Tab whose page the pointer is on.
+    pointed: Option<usize>,
     /// Vrai si le pointeur s'est éloigné de ce point : c'est un glissement,
     /// pas un clic.
     dragged: bool,
@@ -244,10 +246,25 @@ impl App {
             .cursor_logical()
             .and_then(|(x, y)| self.chrome.hit(x, y));
         let tab = match (self.selecting, under) {
-            (Some((tab, _)), _) | (None, Some(Hit::Pane(tab))) => tab,
-            _ => return,
+            (Some((tab, _)), _) | (None, Some(Hit::Pane(tab))) => Some(tab),
+            _ => None,
         };
-        self.page_mouse(tab, MouseKind::Move, 0, 0);
+        self.point_at(tab);
+        if let Some(tab) = tab {
+            self.page_mouse(tab, MouseKind::Move, 0, 0);
+        }
+    }
+
+    /// The pointer is on the page of `tab`, or on none: the one it leaves is
+    /// told so.
+    fn point_at(&mut self, tab: Option<usize>) {
+        let left = std::mem::replace(&mut self.pointed, tab).filter(|old| Some(*old) != tab);
+        let input = rutilium_content::MouseInput::default();
+        if let Some(left) = left
+            && self.browser.page_mouse(left, MouseKind::Leave, &input)
+        {
+            self.request_redraw();
+        }
     }
 
     /// Bord de redimensionnement sous le pointeur (fenêtre non agrandie).
@@ -953,6 +970,9 @@ impl ApplicationHandler<UserEvent> for App {
                 self.drag_selection();
             }
             WindowEvent::CursorLeft { .. } => {
+                if self.selecting.is_none() {
+                    self.point_at(None);
+                }
                 if self.browser.hover.take().is_some() {
                     self.request_redraw();
                 }
@@ -1004,6 +1024,7 @@ pub(crate) fn run(browser: Browser, multi_process: bool, profile: Option<Profile
         pressed: None,
         last_title_click: None,
         selecting: None,
+        pointed: None,
         dragged: false,
         last_pane_click: None,
         click_detail: 1,

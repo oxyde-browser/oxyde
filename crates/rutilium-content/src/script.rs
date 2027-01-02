@@ -34,7 +34,7 @@ mod documents;
 mod dom_ops;
 mod events;
 mod focus;
-pub(crate) use focus::{is_text_area, is_text_input};
+pub(crate) use focus::{is_text_area, is_text_input, labeled_control};
 mod backgrounds;
 mod frames;
 mod geometry;
@@ -177,6 +177,10 @@ struct DomHost {
     /// Valeur du champ de texte qui a le focus, telle qu'elle était quand il
     /// l'a reçu : pour l'événement `change` à la perte du focus.
     focus_value: Option<String>,
+    /// The user was last at the keyboard, or has done nothing yet.
+    keyboard: bool,
+    /// The element that matches `:target`.
+    target: Option<NodeId>,
     /// Texte copié ou coupé dans un champ (Ctrl C, Ctrl X), en attente du
     /// presse-papiers de l'embarqueur.
     copied: Option<String>,
@@ -3077,6 +3081,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             next_timer: 0,
             dirty: false,
             focus_value: None,
+            keyboard: true,
+            target: None,
             copied: None,
             current_script: None,
             styles_only: None,
@@ -4030,10 +4036,17 @@ impl ScriptEngine {
         pointer: Option<&crate::MouseInput>,
     ) -> bool {
         self.run(doc, |vm| {
+            if let Some(h) = host(vm) {
+                h.keyboard = false;
+            }
             // Le focus va à l'élément cliqué, ou quitte celui qui l'avait.
             let target = host(vm).and_then(|h| focus::focus_target(&h.doc, node));
             focus::move_focus(vm, target);
             let prevented = activate(vm, node, pointer, true);
+            // A script may have turned the button into a field.
+            if let Some(h) = host(vm) {
+                focus::show_focus(h);
+            }
             // Second clic d'un double clic.
             if let Some(pointer) = pointer.filter(|pointer| pointer.detail == 2) {
                 fire_mouse(vm, "dblclick", Some(node), None, pointer, (0.0, 0.0), true);
@@ -4052,6 +4065,10 @@ impl ScriptEngine {
         input: &crate::KeyInput<'_>,
     ) -> bool {
         self.run(doc, |vm| {
+            if let Some(h) = host(vm).filter(|_| down && !input.ctrl && !input.alt && !input.meta) {
+                h.keyboard = true;
+                focus::show_focus(h);
+            }
             let Some(hooks) = host(vm).and_then(|h| h.hooks.clone()) else {
                 return false;
             };

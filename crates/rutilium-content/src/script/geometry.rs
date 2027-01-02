@@ -873,6 +873,18 @@ pub(super) fn scroll_to_fragment(vm: &mut Vm, _this: &Value, _args: &[Value]) ->
     let found = (!fragment.is_empty())
         .then(|| named(&fragment).or_else(|| named(&decoded)))
         .flatten();
+    if h.target != found {
+        for (node, on) in h
+            .target
+            .map(|n| (n, false))
+            .into_iter()
+            .chain(found.map(|n| (n, true)))
+        {
+            h.doc.set_state(node, rutilium_dom::STATE_TARGET, on);
+        }
+        h.target = found;
+        h.dirty = true;
+    }
     if let Some(node) = found {
         let element = wrap(vm, node);
         scroll_into_view(vm, &element, &[])?;
