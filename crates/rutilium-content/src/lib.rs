@@ -1596,14 +1596,13 @@ pub trait Progress {
     /// Shows `page` as it stands: [`Page::update`] brings its picture up to
     /// date, and runs no script.
     fn show(&mut self, page: &mut Page);
-    /// True if images of the page are still on their way: the scripts run
-    /// without them, but the window does not fire `load` before they are in.
-    fn holds_load(&self) -> bool {
+    /// True if whoever loads the page goes on bringing what it asks for once
+    /// its scripts ran, and calls [`Page::finish_load`] then: the window
+    /// does not fire `load` before its images are in, those its scripts
+    /// added included. Otherwise it fires at the end of the scripts.
+    fn finishes_load(&self) -> bool {
         false
     }
-    /// Gives `page` the images that [`Progress::holds_load`] announced, once
-    /// they are all there.
-    fn bring_images(&mut self, _page: &mut Page) {}
 }
 
 /// Nobody: the page is only looked at once loaded.
@@ -1705,6 +1704,9 @@ pub struct Page {
     /// `load` and `error` events owed to `<link>` elements whose sheet
     /// arrived before the page had a script engine.
     link_events: Vec<(NodeId, &'static str)>,
+    /// The scripts of the document ran, and the window has not fired `load`
+    /// yet.
+    load_waits: bool,
     /// Number of the sheet each `<link>` last heard of, by `load` or `error`.
     sheets_told: HashMap<NodeId, u64>,
     /// `<link rel=preload>` elements already told `load`, with the address
@@ -2331,6 +2333,7 @@ impl Page {
             hovered_in_frame: None,
             next_node_sweep: NODE_SWEEP_MIN,
             link_events: Vec::new(),
+            load_waits: false,
             sheets_told: HashMap::new(),
             preloads_told: std::collections::HashSet::new(),
             preloads_scanned: None,
@@ -3153,31 +3156,100 @@ impl Page {
                 },
             );
         }
-        if progress.holds_load() {
-            engine = self.lend(engine, |page| progress.bring_images(page));
+        self.load_waits = true;
+        if progress.finishes_load() {
+            engine.take_dirty();
+            self.engine = Some(engine);
+            self.dom_changed();
+            self.finish_load();
+        } else {
+            self.tell_images(&mut engine);
+            self.fire_load(engine);
         }
-        // Images already received tell their element before the window
-        // fires `load`, as the page waits for them. Lazy images do not hold
-        // the window back: theirs come after.
+        self.autofocus();
+        self.note_preloads();
+        self.discover_frame_resources();
+    }
+
+    /// Tells the elements whose image has arrived, or failed. Lazy images
+    /// are told by the next tasks: the window does not wait for them.
+    /// `true` if there were any.
+    fn tell_images(&mut self, engine: &mut ScriptEngine) -> bool {
+        let mut told = false;
         let mut later = std::collections::VecDeque::new();
         for task in std::mem::take(&mut self.tasks) {
             match task {
                 Task::Image { node, loaded } if !is_lazy(&self.doc, node) => {
                     let kind = if loaded { "load" } else { "error" };
                     engine.dispatch_from_host(&mut self.doc, node, kind, false, false);
+                    told = true;
                 }
                 other => later.push_back(other),
             }
         }
         self.tasks = later;
+        told
+    }
+
+    /// The document is complete, and the window fires `load`.
+    fn fire_load(&mut self, mut engine: Box<ScriptEngine>) {
+        self.load_waits = false;
         engine.set_ready_state(&mut self.doc, "complete");
         engine.dispatch(&mut self.doc, None, "load");
         engine.take_dirty();
         self.engine = Some(engine);
         self.dom_changed();
-        self.autofocus();
-        self.note_preloads();
-        self.discover_frame_resources();
+    }
+
+    /// True if the window waits for something before it fires `load`.
+    ///
+    /// LIMIT: an external script that another script inserted is not waited
+    /// for.
+    fn load_is_held(&mut self) -> bool {
+        !self.pending_frames().is_empty()
+            || self
+                .frames
+                .iter()
+                .any(|frame| frame.document.is_some() && !frame.loaded)
+            || self
+                .images
+                .iter()
+                .any(|(node, slot)| !slot.resolved && !is_lazy(&self.doc, *node))
+            || self.backgrounds.order.iter().any(|url| {
+                self.backgrounds
+                    .slots
+                    .get(url)
+                    .is_some_and(|slot| !slot.resolved)
+            })
+            || self.frame_images.values().any(|slot| !slot.resolved)
+            || !self.pending_stylesheets().is_empty()
+            || !self.pending_fonts().is_empty()
+    }
+
+    /// Fires the `load` of the window if nothing holds it back any more; to
+    /// be called each time the page was given something, by an embedder that
+    /// said so ([`Progress::finishes_load`]). `true` if it fired.
+    pub fn finish_load(&mut self) -> bool {
+        if !self.load_waits || self.load_is_held() {
+            return false;
+        }
+        let Some(mut engine) = self.engine.take() else {
+            return false;
+        };
+        if self.tell_images(&mut engine) && engine.take_dirty() {
+            // A listener may have asked for another image.
+            self.engine = Some(engine);
+            self.dom_changed();
+            if self.load_is_held() {
+                return false;
+            }
+            let Some(again) = self.engine.take() else {
+                return false;
+            };
+            engine = again;
+        }
+        self.fire_load(engine);
+        true
     }
 
     /// Between two scripts of the document: lets `progress` show the page,

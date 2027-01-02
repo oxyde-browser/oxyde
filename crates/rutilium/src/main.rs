@@ -63,6 +63,7 @@ mod diagnostic;
 mod downloads;
 mod frame;
 mod lang;
+mod late;
 mod loader;
 mod network;
 mod renderer;
@@ -383,7 +384,10 @@ fn open_browser(args: &Args, deferred: bool) -> Browser {
         if deferred {
             loader::placeholder(input)
         } else {
-            loader::load_input(input)
+            // What a capture of the interface shows has its images.
+            let mut loaded = loader::load_input(input);
+            loaded.page.bring_all();
+            loaded
         }
     };
     let target = args.target.as_deref().unwrap_or("about:newtab");

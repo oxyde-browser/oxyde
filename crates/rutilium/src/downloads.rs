@@ -9,6 +9,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::sync::mpsc;
+use std::time::Duration;
 
 use url::Url;
 
@@ -24,6 +25,7 @@ const PARALLEL: usize = 32;
 
 /// Downloads of one document. Those still under way when it is dropped
 /// are lost.
+#[derive(Debug)]
 pub(crate) struct Downloads {
     initiator: Url,
     /// Asked for and not taken yet, by address and kind. An address asked
@@ -141,6 +143,36 @@ impl Downloads {
         }
         self.start();
         true
+    }
+
+    /// True if something is under way, or waits for its turn.
+    pub(crate) fn under_way(&self) -> bool {
+        !self.running.is_empty() || !self.waiting.is_empty()
+    }
+
+    /// Waits until something arrives, for `patience` at most. A renderer
+    /// does not wait here: its main loop hears of every answer.
+    pub(crate) fn wait_for(&mut self, patience: Duration) -> bool {
+        let Ok((number, fetched)) = self.receiver.recv_timeout(patience) else {
+            return false;
+        };
+        self.running.remove(&number);
+        self.done.insert(number, fetched);
+        self.start();
+        true
+    }
+
+    /// True if `request` is one of our requests to the browser.
+    pub(crate) fn expects(&self, request: u64) -> bool {
+        self.running.contains_key(&request)
+    }
+
+    /// Takes the browser's answer to the request `request`.
+    pub(crate) fn receive_from(&mut self, request: u64, fetched: Fetched) {
+        if let Some(number) = self.running.remove(&request) {
+            self.done.insert(number, fetched);
+        }
+        self.start();
     }
 
     /// Starts what may be, up to [`PARALLEL`].

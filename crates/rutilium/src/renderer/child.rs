@@ -20,6 +20,7 @@ use super::protocol::{
     SocketOrder, ToRenderer, mouse_input,
 };
 use crate::lang::tr;
+use crate::late::LivePage;
 use crate::loader::{self, LoadError};
 
 /// Lien du processus de rendu avec le navigateur.
@@ -66,7 +67,9 @@ fn last_size(messages: &mut VecDeque<ToRenderer>) -> Option<(f32, f32)> {
 }
 
 /// The resource that `reply` carries.
-fn resource_of(reply: Result<NetworkReply, ChannelError>) -> Result<(Url, Vec<u8>), LoadError> {
+pub(crate) fn resource_of(
+    reply: Result<NetworkReply, ChannelError>,
+) -> Result<(Url, Vec<u8>), LoadError> {
     let broken = |detail: String| {
         LoadError::other(
             tr(
@@ -267,7 +270,7 @@ impl Link {
 struct Renderer {
     link: &'static Link,
     text: TextContext,
-    page: Option<Page>,
+    page: Option<LivePage>,
     viewport: Viewport,
     resources: ResourceSender,
     /// Décalages de défilement connus du navigateur.
@@ -531,7 +534,14 @@ impl Renderer {
                 }
             }
             ToRenderer::Network { id, reply } => {
-                // Réponse à une requête `fetch` d'un script.
+                // Something the page waits for, or the answer to a `fetch`.
+                let reply = match self.page.as_mut() {
+                    Some(page) => page.receive(id, reply),
+                    None => Some(reply),
+                };
+                let Some(reply) = reply else {
+                    return Ok(());
+                };
                 if let (Some(fetch), Some(page)) = (self.fetches.remove(&id), self.page.as_mut()) {
                     let result = match reply {
                         NetworkReply::Script(result) => result,
@@ -604,11 +614,10 @@ impl Renderer {
         sent
     }
 
-    fn advance_page(&mut self, page: &mut Page) -> Result<(), ChannelError> {
+    fn advance_page(&mut self, page: &mut LivePage) -> Result<(), ChannelError> {
         page.tick(Instant::now());
         loader::report_console(page);
-        // Feuilles de style et images que les scripts viennent d'ajouter.
-        loader::load_late_resources(page);
+        page.bring();
         for request in page.take_fetches() {
             let fetch = request.id;
             let id = self.link.post(NetworkRequest::Script(Box::new(request)))?;
@@ -708,7 +717,7 @@ impl Renderer {
             let timeout = self
                 .page
                 .as_mut()
-                .and_then(Page::next_wake)
+                .and_then(|page| page.next_wake())
                 .map(|due| due.saturating_duration_since(Instant::now()));
             if let Some(message) = self.link.next_message(timeout)? {
                 self.handle(message)?;
