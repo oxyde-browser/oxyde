@@ -951,8 +951,9 @@ fn line_pieces(
         let mut here: Vec<(usize, LinePiece)> = Vec::new();
         let mut places: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
         // Widens to `left`..`right` the piece of each element that holds
-        // `node`, with `extent` the ascent and descent of the text.
-        let mut cover = |node: Option<NodeId>, left: f32, right: f32, extent| {
+        // `node`, with `extent` the ascent and descent of the text, `raise`
+        // above the baseline of the line.
+        let mut cover = |node: Option<NodeId>, left: f32, right: f32, raise: f32, extent| {
             let Some(node) = node else {
                 return;
             };
@@ -980,8 +981,13 @@ fn line_pieces(
                 piece.left = piece.left.min(left);
                 piece.right = piece.right.max(right);
                 match extent {
-                    Some(extent) if holder == node => piece.own = higher(piece.own, extent),
-                    Some(extent) => piece.inner = higher(piece.inner, extent),
+                    Some(extent) if holder == node => {
+                        piece.own = higher(piece.own, extent);
+                        piece.baseline = baseline - raise;
+                    }
+                    Some((up, down)) => {
+                        piece.inner = higher(piece.inner, (up + raise, down - raise));
+                    }
                     None => {}
                 }
             }
@@ -1000,7 +1006,7 @@ fn line_pieces(
                         .ok()
                         .and_then(|index| doc.id_from_index(index));
                     let extent = (inner.font_size() > 0.0).then_some(extent);
-                    cover(node, left, right, extent);
+                    cover(node, left, right, baseline - run.baseline(), extent);
                 }
                 PositionedLayoutItem::InlineBox(placed) => {
                     let (left, right) = (placed.x, placed.x + placed.width);
@@ -1017,7 +1023,7 @@ fn line_pieces(
                         let rank = usize::try_from(placed.id.checked_sub(ANCHOR_BASE)?).ok()?;
                         waiting.get(rank).map(|item| item.node)
                     };
-                    cover(node.or_else(anchored), left, right, None);
+                    cover(node.or_else(anchored), left, right, 0.0, None);
                 }
             }
         }
@@ -1257,7 +1263,9 @@ fn fitting(width: f32) -> f32 {
 const SLACK: f32 = 0.001;
 
 /// Ordonnée de la ligne de base de la dernière ligne de texte de `fragments`.
-fn last_baseline(fragments: &[Fragment]) -> Option<f32> {
+///
+/// `items` if they are those of a flex or grid container: none floats.
+fn last_baseline(fragments: &[Fragment], items: bool) -> Option<f32> {
     fragments.iter().rev().find_map(|f| match f {
         Fragment::Text(t) if t.hint => None,
         Fragment::Text(t) => match t.cuts.shown {
@@ -1271,7 +1279,7 @@ fn last_baseline(fragments: &[Fragment]) -> Option<f32> {
         // without an element is that of an `inline-table`.
         Fragment::Box(b)
             if b.style.is_out_of_flow()
-                || b.style.float != brookite::Float::None
+                || (!items && b.style.float != brookite::Float::None)
                 || (b.style.display == Display::Table && b.node.is_some()) =>
         {
             None
@@ -1280,17 +1288,20 @@ fn last_baseline(fragments: &[Fragment]) -> Option<f32> {
             let margin = b.style.margin.bottom.resolve(0.0).unwrap_or(0.0);
             Some(b.border_box.y + b.border_box.h + margin)
         }
-        Fragment::Box(b) => last_baseline(&b.children),
+        Fragment::Box(b) => last_baseline(&b.children, holds_items(&b.style)),
     })
+}
+
+/// True for a flex or a grid container.
+fn holds_items(style: &ComputedStyle) -> bool {
+    style.flex_container || style.grid_container
 }
 
 /// True for a block that scrolls its lines: none of them is its baseline, the
 /// bottom of its margin box is (CSS 2 §10.8.1).
 fn scrolls_lines(style: &ComputedStyle) -> bool {
     let scrolls = |overflow| !matches!(overflow, Overflow::Visible | Overflow::Clip);
-    !style.flex_container
-        && !style.grid_container
-        && (scrolls(style.overflow_x) || scrolls(style.overflow_y))
+    !holds_items(style) && (scrolls(style.overflow_x) || scrolls(style.overflow_y))
 }
 
 /// True for a field or a button, whose text is the baseline even if it scrolls.
@@ -1436,6 +1447,22 @@ fn without_box(style: &mut Arc<ComputedStyle>) {
 
 /// Style Parley correspondant à un style calculé. `family` doit provenir de
 /// [`css_font_family`] et vivre aussi longtemps que le résultat.
+/// How a box or a span stands on its line, in an element whose font has the
+/// size `around`.
+fn vertical_align(value: brookite::VerticalAlign, around: f32) -> VerticalAlign {
+    match value {
+        brookite::VerticalAlign::Baseline => VerticalAlign::BASELINE,
+        brookite::VerticalAlign::Top => VerticalAlign::TOP,
+        brookite::VerticalAlign::TextTop => VerticalAlign::TEXT_TOP,
+        brookite::VerticalAlign::Middle => VerticalAlign::MIDDLE,
+        brookite::VerticalAlign::Bottom => VerticalAlign::BOTTOM,
+        brookite::VerticalAlign::TextBottom => VerticalAlign::TEXT_BOTTOM,
+        brookite::VerticalAlign::Sub => VerticalAlign::length(-(around / 5.0 + 1.0)),
+        brookite::VerticalAlign::Super => VerticalAlign::length(around / 3.0 + 1.0),
+        brookite::VerticalAlign::Offset(raise) => VerticalAlign::length(raise),
+    }
+}
+
 fn text_style<'f>(
     style: &ComputedStyle,
     family: &'f str,
@@ -3179,12 +3206,25 @@ impl Engine<'_> {
         if indent > 0.0 && !items.is_empty() {
             spacer!(indent, root_wraps);
         }
+        // Font size of each open element, and whether its own height is still
+        // to be counted in a line that is not as high as its text.
+        let outer = style;
+        let quirks = self.doc.quirks_mode == rutilium_dom::QuirksMode::Quirks;
+        let mut sizes: Vec<(f32, bool)> = Vec::new();
         for (item, family) in items.iter().zip(&families) {
             match item {
                 InlineItem::Start { style, node } => {
                     let (before, after) = inline_edges(style, width);
                     let wraps = style.white_space.wraps();
-                    let span = text_style(style, family, brush(style, *node, false));
+                    let around = sizes.last().map_or(outer.font_size, |size| size.0);
+                    let span = TextStyle {
+                        vertical_align: vertical_align(style.vertical_align, around),
+                        ..text_style(style, family, brush(style, *node, false))
+                    };
+                    let apart = style.vertical_align != brookite::VerticalAlign::Baseline
+                        || style.font_size != outer.font_size
+                        || style.line_height != outer.line_height;
+                    sizes.push((style.font_size, apart && !quirks));
                     let _ = write!(key, "\u{1}{span:?}");
                     builder.push_style_span(span);
                     brushes.push(brush(style, *node, false));
@@ -3208,6 +3248,7 @@ impl Engine<'_> {
                         hidden = true;
                     }
                     brushes.pop();
+                    sizes.pop();
                     key.push('\u{3}');
                     builder.pop_style_span();
                 }
@@ -3265,8 +3306,13 @@ impl Engine<'_> {
                         spacer!(0.0, wraps, SPACER_START);
                     }
                     let margin = edges_px(b.style.margin, width);
-                    if b.border_box.h <= 0.0 && margin.top + margin.bottom <= 0.0 {
-                        // The line has its height all the same.
+                    let empty = b.border_box.h <= 0.0 && margin.top + margin.bottom <= 0.0;
+                    let apart = sizes
+                        .last_mut()
+                        .is_some_and(|size| std::mem::take(&mut size.1));
+                    if empty || apart {
+                        // The line has its height all the same, and that of the
+                        // element that holds the box.
                         spacer!(0.0, wraps, SPACER_START);
                     }
                     after_space = false;
@@ -3284,9 +3330,12 @@ impl Engine<'_> {
                         baseline: if scrolls_lines(&b.style) && !is_control(self.doc, b.node) {
                             None
                         } else {
-                            last_baseline(&b.children)
+                            last_baseline(&b.children, holds_items(&b.style))
                         },
-                        vertical_align: VerticalAlign::BASELINE,
+                        vertical_align: vertical_align(
+                            b.style.vertical_align,
+                            sizes.last().map_or(style.font_size, |size| size.0),
+                        ),
                     };
                     let _ = write!(key, "\u{5}{placed:?}");
                     builder.push_inline_box(placed);
@@ -3879,6 +3928,43 @@ mod tests {
     }
 
     #[test]
+    fn boxes_stand_on_their_line_as_vertical_align_says() {
+        let place = |align: &str, own: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<!doctype html><style>body{{margin:0}} div{{font:10px/40px monospace}}
+                     b{{display:inline-block; width:5px; height:10px; vertical-align:{align}}}
+                     </style><div id=d>x<b id=a style='{own}'></b></div>"
+                ),
+                300.0,
+            );
+            (rect(&doc, &tree, "a").y, rect(&doc, &tree, "d").h)
+        };
+        assert_eq!(place("top", ""), (0.0, 40.0));
+        assert_eq!(place("bottom", ""), (30.0, 40.0));
+        let (baseline, _) = place("baseline", "");
+        assert_eq!(place("4px", "").0, baseline - 4.0);
+        // A fifth of the size of the font, and one pixel.
+        assert_eq!(place("sub", "").0, baseline + 3.0);
+        assert!(place("middle", "").0 > baseline);
+        assert!(place("text-top", "").0 < place("text-bottom", "").0);
+        // The line has the height of its tallest box.
+        assert_eq!(place("top", "height:60px; overflow:hidden").1, 60.0);
+        // The item of a flex container does not float: it gives the baseline.
+        let item = |float: &str| {
+            let (doc, tree) = layout(
+                &format!(
+                    "<style>div{{font:10px/20px monospace}}</style><div id=d>x<b
+                     style='display:inline-flex'><i style='{float}'>y</i></b></div>"
+                ),
+                300.0,
+            );
+            rect(&doc, &tree, "d").h
+        };
+        assert_eq!(item("float:left"), item(""));
+    }
+
+    #[test]
     fn an_absolute_box_is_placed_in_the_inline_element_that_holds_it() {
         let (doc, tree) = layout(
             "<style>body{margin:0} div{font:10px/20px monospace; width:300px}
@@ -4215,7 +4301,7 @@ mod tests {
     #[test]
     fn replaced_elements_keep_their_ratio_within_their_limits() {
         let (doc, tree) = layout(
-            "<style>body{margin:0;width:200px} canvas,iframe{display:block}
+            "<style>body{margin:0;width:200px} canvas,iframe{display:block;border:0}
                .row{display:flex;height:50px} .grid{display:grid}</style>
              <canvas id=max width=80 height=40 style='max-height:20px'></canvas>
              <canvas id=both width=80 height=40 style='max-width:60px;min-height:50px'></canvas>

@@ -59,6 +59,10 @@ of the version.
   inline block by that of a block over it; a `z-index` counts through a positioned box that has none;
   a menu or a dialog in `position: fixed` stays under what covers the box it is written in, and is as
   translucent as that box. Clicks follow the same order.
+- Borders in every style: `dashed`, `dotted`, `double`, `groove`, `ridge`, `inset` and `outset`. Sides of
+  two colours share the corner along a slant, so the arrows that pages make of borders are triangles.
+- Old pages: `bordercolor`, `frameborder`, the `color`, `size` and `noshade` of a rule, colours without `#`.
+  A frame has a border by default.
 - `getComputedStyle` gives the `display` of the box that is made: `block` for a floating `span`, `flex`
   for an `inline-flex` item; and the width and height of such a box.
 - `all`, `revert` and `transition-behavior: allow-discrete`. A transition no longer delays a change
@@ -173,6 +177,7 @@ of the version.
 - Scripts run faster: reading a global variable, a getter or a method of an array or of a string,
   calling a built-in function, `try`, `push`, `apply` and `Array.from` on a list of the page. On the
   recording of the Outlook page of microsoft.com, the content shows about 3 s sooner.
+- Scripts that call a function through `call`, as `hasOwnProperty.call(…)`, run it about 15 % faster.
 - Scripts take less memory. What they no longer use is also freed while they wait for one another
   through `call`, `apply`, `bind`, `new Promise(…)`, `forEach`, `map`, `filter`, `reduce` and the
   like, however deeply these calls nest, and their source is kept in one byte for most characters
@@ -400,6 +405,8 @@ of the version.
 - An absolute box goes by the inline element in `position: relative` that holds it: the badge of a link or
   the icon of a button stood at the edge of the block around. A bubble hidden under a link no longer
   doubles the height of its line.
+- `vertical-align` applies to what stands in a line (images, icons, inline blocks, `<sub>` and `<sup>`): it
+  only did in the cells of tables.
 - The bottom of an inline block that scrolls or hides what overflows is on the baseline, and a line that
   holds only an empty inline block has its height.
 - `min-width` and `max-width` take `min-content`, `max-content` and `fit-content`, which were ignored. The

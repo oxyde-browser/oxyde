@@ -265,12 +265,16 @@ pub enum VerticalAlign {
     /// `baseline`
     #[default]
     Baseline,
-    /// `top`, `text-top`
+    /// `top`
     Top,
+    /// `text-top`
+    TextTop,
     /// `middle`
     Middle,
-    /// `bottom`, `text-bottom`
+    /// `bottom`
     Bottom,
+    /// `text-bottom`
+    TextBottom,
     /// `sub`
     Sub,
     /// `super`
@@ -498,6 +502,11 @@ pub enum BorderStyle {
     Solid,
     Dashed,
     Dotted,
+    Double,
+    Groove,
+    Ridge,
+    Inset,
+    Outset,
 }
 
 /// Puce de liste.
@@ -1832,6 +1841,11 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
                 "none" | "hidden" => BorderStyle::None,
                 "dashed" => BorderStyle::Dashed,
                 "dotted" => BorderStyle::Dotted,
+                "double" => BorderStyle::Double,
+                "groove" => BorderStyle::Groove,
+                "ridge" => BorderStyle::Ridge,
+                "inset" => BorderStyle::Inset,
+                "outset" => BorderStyle::Outset,
                 _ => BorderStyle::Solid,
             },
         ),
@@ -2387,9 +2401,11 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
         Longhand::CaptionSide => style.caption_bottom = ident == "bottom",
         Longhand::VerticalAlign => {
             style.vertical_align = match (ident, &decl.value) {
-                ("top" | "text-top", _) => VerticalAlign::Top,
+                ("top", _) => VerticalAlign::Top,
+                ("text-top", _) => VerticalAlign::TextTop,
                 ("middle", _) => VerticalAlign::Middle,
-                ("bottom" | "text-bottom", _) => VerticalAlign::Bottom,
+                ("bottom", _) => VerticalAlign::Bottom,
+                ("text-bottom", _) => VerticalAlign::TextBottom,
                 ("sub", _) => VerticalAlign::Sub,
                 ("super", _) => VerticalAlign::Super,
                 (_, Value::Length(l)) => match length_px(*l, fs, cx) {
@@ -2541,18 +2557,18 @@ fn presentational_hints(
             }
         }
     }
-    if let Some(v) = el.attr("bgcolor") {
-        push("background-color", v);
+    if let Some(color) = el.attr("bgcolor").and_then(legacy_color) {
+        push("background-color", &color);
     }
     match el.name.as_str() {
         "font" => {
-            if let Some(v) = el.attr("color") {
-                push("color", v);
+            if let Some(color) = el.attr("color").and_then(legacy_color) {
+                push("color", &color);
             }
         }
         "body" => {
-            if let Some(v) = el.attr("text") {
-                push("color", v);
+            if let Some(color) = el.attr("text").and_then(legacy_color) {
+                push("color", &color);
             }
         }
         "img" | "table" | "td" | "th" | "video" | "iframe" | "hr" | "col" | "colgroup" => {
@@ -2594,10 +2610,16 @@ fn presentational_hints(
             push("border-spacing", &dimension(v));
         }
         if let Some(v) = el.attr("border") {
-            // `border` sans valeur vaut 1.
-            let width = v.trim().parse::<f32>().unwrap_or(1.0).max(0.0);
+            // `border` without a number counts for 1.
+            let width = leading_integer(v).unwrap_or(1);
             push("border-width", &format!("{width}px"));
             push("border-style", "outset");
+        }
+        if let Some(color) = el.attr("bordercolor").and_then(legacy_color) {
+            push("border-color", &color);
+            if has_border(el) {
+                push("border-style", "solid");
+            }
         }
         if el
             .attr("align")
@@ -2611,9 +2633,41 @@ fn presentational_hints(
         if let Some(v) = table.and_then(|t| t.attr("cellpadding")) {
             push("padding", &dimension(v));
         }
+        if let Some(table) = table
+            && let Some(color) = table.attr("bordercolor").and_then(legacy_color)
+        {
+            push("border-color", &color);
+            if has_border(table) {
+                push("border-style", "solid");
+            }
+        }
         if el.attr("nowrap").is_some() {
             push("white-space", "nowrap");
         }
+    }
+    if el.name == "hr" {
+        let color = el.attr("color").and_then(legacy_color);
+        if color.is_some() || el.attr("noshade").is_some() {
+            let color = color.as_deref().unwrap_or("gray");
+            push("border-style", "solid");
+            push("border-color", color);
+            push("background-color", color);
+        }
+        // The border counts in the size.
+        match el.attr("size").and_then(leading_integer) {
+            Some(size @ 2..) => push("height", &format!("{}px", size - 2)),
+            Some(_) => push("border-bottom-width", "0"),
+            None => {}
+        }
+    }
+    if el.name == "img"
+        && let Some(width @ 1..) = el.attr("border").and_then(leading_integer)
+    {
+        push("border-width", &format!("{width}px"));
+        push("border-style", "solid");
+    }
+    if el.name == "iframe" && el.attr("frameborder").is_some_and(|v| !starts_over_zero(v)) {
+        push("border-width", "0");
     }
     if el.name == "tr"
         && let Some(v) = el.attr("height")
@@ -2646,6 +2700,84 @@ fn presentational_hints(
     } else {
         parse_declarations(&tokenize(&css))
     }
+}
+
+/// True if the number that starts `value` is not zero; `no` has none.
+fn starts_over_zero(value: &str) -> bool {
+    let digits = value.trim_start().trim_start_matches(['+', '-']);
+    let digits = digits.split(|c: char| !c.is_ascii_digit()).next();
+    digits.is_some_and(|digits| digits.contains(|c| c != '0'))
+}
+
+/// Whole number that starts `value`, whatever follows it: `5px` is 5
+/// (HTML §2.3.4.2). `None` without one.
+fn leading_integer(value: &str) -> Option<u32> {
+    let digits = value.trim_ascii_start();
+    let digits = digits.strip_prefix('+').unwrap_or(digits);
+    let end = digits
+        .find(|c: char| !c.is_ascii_digit())
+        .unwrap_or(digits.len());
+    digits[..end].parse().ok()
+}
+
+/// Whether the `border` attribute of a table gives one to its cells.
+fn has_border(table: &ElementData) -> bool {
+    table
+        .attr("border")
+        .is_some_and(|v| leading_integer(v) != Some(0))
+}
+
+/// Colour of an attribute such as `bgcolor`, written for CSS: old pages write
+/// `ff6600`, and any text is a colour (HTML §2.3.6, legacy colour values).
+fn legacy_color(value: &str) -> Option<String> {
+    let value = value.trim_matches(|c: char| c.is_ascii_whitespace());
+    if value.is_empty() || value.eq_ignore_ascii_case("transparent") {
+        return None;
+    }
+    let plain = value.bytes().all(|b| b.is_ascii_alphabetic());
+    if plain && crate::values::named_color(&value.to_ascii_lowercase()).is_some() {
+        return Some(value.to_owned());
+    }
+    let digits = value.strip_prefix('#').unwrap_or(value);
+    let hexadecimal = digits.bytes().all(|b| b.is_ascii_hexdigit());
+    if value.starts_with('#') && digits.len() == 3 && hexadecimal {
+        return Some(value.to_owned());
+    }
+    // A character beyond the basic plane counts for two.
+    let mut digits: Vec<char> = value
+        .chars()
+        .flat_map(|c| std::iter::repeat_n(if c.len_utf16() == 2 { '0' } else { c }, c.len_utf16()))
+        .take(128)
+        .collect();
+    if digits[0] == '#' {
+        digits.remove(0);
+    }
+    for digit in &mut digits {
+        if !digit.is_ascii_hexdigit() {
+            *digit = '0';
+        }
+    }
+    while digits.is_empty() || !digits.len().is_multiple_of(3) {
+        digits.push('0');
+    }
+    let length = digits.len() / 3;
+    let mut parts: Vec<&[char]> = digits
+        .chunks(length)
+        .map(|part| &part[length.saturating_sub(8)..])
+        .collect();
+    while parts[0].len() > 2 && parts.iter().all(|part| part[0] == '0') {
+        for part in &mut parts {
+            *part = &part[1..];
+        }
+    }
+    let mut color = String::from("#");
+    for part in parts {
+        if part.len() == 1 {
+            color.push('0');
+        }
+        color.extend(part.iter().take(2));
+    }
+    Some(color)
 }
 
 /// A declaration in the cascade.
@@ -5319,6 +5451,27 @@ mod tests {
     }
 
     #[test]
+    fn old_pages_write_any_text_for_a_color() {
+        let color = |value: &str| legacy_color(value).unwrap_or_default();
+        for (value, expected) in [
+            ("red", "red"),
+            (" #f60 ", "#f60"),
+            ("ff6600", "#ff6600"),
+            ("#ff6600", "#ff6600"),
+            ("f60", "#0f0600"),
+            ("chucknorris", "#c00000"),
+            ("#", "#000000"),
+            ("\u{1f600}", "#000000"),
+            ("zzé", "#000000"),
+            ("000000012000000034000000056", "#123456"),
+            ("transparent", ""),
+            ("", ""),
+        ] {
+            assert_eq!(color(value), expected, "{value}");
+        }
+    }
+
+    #[test]
     fn all_mixes_with_what_names_a_property() {
         let of = |css: &str| {
             let (doc, map) = styled(&format!("<style>{css}</style><p class=c>x</p>"));
@@ -5350,6 +5503,44 @@ mod tests {
             ),
         ] {
             assert_eq!(of(&format!("{before} {css}")), expected, "{css}");
+        }
+    }
+
+    #[test]
+    fn attributes_set_the_borders_of_old_pages() {
+        let of = |html: &str, name: &str| {
+            let (doc, map) = styled(html);
+            let style = style_of(&doc, &map, name);
+            (
+                style.border_widths().bottom,
+                style.border_style.top,
+                style.border_color.top,
+            )
+        };
+        let red = crate::values::named_color("red");
+        assert_eq!(
+            of("<iframe></iframe>", "iframe"),
+            (2.0, BorderStyle::Inset, None)
+        );
+        assert_eq!(of("<iframe frameborder=0></iframe>", "iframe").0, 0.0);
+        assert_eq!(of("<iframe frameborder=no></iframe>", "iframe").0, 0.0);
+        assert_eq!(of("<iframe frameborder=1></iframe>", "iframe").0, 2.0);
+        assert_eq!(of("<hr>", "hr"), (1.0, BorderStyle::Inset, None));
+        assert_eq!(of("<hr color=red>", "hr"), (1.0, BorderStyle::Solid, red));
+        assert_eq!(of("<hr size=1>", "hr").0, 0.0);
+        assert_eq!(of("<hr size=5px>", "hr").0, 1.0);
+        assert_eq!(
+            of("<img border=3px>", "img"),
+            (3.0, BorderStyle::Solid, None)
+        );
+        assert_eq!(of("<img border=0>", "img").0, 0.0);
+        let table = "<table border=1 bordercolor=red><tr><td>x</table>";
+        assert_eq!(of(table, "td"), (1.0, BorderStyle::Solid, red));
+        // The color alone asks for no border.
+        for attributes in ["", "border=0", "style='border:0'"] {
+            let table = format!("<table bordercolor=red {attributes}><tr><td>x</table>");
+            assert_eq!(of(&table, "table").0, 0.0, "{attributes}");
+            assert_eq!(of(&table, "td").0, 0.0, "{attributes}");
         }
     }
 
