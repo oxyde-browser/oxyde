@@ -22,6 +22,7 @@ pub use corners::{Radii, outline, ring};
 pub use kurbo::BezPath;
 pub use rutilium_layout::{Rect, Sticky};
 
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use brookite::{Color, Float, Overflow, Overscroll, Side, Viewport, Visibility};
@@ -359,6 +360,8 @@ pub struct DisplayList {
     order: Arc<Order>,
     /// Images de fond disponibles pendant la peinture.
     backgrounds: BackgroundImages,
+    /// Zones whose scrollbars wait for a box painted out of the flow.
+    late_scrollbars: HashSet<u32>,
     /// What filters may still add during the painting.
     filter_budget: filter::Budget,
 }
@@ -1312,7 +1315,7 @@ fn close_content(list: &mut DisplayList, b: &BoxFragment, last: bool) {
     if let Some(id) = scroller_of(b) {
         list.items.push(DisplayItem::PopTransform);
         list.open_scrollers.pop();
-        if last {
+        if last && !list.late_scrollbars.contains(&id) {
             paint_scrollbars(list, b, id);
         }
     }
@@ -1484,28 +1487,55 @@ fn paint_box<'a>(
     } else {
         Vec::new()
     };
-    let paint = |list: &mut DisplayList, layer: &Layer<'_>| {
+    let below = found.partition_point(Layer::is_below);
+    // The scrollbars of a zone come over the last layer that it holds.
+    let mut last: HashMap<u32, usize> = HashMap::new();
+    let mut inside = None;
+    for (at, layer) in found.iter().enumerate().skip(below) {
+        for id in layer.clips.iter().filter_map(|b| scroller_of(b)) {
+            last.insert(id, at);
+        }
+        if !layer.outside {
+            inside = Some(at);
+        }
+    }
+    list.late_scrollbars.extend(last.keys());
+    let mut complete = false;
+    let paint = |list: &mut DisplayList, layer: &Layer<'_>, complete: bool| {
         if layer.outside {
-            close_content(list, b, false);
+            close_content(list, b, complete);
         }
         paint_layer(list, layer, images, frames);
         if layer.outside {
             open_content(list, b);
         }
     };
-    let below = found.partition_point(Layer::is_below);
     for layer in &found[..below] {
-        paint(list, layer);
+        paint(list, layer, false);
     }
     for phase in [Phase::Blocks, Phase::Floats, Phase::Foreground] {
         paint_flow(list, &b.children, phase, images, frames);
     }
-    for layer in &found[below..] {
-        paint(list, layer);
+    for (at, layer) in found.iter().enumerate().skip(below) {
+        let now = layer.outside && !complete && inside.is_none_or(|inside| at > inside);
+        paint(list, layer, now);
+        complete |= now;
+        for (depth, zone) in layer.clips.iter().enumerate() {
+            let Some(id) = scroller_of(zone).filter(|id| last.get(id) == Some(&at)) else {
+                continue;
+            };
+            list.late_scrollbars.remove(&id);
+            for around in &layer.clips[..=depth] {
+                open_content(list, around);
+            }
+            for around in layer.clips[..=depth].iter().rev() {
+                close_content(list, around, std::ptr::eq(*around, *zone));
+            }
+        }
     }
     list.depth -= 1;
     list.holders.pop();
-    close_content(list, b, true);
+    close_content(list, b, !complete);
     if masked {
         background::paint_mask(list, b);
     }
