@@ -39,6 +39,7 @@ mod geometry;
 mod lists;
 mod modules;
 mod mutation;
+mod names;
 mod range;
 mod reactions;
 mod scripts;
@@ -1743,6 +1744,7 @@ struct NamedElements {
     ready: bool,
     window: HashMap<String, NodeId>,
     document: HashMap<String, NodeId>,
+    seen: names::SeenNames,
 }
 
 /// Which object is asked for a named element.
@@ -1768,6 +1770,9 @@ fn names_on(e: &rutilium_dom::ElementData, on: NamedOn) -> [Option<&str>; 2] {
 /// First element of `root` that `on` gives for `name`.
 fn named_element(h: &mut DomHost, root: NodeId, on: NamedOn, name: &str) -> Option<NodeId> {
     let (doc, named) = (&h.doc, &mut h.named);
+    if !named.seen.may_have(doc, name) {
+        return None;
+    }
     let state = Some((root, doc.version()));
     if named.asked != state {
         named.asked = state;
