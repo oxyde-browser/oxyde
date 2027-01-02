@@ -422,6 +422,25 @@ fn add_imports(
 /// A linked or imported sheet: what asks for it, and the sheet once received.
 type LoadedSheet = (Url, Option<std::sync::Arc<Importer>>, Option<Stylesheet>);
 
+/// Address of the sheet that the element `el` asks for, if it is a link to
+/// one that is not turned off.
+fn sheet_address(el: &rutilium_dom::ElementData, base: &Url) -> Option<Url> {
+    let wanted = el.is_html("link")
+        && !el.has_attr("disabled")
+        && el
+            .attr("rel")
+            .is_some_and(|rel| attr_has_token(rel, "stylesheet"));
+    wanted.then(|| base.join(el.attr("href")?).ok()).flatten()
+}
+
+/// True if the sheet that a `<link>` names by `url` is received.
+fn has_sheet(slots: &[SheetSlot], url: &Url) -> bool {
+    slots.iter().any(|slot| {
+        matches!(slot, SheetSlot::External { url: at, import: None, sheet: Some(_), .. }
+            if at == url)
+    })
+}
+
 /// Takes from `loaded` the sheet at `url` that `import` asked for.
 fn take_loaded(
     loaded: &mut Vec<LoadedSheet>,
@@ -608,6 +627,7 @@ fn sheet_sources(doc: &Document, base: &Url) -> u64 {
                 doc.sheet_text(node).hash(&mut hasher);
             } else {
                 el.attr("rel").hash(&mut hasher);
+                (el.has_attr("disabled"), is_sheet_off(doc, node)).hash(&mut hasher);
                 el.attr("href")
                     .and_then(|h| base.join(h).ok())
                     .map(|url| url.as_str().to_owned())
@@ -616,6 +636,12 @@ fn sheet_sources(doc: &Document, base: &Url) -> u64 {
         }
     }
     hasher.finish()
+}
+
+/// True if a script turned off the sheet of the `<link>` element `node`, by
+/// `sheet.disabled`: the text it is then given stands for that.
+fn is_sheet_off(doc: &Document, node: NodeId) -> bool {
+    !doc.sheet_text(node).is_empty()
 }
 
 /// The usable style sheets of `doc` and the attributes they read, parsed
@@ -1681,6 +1707,8 @@ pub struct Page {
     /// The scripts of the document ran, and the window has not fired `load`
     /// yet.
     load_waits: bool,
+    /// Number of the sheet each `<link>` last heard of, by `load` or `error`.
+    sheets_told: HashMap<NodeId, u64>,
     /// `<link rel=preload>` elements already told `load`, with the address
     /// they had then, and the document version of the last scan.
     preloads_told: std::collections::HashSet<(NodeId, String)>,
@@ -2097,6 +2125,7 @@ fn collect_sheets(
             sheets.push(SheetSlot::Inline(sheet));
         } else if scope.is_none()
             && el.is_html("link")
+            && !el.has_attr("disabled")
             && el
                 .attr("rel")
                 .is_some_and(|r| attr_has_token(r, "stylesheet"))
@@ -2106,7 +2135,12 @@ fn collect_sheets(
             && let Some(target) = el.attr("href").and_then(|h| base.join(h).ok())
         {
             let sheet = take_loaded(&mut loaded, &target, None);
-            let media = brookite::media_attribute(el);
+            let media = if is_sheet_off(doc, node) {
+                // Kept, for a script to turn it on again at once.
+                brookite::MediaList::never()
+            } else {
+                brookite::media_attribute(el)
+            };
             if let Some(sheet) = &sheet {
                 let chain = std::slice::from_ref(&target);
                 let owner = (scope, &media);
@@ -2300,6 +2334,7 @@ impl Page {
             next_node_sweep: NODE_SWEEP_MIN,
             link_events: Vec::new(),
             load_waits: false,
+            sheets_told: HashMap::new(),
             preloads_told: std::collections::HashSet::new(),
             preloads_scanned: None,
             scroll_ending: Vec::new(),
@@ -2430,19 +2465,14 @@ impl Page {
             .filter(|(owner, ..)| awaited_by.contains(owner))
             .flat_map(|(_, scope, base)| self.doc.descendants(*scope).map(move |node| (node, base)))
             .filter(|&(node, base)| {
-                self.doc.element(node).is_some_and(|el| {
-                    el.is_html("link")
-                        && el
-                            .attr("rel")
-                            .is_some_and(|r| attr_has_token(r, "stylesheet"))
-                        && el
-                            .attr("href")
-                            .and_then(|h| base.join(h).ok())
-                            .is_some_and(|target| target == *url)
-                })
+                self.doc
+                    .element(node)
+                    .and_then(|el| sheet_address(el, base))
+                    .is_some_and(|target| target == *url)
             })
             .map(|(node, _)| node)
             .collect();
+        let links = self.untold(links);
         let Some(mut engine) = self.engine.take() else {
             self.link_events
                 .extend(links.into_iter().map(|link| (link, kind)));
@@ -2451,10 +2481,52 @@ impl Page {
         for link in links {
             engine.dispatch_from_host(&mut self.doc, link, kind, false, false);
         }
-        if engine.take_dirty() {
-            self.dirty = true;
-        }
+        let changed = engine.take_dirty();
         self.engine = Some(engine);
+        if changed {
+            self.dom_changed();
+            self.note_preloads();
+        }
+    }
+
+    /// The `<link>` elements of `links` whose sheet was not told of yet, which
+    /// it now is.
+    fn untold(&mut self, mut links: Vec<NodeId>) -> Vec<NodeId> {
+        links.retain(|link| {
+            let number = self.doc.sheet_number(*link);
+            self.sheets_told.insert(*link, number) != Some(number)
+        });
+        links
+    }
+
+    /// Notes a `load` event for each `<link>` whose sheet is there without
+    /// having been fetched for it: a script turned it on again, or moved it.
+    fn note_sheets_at_hand(&mut self, scopes: &[(Option<NodeId>, NodeId, Url)]) {
+        let mut links = Vec::new();
+        for (owner, scope, base) in scopes {
+            let slots = match owner {
+                None => &self.sheets,
+                Some(element) => match self.frame_sheets.get(element) {
+                    Some(slots) => slots,
+                    None => continue,
+                },
+            };
+            let waits = |url: &Url| {
+                awaits_imports_of(slots, url) || slots.iter().any(|slot| {
+                    matches!(slot, SheetSlot::External { url: at, import: None, sheet: None, .. }
+                            if at == url)
+                })
+            };
+            links.extend(self.doc.descendants(*scope).filter(|node| {
+                self.doc
+                    .element(*node)
+                    .and_then(|el| sheet_address(el, base))
+                    .is_some_and(|url| !waits(&url) && has_sheet(slots, &url))
+            }));
+        }
+        let links = self.untold(links);
+        self.link_events
+            .extend(links.into_iter().map(|link| (link, "load")));
     }
 
     /// Notes a `load` event for each `<link rel=preload>` not told yet
@@ -2470,6 +2542,7 @@ impl Page {
         }
         self.preloads_scanned = Some(self.doc.version());
         let scopes = self.link_scopes();
+        self.note_sheets_at_hand(&scopes);
         for node in scopes
             .iter()
             .flat_map(|(_, scope, _)| self.doc.descendants(*scope))

@@ -103,6 +103,17 @@ pub(super) fn set_sheet_text(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsRe
     Ok(Value::Undefined)
 }
 
+/// `sheetNumber(element)`: see [`rutilium_dom::Document::sheet_number`].
+pub(super) fn sheet_number(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let node = node_of(vm, &arg(args, 0));
+    let number = match (node, host(vm)) {
+        (Some(node), Some(h)) => h.doc.sheet_number(node),
+        _ => 0,
+    };
+    #[expect(clippy::cast_precision_loss, reason = "a count of sheets")]
+    Ok(Value::Number(number as f64))
+}
+
 /// `shadowRootList()` : les racines fantômes du document, chacune suivie
 /// de `true` si elle est ouverte aux scripts : `[racine, ouverte, …]`.
 pub(super) fn shadow_root_list(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {

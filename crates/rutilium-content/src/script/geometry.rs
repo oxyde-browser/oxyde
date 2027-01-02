@@ -602,13 +602,17 @@ fn offset_parent(doc: &Document, styles: &StyleMap, node: NodeId) -> Option<Node
     if element.is_html("body") || element.is_html("html") {
         return None;
     }
+    // Tables and their cells only count for an element in the flow.
+    let in_flow = styles
+        .get(node)
+        .is_none_or(|style| style.position == brookite::Position::Static);
     doc.ancestors(node).find(|ancestor| {
         doc.element(*ancestor).is_some_and(|e| {
             e.is_html("body")
-                || styles.get(*ancestor).is_some_and(|style| {
-                    style.is_positioned()
-                        || matches!(style.display, Display::Table | Display::TableCell)
-                })
+                || styles
+                    .get(*ancestor)
+                    .is_some_and(|style| style.is_positioned())
+                || in_flow && ["table", "td", "th"].iter().any(|name| e.is_html(name))
         })
     })
 }

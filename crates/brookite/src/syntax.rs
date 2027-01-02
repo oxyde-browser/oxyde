@@ -44,6 +44,10 @@ pub enum Token {
     OpenBracket,
     /// `]`
     CloseBracket,
+    /// `<!--`, ignored between rules.
+    Cdo,
+    /// `-->`, ignored between rules.
+    Cdc,
     /// Tout autre caractère.
     Delim(char),
     /// Expression `calc(…)` déjà évaluée : elle remplace, dans la valeur
@@ -275,6 +279,16 @@ impl Lexer<'_> {
             }
             return Some(Token::Number(value));
         }
+        for (mark, token) in [("<!--", Token::Cdo), ("-->", Token::Cdc)] {
+            if mark
+                .chars()
+                .enumerate()
+                .all(|(i, c)| self.peek(i) == Some(c))
+            {
+                self.pos += mark.len();
+                return Some(token);
+            }
+        }
         if self.starts_ident() {
             return Some(self.consume_ident_like());
         }
@@ -331,18 +345,21 @@ pub fn tokenize(source: &str) -> Vec<Token> {
 }
 
 /// Index du jeton fermant correspondant au jeton ouvrant situé en `open`
-/// (ou `tokens.len()` si le bloc n'est pas fermé).
+/// (ou `tokens.len()` si le bloc n'est pas fermé). A closing token of another
+/// kind than the innermost block closes nothing.
 #[must_use]
 pub fn matching_close(tokens: &[Token], open: usize) -> usize {
-    let mut depth = 0usize;
+    let mut awaited: Vec<&Token> = Vec::new();
     for (i, t) in tokens.iter().enumerate().skip(open) {
         match t {
-            Token::OpenBrace | Token::OpenParen | Token::OpenBracket | Token::Function(_) => {
-                depth += 1;
-            }
-            Token::CloseBrace | Token::CloseParen | Token::CloseBracket => {
-                depth = depth.saturating_sub(1);
-                if depth == 0 {
+            Token::OpenBrace => awaited.push(&Token::CloseBrace),
+            Token::OpenParen | Token::Function(_) => awaited.push(&Token::CloseParen),
+            Token::OpenBracket => awaited.push(&Token::CloseBracket),
+            Token::CloseBrace | Token::CloseParen | Token::CloseBracket
+                if awaited.last() == Some(&t) =>
+            {
+                awaited.pop();
+                if awaited.is_empty() {
                     return i;
                 }
             }

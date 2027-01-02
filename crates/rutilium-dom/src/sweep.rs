@@ -194,6 +194,7 @@ impl Document {
             }
             self.states.remove(id);
             self.sheet_texts.remove(id);
+            self.sheet_numbers.remove(id);
         }
         self.forget_custom(&freed);
         freed
