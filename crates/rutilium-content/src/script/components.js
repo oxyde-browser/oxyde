@@ -51,7 +51,7 @@
 //   sans retirer ses écouteurs ni relancer `load`.
 (function (parseHtmlDocument, attachShadowRoot, shadowRootOf, shadowHostOf, assignedSlotOf,
   assignedNodesOf, deepFocused, shadowRootList, parseXmlDocument, defineCustomElement,
-  markCustomElement, setReactionHandler, setSheetText, hostServes, hostGet, hostSet,
+  markCustomElement, setReactionHandler, setSheetText, sheetNumber, hostServes, hostGet, hostSet,
   setInterface, documentAll) {
   "use strict";
   const global = globalThis;
@@ -1274,7 +1274,10 @@
       for (const element of rendered.get(this) ?? []) element.textContent = this.cssText;
       // La feuille d'un élément `<style>` : le style lit ces règles à la
       // place du texte de l'élément, que le CSSOM ne change pas.
-      if (this.#owner !== null && !this.#opaque) setSheetText(this.#owner, this.cssText);
+      if (this.#owner === null) return;
+      // The sheet of a `<link>` is either on or off.
+      if (this.#opaque) setSheetText(this.#owner, this.#disabled ? "off" : null);
+      else setSheetText(this.#owner, this.cssText);
     }
     replaceSync(text) {
       // Les règles `@import` d'une feuille construite sont ignorées.
@@ -1323,7 +1326,7 @@
   // règles ne sont pas lisibles.
   // LIMITES : la feuille d'un `<link>` existe avant la fin de son
   // chargement ; `media` et `title` de l'élément sont repris sans effet.
-  const elementSheets = new WeakMap(); // élément -> { sheet, source }
+  const elementSheets = new WeakMap(); // élément -> { sheet, source, number }
   const isSheetLink = (element) => element.localName === "link"
     && /(^|\s)stylesheet(\s|$)/i.test(element.getAttribute("rel") ?? "")
     && element.hasAttribute("href");
@@ -1332,17 +1335,27 @@
     // What a template holds stays under it until a script reads `content`.
     if (element.closest("template") !== null) return null;
     const link = element.localName === "link";
-    if (link && !isSheetLink(element)) return null;
+    if (link && (!isSheetLink(element) || element.hasAttribute("disabled"))) {
+      return null;
+    }
     const source = link ? element.getAttribute("href") : element.textContent;
     const known = elementSheets.get(element);
-    if (known !== undefined && known.source === source) return known.sheet;
+    const number = sheetNumber(element);
+    if (known !== undefined && known.source === source && known.number === number) return known.sheet;
     pendingOwner = { element, source: link ? null : source };
     const sheet = new CSSStyleSheet();
-    elementSheets.set(element, { sheet, source });
+    elementSheets.set(element, { sheet, source, number });
     return sheet;
   }
   define(global.HTMLStyleElement.prototype, "sheet", {
     get() { return sheetOf(this); }, enumerable: true, configurable: true,
+  });
+  define(global.HTMLStyleElement.prototype, "disabled", {
+    get() { return sheetOf(this)?.disabled ?? false; },
+    set(value) {
+      const sheet = sheetOf(this);
+      if (sheet !== null) sheet.disabled = value;
+    }, enumerable: true, configurable: true,
   });
   define(global.HTMLLinkElement.prototype, "sheet", {
     get() { return sheetOf(this); }, enumerable: true, configurable: true,
