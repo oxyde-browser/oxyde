@@ -1386,7 +1386,7 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
         Longhand::Translate => style.translate = from.translate,
         Longhand::TransformBox => style.transform_box = from.transform_box,
         // Résolues par la cascade, avant toute autre propriété.
-        Longhand::Custom | Longhand::Pending => {}
+        Longhand::All | Longhand::Custom | Longhand::Pending => {}
         Longhand::BackgroundImage
         | Longhand::BackgroundPosition
         | Longhand::BackgroundSize
@@ -1924,7 +1924,7 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             };
         }
         // Résolues par la cascade, avant toute autre propriété.
-        Longhand::Custom | Longhand::Pending => {}
+        Longhand::All | Longhand::Custom | Longhand::Pending => {}
         Longhand::BackgroundImage | Longhand::MaskImage => {
             if let Value::Images(list) = &decl.value {
                 let drawn = list
@@ -2665,13 +2665,16 @@ pub(crate) fn discards(from: Rung, rung: Rung, whole_origin: bool) -> bool {
     }
 }
 
+/// Whether the declaration takes the value of a weaker one.
+fn reverts(declaration: &Declaration) -> bool {
+    matches!(declaration.value, Value::RevertLayer | Value::Revert)
+}
+
 /// Removes from `list`, sorted in the order of the cascade, what each
 /// winning `revert-layer` or `revert` [`discards`].
-fn revert_layers<D: std::borrow::Borrow<Declaration>>(list: &mut Vec<(u8, u32, D)>) {
-    let reverts = |d: &Declaration| matches!(d.value, Value::RevertLayer | Value::Revert);
+fn revert_layers(list: &mut Vec<(u8, u32, &Declaration)>) {
     let mut properties: Vec<Longhand> = Vec::new();
     for (.., d) in list.iter() {
-        let d = d.borrow();
         if reverts(d) && !properties.contains(&d.property) {
             properties.push(d.property);
         }
@@ -2679,16 +2682,80 @@ fn revert_layers<D: std::borrow::Borrow<Declaration>>(list: &mut Vec<(u8, u32, D
     for property in properties {
         while let Some((rank, layer, d)) = list
             .iter()
-            .rfind(|(.., d)| d.borrow().property == property)
-            .filter(|(.., d)| reverts(d.borrow()))
+            .rfind(|(.., d)| d.property == property)
+            .filter(|(.., d)| reverts(d))
         {
             let from = (*rank, *layer);
-            let whole_origin = matches!(d.borrow().value, Value::Revert);
+            let whole_origin = matches!(d.value, Value::Revert);
             list.retain(|(rank, layer, d)| {
-                d.borrow().property != property || !discards(from, (*rank, *layer), whole_origin)
+                d.property != property || !discards(from, (*rank, *layer), whole_origin)
             });
         }
     }
+}
+
+/// The declaration that wins for each property, in a `list` sorted in the
+/// order of the cascade that holds some `all`.
+fn winners(list: &[(u8, u32, &Declaration)]) -> Vec<(u8, Declaration)> {
+    let every = crate::properties::all_longhands();
+    // Nothing goes back beyond the last `all` that gives a value, unless
+    // something after it reverts.
+    let last = list
+        .iter()
+        .rposition(|(.., d)| d.property == Longhand::All && !reverts(d));
+    let list = last
+        .filter(|last| !list[*last..].iter().any(|(.., d)| reverts(d)))
+        .map_or(list, |last| {
+            let kept = list[..last]
+                .iter()
+                .any(|(.., d)| !every.contains(&d.property) && d.property != Longhand::All);
+            if kept { list } else { &list[last..] }
+        });
+    // For a property that only `all` names, `own` is `None`.
+    let winner = |own: Option<Longhand>| {
+        let spelled = own.is_none_or(|own| every.contains(&own));
+        let mut left: Vec<&(u8, u32, &Declaration)> = list
+            .iter()
+            .filter(|(.., d)| Some(d.property) == own || spelled && d.property == Longhand::All)
+            .collect();
+        while let Some((rank, layer, d)) = left.last() {
+            if !reverts(d) {
+                return Some((*rank, *d));
+            }
+            let (from, whole_origin) = ((*rank, *layer), matches!(d.value, Value::Revert));
+            left.retain(|(rank, layer, _)| !discards(from, (*rank, *layer), whole_origin));
+        }
+        None
+    };
+    let mut named: Vec<Longhand> = Vec::new();
+    for (.., d) in list {
+        if d.property != Longhand::All && !named.contains(&d.property) {
+            named.push(d.property);
+        }
+    }
+    let mut out = Vec::with_capacity(every.len());
+    let mut add = |property: Longhand, rank: u8, d: &Declaration| {
+        let (value, important) = (d.value.clone(), d.important);
+        out.push((
+            rank,
+            Declaration {
+                property,
+                value,
+                important,
+            },
+        ));
+    };
+    for property in &named {
+        if let Some((rank, d)) = winner(Some(*property)) {
+            add(*property, rank, d);
+        }
+    }
+    if let Some((rank, d)) = winner(None) {
+        for property in every.iter().filter(|property| !named.contains(property)) {
+            add(*property, rank, d);
+        }
+    }
+    out
 }
 
 /// A selector of a sheet: rank of its rule, and its own rank in the list of
@@ -4608,8 +4675,8 @@ fn style_from(
     let custom = crate::custom::resolve(&own_custom, &parent.custom);
     // Les déclarations en attente sont substituées, puis analysées à la
     // place qu'elles occupent dans la cascade.
-    let mut expanded: Vec<(u8, u32, Declaration)>;
-    let list: Vec<(u8, &Declaration)> = if matched
+    let expanded: Vec<(u8, u32, Declaration)>;
+    let mut list: Vec<(u8, u32, &Declaration)> = if matched
         .iter()
         .any(|m| m.declaration.property == Longhand::Pending)
     {
@@ -4643,17 +4710,22 @@ fn style_from(
             }
         }
         expanded = out;
-        revert_layers(&mut expanded);
         expanded
             .iter()
-            .map(|(rank, _, declaration)| (*rank, declaration))
+            .map(|(rank, layer, declaration)| (*rank, *layer, declaration))
             .collect()
     } else {
-        let mut list: Vec<(u8, u32, &Declaration)> = matched
+        matched
             .iter()
             .filter(|m| m.declaration.property != Longhand::Custom)
             .map(|m| (m.rank, m.layer, m.declaration))
-            .collect();
+            .collect()
+    };
+    let spelled: Vec<(u8, Declaration)>;
+    let list: Vec<(u8, &Declaration)> = if list.iter().any(|(.., d)| d.property == Longhand::All) {
+        spelled = winners(&list);
+        spelled.iter().map(|(rank, d)| (*rank, d)).collect()
+    } else {
         revert_layers(&mut list);
         list.into_iter()
             .map(|(rank, _, declaration)| (rank, declaration))
@@ -5204,6 +5276,41 @@ mod tests {
             (Display::Inline, 400.0)
         );
         assert_eq!(heading(".c { all: 3px }"), (Display::Inline, 400.0));
+    }
+
+    #[test]
+    fn all_mixes_with_what_names_a_property() {
+        let of = |css: &str| {
+            let (doc, map) = styled(&format!("<style>{css}</style><p class=c>x</p>"));
+            let style = style_of(&doc, &map, "p");
+            (style.width, style.height, style.font_weight)
+        };
+        let (px, auto) = (Size::Px, Size::Auto);
+        let before = "p { width: 1px; height: 2px; font-weight: 700 }";
+        for (css, expected) in [
+            (".c { all: unset; width: 3px }", (px(3.0), auto, 400.0)),
+            (".c { width: 3px; all: unset }", (auto, auto, 400.0)),
+            (
+                ".c { width: 3px !important; all: unset }",
+                (px(3.0), auto, 400.0),
+            ),
+            // `width` goes back under the page, and `all` with it.
+            (
+                ".c { all: unset; width: revert; height: 4px }",
+                (auto, px(4.0), 400.0),
+            ),
+            (
+                "@layer a { .c { all: unset } } .c { all: revert-layer; height: 4px }",
+                (auto, px(4.0), 400.0),
+            ),
+            (".c { --v: unset; all: var(--v) }", (auto, auto, 400.0)),
+            (
+                ".c { --v: 3px; all: unset; width: var(--v) }",
+                (px(3.0), auto, 400.0),
+            ),
+        ] {
+            assert_eq!(of(&format!("{before} {css}")), expected, "{css}");
+        }
     }
 
     #[test]

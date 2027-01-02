@@ -2948,9 +2948,10 @@ impl Engine<'_> {
         };
         if self.floats.is_empty() {
             layout.break_all_lines(Some(width));
-            // The box is fitted to this text, to a rounding: nothing to break.
+            // The box is fitted to this text, to a rounding. Something in the
+            // middle may still go past the end, before a negative margin.
             if layout.len() > 1 && (layout.calculate_content_widths().max - width).abs() < SLACK {
-                layout.break_all_lines(None);
+                layout.break_all_lines(Some(width + SLACK));
             }
         } else {
             self.break_lines_around_floats(&mut layout, x, y, width, style.line_height_px());
@@ -4470,6 +4471,18 @@ mod tests {
                 "{size}: {row:?} {b:?}"
             );
         }
+    }
+
+    #[test]
+    fn a_negative_margin_at_the_end_does_not_hide_what_overflows_before_it() {
+        let (doc, tree) = layout(
+            "<style>body{margin:0;font:10px/1 monospace} #c{width:40px} img{height:6px}</style>
+             <div id=c><img id=a style='width:30px'><img id=b style='width:20px'>\
+             <img style='width:10px;margin-left:-20px'></div>",
+            600.0,
+        );
+        assert_eq!(rect(&doc, &tree, "b").x, 0.0);
+        assert!(rect(&doc, &tree, "b").y > rect(&doc, &tree, "a").y);
     }
 
     #[test]

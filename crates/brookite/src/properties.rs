@@ -49,6 +49,8 @@ const SIDES: [Side; 4] = [Side::Top, Side::Right, Side::Bottom, Side::Left];
     reason = "les variantes portent le nom de la propriété CSS"
 )]
 pub enum Longhand {
+    /// Every property: the cascade spells it out.
+    All,
     Display,
     Color,
     BackgroundColor,
@@ -393,8 +395,32 @@ pub(crate) fn parse_value(
 
 type Pairs = Vec<(Longhand, Value)>;
 
+/// Replaces `all` by a declaration of each property.
+pub(crate) fn spell_out(declarations: Vec<Declaration>) -> Vec<Declaration> {
+    if declarations.iter().all(|d| d.property != Longhand::All) {
+        return declarations;
+    }
+    let mut out = Vec::new();
+    for declaration in declarations {
+        if declaration.property == Longhand::All {
+            out.extend(all_longhands().iter().map(|property| Declaration {
+                property: *property,
+                ..declaration.clone()
+            }));
+        } else {
+            out.push(declaration);
+        }
+    }
+    out
+}
+
 /// The longhands that `all` stands for: every property but the custom ones.
-pub(crate) fn all_longhands() -> Vec<Longhand> {
+pub(crate) fn all_longhands() -> &'static [Longhand] {
+    static ALL: std::sync::LazyLock<Vec<Longhand>> = std::sync::LazyLock::new(list_longhands);
+    &ALL
+}
+
+fn list_longhands() -> Vec<Longhand> {
     let mut all = vec![
         Longhand::Display,
         Longhand::Color,
@@ -1993,9 +2019,9 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
             }
         }
         "all" => {
-            let wide = wide?;
-            let every = all_longhands().into_iter();
-            Some(every.map(|longhand| (longhand, wide.clone())).collect())
+            // One declaration, that the cascade spells out at the end: this
+            // is much cheaper than one for each property on each element.
+            Some(vec![(Longhand::All, wide?)])
         }
         "overscroll-behavior" => {
             if let Some(w) = wide {
