@@ -59,6 +59,9 @@ pub enum Change {
     /// The element `0` received or lost the focus, or its selection or its
     /// state ([`crate::STATE_MODAL`]…) changed.
     State(NodeId),
+    /// The element `0` received or lost the state `1`, one of
+    /// [`crate::STYLE_STATES`].
+    StyleState(NodeId, u8),
     /// A shadow tree was attached to the element `0`.
     Shadow(NodeId),
 }

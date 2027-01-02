@@ -683,6 +683,7 @@ fn same_sheet_sources(doc: &Document, version: u64) -> bool {
         changes.all(|change| match change {
             // A script that edits a sheet changes the state of its element.
             Change::Attribute { node, .. } | Change::State(node) => !source(*node),
+            Change::StyleState(..) => true,
             Change::Text(node) => !in_source(*node),
             Change::Children {
                 parent,

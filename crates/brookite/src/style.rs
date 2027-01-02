@@ -4067,7 +4067,10 @@ impl Few {
                         return None;
                     }
                 }
-                Change::Attribute { .. } | Change::Text(_) | Change::State(_) => {}
+                Change::Attribute { .. }
+                | Change::Text(_)
+                | Change::State(_)
+                | Change::StyleState(..) => {}
                 // Nothing there has a style, nor gets one from this. With
                 // shadow trees, a slot that leaves lets another one show.
                 Change::Children { parent, .. }

@@ -16,7 +16,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use rutilium_dom::{Change, Document, ElementData, Namespace, NodeId, OldValue};
+use rutilium_dom::{Change, Document, ElementData, Namespace, NodeId, OldValue, STYLE_STATES};
 
 use crate::selector::{Combinator, Compound, Pseudo, Selector, SubjectKey};
 
@@ -83,54 +83,30 @@ impl<'a> Holder<'a> {
     }
 }
 
-/// Subjects that are, or are inside, an element that holds the one looked
-/// at, by what that holder must be.
+/// Something for each of the elements that a [`Holder`] may describe.
 #[derive(Clone, Debug, Default)]
-struct Held {
-    any: Inside,
-    ids: HashMap<Box<str>, Inside>,
-    classes: HashMap<Box<str>, Inside>,
-    tags: HashMap<Box<str>, Inside>,
+struct ByHolder<T> {
+    any: T,
+    ids: HashMap<Box<str>, T>,
+    classes: HashMap<Box<str>, T>,
+    tags: HashMap<Box<str>, T>,
 }
 
-/// Subjects that are the holder, and subjects inside it.
-#[derive(Clone, Debug, Default)]
-struct Inside {
-    holder: KeySet,
-    inside: KeySet,
-}
-
-impl Held {
-    fn insert(&mut self, holder: Holder<'_>, inside: bool, subject: &Subject<'_>, now: bool) {
+impl<T: Default> ByHolder<T> {
+    fn entry(&mut self, holder: Holder<'_>) -> &mut T {
         let (map, name) = match holder {
-            Holder::Any => (None, ""),
-            Holder::Id(name) => (Some(&mut self.ids), name),
-            Holder::Class(name) => (Some(&mut self.classes), name),
-            Holder::Tag(name) => (Some(&mut self.tags), name),
+            Holder::Any => return &mut self.any,
+            Holder::Id(name) => (&mut self.ids, name),
+            Holder::Class(name) => (&mut self.classes, name),
+            Holder::Tag(name) => (&mut self.tags, name),
         };
-        let keys = match map {
-            None => &mut self.any,
-            Some(map) => map.entry(name.into()).or_default(),
-        };
-        if inside {
-            keys.inside.insert(subject, now);
-        } else {
-            keys.holder.insert(subject, now);
-        }
+        map.entry(name.into()).or_default()
     }
 
-    fn is_empty(&self) -> bool {
-        self.any.holder.is_empty()
-            && self.any.inside.is_empty()
-            && self.ids.is_empty()
-            && self.classes.is_empty()
-            && self.tags.is_empty()
-    }
-
-    /// Calls `f` with the subjects that `holder` may concern.
-    fn each<'a>(&'a self, holder: &ElementData, mut f: impl FnMut(&'a Inside)) {
+    /// Calls `f` with what concerns `holder`.
+    fn each<'a>(&'a self, holder: &ElementData, mut f: impl FnMut(&'a T)) {
         f(&self.any);
-        let mut named = |map: &'a HashMap<Box<str>, Inside>, name: &str| {
+        let mut named = |map: &'a HashMap<Box<str>, T>, name: &str| {
             map.get(name).into_iter().for_each(&mut f);
         };
         if let Some(id) = holder.id() {
@@ -144,6 +120,36 @@ impl Held {
         if !self.tags.is_empty() {
             named(&self.tags, &holder.name.to_ascii_lowercase());
         }
+    }
+}
+
+/// Subjects that are, or are inside, an element that holds the one looked
+/// at, by what that holder must be.
+type Held = ByHolder<Inside>;
+
+/// Subjects that are the holder, and subjects inside it.
+#[derive(Clone, Debug, Default)]
+struct Inside {
+    holder: KeySet,
+    inside: KeySet,
+}
+
+impl Held {
+    fn insert(&mut self, holder: Holder<'_>, inside: bool, subject: &Subject<'_>, now: bool) {
+        let keys = self.entry(holder);
+        if inside {
+            keys.inside.insert(subject, now);
+        } else {
+            keys.holder.insert(subject, now);
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.any.holder.is_empty()
+            && self.any.inside.is_empty()
+            && self.ids.is_empty()
+            && self.classes.is_empty()
+            && self.tags.is_empty()
     }
 }
 
@@ -408,6 +414,10 @@ pub(crate) struct Dependencies {
     sought: Sought,
     /// Selectors that look at the focus or the state of an element.
     state: Dependents,
+    /// Selectors that look at one of [`STYLE_STATES`], in that order, by
+    /// what else they ask of the element that has it: the pointer goes in
+    /// and out of elements all the time.
+    style_states: [ByHolder<Dependents>; STYLE_STATES.len()],
     /// Selectors whose answer hangs on too much to tell (`:invalid` on a
     /// form): any change at all.
     any: KeySet,
@@ -551,6 +561,13 @@ impl Dependencies {
             Pseudo::Focus | Pseudo::Modal | Pseudo::PopoverOpen => {
                 self.state.add(scope, subject, true);
             }
+            Pseudo::State(flag) => {
+                if let Some(at) = STYLE_STATES.iter().position(|state| state == flag) {
+                    self.style_states[at]
+                        .entry(holder)
+                        .add(scope, subject, true);
+                }
+            }
             Pseudo::FocusWithin => {
                 // The element that has the focus, or one that holds it.
                 self.state.add(scope, subject, true);
@@ -682,6 +699,10 @@ impl Stale {
     pub(crate) fn nodes<'a>(&'a self, doc: &'a Document) -> impl Iterator<Item = NodeId> + 'a {
         let marked = self.nodes.iter().enumerate().filter(|(_, stale)| **stale);
         marked.filter_map(|(index, _)| doc.id_from_index(index))
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        !self.nodes.contains(&true)
     }
 
     pub(crate) fn insert(&mut self, node: NodeId) {
@@ -867,7 +888,7 @@ fn holders(doc: &Document, version: u64) -> Option<Vec<NodeId>> {
         let mut next = match change {
             Change::Attribute { node, .. } | Change::Text(node) => Some(*node),
             Change::Children { parent, .. } => Some(*parent),
-            Change::State(node) | Change::Shadow(node) => Some(*node),
+            Change::State(node) | Change::StyleState(node, _) | Change::Shadow(node) => Some(*node),
         };
         while let Some(node) = next.filter(|node| seen.insert(*node)) {
             if doc.element(node).is_some() {
@@ -1061,6 +1082,13 @@ pub(crate) fn stale_elements<'a>(
             Change::State(node) => {
                 changed = true;
                 areas.around(doc, *node, &dependencies.state);
+            }
+            Change::StyleState(node, flag) => {
+                let at = STYLE_STATES.iter().position(|state| state == flag);
+                if let (Some(at), Some(element)) = (at, doc.element(*node)) {
+                    dependencies.style_states[at]
+                        .each(element, |dependents| areas.around(doc, *node, dependents));
+                }
             }
             // Its own rules come from one more tree; what its children
             // become is told by their slot.
