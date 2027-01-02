@@ -3708,7 +3708,7 @@ mod tests {
     #[test]
     fn replaced_elements_keep_their_ratio_within_their_limits() {
         let (doc, tree) = layout(
-            "<style>body{margin:0;width:200px} canvas,iframe{display:block}
+            "<style>body{margin:0;width:200px} canvas,iframe{display:block;border:0}
                .row{display:flex;height:50px} .grid{display:grid}</style>
              <canvas id=max width=80 height=40 style='max-height:20px'></canvas>
              <canvas id=both width=80 height=40 style='max-width:60px;min-height:50px'></canvas>

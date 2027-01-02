@@ -64,7 +64,7 @@ hr {
   margin-bottom: 0.5em;
   margin-left: auto;
   margin-right: auto;
-  border: 1px solid gray;
+  border: 1px inset;
   color: gray;
 }
 
@@ -114,7 +114,8 @@ input[type=submit], input[type=button], input[type=reset] { background-color: #e
 input:disabled, select:disabled, textarea:disabled, button:disabled { color: #6d6d6d; background-color: #f4f4f4; }
 input:focus, select:focus, textarea:focus { border-color: #0075ff; }
 input[type=hidden] { display: none; }
-fieldset { margin-left: 2px; margin-right: 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove silver; }
+iframe { border: 2px inset; }
+fieldset { margin-left: 2px; margin-right: 2px; padding: 0.35em 0.75em 0.625em; border: 2px groove #efefef; }
 slot { display: contents; }
 
 /* Boîtes de dialogue : masquées tant qu'elles ne sont pas ouvertes, centrées

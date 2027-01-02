@@ -12,6 +12,7 @@
 //! pas dans la liste, il est appliqué à la composition.
 
 mod background;
+mod borders;
 mod corners;
 mod filter;
 pub mod wire;
@@ -25,7 +26,9 @@ pub use rutilium_layout::{Rect, Sticky};
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
-use brookite::{Color, Float, Overflow, Overscroll, Side, Viewport, Visibility};
+use brookite::{
+    BorderStyle, Color, ComputedStyle, Float, Overflow, Overscroll, Side, Viewport, Visibility,
+};
 use rutilium_dom::NodeId;
 use rutilium_layout::{
     Adopted, BoxFragment, Cuts, Fragment, Holder, Layer, LayoutTree, Order, TextFragment,
@@ -1574,67 +1577,26 @@ fn paint_decorations(list: &mut DisplayList, b: &BoxFragment) {
     background::paint_background(list, b);
 
     let bw = style.border_widths();
-    let radius = Radii::of(&style.border_radius, r);
-    let colors =
-        [Side::Top, Side::Right, Side::Bottom, Side::Left].map(|s| style.border_color_of(s));
-    let uniform = bw.top == bw.right
-        && bw.top == bw.bottom
-        && bw.top == bw.left
-        && colors.iter().all(|c| *c == colors[0]);
-    if uniform && bw.top > 0.0 {
-        if colors[0].a > 0 {
-            list.items.push(DisplayItem::StrokeRect {
-                rect: r,
-                color: colors[0],
-                width: bw.top,
-                radius,
-            });
-        }
-    } else if radius.is_round() {
-        let widths = [bw.top, bw.right, bw.bottom, bw.left];
-        corners::paint_uneven_borders(list, r, radius, widths, colors);
-    } else {
-        list.rect(
-            Rect {
-                x: r.x,
-                y: r.y,
-                w: r.w,
-                h: bw.top,
-            },
-            colors[0],
-            0.0,
-        );
-        list.rect(
-            Rect {
-                x: r.x + r.w - bw.right,
-                y: r.y,
-                w: bw.right,
-                h: r.h,
-            },
-            colors[1],
-            0.0,
-        );
-        list.rect(
-            Rect {
-                x: r.x,
-                y: r.y + r.h - bw.bottom,
-                w: r.w,
-                h: bw.bottom,
-            },
-            colors[2],
-            0.0,
-        );
-        list.rect(
-            Rect {
-                x: r.x,
-                y: r.y,
-                w: bw.left,
-                h: r.h,
-            },
-            colors[3],
-            0.0,
-        );
+    let sides = [Side::Top, Side::Right, Side::Bottom, Side::Left];
+    let border = borders::Border {
+        widths: [bw.top, bw.right, bw.bottom, bw.left],
+        colors: sides.map(|side| border_color(style, side)),
+        styles: sides.map(|side| style.border_style.get(side)),
+    };
+    borders::paint(list, r, Radii::of(&style.border_radius, r), border);
+}
+
+/// Colour of a border. One that seems carved is light gray if the page gives
+/// it no colour.
+fn border_color(style: &ComputedStyle, side: Side) -> Color {
+    let carved = matches!(
+        style.border_style.get(side),
+        BorderStyle::Groove | BorderStyle::Ridge | BorderStyle::Inset | BorderStyle::Outset
+    );
+    if carved && style.border_color.get(side).is_none() {
+        return borders::LIGHT_GRAY;
     }
+    style.border_color_of(side)
 }
 
 /// Image or frame that a box shows.

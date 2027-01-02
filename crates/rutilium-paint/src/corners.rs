@@ -1,10 +1,8 @@
 //! Rounded corners: the radii of a box and the outlines drawn from them.
 
-use brookite::{Color, Size};
+use brookite::Size;
 use kurbo::{BezPath, Point};
 use rutilium_layout::Rect;
-
-use crate::{DisplayItem, DisplayList};
 
 /// Distance of the control points of a cubic curve that stands for a
 /// quarter of a circle, as a part of its radius.
@@ -201,7 +199,7 @@ pub(crate) fn inside(rect: Rect, [top, right, bottom, left]: [f32; 4]) -> Rect {
 
 /// Part of a border that belongs to its side `side` (0 for the top, then
 /// clockwise). In a corner, two sides share the border by their widths.
-fn side_of_ring(rect: Rect, radii: Radii, widths: [f32; 4], side: usize) -> BezPath {
+pub(crate) fn side_of_ring(rect: Rect, radii: Radii, widths: [f32; 4], side: usize) -> BezPath {
     let radii = radii.fitted(rect);
     let mut inner = inside(rect, widths);
     // Borders wider than the box: the inner edge is a line or a point.
@@ -236,36 +234,29 @@ fn side_of_ring(rect: Rect, radii: Radii, widths: [f32; 4], side: usize) -> BezP
     path
 }
 
-/// Paints borders whose sides differ, on a box with round corners.
-pub(crate) fn paint_uneven_borders(
-    list: &mut DisplayList,
+/// Line in the middle of the side `side` of a border, or of all of them.
+pub(crate) fn center_line(
     rect: Rect,
     radii: Radii,
     widths: [f32; 4],
-    colors: [Color; 4],
-) {
-    let mut fill = |path: BezPath, color: Color| {
-        if color.a > 0 {
-            list.items.push(DisplayItem::Path {
-                path,
-                x: 0.0,
-                y: 0.0,
-                color,
-                stroke: None,
-            });
-        }
+    side: Option<usize>,
+) -> BezPath {
+    let half = widths.map(|width| width / 2.0);
+    let (rect, radii) = (inside(rect, half), radii.fitted(rect).inset(half));
+    let Some(side) = side else {
+        return outline(rect, radii);
     };
-    let drawn: Vec<usize> = (0..4).filter(|side| widths[*side] > 0.0).collect();
-    let Some(first) = drawn.first() else {
-        return;
-    };
-    if drawn.iter().all(|side| colors[*side] == colors[*first]) {
-        fill(ring(rect, radii, widths), colors[*first]);
-        return;
-    }
-    for side in drawn {
-        fill(side_of_ring(rect, radii, widths, side), colors[side]);
-    }
+    let arcs = arcs(rect, radii.fitted(rect));
+    let (previous, next) = ((side + 3) % 4, (side + 1) % 4);
+    let share = |a: usize, b: usize| f64::from(widths[a] / (widths[a] + widths[b]));
+    let first = arcs[side].part(share(previous, side), 1.0);
+    let second = arcs[next].part(0.0, share(side, next));
+    let mut path = BezPath::new();
+    path.move_to(first.p0);
+    path.curve_to(first.p1, first.p2, first.p3);
+    path.line_to(second.p0);
+    path.curve_to(second.p1, second.p2, second.p3);
+    path
 }
 
 #[cfg(test)]
