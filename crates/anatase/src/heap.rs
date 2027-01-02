@@ -1107,6 +1107,10 @@ impl Object {
 /// Nombre d'allocations entre deux passages du ramasse-miettes, au minimum.
 const GC_MIN_THRESHOLD: usize = 4096;
 
+/// Objects a heap may always gain before the next full collection, up to
+/// twice what it holds: about 16 MB.
+const GC_LARGE_GROWTH: usize = 65_536;
+
 /// Objects that a nested run creates, at least, before what it left behind is
 /// looked for.
 const YOUNG_MIN_THRESHOLD: usize = 16_384;
@@ -1515,10 +1519,15 @@ impl Heap {
             }
         }
         self.sweep(&marks, &upvalue_marks, young_only);
-        // Prochaine collecte quand le tas aura doublé, pour amortir le coût du marquage.
+        // The next one comes once the heap has grown in proportion, which
+        // spreads the cost of looking at all of it. A large heap is allowed
+        // less: what it lets lie is megabytes of objects nobody uses.
         if !young_only {
             let live = self.live_objects();
-            self.full_at = live + (live * 2).max(GC_MIN_THRESHOLD);
+            self.full_at = live
+                + (live / 2)
+                    .max((live * 2).min(GC_LARGE_GROWTH))
+                    .max(GC_MIN_THRESHOLD);
         }
         let young = &mut self.young;
         let survivors = young.objects.len().saturating_sub(young.start.objects);

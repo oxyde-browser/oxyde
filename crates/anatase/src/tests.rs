@@ -4773,3 +4773,15 @@ fn entries_and_copies_of_ordinary_objects() {
         )
     );
 }
+
+#[test]
+fn a_large_heap_does_not_keep_as_much_garbage_as_objects() {
+    let mut vm = Vm::new();
+    vm.eval(
+        "const kept = []; for (let i = 0; i < 150000; i++) kept.push({});
+         for (let i = 0; i < 200000; i++) ({});",
+    )
+    .expect("the script runs");
+    let live = vm.live_objects();
+    assert!((150_000..240_000).contains(&live), "{live} objects");
+}

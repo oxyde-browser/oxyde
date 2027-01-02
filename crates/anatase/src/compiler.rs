@@ -865,7 +865,7 @@ impl Compiler {
     }
 
     fn pop_function(&mut self) -> CResult<FunctionProto> {
-        let Some(state) = self.funcs.pop() else {
+        let Some(mut state) = self.funcs.pop() else {
             return error("empty function stack");
         };
         let needs_args = !state.eval_sites.is_empty()
@@ -873,6 +873,10 @@ impl Compiler {
                 .code
                 .iter()
                 .any(|op| matches!(op, Op::Arguments { .. } | Op::RestArgs { .. }));
+        // Kept as long as the page: no room for more instructions.
+        state.code.shrink_to_fit();
+        state.constants.shrink_to_fit();
+        state.functions.shrink_to_fit();
         Ok(FunctionProto {
             needs_args,
             source: state.source,
