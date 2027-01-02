@@ -12,6 +12,9 @@ of the version.
 
 ### Added
 
+- `<details>` opens and closes, with the mouse and with the keyboard: it used to show its whole content, and a
+  click did nothing. Its triangle, its `toggle` event, and the group that `name` makes are there too.
+- `list-style-position: inside`, texts in `list-style-type`, and `::marker` for the colour, the font and the text of the bullets.
 - Styles follow the user: `:hover` and `:active` match what is under the pointer, `:focus-visible` the focus
   that comes from the keyboard, and `:target` the place that the address names. Menus that open under the
   pointer do so, and buttons and links change when pointed at.

@@ -2340,6 +2340,27 @@ fn with_activation(
     prevented
 }
 
+/// Has a `toggle` event sent to each `<details>` element that opened or closed
+/// since the last call.
+fn announce_toggled(vm: &mut Vm) {
+    let Some(h) = host(vm).filter(|h| h.doc.has_toggled()) else {
+        return;
+    };
+    let toggled = h.doc.take_toggled();
+    let Some(hooks) = h.activation.clone() else {
+        return;
+    };
+    for rutilium_dom::Toggled { node, open } in toggled {
+        let details = wrap(vm, node);
+        let called = vm
+            .get(&hooks, "detailsToggled")
+            .and_then(|f| vm.call(&f, &hooks, &[details, Value::Bool(open)]));
+        if let Err(thrown) = called {
+            report(vm, &thrown);
+        }
+    }
+}
+
 /// True if `event`, about to be dispatched by a script, is an activation
 /// event: a `MouseEvent` of type `click` (DOM Standard §2.9).
 fn is_activation_event(vm: &mut Vm, event: &Value, target: &Value) -> bool {
@@ -5043,6 +5064,9 @@ pub(crate) fn clicked_link(doc: &Document, node: NodeId) -> Option<NodeId> {
         }
         if e.is_html("label") {
             return focus::labeled_control(doc, *node).is_some();
+        }
+        if doc.is_summary(*node) {
+            return true;
         }
         let button = e.is_html("button");
         if e.has_attr("disabled") || !button && !e.is_html("input") {

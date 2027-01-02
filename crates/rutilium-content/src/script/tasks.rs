@@ -24,4 +24,5 @@ pub(super) fn checkpoint(vm: &mut Vm) {
     reactions::run_backup(vm);
     vm.run_microtasks();
     mutation::deliver(vm);
+    super::announce_toggled(vm);
 }

@@ -562,6 +562,24 @@ pub enum ListStyle {
     Circle,
     Square,
     Decimal,
+    DisclosureOpen,
+    DisclosureClosed,
+}
+
+impl ListStyle {
+    /// The word of `list-style-type`.
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Disc => "disc",
+            Self::Circle => "circle",
+            Self::Square => "square",
+            Self::Decimal => "decimal",
+            Self::DisclosureOpen => "disclosure-open",
+            Self::DisclosureClosed => "disclosure-closed",
+        }
+    }
 }
 
 /// Style calculé d'un élément.
@@ -641,6 +659,10 @@ pub struct ComputedStyle {
     pub border_box: bool,
     /// `list-style-type`
     pub list_style: ListStyle,
+    /// The text of `list-style-type`, in place of a drawn marker.
+    pub list_text: Option<Arc<[ContentItem]>>,
+    /// `list-style-position: inside`
+    pub list_inside: bool,
     /// `position`
     pub position: Position,
     /// `top`, `right`, `bottom`, `left`
@@ -879,6 +901,8 @@ impl ComputedStyle {
             max_height: Size::Auto,
             border_box: false,
             list_style: ListStyle::Disc,
+            list_text: None,
+            list_inside: false,
             position: Position::Static,
             inset: Edges::all(Size::Auto),
             float: Float::None,
@@ -1203,6 +1227,8 @@ impl ComputedStyle {
             underline: parent.underline,
             line_through: parent.line_through,
             list_style: parent.list_style,
+            list_text: parent.list_text.clone(),
+            list_inside: parent.list_inside,
             visibility: parent.visibility,
             pointer_events: parent.pointer_events,
             border_spacing: parent.border_spacing,
@@ -1427,6 +1453,7 @@ fn is_inherited(property: Longhand) -> bool {
             | Longhand::WordBreak
             | Longhand::OverflowWrap
             | Longhand::ListStyleType
+            | Longhand::ListStylePosition
             | Longhand::Visibility
             | Longhand::PointerEvents
             | Longhand::BorderSpacingH
@@ -1613,7 +1640,11 @@ pub(crate) fn copy_property(style: &mut ComputedStyle, from: &ComputedStyle, pro
             style.copy_stretch(from, property);
         }
         Longhand::BoxSizing => style.border_box = from.border_box,
-        Longhand::ListStyleType => style.list_style = from.list_style,
+        Longhand::ListStyleType => {
+            style.list_style = from.list_style;
+            style.list_text.clone_from(&from.list_text);
+        }
+        Longhand::ListStylePosition => style.list_inside = from.list_inside,
         Longhand::Position => style.position = from.position,
         Longhand::Inset(s) => style.inset.set(s, from.inset.get(s)),
         Longhand::Float => style.float = from.float,
@@ -2544,14 +2575,21 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             };
         }
         Longhand::ListStyleType => {
+            style.list_text = match &decl.value {
+                Value::Content(items) => items.as_deref().map(Arc::from),
+                _ => None,
+            };
             style.list_style = match ident {
                 "none" => ListStyle::None,
                 "circle" => ListStyle::Circle,
                 "square" => ListStyle::Square,
                 "decimal" => ListStyle::Decimal,
+                "disclosure-open" => ListStyle::DisclosureOpen,
+                "disclosure-closed" => ListStyle::DisclosureClosed,
                 _ => ListStyle::Disc,
             };
         }
+        Longhand::ListStylePosition => style.list_inside = ident == "inside",
     }
 }
 
@@ -3395,7 +3433,9 @@ impl StyleMap {
         let placeholders = self
             .pseudo
             .iter()
-            .filter(|((_, which), _)| *which == PseudoElement::Placeholder)
+            .filter(|((_, which), _)| {
+                matches!(which, PseudoElement::Placeholder | PseudoElement::Marker)
+            })
             .map(|(key, style)| (*key, Arc::clone(style)));
         Self {
             styles: Arc::new(styles),
@@ -3955,7 +3995,7 @@ struct Entry {
     /// Style of the element, animations included.
     output: Arc<ComputedStyle>,
     /// `::before` and `::after`, when they have a content.
-    generated: [Option<Arc<ComputedStyle>>; 3],
+    generated: [Option<Arc<ComputedStyle>>; 4],
     /// False if no rule reaches `::before` nor `::after`.
     has_generated_rules: bool,
     /// A declaration names a value of the parent (`inherit`): the style
@@ -4683,7 +4723,7 @@ fn cascade(
         let (generated, has_generated_rules) = if let Some(entry) = kept_generated {
             asked_generated.clone_from(&entry.asked_generated);
             (entry.generated.clone(), entry.has_generated_rules)
-        } else if prepared.generates {
+        } else if prepared.generates || style.has_inner_marker() {
             place.around = above.of(doc, node);
             let questions = Questions::new(asker);
             let (generated, reached) = generated_styles(
@@ -4697,9 +4737,11 @@ fn cascade(
                 &mut candidates,
             );
             asked_generated = questions.finish();
-            (generated, reached || !asked_generated.is_empty())
+            // The marker of a list item depends on its own style.
+            let marked = style.display == Display::ListItem;
+            (generated, reached || marked || !asked_generated.is_empty())
         } else {
-            ([None, None, None], false)
+            ([None, None, None, None], false)
         };
         for (which, generated) in GENERATED.into_iter().zip(&generated) {
             let key = (node.index(), which);
@@ -4749,10 +4791,11 @@ fn cascade(
 }
 
 /// Pseudo-elements that can have a style.
-const GENERATED: [PseudoElement; 3] = [
+const GENERATED: [PseudoElement; 4] = [
     PseudoElement::Before,
     PseudoElement::After,
     PseudoElement::Placeholder,
+    PseudoElement::Marker,
 ];
 
 /// Colour of the hint of a field, unless the page gives it another.
@@ -4898,15 +4941,19 @@ fn generated_styles(
     root_font_size: f32,
     questions: &Questions<'_>,
     candidates: &mut Vec<Ranks>,
-) -> ([Option<Arc<ComputedStyle>>; 3], bool) {
+) -> ([Option<Arc<ComputedStyle>>; 4], bool) {
     let Place {
         element: el, tree, ..
     } = *place;
-    let mut out = [None, None, None];
+    let mut out = [None, None, None, None];
     let mut reached = false;
     for (which, slot) in GENERATED.into_iter().zip(&mut out) {
         let hint = which == PseudoElement::Placeholder;
         if hint && !el.is_html("input") && !el.is_html("textarea") {
+            continue;
+        }
+        let marker = which == PseudoElement::Marker;
+        if marker && style.display != Display::ListItem {
             continue;
         }
         let mut matched: Vec<Matched<'_>> = Vec::new();
@@ -4939,7 +4986,7 @@ fn generated_styles(
                 &mut matched,
             );
         }
-        if matched.is_empty() {
+        if matched.is_empty() && !(marker && style.has_inner_marker()) {
             continue;
         }
         reached = true;
@@ -4963,6 +5010,18 @@ fn generated_styles(
             questions,
         )
         .style;
+        if marker {
+            let plain =
+                style_from(&[], style, &mut size, false, prepared.viewport, questions).style;
+            let last = matched
+                .iter()
+                .rfind(|m| m.declaration.property == Longhand::Content);
+            let hidden = last.is_some_and(|m| m.declaration.value == Value::Content(None));
+            *slot = Some(Arc::new(crate::marker::marker_style(
+                style, &generated, plain, hidden,
+            )));
+            continue;
+        }
         if hint || generated.content.is_some() {
             *slot = Some(Arc::new(generated));
         }

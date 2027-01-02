@@ -29,6 +29,8 @@ pub(super) const NAMES: &[&str] = &[
     "text-transform",
     "vertical-align",
     "word-break",
+    "list-style-type",
+    "list-style-position",
     "word-spacing",
 ];
 
@@ -129,6 +131,16 @@ pub(super) fn value(
             VerticalAlign::Sub => "sub",
             VerticalAlign::Super => "super",
             VerticalAlign::Offset(offset) => return Some(px(offset)),
+        }
+        .to_owned(),
+        "list-style-type" => match style.list_text.as_deref() {
+            Some([brookite::ContentItem::Text(text)]) => format!("{text:?}"),
+            _ => style.list_style.name().to_owned(),
+        },
+        "list-style-position" => if style.list_inside {
+            "inside"
+        } else {
+            "outside"
         }
         .to_owned(),
         "word-break" => match style.word_break {

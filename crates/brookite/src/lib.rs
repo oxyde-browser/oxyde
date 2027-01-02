@@ -26,6 +26,7 @@ pub mod custom;
 pub mod filter;
 pub mod grid;
 mod invalidation;
+mod marker;
 pub mod math;
 pub mod properties;
 pub mod selector;

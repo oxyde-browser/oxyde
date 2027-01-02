@@ -2124,6 +2124,8 @@ const COMPUTED_NAMES: &[&str] = &[
     "white-space",
     "width",
     "word-break",
+    "list-style-type",
+    "list-style-position",
     "word-spacing",
     "z-index",
     "-webkit-box-orient",

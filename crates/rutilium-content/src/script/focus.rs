@@ -69,6 +69,7 @@ pub(super) fn focusable(doc: &Document, node: NodeId) -> bool {
             .is_some_and(|kind| kind.eq_ignore_ascii_case("hidden")),
         "select" | "textarea" | "button" => true,
         "a" | "area" => element.has_attr("href"),
+        "summary" if doc.is_summary(node) => true,
         _ => element.has_attr("tabindex") || element.has_attr("contenteditable"),
     }
 }
@@ -658,6 +659,7 @@ pub(super) fn default_key(vm: &mut Vm, input: &crate::KeyInput<'_>) {
     let text_input = is_text_input(&h.doc, node);
     let activates = match name.as_str() {
         "button" => matches!(input.key, "Enter" | " "),
+        "summary" => h.doc.is_summary(node) && matches!(input.key, "Enter" | " "),
         "a" | "area" => input.key == "Enter",
         "input" => !text_input && matches!(input.key, "Enter" | " "),
         _ => false,

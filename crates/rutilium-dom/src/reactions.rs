@@ -446,6 +446,7 @@ impl Document {
         new: Option<&str>,
     ) {
         self.sheets_after_attribute(element, local);
+        self.details_after_attribute(element, local, ns, (old.is_some(), new.is_some()));
         let Some(definition) = self.custom.elements.get(&element) else {
             return;
         };
