@@ -1018,10 +1018,12 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
     let node = h.doc.id_from_index(usize::try_from(data).ok()?)?;
     let doc = &h.doc;
     let is_document = doc.is_document(node);
-    let html_document = u32::try_from(doc.owner(node).index())
-        .ok()
-        .and_then(|owner| h.kinds.get(&owner))
-        .is_none_or(|kind| kind.html);
+    let html_document = || {
+        u32::try_from(doc.owner(node).index())
+            .ok()
+            .and_then(|owner| h.kinds.get(&owner))
+            .is_none_or(|kind| kind.html)
+    };
     let links = doc.node(node);
     let (parent, first, last, next, prev) = (
         links.parent,
@@ -1080,8 +1082,8 @@ fn get_node_property(vm: &mut Vm, data: u64, key: &str) -> Option<JsResult> {
             NodeData::Doctype { .. } => 10.0,
             NodeData::Fragment => 11.0,
         })),
-        "nodeName" => string(&node_name(doc, node, html_document)),
-        "tagName" if is_element(doc, node) => string(&node_name(doc, node, html_document)),
+        "nodeName" => string(&node_name(doc, node, html_document())),
+        "tagName" if is_element(doc, node) => string(&node_name(doc, node, html_document())),
         "localName" if is_element(doc, node) => {
             string(doc.element(node).map_or("", |e| e.name.as_str()))
         }

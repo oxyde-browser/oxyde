@@ -1466,15 +1466,6 @@ impl Vm {
         }
     }
 
-    /// [`Vm::plain_instance_of`] between two registers.
-    fn register_instance_of(&self, value: Reg, constructor: Reg) -> Option<bool> {
-        let base = self.base();
-        self.plain_instance_of(
-            self.stack.get(base + usize::from(value))?,
-            self.stack.get(base + usize::from(constructor))?,
-        )
-    }
-
     fn set_reg(&mut self, r: Reg, value: Value) {
         let index = self.base() + usize::from(r);
         if let Some(slot) = self.stack.get_mut(index) {
@@ -2550,6 +2541,7 @@ impl Vm {
         let string_proto = self.intrinsics.string_proto;
         let (object_proto, array_proto) =
             (self.intrinsics.object_proto, self.intrinsics.array_proto);
+        let has_instance = (&self.well_known.has_instance, self.has_instance_function);
         // Le budget d'instructions vaut aussi ici ; la dernière unité est
         // laissée à la boucle générale, qui signale l'épuisement.
         let allowed = self
@@ -2592,7 +2584,12 @@ impl Vm {
                         break;
                     };
                     let (Value::Number(x), Value::Number(y)) = (a, b) else {
-                        let Some(equal) = equal_without_conversion(op, a, b) else {
+                        let known = if op == BinaryOp::Instanceof {
+                            crate::ops::plain_instance_of(heap, has_instance, a, b)
+                        } else {
+                            equal_without_conversion(op, a, b)
+                        };
+                        let Some(equal) = known else {
                             break;
                         };
                         let Some(target) = stack.get_mut(slot(dst)) else {
@@ -2805,6 +2802,13 @@ impl Vm {
                     pc += 1;
                 }
                 Op::Nop => pc += 1,
+                Op::LoadThis { dst } if frame.this != Value::Hole => {
+                    let Some(target) = stack.get_mut(slot(dst)) else {
+                        break;
+                    };
+                    put(target, frame.this.clone());
+                    pc += 1;
+                }
                 Op::Unary {
                     op: UnaryKind::Not,
                     dst,
@@ -3937,10 +3941,6 @@ impl Vm {
                         && let Some(value) = self.concat(left, right)
                     {
                         self.set_reg(dst, value);
-                    } else if op == BinaryOp::Instanceof
-                        && let Some(answer) = self.register_instance_of(left, right)
-                    {
-                        self.set_reg(dst, Value::Bool(answer));
                     } else {
                         let (l, r) = (self.reg(left), self.reg(right));
                         let value = self.binary(op, &l, &r)?;

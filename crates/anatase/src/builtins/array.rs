@@ -39,6 +39,11 @@ struct Target {
 
 /// `LengthOfArrayLike` : `ToLength(obj.length)`.
 pub(super) fn length_of(vm: &mut Vm, object: &Value) -> JsResult<usize> {
+    if let Value::Object(id) = object
+        && let Kind::Array(items) = &vm.heap.get(*id).kind
+    {
+        return Ok(items.len());
+    }
     let length = vm.get(object, "length")?;
     let length = vm.to_number(&length)?;
     let length = if length.is_nan() {
