@@ -52,6 +52,12 @@ fn what_is_painted_above_takes_the_pointer() {
              <i id=z class=a style='pointer-events:auto'></i></div>",
             "z",
         ),
+        // The content of such a box inherits it.
+        (
+            "<i id=x class=a></i><div class='a top' style='pointer-events:none'>
+             <p class=a id=y><b id=z>text</b></p></div>",
+            "x",
+        ),
         // A clipped part is not there.
         (
             "<div id=x class=a></div><div id=y class=top style='width:5px;height:5px;

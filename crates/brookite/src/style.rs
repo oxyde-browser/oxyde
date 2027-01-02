@@ -1053,6 +1053,7 @@ impl ComputedStyle {
             line_through: parent.line_through,
             list_style: parent.list_style,
             visibility: parent.visibility,
+            pointer_events: parent.pointer_events,
             border_spacing: parent.border_spacing,
             border_collapse: parent.border_collapse,
             caption_bottom: parent.caption_bottom,
