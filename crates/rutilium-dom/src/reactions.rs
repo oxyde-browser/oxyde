@@ -112,7 +112,7 @@ impl LifecycleCallbacks {
 pub(crate) struct CustomElements {
     definitions: Vec<Definition>,
     /// Éléments personnalisés et leur définition.
-    elements: HashMap<NodeId, CustomDefinition>,
+    elements: crate::table::NodeTable<CustomDefinition>,
     /// File de réactions de chaque élément qui en attend.
     pending: HashMap<NodeId, VecDeque<Reaction>>,
     /// Pile des files d'éléments ouvertes par les opérations en cours.
