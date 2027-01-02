@@ -305,7 +305,11 @@ impl Engine<'_> {
         };
         let wrap_reverse = style.flex_wrap == FlexWrap::WrapReverse;
         let (mut cross_cursor, line_spacing) = if wraps {
-            distribute(style.align_content, cross_free, lines.len())
+            distribute(
+                style.align_content.along(!row, wrap_reverse),
+                cross_free,
+                lines.len(),
+            )
         } else {
             (0.0, 0.0)
         };
@@ -337,7 +341,7 @@ impl Engine<'_> {
             let (mut main_cursor, spacing) = if autos > 0 && free > 0.0 {
                 (0.0, 0.0)
             } else {
-                distribute(style.justify_content, free, line.len())
+                distribute(style.justify_content.along(row, reverse), free, line.len())
             };
             for index in line {
                 let item = &mut items[*index];
@@ -350,6 +354,12 @@ impl Engine<'_> {
                     (item.margin[3], item.margin[1])
                 } else {
                     (item.margin[0], item.margin[2])
+                };
+                // A reversed axis is laid out from its far side.
+                let (start_auto, end_auto, margin_start, margin_end) = if reverse {
+                    (end_auto, start_auto, margin_end, margin_start)
+                } else {
+                    (start_auto, end_auto, margin_start, margin_end)
                 };
                 if start_auto {
                     main_cursor += auto_share;
@@ -377,6 +387,22 @@ impl Engine<'_> {
                             item.auto_margin[1],
                         )
                     };
+                let (cross_start_margin, cross_end_margin, cross_start_auto, cross_end_auto) =
+                    if wrap_reverse {
+                        (
+                            cross_end_margin,
+                            cross_start_margin,
+                            cross_end_auto,
+                            cross_start_auto,
+                        )
+                    } else {
+                        (
+                            cross_start_margin,
+                            cross_end_margin,
+                            cross_start_auto,
+                            cross_end_auto,
+                        )
+                    };
                 let cross_free_item = *cross - item.cross - cross_start_margin - cross_end_margin;
                 let alignment = match item.style.align_self {
                     Alignment::Normal => style.align_items,
@@ -386,18 +412,13 @@ impl Engine<'_> {
                     (true, true) => cross_free_item.max(0.0) / 2.0,
                     (true, false) => cross_free_item.max(0.0),
                     (false, true) => 0.0,
-                    (false, false) => match alignment {
+                    (false, false) => match alignment.along(!row, wrap_reverse) {
                         Alignment::End => cross_free_item,
                         Alignment::Center => cross_free_item / 2.0,
                         Alignment::SafeEnd => cross_free_item.max(0.0),
                         Alignment::SafeCenter => cross_free_item.max(0.0) / 2.0,
                         _ => 0.0,
                     },
-                };
-                let offset = if wrap_reverse && !cross_start_auto && !cross_end_auto {
-                    cross_free_item - offset
-                } else {
-                    offset
                 };
                 let cross_position = cross_cursor + cross_start_margin + offset;
 
@@ -451,8 +472,8 @@ impl Engine<'_> {
             } else {
                 (content_height, width)
             };
-            let main = crate::Settled::new(style.justify_content, reverse, main_room);
-            let cross = crate::Settled::new(alignment, wrap_reverse, cross_room);
+            let main = crate::Settled::new(style.justify_content, row, reverse, main_room);
+            let cross = crate::Settled::new(alignment, !row, wrap_reverse, cross_room);
             waiting.settled = if row { [main, cross] } else { [cross, main] };
         }
         (fragments, content_height.max(0.0))

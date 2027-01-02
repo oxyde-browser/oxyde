@@ -730,10 +730,11 @@ fn track_offsets(
     gap: f32,
     available: Option<f32>,
     alignment: Alignment,
+    horizontal: bool,
 ) -> Vec<f32> {
     let used = total_size(sizes, gap);
     let free = available.map_or(0.0, |space| space - used);
-    let (mut cursor, spacing) = distribute(alignment, free, sizes.len());
+    let (mut cursor, spacing) = distribute(alignment.along(horizontal, false), free, sizes.len());
     let mut offsets = Vec::with_capacity(sizes.len());
     for size in sizes {
         offsets.push(cursor);
@@ -959,6 +960,7 @@ impl Engine<'_> {
             column_gap,
             Some(width),
             style.justify_content,
+            true,
         );
         let span_size = |sizes: &[f32], offsets: &[f32], start: usize, end: usize| {
             let end = end.min(sizes.len());
@@ -1026,6 +1028,7 @@ impl Engine<'_> {
             row_gap,
             room_h.or(sized_h),
             style.align_content,
+            false,
         );
 
         // Placement final : chaque élément dans sa zone, étiré ou aligné.
@@ -1065,7 +1068,7 @@ impl Engine<'_> {
                 (true, true) => free.max(0.0) / 2.0,
                 (true, false) => free.max(0.0),
                 (false, true) => 0.0,
-                (false, false) => match alignment {
+                (false, false) => match alignment.along(true, false) {
                     Alignment::End => free,
                     Alignment::Center => free / 2.0,
                     Alignment::SafeEnd => free.max(0.0),
@@ -1129,8 +1132,8 @@ impl Engine<'_> {
                 own => own,
             };
             waiting.settled = [
-                crate::Settled::new(justify, false, room_width),
-                crate::Settled::new(align, false, room_height),
+                crate::Settled::new(justify, true, false, room_width),
+                crate::Settled::new(align, false, false, room_height),
             ];
             waiting.static_x -= around.left;
             waiting.static_y -= around.top;

@@ -639,18 +639,18 @@ struct Settled {
 }
 
 impl Settled {
-    /// Alignment in a room of size `room`; `reversed`: its start is the far
-    /// edge.
-    fn new(alignment: brookite::Alignment, reversed: bool, room: f32) -> Self {
+    /// Alignment in a room of size `room`, along an axis that the container
+    /// may turn around (see [`brookite::Alignment::along`]).
+    fn new(alignment: brookite::Alignment, horizontal: bool, reversed: bool, room: f32) -> Self {
         use brookite::Alignment as A;
-        let (share, safe) = match alignment {
+        let (share, safe) = match alignment.along(horizontal, reversed) {
             A::Center => (0.5, false),
             A::SafeCenter | A::SpaceAround | A::SpaceEvenly => (0.5, true),
             A::End => (1.0, false),
             A::SafeEnd => (1.0, true),
             _ => (0.0, false),
         };
-        // LIMIT: `start`, `end`, `left` and `right` turn around too.
+        // A lone baseline is at the top, whatever the direction.
         let share = if reversed && alignment != A::Baseline {
             1.0 - share
         } else {
@@ -2099,16 +2099,16 @@ impl Engine<'_> {
     /// Inline element, in the lines of the block `parent`, that is the
     /// containing block of the box out of flow `item` (CSS 2 §10.1).
     fn inline_holder(&self, item: &OutOfFlow, parent: NodeId) -> Option<NodeId> {
-        if item.style.position == Position::Fixed {
-            return None;
-        }
+        let fixed = item.style.position == Position::Fixed;
         std::iter::successors(self.doc.flat_parent(item.node), |around| {
             self.doc.flat_parent(*around)
         })
         .take_while(|around| *around != parent)
         .find(|around| {
-            self.style(*around)
-                .is_some_and(|style| style.display == Display::Inline && style.is_positioned())
+            self.style(*around).is_some_and(|style| {
+                style.display == Display::Inline
+                    && (style.is_positioned() && !fixed || style.filter.is_some())
+            })
         })
     }
 
