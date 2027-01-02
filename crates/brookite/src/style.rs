@@ -387,6 +387,16 @@ impl Alignment {
         }
     }
 
+    /// That of `align-self` and `justify-self`: `normal` is not that of the
+    /// container, as `auto` is, and does what `stretch` does.
+    fn parse_self(word: &str) -> Self {
+        if word == "normal" {
+            Self::Stretch
+        } else {
+            Self::parse(word)
+        }
+    }
+
     /// The same alignment with [`Self::Start`] and [`Self::End`] as the only
     /// sides, along an axis that is `horizontal` or not. `reversed`: the flex
     /// container turns the axis around, and its start is the far side.
@@ -2356,7 +2366,7 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
         }
         Longhand::JustifyContent => style.justify_content = Alignment::parse(ident),
         Longhand::AlignItems => style.align_items = Alignment::parse(ident),
-        Longhand::AlignSelf => style.align_self = Alignment::parse(ident),
+        Longhand::AlignSelf => style.align_self = Alignment::parse_self(ident),
         Longhand::AlignContent => {
             // As in Chromium, whole lines or rows do not go to the end.
             style.align_content = match ident {
@@ -2424,7 +2434,7 @@ pub(crate) fn apply(style: &mut ComputedStyle, decl: &Declaration, cx: &Context<
             }
         }
         Longhand::JustifyItems => style.justify_items = Alignment::parse(ident),
-        Longhand::JustifySelf => style.justify_self = Alignment::parse(ident),
+        Longhand::JustifySelf => style.justify_self = Alignment::parse_self(ident),
         Longhand::BorderSpacingH | Longhand::BorderSpacingV => {
             if let Value::Length(l) = &decl.value
                 && let Size::Px(v) = length_px(*l, fs, cx)
