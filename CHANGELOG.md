@@ -45,6 +45,8 @@ of the version.
 - Cascade layers: `@layer` blocks and statements are sorted by the order in which the sheets first
   name them, whatever the specificity of their rules, and `revert-layer` goes back to the layer
   below. A page such as the home page of LinkedIn shows the blocks that used to stay hidden.
+- `disabled` on `<link rel=stylesheet>`, `<style>` and style sheets: a sheet turned off no longer
+  applies. Style sheets wrapped in `<!-- -->` keep their first rule.
 - Vertical space: the margins of a box and of its first and last children are one when no border,
   padding or line separates them, instead of adding up; a `<br>` at the end of a block no longer
   adds an empty line, nor does an inline element without content.
