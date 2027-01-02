@@ -4785,6 +4785,36 @@ mod tests {
     }
 
     #[test]
+    fn a_filter_on_the_root_leaves_fixed_boxes_in_the_window() {
+        let page = |root: &str| {
+            layout(
+                &format!(
+                    "<style>html{{{root}}} body{{margin:0;height:3000px}}
+                     div{{position:fixed;top:100px;width:50px;height:40px}}</style>
+                     <div id=a></div>
+                     <p style='position:relative;z-index:1'><i>
+                     <div id=b style='left:100px'></div></i></p>"
+                ),
+                500.0,
+            )
+        };
+        // The window has scrolled by 60 pixels.
+        let at = |(doc, tree): &(Document, LayoutTree), x: f32, y: f32| {
+            let scroll = |zone: Option<NodeId>| (0.0, if zone.is_none() { 60.0 } else { 0.0 });
+            hit_test_scrolled(doc, tree, x, y, &scroll)
+                .and_then(|hit| doc.element(hit)?.id().map(str::to_owned))
+        };
+        let filtered = page("filter:grayscale(1)");
+        assert_eq!(at(&filtered, 10.0, 190.0).as_deref(), Some("a"));
+        assert_eq!(at(&filtered, 110.0, 190.0).as_deref(), Some("b"));
+        assert_eq!(at(&filtered, 10.0, 110.0), None);
+        // A transform holds them: they scroll with the page.
+        let moved = page("transform:translateX(0)");
+        assert_eq!(at(&moved, 10.0, 110.0).as_deref(), Some("a"));
+        assert_eq!(at(&moved, 10.0, 190.0), None);
+    }
+
+    #[test]
     fn deep_nesting_is_bounded() {
         // Sur une pile de la taille de celle du fil principal des binaires
         // (voir `MAX_DEPTH`) : celle d'un fil de test, 2 Mio, est trop juste

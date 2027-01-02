@@ -36,6 +36,8 @@ pub struct Holder {
     /// True inside a fixed box, or one that is the containing block of its
     /// fixed descendants: these then move with it.
     anchored: bool,
+    /// True for the root element itself.
+    root: bool,
 }
 
 impl Holder {
@@ -54,6 +56,7 @@ impl Holder {
             window: port,
             block: port,
             anchored: false,
+            root: true,
         }
     }
 
@@ -65,7 +68,10 @@ impl Holder {
             (inner.zone, inner.port) = (Zone::Still, self.window);
         }
         let style = &b.style;
-        inner.anchored |= style.position == Position::Fixed || style.holds_out_of_flow();
+        // A filter on the root element applies to the whole window.
+        let holds = style.is_transformed() || style.holds_out_of_flow() && !self.root;
+        inner.anchored |= style.position == Position::Fixed || holds;
+        inner.root = false;
         // The containing block of a part of a table is the table.
         if !matches!(style.display, Display::TableRow | Display::TableRowGroup) {
             inner.block = content_box(b);
