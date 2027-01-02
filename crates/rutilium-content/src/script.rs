@@ -219,6 +219,8 @@ struct DomHost {
     layout_env: Option<crate::LayoutEnv>,
     /// Géométrie de la dernière mise en page demandée par un script.
     geometry: Option<geometry::Geometry>,
+    /// That of the documents of the frames, by document.
+    frame_geometry: HashMap<NodeId, geometry::FrameGeometry>,
     /// Boxes kept from one of those layouts to the next.
     layout_cache: rutilium_layout::LayoutCache,
     /// Selectors read from the texts that scripts gave (see [`selectors`]).
@@ -2536,15 +2538,11 @@ fn window_prompt(_vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
 }
 
 fn window_inner_width(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
-    Ok(Value::Number(
-        host(vm).map_or(0.0, |h| f64::from(h.viewport.0)),
-    ))
+    Ok(Value::Number(f64::from(geometry::window_size(vm).0)))
 }
 
 fn window_inner_height(vm: &mut Vm, _this: &Value, _args: &[Value]) -> JsResult {
-    Ok(Value::Number(
-        host(vm).map_or(0.0, |h| f64::from(h.viewport.1)),
-    ))
+    Ok(Value::Number(f64::from(geometry::window_size(vm).1)))
 }
 
 fn define_getter(vm: &mut Vm, target: ObjId, name: &str, func: NativeFn) -> JsResult<()> {
@@ -3059,6 +3057,7 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
             copied: None,
             current_script: None,
             styles_only: None,
+            frame_geometry: HashMap::new(),
             scripts_started: None,
             scripts_scanned: 0,
             viewport: (0.0, 0.0),
@@ -3494,6 +3493,7 @@ impl ScriptEngine {
         if let Some(h) = host(&mut self.vm) {
             h.layout_env = Some(env);
             h.geometry = None;
+            h.frame_geometry.clear();
         }
     }
 

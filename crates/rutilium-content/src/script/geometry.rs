@@ -316,6 +316,212 @@ fn ensure(vm: &mut Vm) -> Option<&Geometry> {
     host(vm)?.geometry.as_ref()
 }
 
+/// The document of a frame, laid out for the scripts.
+pub(super) struct FrameGeometry {
+    /// Copy that was laid out: a document of its own.
+    copy: Document,
+    /// Node of the page behind each node of the copy, by index, and back.
+    origin: Vec<Option<NodeId>>,
+    copies: HashMap<NodeId, NodeId>,
+    /// What the copy looks like, to lay out again only when it changes.
+    fingerprint: u64,
+    geometry: Geometry,
+}
+
+/// A node where it is laid out: in the page, or in the copy of the document
+/// of its frame.
+struct Seen<'a> {
+    doc: &'a Document,
+    geometry: &'a Geometry,
+    /// The node in `doc`.
+    node: NodeId,
+    /// See [`FrameGeometry::origin`]; `None` in the page.
+    origin: Option<&'a [Option<NodeId>]>,
+}
+
+impl Seen<'_> {
+    /// The node of the page that `node`, a node of `doc`, stands for.
+    fn in_page(&self, node: NodeId) -> Option<NodeId> {
+        match self.origin {
+            Some(origin) => origin.get(node.index()).copied().flatten(),
+            None => Some(node),
+        }
+    }
+
+    fn border_box(&self) -> Option<Rect> {
+        self.geometry.boxes.get(&index(self.node)).copied()
+    }
+
+    fn style(&self) -> Option<&Arc<ComputedStyle>> {
+        self.geometry.styles.get(self.node)
+    }
+}
+
+/// The document that `node` is in, if it is that of a frame.
+fn frame_document(vm: &mut Vm, node: NodeId) -> Option<NodeId> {
+    let h = host(vm)?;
+    if h.frames.is_empty() {
+        return None;
+    }
+    let mut root = node;
+    loop {
+        root = h.doc.ancestors(root).last().unwrap_or(root);
+        // Out of a shadow tree, to its host.
+        match h.doc.shadow_host(root) {
+            Some(host) => root = host,
+            None => break,
+        }
+    }
+    h.frames
+        .values()
+        .any(|frame| frame.document == root)
+        .then_some(root)
+}
+
+/// Up-to-date geometry of the document `node` is in, the page or a frame.
+fn seen(vm: &mut Vm, node: NodeId) -> Option<Seen<'_>> {
+    let Some(document) = frame_document(vm, node) else {
+        ensure(vm)?;
+        let h = host(vm)?;
+        return Some(Seen {
+            doc: &h.doc,
+            geometry: h.geometry.as_ref()?,
+            node,
+            origin: None,
+        });
+    };
+    ensure_frame(vm, document)?;
+    let frame = host(vm)?.frame_geometry.get(&document)?;
+    Some(Seen {
+        doc: &frame.copy,
+        geometry: &frame.geometry,
+        node: *frame.copies.get(&node)?,
+        origin: Some(&frame.origin),
+    })
+}
+
+/// Width and height of the window of the frame that shows `document`: none
+/// if it has no box.
+fn frame_size(vm: &mut Vm, document: NodeId) -> Option<(f32, f32)> {
+    let h = host(vm)?;
+    let (key, _) = h.frames.iter().find(|(_, f)| f.document == document)?;
+    let element = h.doc.id_from_index(*key as usize)?;
+    let seen = seen(vm, element)?;
+    let (rect, style) = (seen.border_box()?, seen.style()?);
+    let borders = style.border_widths();
+    let pad = |edge: Size| edge.resolve(rect.w).unwrap_or(0.0);
+    let inside = |size: f32, edges: [f32; 4]| (size - edges.iter().sum::<f32>()).max(0.0);
+    let padding = style.padding;
+    let width = [
+        borders.left,
+        borders.right,
+        pad(padding.left),
+        pad(padding.right),
+    ];
+    let height = [
+        borders.top,
+        borders.bottom,
+        pad(padding.top),
+        pad(padding.bottom),
+    ];
+    Some((inside(rect.w, width), inside(rect.h, height)))
+}
+
+/// Width and height of the current window, that of the page or of a frame.
+pub(super) fn window_size(vm: &mut Vm) -> (f32, f32) {
+    match root_element(vm).and_then(|root| frame_document(vm, root)) {
+        // A frame that is no longer shown keeps its last size.
+        Some(document) => frame_size(vm, document).unwrap_or_else(|| {
+            host(vm)
+                .and_then(|h| h.frame_geometry.get(&document))
+                .map_or((0.0, 0.0), |frame| frame.geometry.viewport)
+        }),
+        None => host(vm).map_or((0.0, 0.0), |h| h.viewport),
+    }
+}
+
+/// Lays out the document of a frame again if it has changed.
+///
+/// LIMIT: its animations and its transitions do not count.
+fn ensure_frame(vm: &mut Vm, document: NodeId) -> Option<()> {
+    let viewport = frame_size(vm, document).filter(|(w, h)| *w > 0.0 && *h > 0.0)?;
+    let h = host(vm)?;
+    let (frame, _) = h.frames.iter().find(|(_, f)| f.document == document)?;
+    let frame = *frame;
+    let element = h.doc.id_from_index(frame as usize)?;
+    let env = h.layout_env.as_ref()?;
+    let version = h.doc.version();
+    let same = h
+        .frame_geometry
+        .get(&document)
+        .is_some_and(|f| f.geometry.version == version && f.geometry.viewport == viewport);
+    if !same {
+        let (copy, origin) = h.doc.copy_of_document(document);
+        let size = brookite::Viewport {
+            width: viewport.0,
+            height: viewport.1,
+        };
+        let fingerprint = crate::fingerprint(&copy, size);
+        if let Some(known) = h
+            .frame_geometry
+            .get_mut(&document)
+            .filter(|f| f.fingerprint == fingerprint && f.origin == origin)
+        {
+            known.geometry.version = version;
+        } else {
+            let text = h.text.get_or_insert_with(TextContext::new);
+            let (styles, tree) = crate::frame_snapshot(&copy, element, env, viewport, text);
+            let copies = origin
+                .iter()
+                .enumerate()
+                .filter_map(|(at, node)| Some(((*node)?, copy.id_from_index(at)?)))
+                .collect();
+            let geometry = Geometry {
+                version,
+                render_version: 0,
+                attributes: Arc::default(),
+                viewport,
+                time: None,
+                boxes: HashMap::new(),
+                transformed: HashMap::new(),
+                extents: HashMap::new(),
+                unstuck: HashMap::new(),
+                measured: None,
+                tree,
+                styles,
+            };
+            // Those of the frames that are gone go too.
+            let shown: Vec<NodeId> = h.frames.values().map(|f| f.document).collect();
+            h.frame_geometry
+                .retain(|document, _| shown.contains(document));
+            h.frame_geometry.insert(
+                document,
+                FrameGeometry {
+                    copy,
+                    origin,
+                    copies,
+                    fingerprint,
+                    geometry,
+                },
+            );
+        }
+    }
+    let scrolling = env.scrolling.lock();
+    let known = h.frame_geometry.get_mut(&document)?;
+    if known.geometry.measured != Some(scrolling.version()) {
+        let origin = &known.origin;
+        measure(&known.copy, &mut known.geometry, &|id| {
+            if id == rutilium_compositor::ROOT_SCROLLER {
+                return scrolling.offset(frame);
+            }
+            let node = origin.get(id as usize).copied().flatten();
+            node.map_or((0.0, 0.0), |node| scrolling.offset(crate::scroll_id(node)))
+        });
+        known.geometry.measured = Some(scrolling.version());
+    }
+    Some(())
+}
+
 /// Vrai si `node` est un élément en ligne (sans boîte de bloc à lui).
 fn inline_only(styles: &StyleMap, node: NodeId) -> bool {
     styles
@@ -325,11 +531,11 @@ fn inline_only(styles: &StyleMap, node: NodeId) -> bool {
 
 /// Boîte de bordure de `node`, s'il est mis en page.
 fn border_box(vm: &mut Vm, node: NodeId) -> Option<Rect> {
-    ensure(vm)?.boxes.get(&index(node)).copied()
+    seen(vm, node)?.border_box()
 }
 
 fn style_of(vm: &mut Vm, node: NodeId) -> Option<Arc<ComputedStyle>> {
-    ensure(vm)?.styles.get(node).cloned()
+    seen(vm, node)?.style().cloned()
 }
 
 fn number(value: f32) -> Value {
@@ -357,8 +563,8 @@ fn dom_rect(vm: &mut Vm, rect: Rect) -> JsResult {
 /// Rectangle de `node` tel qu'il apparaît à l'écran, transformations
 /// comprises.
 fn visual_box(vm: &mut Vm, node: NodeId) -> Option<Rect> {
-    let geometry = ensure(vm)?;
-    let key = index(node);
+    let seen = seen(vm, node)?;
+    let (geometry, key) = (seen.geometry, index(seen.node));
     geometry
         .transformed
         .get(&key)
@@ -464,16 +670,10 @@ fn scroll_offset(vm: &mut Vm, node: NodeId) -> (f32, f32) {
 /// `None` s'il ne défile pas.
 fn scroll_limit(vm: &mut Vm, node: NodeId) -> Option<(f32, f32)> {
     let id = scroller_of(vm, node)?;
-    if id != rutilium_compositor::ROOT_SCROLLER && id != crate::scroll_id(node) {
-        // LIMIT: the size of the document of a frame is only known once
-        // painted; until then any offset is taken, and the next painting
-        // brings it back within bounds.
-        let env = host(vm)?.layout_env.as_ref()?;
-        let limit = env.scrolling.lock().limit(id);
-        return Some(limit.unwrap_or((f32::MAX, f32::MAX)));
-    }
-    let geometry = ensure(vm)?;
-    if id == rutilium_compositor::ROOT_SCROLLER {
+    let window = id == rutilium_compositor::ROOT_SCROLLER || id != crate::scroll_id(node);
+    let seen = seen(vm, node)?;
+    let (geometry, node) = (seen.geometry, seen.node);
+    if window {
         return Some((
             (geometry.tree.width - geometry.viewport.0).max(0.0),
             (geometry.tree.height - geometry.viewport.1).max(0.0),
@@ -628,8 +828,11 @@ pub(super) fn scroll_into_view(vm: &mut Vm, this: &Value, args: &[Value]) -> JsR
         return Ok(Value::Undefined);
     };
     // A sticky box is brought into view where the flow puts it.
-    if let Some(place) = ensure(vm).and_then(|geometry| geometry.unstuck.get(&index(node))) {
-        rect = *place;
+    if let Some(place) = seen(vm, node).and_then(|seen| {
+        let place = seen.geometry.unstuck.get(&index(seen.node));
+        place.copied()
+    }) {
+        rect = place;
     }
     // Position à donner au défilement pour qu'un segment [start, start + size[
     // du contenu soit en vue dans une fenêtre de longueur `port` déjà
@@ -653,22 +856,22 @@ pub(super) fn scroll_into_view(vm: &mut Vm, this: &Value, args: &[Value]) -> JsR
         None => return Ok(Value::Undefined),
     };
     for ancestor in ancestors {
-        let is_root = scroller_of(vm, ancestor) == Some(rutilium_compositor::ROOT_SCROLLER);
+        let is_root = scroller_of(vm, ancestor).is_some_and(|id| id != crate::scroll_id(ancestor));
         let Some(max) = scroll_limit(vm, ancestor) else {
             continue;
         };
         // Origine et taille de la partie visible de la zone.
         let (origin, port) = if is_root {
-            let viewport = host(vm).map_or((0.0, 0.0), |h| h.viewport);
-            ((0.0, 0.0), viewport)
+            let viewport = seen(vm, ancestor).map(|seen| seen.geometry.viewport);
+            ((0.0, 0.0), viewport.unwrap_or_default())
         } else {
             let (Some(outer), Some(style)) = (border_box(vm, ancestor), style_of(vm, ancestor))
             else {
                 continue;
             };
             let borders = style.border_widths();
-            let Some((_, _, port_w, port_h)) =
-                ensure(vm).and_then(|geometry| geometry.extents.get(&index(ancestor)).copied())
+            let Some((_, _, port_w, port_h)) = seen(vm, ancestor)
+                .and_then(|seen| seen.geometry.extents.get(&index(seen.node)).copied())
             else {
                 continue;
             };
@@ -724,21 +927,26 @@ pub(super) fn property(vm: &mut Vm, node: NodeId, key: &str) -> Option<JsResult>
         let value = if key == "scrollTop" { y } else { x };
         return Some(Ok(Value::Number(f64::from(value))));
     }
-    let rect = border_box(vm, node);
-    let style = style_of(vm, node);
-    let h = host(vm)?;
-    let is_root = h.doc.node(node).parent == Some(h.doc.root());
-    let viewport = h.viewport;
+    let seen = seen(vm, node);
     if key == "offsetParent" {
-        let parent = match (&rect, &h.geometry) {
-            (Some(_), Some(geometry)) => offset_parent(&h.doc, &geometry.styles, node),
-            _ => None,
-        };
+        let parent = seen.and_then(|seen| {
+            seen.border_box()?;
+            seen.in_page(offset_parent(seen.doc, &seen.geometry.styles, seen.node)?)
+        });
         return Some(Ok(wrap_opt(vm, parent)));
     }
-    let (Some(rect), Some(style)) = (rect, style) else {
+    let Some((seen, rect)) = seen.and_then(|seen| {
+        let rect = seen.border_box()?;
+        Some((seen, rect))
+    }) else {
         return Some(Ok(Value::Number(0.0)));
     };
+    let Some(style) = seen.style() else {
+        return Some(Ok(Value::Number(0.0)));
+    };
+    let (doc, geometry, node) = (seen.doc, seen.geometry, seen.node);
+    let is_root = doc.node(node).parent == Some(doc.root());
+    let viewport = geometry.viewport;
     let borders = style.border_widths();
     // Boîte de marge intérieure : la boîte de bordure moins les bordures.
     let (client_w, client_h) = if is_root {
@@ -760,7 +968,6 @@ pub(super) fn property(vm: &mut Vm, node: NodeId, key: &str) -> Option<JsResult>
             // Étendue du contenu : la boîte de marge intérieure, agrandie
             // jusqu'au bord des descendants qui en débordent vers la droite
             // ou vers le bas.
-            let geometry = h.geometry.as_ref()?;
             if is_root {
                 let (shown, whole) = if key == "scrollWidth" {
                     (viewport.0, geometry.tree.width)
@@ -785,7 +992,7 @@ pub(super) fn property(vm: &mut Vm, node: NodeId, key: &str) -> Option<JsResult>
             }
             let (left, top) = (rect.x + borders.left, rect.y + borders.top);
             let (mut right, mut bottom) = (left + client_w, top + client_h);
-            for descendant in h.doc.descendants(node) {
+            for descendant in doc.descendants(node) {
                 if let Some(inner) = geometry.boxes.get(&index(descendant)) {
                     right = right.max(inner.x + inner.w);
                     bottom = bottom.max(inner.y + inner.h);
@@ -800,14 +1007,13 @@ pub(super) fn property(vm: &mut Vm, node: NodeId, key: &str) -> Option<JsResult>
         "clientLeft" => borders.left.round(),
         "clientTop" => borders.top.round(),
         "offsetLeft" | "offsetTop" => {
-            let geometry = h.geometry.as_ref()?;
             // Origine : le bord intérieur de la bordure du parent de décalage.
             // Un `<body>` non positionné compte pour l'origine de la page,
             // comme dans tous les navigateurs.
-            let origin = offset_parent(&h.doc, &geometry.styles, node)
+            let origin = offset_parent(doc, &geometry.styles, node)
                 .and_then(|parent| {
                     let parent_style = geometry.styles.get(parent)?;
-                    let is_body = h.doc.element(parent).is_some_and(|e| e.is_html("body"));
+                    let is_body = doc.element(parent).is_some_and(|e| e.is_html("body"));
                     if is_body && !parent_style.is_positioned() {
                         return None;
                     }
@@ -1422,6 +1628,9 @@ const STYLE_ONLY: &[&str] = &[
 /// Un script qui lit `getComputedStyle(e).display` entre deux écritures
 /// (test de visibilité dans une boucle) ne paie ainsi que les styles.
 fn style_only(vm: &mut Vm, node: NodeId) -> Option<Arc<ComputedStyle>> {
+    if frame_document(vm, node).is_some() {
+        return style_of(vm, node);
+    }
     let h = host(vm)?;
     let version = h.doc.version();
     let viewport = h.viewport;
@@ -1478,11 +1687,10 @@ fn computed_value(vm: &mut Vm, data: u64, name: &str) -> Option<String> {
         let style = style_only(vm, node)?;
         return resolved(&style, None, 0.0, name);
     }
-    let rect = border_box(vm, node);
-    let style = style_of(vm, node)?;
+    let seen = seen(vm, node)?;
+    let (rect, style) = (seen.border_box(), seen.style()?);
     // Largeur du bloc conteneur : celle du contenu du parent, à défaut la fenêtre.
-    let h = host(vm)?;
-    let geometry = h.geometry.as_ref()?;
+    let (doc, geometry, node) = (seen.doc, seen.geometry, seen.node);
     // Pistes d'une grille : leurs tailles utilisées, `none` hors d'une grille.
     if matches!(name, "grid-template-columns" | "grid-template-rows") {
         let sizes = geometry.tree.grids.get(&node).map(|tracks| {
@@ -1501,8 +1709,7 @@ fn computed_value(vm: &mut Vm, data: u64, name: &str) -> Option<String> {
             _ => "none".to_owned(),
         });
     }
-    let base = h
-        .doc
+    let base = doc
         .node(node)
         .parent
         .and_then(|parent| {
@@ -1518,8 +1725,8 @@ fn computed_value(vm: &mut Vm, data: u64, name: &str) -> Option<String> {
                     - pad(parent_style.padding.right),
             )
         })
-        .unwrap_or(h.viewport.0);
-    resolved(&style, rect, base, name)
+        .unwrap_or(geometry.viewport.0);
+    resolved(style, rect, base, name)
 }
 
 /// Propriétés qu'un style calculé énumère (`length`, rangs, `item`) :
