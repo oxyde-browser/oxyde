@@ -2878,7 +2878,7 @@ impl StyleMap {
 
     /// Gives the element `id`, which has a style already, the style `style`.
     pub fn replace(&mut self, id: NodeId, style: ComputedStyle) {
-        if let Some(known) = self.styles.get_mut(id.index()) {
+        if let Some(known) = Arc::make_mut(&mut self.styles).get_mut(id.index()) {
             *known = Some(Arc::new(style));
         }
     }
