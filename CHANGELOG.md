@@ -290,6 +290,12 @@ of the version.
 
 ### Fixed
 
+- A click acts on the nearest thing that it can act on: a button with its own action, a box to check or the
+  label of a field inside a link no longer also opens the link, and a link inside a label no longer checks
+  the box. The click on a label reaches its field as a click of its own, which the scripts of many sites
+  wait for. A disabled button ignores `click()`, and Enter on a focused link opens it.
+- A link to a place of the same page sends `popstate`, as going back does, and the events that the browser
+  sends by itself (`input`, `change`, `popstate`, `hashchange`) say so in `isTrusted`.
 - Linear gradients keep their direction in a box that is skewed or squashed by a `transform`.
 - Boxes out of flow without `top` or `left` stand where they should: aligned in a flex or grid container as
   its only item would be, and under the line of text that they follow. The pieces of the animated logo of

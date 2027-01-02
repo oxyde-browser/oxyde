@@ -645,7 +645,7 @@ pub(super) fn default_key(vm: &mut Vm, input: &crate::KeyInput<'_>) {
     let text_input = is_text_input(&h.doc, node);
     let activates = match name.as_str() {
         "button" => matches!(input.key, "Enter" | " "),
-        "a" => input.key == "Enter",
+        "a" | "area" => input.key == "Enter",
         "input" => !text_input && matches!(input.key, "Enter" | " "),
         _ => false,
     };
@@ -675,6 +675,11 @@ pub(super) fn default_key(vm: &mut Vm, input: &crate::KeyInput<'_>) {
     } else if name == "textarea" {
         edit_input(vm, node, input);
     } else if activates {
-        super::activate(vm, node, None, true);
+        let link = super::link_around(vm, node);
+        if !super::activate(vm, node, None, true)
+            && let Err(thrown) = super::follow_link(vm, link)
+        {
+            super::report(vm, &thrown);
+        }
     }
 }

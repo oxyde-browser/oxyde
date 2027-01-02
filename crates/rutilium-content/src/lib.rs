@@ -4690,16 +4690,14 @@ impl Page {
         };
         self.released = MouseInput::default();
         let base = self.frame_views.get(&element)?.base.clone();
-        let link = std::iter::once(node)
-            .chain(self.doc.ancestors(node))
-            .find_map(|n| {
-                let el = self.doc.element(n).filter(|el| el.is_html("a"))?;
-                let url = base.join(el.attr("href")?).ok()?;
-                let top = el.attr("target").is_some_and(|target| {
-                    target.eq_ignore_ascii_case("_top") || target.eq_ignore_ascii_case("_parent")
-                });
-                Some((url, top))
+        let link = script::clicked_link(&self.doc, node).and_then(|link| {
+            let el = self.doc.element(link)?;
+            let url = base.join(el.attr("href")?).ok()?;
+            let top = el.attr("target").is_some_and(|target| {
+                target.eq_ignore_ascii_case("_top") || target.eq_ignore_ascii_case("_parent")
             });
+            Some((url, top))
+        });
         self.ensure_engine();
         let engine = self.engine.as_mut()?;
         let sandbox = engine.sandbox_around(&mut self.doc, node);
@@ -4732,12 +4730,16 @@ impl Page {
     }
 
     fn click_with(&mut self, node: NodeId, pointer: Option<&MouseInput>) -> Option<Url> {
-        let link = self.link_from(node);
+        let link = script::clicked_link(&self.doc, node);
+        let address = |page: &Self| {
+            let href = page.doc.element(link?)?.attr("href")?;
+            page.base.join(href).ok()
+        };
         // Une page sans script a aussi des formulaires : le moteur naît au
         // premier geste qui en a besoin.
         self.ensure_engine();
         let Some(engine) = self.engine.as_mut() else {
-            return link;
+            return address(self);
         };
         let prevented = engine.click(&mut self.doc, node, pointer);
         if engine.take_dirty() {
@@ -4746,7 +4748,8 @@ impl Page {
         if prevented {
             return None;
         }
-        let link = link?;
+        // A listener may have changed it.
+        let link = address(self)?;
         if !script::same_document(&self.url, &link) {
             return Some(link);
         }
@@ -5710,15 +5713,8 @@ impl Page {
 
     /// Cible du lien qui contient `node`, s'il y en a un.
     fn link_from(&self, node: NodeId) -> Option<Url> {
-        std::iter::once(node)
-            .chain(self.doc.ancestors(node))
-            .find_map(|n| {
-                let el = self.doc.element(n)?;
-                if !el.is_html("a") {
-                    return None;
-                }
-                self.base.join(el.attr("href")?).ok()
-            })
+        let link = script::clicked_link(&self.doc, node)?;
+        self.base.join(self.doc.element(link)?.attr("href")?).ok()
     }
 
     /// Cible du lien situé au point (`x`, `y`) de la page, s'il y en a un.

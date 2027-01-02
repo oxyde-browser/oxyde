@@ -4,7 +4,8 @@
 //   parseUrl, changeUrl, locationHref, navigate -> voir le prélude ;
 //   setElementState(élément, nom, actif) -> pose l'état `modal`, `popover-open` ou
 //                                           `select-open` (liste déroulée).
-//   clickAsBrowser(élément) -> clic émis par le navigateur lui-même (`isTrusted`).
+//   clickAsBrowser(élément) -> clic émis par le navigateur lui-même (`isTrusted`) ;
+//   fireTrusted(target, event) -> dispatches an event of the browser.
 // Elle rend les fonctions d'activation que le moteur appelle autour d'un clic.
 //
 // LIMITES CONNUES : l'état d'un contrôle (valeur, case cochée, option
@@ -14,7 +15,7 @@
 // déroule pas (les flèches changent l'option) ; la frappe dans une zone de
 // texte se fait en fin de texte.
 (function (registerInterface, parseUrl, changeUrl, locationHref, navigate, setElementState,
-  clickAsBrowser) {
+  clickAsBrowser, fireTrusted) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -290,8 +291,8 @@
     for (const other of optionsOf(select)) other.removeAttribute("selected");
     option.setAttribute("selected", "");
     if (!select.isConnected) return;
-    select.dispatchEvent(new Event("input", { bubbles: true }));
-    select.dispatchEvent(new Event("change", { bubbles: true }));
+    fireTrusted(select, new Event("input", { bubbles: true }));
+    fireTrusted(select, new Event("change", { bubbles: true }));
   };
   global.addEventListener("click", (event) => {
     const target = event.target;
@@ -1326,16 +1327,27 @@
   define(global, "FormData", { value: FormData, writable: true, configurable: true });
 
   // ---- Activation au clic (HTML Standard §6.5) -----------------------------------------------------------------
-  // Contrôle activé par un clic sur `target` : lui-même, celui de son
-  // étiquette, ou le bouton qui le contient.
-  function activated(target) {
+  // What does something when clicked: a click acts on the nearest one around
+  // its target, and on no other (DOM Standard §2.9).
+  const ACTIVE = "input, button, label, a[href], area[href]";
+  function nearest(target) {
     const element = target.nodeType === 1 ? target : target.parentElement;
-    if (element === null || element === undefined) return null;
-    const found = element.closest("input, button, label");
-    if (found === null) return null;
-    const control = found.localName === "label" ? found.control : found;
-    if (control === null || control.hasAttribute("disabled")) return null;
-    return control;
+    return element ? element.closest(ACTIVE) : null;
+  }
+  // The label that a click on `target` activates: not when `target` is in a
+  // field of this label, which has the click already.
+  function labelOf(target) {
+    const found = nearest(target);
+    if (found === null || found.localName !== "label") return null;
+    const field = (target.nodeType === 1 ? target : target.parentElement).closest("select, textarea");
+    return field !== null && found.contains(field) ? null : found;
+  }
+  // Contrôle activé par un clic sur `target` : lui-même, ou le bouton qui le
+  // contient.
+  function activated(target) {
+    const control = nearest(target);
+    if (control === null || !["input", "button"].includes(control.localName)) return null;
+    return control.hasAttribute("disabled") ? null : control;
   }
   // Portée d'un groupe de boutons radio : le formulaire du bouton, à défaut
   // son arbre (le document, ou son arbre fantôme).
@@ -1357,8 +1369,8 @@
   // Un contrôle détaché du document n'annonce pas son changement.
   const changed = (control) => {
     if (!control.isConnected) return;
-    control.dispatchEvent(new Event("input", { bubbles: true }));
-    control.dispatchEvent(new Event("change", { bubbles: true }));
+    fireTrusted(control, new Event("input", { bubbles: true, composed: true }));
+    fireTrusted(control, new Event("change", { bubbles: true }));
   };
   return {
     // Entrée dans un champ de texte : soumission implicite du formulaire,
@@ -1396,7 +1408,7 @@
     // devient `value`.
     wrote(control, value) {
       control.textContent = value;
-      control.dispatchEvent(new Event("input", { bubbles: true }));
+      fireTrusted(control, new Event("input", { bubbles: true, composed: true }));
     },
     // Avant `click` : une case ou un bouton radio change d'état tout de
     // suite, les écouteurs voient donc le nouvel état.
@@ -1406,9 +1418,11 @@
     // an ancestor of it.
     isActivation(event, target) {
       if (!(event instanceof MouseEvent) || event.type !== "click") return false;
-      return event.bubbles || (target.nodeType === 1 && target.matches("input, button, label"));
+      return event.bubbles || (target.nodeType === 1 && target.matches(ACTIVE));
     },
     before(target) {
+      const label = labelOf(target);
+      if (label !== null) return { label };
       const control = activated(target);
       if (control === null) return null;
       const type = control.localName === "input" ? inputType(control) : "";
@@ -1434,8 +1448,17 @@
     },
     // Après `click` : l'état est rétabli si l'action a été annulée ; sinon
     // `input` et `change` sont distribués, ou le formulaire est soumis.
-    after(state, prevented) {
+    // A label passes the click on to its control, which gets one of its own:
+    // `trusted` if this one comes from the user.
+    after(state, prevented, trusted) {
       if (state === null || state === undefined) return;
+      if (state.label !== undefined) {
+        const control = prevented ? null : state.label.control;
+        if (control === null || control.hasAttribute("disabled")) return;
+        if (trusted) clickAsBrowser(control);
+        else control.click();
+        return;
+      }
       const { control } = state;
       if (!state.plain) {
         if (prevented) {
