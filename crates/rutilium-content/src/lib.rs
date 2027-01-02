@@ -9794,6 +9794,28 @@ mod tests {
     }
 
     #[test]
+    fn the_computed_display_is_that_of_the_box_made() {
+        let mut p = page(
+            "<body><span id=a>x</span><span id=b style='float:left'>x</span>
+             <span id=c style='position:absolute;width:20px'>x</span>
+             <p style='display:flex'><span id=d>x</span><b id=e style='display:inline-flex'>x</b></p>
+             <p id=f style='display:inline-grid'></p><p id=g style='display:flow-root'></p>
+             <script>
+               const of = id => getComputedStyle(document.getElementById(id));
+               document.body.setAttribute('data-out', [...'abcdefg'].map(id => of(id).display)
+                 .concat(of('a').width, of('c').width).join('|'));
+             </script>",
+        );
+        p.run_scripts();
+        let doc = p.document();
+        let body = doc.find_html_element(doc.root(), "body").expect("body");
+        assert_eq!(
+            doc.element(body).and_then(|e| e.attr("data-out")),
+            Some("inline|block|block|block|flex|inline-grid|flow-root|auto|20px")
+        );
+    }
+
+    #[test]
     fn pseudo_element_backgrounds_are_requested() {
         let mut p = page(
             "<body><style>
