@@ -49,6 +49,7 @@ fn id_of(value: f64) -> Option<u64> {
 fn invalidate(vm: &mut Vm) {
     if let Some(h) = host(vm) {
         h.dirty = true;
+        super::geometry::forget_styles(h);
     }
 }
 

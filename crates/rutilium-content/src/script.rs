@@ -34,6 +34,7 @@ mod dom_ops;
 mod events;
 mod focus;
 pub(crate) use focus::{is_text_area, is_text_input};
+mod backgrounds;
 mod frames;
 mod geometry;
 mod lists;

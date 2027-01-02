@@ -20,12 +20,15 @@ use std::sync::Arc;
 
 use rutilium_dom::NodeId;
 
-use crate::background::BoxShadow;
+use crate::background::{BackgroundStyle, BgPosition, BgSize, BoxShadow};
+use crate::grid::{Breadth, Repeat, TrackEntry, TrackList, TrackSize};
 use crate::properties::{Declaration, Longhand, Side, parse_declarations};
 use crate::style::{
-    ComputedStyle, Context, Display, LineHeight, Size, Visibility, apply, copy_property,
+    ComputedStyle, Context, Display, LineHeight, Size, VerticalAlign, Visibility, apply,
+    copy_property,
 };
 use crate::stylesheet::Stylesheet;
+use crate::svg::{SvgPaint, SvgStyle};
 use crate::syntax::{Token, matching_close, split_top_level, tokenize, trim};
 use crate::transform::TransformFunction;
 use crate::values::Color;
@@ -462,6 +465,24 @@ impl std::fmt::Debug for Animator {
 fn all_longhands() -> Vec<Longhand> {
     let sides = [Side::Top, Side::Right, Side::Bottom, Side::Left];
     let mut all = vec![
+        Longhand::BackgroundPosition,
+        Longhand::BackgroundSize,
+        Longhand::MaskPosition,
+        Longhand::MaskSize,
+        Longhand::ObjectPosition,
+        Longhand::GridTemplateColumns,
+        Longhand::GridTemplateRows,
+        Longhand::LetterSpacing,
+        Longhand::WordSpacing,
+        Longhand::TextIndent,
+        Longhand::Fill,
+        Longhand::FillOpacity,
+        Longhand::Stroke,
+        Longhand::StrokeWidth,
+        Longhand::StrokeOpacity,
+        Longhand::StrokeMiterlimit,
+        Longhand::StrokeDasharray,
+        Longhand::StrokeDashoffset,
         Longhand::Color,
         Longhand::BackgroundColor,
         Longhand::StopColor,
@@ -926,6 +947,79 @@ fn interpolate(
                 None => discrete(out),
             }
         }
+        Longhand::LetterSpacing => {
+            out.letter_spacing = lerp(from.letter_spacing, to.letter_spacing, t);
+        }
+        Longhand::WordSpacing => out.word_spacing = lerp(from.word_spacing, to.word_spacing, t),
+        Longhand::VerticalAlign => {
+            let raise = |align: VerticalAlign| match align {
+                VerticalAlign::Baseline => Some(0.0),
+                VerticalAlign::Offset(raise) => Some(raise),
+                _ => None,
+            };
+            match (raise(from.vertical_align), raise(to.vertical_align)) {
+                (Some(a), Some(b)) => out.vertical_align = VerticalAlign::Offset(lerp(a, b, t)),
+                _ => discrete(out),
+            }
+        }
+        Longhand::TextIndent => match size(from.text_indent, to.text_indent) {
+            Some(value) => out.text_indent = value,
+            None => discrete(out),
+        },
+        Longhand::ObjectPosition => {
+            match lerp_position(from.object_position, to.object_position, t) {
+                Some(value) => out.object_position = value,
+                None => discrete(out),
+            }
+        }
+        Longhand::GridTemplateColumns => {
+            match lerp_tracks(&from.grid_template_columns, &to.grid_template_columns, t) {
+                Some(tracks) => out.grid_template_columns = Arc::new(tracks),
+                None => discrete(out),
+            }
+        }
+        Longhand::GridTemplateRows => {
+            match lerp_tracks(&from.grid_template_rows, &to.grid_template_rows, t) {
+                Some(tracks) => out.grid_template_rows = Arc::new(tracks),
+                None => discrete(out),
+            }
+        }
+        Longhand::BackgroundPosition | Longhand::BackgroundSize => {
+            match lerp_layers(
+                property,
+                from.background.as_deref(),
+                to.background.as_deref(),
+                t,
+            ) {
+                Some(layers) => {
+                    layers.write(Arc::make_mut(out.background.get_or_insert_default()));
+                }
+                None => discrete(out),
+            }
+        }
+        Longhand::MaskPosition | Longhand::MaskSize => {
+            match lerp_layers(property, from.mask.as_deref(), to.mask.as_deref(), t) {
+                Some(layers) => {
+                    layers.write(Arc::make_mut(out.mask.get_or_insert_default()));
+                }
+                None => discrete(out),
+            }
+        }
+        Longhand::Fill
+        | Longhand::Stroke
+        | Longhand::FillOpacity
+        | Longhand::StrokeOpacity
+        | Longhand::StrokeWidth
+        | Longhand::StrokeMiterlimit
+        | Longhand::StrokeDasharray
+        | Longhand::StrokeDashoffset => {
+            let mut svg = (*out.svg).clone();
+            if lerp_svg(property, from, to, t, &mut svg) {
+                out.svg = Arc::new(svg);
+            } else {
+                discrete(out);
+            }
+        }
         // The box shows until the end, or from the start (CSS Display 4).
         Longhand::Display if t > 0.0 && t < 1.0 => {
             discrete(out);
@@ -952,32 +1046,221 @@ fn is_still(property: Longhand) -> bool {
 /// True if `property` goes from `from` to `to` without a transition: no value
 /// stands between the two.
 fn is_discrete(property: Longhand, from: &ComputedStyle, to: &ComputedStyle) -> bool {
-    // LIMIT: these have values in between, which are not computed. They change
-    // halfway, and the page gets the events that it waits for.
-    let unknown = matches!(
+    !interpolate(property, from, to, 0.25, &mut from.clone())
+}
+
+/// The color that `paint` draws with, if it is a plain one.
+fn plain_color(paint: &SvgPaint, style: &ComputedStyle) -> Option<Color> {
+    match paint {
+        SvgPaint::Color(color) => Some(*color),
+        SvgPaint::CurrentColor => Some(style.color),
+        SvgPaint::None | SvgPaint::Server(..) => None,
+    }
+}
+
+/// Writes into `out` the value of an SVG `property` between two styles; false
+/// if there is none.
+fn lerp_svg(
+    property: Longhand,
+    from: &ComputedStyle,
+    to: &ComputedStyle,
+    t: f32,
+    out: &mut SvgStyle,
+) -> bool {
+    let (a, b) = (&from.svg, &to.svg);
+    let paint = |a: &SvgPaint, b: &SvgPaint| {
+        let (a, b) = (plain_color(a, from)?, plain_color(b, to)?);
+        Some(SvgPaint::Color(lerp_color(a, b, t)))
+    };
+    match property {
+        Longhand::Fill => match paint(&a.fill, &b.fill) {
+            Some(paint) => out.fill = paint,
+            None => return false,
+        },
+        Longhand::Stroke => match paint(&a.stroke, &b.stroke) {
+            Some(paint) => out.stroke = paint,
+            None => return false,
+        },
+        Longhand::FillOpacity => {
+            out.fill_opacity = lerp(a.fill_opacity, b.fill_opacity, t).clamp(0.0, 1.0);
+        }
+        Longhand::StrokeOpacity => {
+            out.stroke_opacity = lerp(a.stroke_opacity, b.stroke_opacity, t).clamp(0.0, 1.0);
+        }
+        Longhand::StrokeWidth => {
+            out.stroke_width = lerp(a.stroke_width, b.stroke_width, t).max(0.0);
+        }
+        Longhand::StrokeMiterlimit => {
+            out.miter_limit = lerp(a.miter_limit, b.miter_limit, t).max(0.0);
+        }
+        Longhand::StrokeDashoffset => out.dash_offset = lerp(a.dash_offset, b.dash_offset, t),
+        Longhand::StrokeDasharray => {
+            // The two lists are repeated up to a common length.
+            let Some(length) = common_length(a.dash_array.len(), b.dash_array.len()) else {
+                return false;
+            };
+            out.dash_array = (a.dash_array.iter().cycle())
+                .zip(b.dash_array.iter().cycle())
+                .take(length)
+                .map(|(a, b)| lerp(*a, *b, t).max(0.0))
+                .collect();
+        }
+        _ => return false,
+    }
+    true
+}
+
+/// The least common multiple of the lengths of two lists that repeat; none if
+/// one is empty or if it is too large.
+fn common_length(a: usize, b: usize) -> Option<usize> {
+    const LONGEST: usize = 1024;
+    (1..=b)
+        .map(|n| n.saturating_mul(a))
+        .find(|length| *length > 0 && length % b == 0)
+        .filter(|length| *length <= LONGEST)
+}
+
+/// A position along an axis as a share of the room left and a length.
+fn position_parts(position: BgPosition<Size>) -> Option<(f32, Size)> {
+    let offset = position.offset.unwrap_or(Size::Px(0.0));
+    if position.from_end {
+        let opposite = lerp_size(Size::Px(0.0), offset, -1.0)?;
+        Some((position.percent, opposite))
+    } else {
+        Some((position.percent, offset))
+    }
+}
+
+type Position = (BgPosition<Size>, BgPosition<Size>);
+
+fn lerp_position(a: Position, b: Position, t: f32) -> Option<Position> {
+    let axis = |a: BgPosition<Size>, b: BgPosition<Size>| {
+        let given = a.offset.is_some() || b.offset.is_some();
+        let ((a, from), (b, to)) = (position_parts(a)?, position_parts(b)?);
+        let offset = lerp_size(from, to, t)?;
+        Some(BgPosition {
+            percent: lerp(a, b, t),
+            offset: given.then_some(offset),
+            from_end: false,
+        })
+    };
+    Some((axis(a.0, b.0)?, axis(a.1, b.1)?))
+}
+
+/// The positions or the sizes of the layers of a background or of a mask.
+enum Layers {
+    Positions(Vec<Position>),
+    Sizes(Vec<BgSize<Size>>),
+}
+
+impl Layers {
+    fn write(self, style: &mut BackgroundStyle) {
+        match self {
+            Self::Positions(positions) => style.positions = positions,
+            Self::Sizes(sizes) => style.sizes = sizes,
+        }
+    }
+}
+
+/// The positions or the sizes, as `property` says, between those of `a` and of
+/// `b`, whose lists are repeated up to a common length.
+fn lerp_layers(
+    property: Longhand,
+    a: Option<&BackgroundStyle>,
+    b: Option<&BackgroundStyle>,
+    t: f32,
+) -> Option<Layers> {
+    // An empty list stands for the initial value.
+    fn listed<'a, T>(list: Option<&'a Vec<T>>, initial: &'a [T]) -> &'a [T] {
+        list.filter(|list| !list.is_empty())
+            .map_or(initial, Vec::as_slice)
+    }
+    if matches!(
         property,
-        Longhand::BackgroundImage
-            | Longhand::BackgroundPosition
-            | Longhand::BackgroundSize
-            | Longhand::MaskImage
-            | Longhand::MaskPosition
-            | Longhand::MaskSize
-            | Longhand::ObjectPosition
-            | Longhand::GridTemplateColumns
-            | Longhand::GridTemplateRows
-            | Longhand::LetterSpacing
-            | Longhand::WordSpacing
-            | Longhand::TextIndent
-            | Longhand::Fill
-            | Longhand::FillOpacity
-            | Longhand::Stroke
-            | Longhand::StrokeWidth
-            | Longhand::StrokeOpacity
-            | Longhand::StrokeMiterlimit
-            | Longhand::StrokeDasharray
-            | Longhand::StrokeDashoffset
-    );
-    !unknown && !interpolate(property, from, to, 0.25, &mut from.clone())
+        Longhand::BackgroundPosition | Longhand::MaskPosition
+    ) {
+        const START: BgPosition<Size> = BgPosition {
+            percent: 0.0,
+            offset: None,
+            from_end: false,
+        };
+        let a = listed(a.map(|a| &a.positions), &[(START, START)]);
+        let b = listed(b.map(|b| &b.positions), &[(START, START)]);
+        let length = common_length(a.len(), b.len())?;
+        (a.iter().cycle())
+            .zip(b.iter().cycle())
+            .take(length)
+            .map(|(a, b)| lerp_position(*a, *b, t))
+            .collect::<Option<_>>()
+            .map(Layers::Positions)
+    } else {
+        let initial = [BgSize::Explicit(None, None)];
+        let a = listed(a.map(|a| &a.sizes), &initial);
+        let b = listed(b.map(|b| &b.sizes), &initial);
+        let length = common_length(a.len(), b.len())?;
+        let axis = |a: Option<Size>, b: Option<Size>| match (a, b) {
+            (None, None) => Some(None),
+            (Some(a), Some(b)) => lerp_size(a, b, t).map(|size| match size {
+                Size::Px(length) => Some(Size::Px(length.max(0.0))),
+                other => Some(other),
+            }),
+            _ => None,
+        };
+        (a.iter().cycle())
+            .zip(b.iter().cycle())
+            .take(length)
+            .map(|(a, b)| match (a, b) {
+                (BgSize::Explicit(aw, ah), BgSize::Explicit(bw, bh)) => {
+                    Some(BgSize::Explicit(axis(*aw, *bw)?, axis(*ah, *bh)?))
+                }
+                _ => (a == b).then_some(*a),
+            })
+            .collect::<Option<_>>()
+            .map(Layers::Sizes)
+    }
+}
+
+/// The tracks of a grid between `a` and `b`; none if the lists do not hold the
+/// same number of tracks, or repeat them to fill the container.
+fn lerp_tracks(a: &TrackList<Size>, b: &TrackList<Size>, t: f32) -> Option<TrackList<Size>> {
+    let breadth = |a: Breadth<Size>, b: Breadth<Size>| match (a, b) {
+        (Breadth::Length(a), Breadth::Length(b)) => Some(Breadth::Length(lerp_size(a, b, t)?)),
+        (Breadth::Fr(a), Breadth::Fr(b)) => Some(Breadth::Fr(lerp(a, b, t).max(0.0))),
+        (Breadth::FitContent(a), Breadth::FitContent(b)) => {
+            Some(Breadth::FitContent(lerp_size(a, b, t)?))
+        }
+        // The track changes halfway; the others do not wait for it.
+        _ => Some(if t < 0.5 { a } else { b }),
+    };
+    let track = |a: &TrackSize<Size>, b: &TrackSize<Size>| {
+        Some(TrackSize {
+            min: breadth(a.min, b.min)?,
+            max: breadth(a.max, b.max)?,
+        })
+    };
+    if a.entries.is_empty() || a.entries.len() != b.entries.len() {
+        return None;
+    }
+    let entries = a.entries.iter().zip(&b.entries).map(|(x, y)| match (x, y) {
+        (TrackEntry::Track(x), TrackEntry::Track(y)) => Some(TrackEntry::Track(track(x, y)?)),
+        (TrackEntry::Names(x), TrackEntry::Names(y)) => {
+            Some(TrackEntry::Names(if t < 0.5 { x } else { y }.clone()))
+        }
+        (
+            TrackEntry::Repeat(Repeat::Count(x), own),
+            TrackEntry::Repeat(Repeat::Count(y), other),
+        ) if x == y && own.len() == other.len() => {
+            let tracks = own.iter().zip(other).map(|(x, y)| track(x, y));
+            Some(TrackEntry::Repeat(
+                Repeat::Count(*x),
+                tracks.collect::<Option<_>>()?,
+            ))
+        }
+        _ => None,
+    });
+    Some(TrackList {
+        entries: entries.collect::<Option<_>>()?,
+    })
 }
 
 /// Shadows between those of `a` and of `b`, each with the colour of its text;
@@ -2205,6 +2488,56 @@ mod tests {
             !animator.needs_frames(),
             "une animation en pause ne demande pas d'images"
         );
+    }
+
+    #[test]
+    fn tracks_backgrounds_and_strokes_have_values_in_between() {
+        let style = |css: &str| {
+            let doc = rutilium_html::parse_document(&format!("<div style='{css}'>"));
+            let viewport = crate::Viewport {
+                width: 800.0,
+                height: 600.0,
+            };
+            let styles = crate::compute_styles(&doc, &[], viewport);
+            let div = doc.find_html_element(doc.root(), "div").expect("div");
+            styles.get(div).expect("style").clone()
+        };
+        let between = |property, from: &str, to: &str| {
+            let (from, to) = (style(from), style(to));
+            let mut out = (*to).clone();
+            assert!(!is_discrete(property, &from, &to));
+            assert!(interpolate(property, &from, &to, 0.25, &mut out));
+            out
+        };
+        let rows = between(
+            Longhand::GridTemplateRows,
+            "grid-template-rows:0fr 10px",
+            "grid-template-rows:1fr 50px",
+        );
+        let expected = style("grid-template-rows:.25fr 20px");
+        assert_eq!(rows.grid_template_rows, expected.grid_template_rows);
+        let image = "background-image:linear-gradient(red,blue);background-position:";
+        let position = between(
+            Longhand::BackgroundPosition,
+            &format!("{image}0px 0%"),
+            &format!("{image}20px 100%"),
+        );
+        let expected = style(&format!("{image}5px 25%"));
+        let positions = |style: &ComputedStyle| style.background.as_ref().map(|b| b.positions[0].0);
+        assert_eq!(positions(&position), positions(&expected));
+        let dash = between(
+            Longhand::StrokeDashoffset,
+            "stroke-dashoffset:100",
+            "stroke-dashoffset:0",
+        );
+        assert!((dash.svg.dash_offset - 75.0).abs() < 0.01);
+        // Lists of tracks of different lengths have nothing in between.
+        let (one, two) = ("grid-template-rows:1px", "grid-template-rows:1px 2px");
+        assert!(is_discrete(
+            Longhand::GridTemplateRows,
+            &style(one),
+            &style(two)
+        ));
     }
 
     #[test]
