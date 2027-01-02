@@ -2337,7 +2337,9 @@ fn element_click(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
     // Comme un clic de l'utilisateur : la case se coche, le bouton envoie.
     // Mais l'événement vient d'un script : il n'est pas « de confiance ».
-    activate(vm, node, None, false);
+    if !activate(vm, node, None, false) {
+        follow_link(vm, node)?;
+    }
     Ok(Value::Undefined)
 }
 
@@ -3183,6 +3185,8 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("decodeBytes", 4, decode_bytes)),
         Value::Object(vm.new_function("callerWindow", 0, caller_window)),
         Value::Object(vm.new_function("foreign", 4, frames::foreign)),
+        Value::Object(vm.new_function("scrollToFragment", 0, geometry::scroll_to_fragment)),
+        Value::Object(vm.new_function("scrollWindow", 2, geometry::window_scroll_to)),
     ];
     let hooks = vm.call(&prelude, &Value::Undefined, &helpers)?;
     vm.add_root(hooks.clone());
@@ -3864,6 +3868,25 @@ impl ScriptEngine {
                 report(vm, &thrown);
             }
         });
+    }
+
+    /// Goes to `url`, an address of this document that names an element of it:
+    /// see [`same_document`].
+    pub(crate) fn go_to_fragment(&mut self, doc: &mut Document, url: &Url) {
+        self.run(doc, |vm| {
+            if let Err(thrown) = to_fragment(vm, url, false) {
+                report(vm, &thrown);
+            }
+        });
+    }
+
+    /// Scrolls to the element that the address of the page names, if it is
+    /// there.
+    pub(crate) fn scroll_to_fragment(&mut self, doc: &mut Document) -> bool {
+        self.run(doc, |vm| {
+            geometry::scroll_to_fragment(vm, &Value::Undefined, &[])
+                .is_ok_and(|found| found == Value::Bool(true))
+        })
     }
 
     /// Clic sur `node` : comportement d'activation (case cochée, bouton de
@@ -4797,6 +4820,11 @@ fn navigate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                     frames::go(vm, target, url);
                     return Ok(Value::Undefined);
                 }
+                "assign" | "replace" if same_document(&h.url, &url) => {
+                    let replace = &*kind == "replace";
+                    to_fragment(vm, &url, replace)?;
+                    return Ok(Value::Undefined);
+                }
                 _ => crate::Navigation::Load {
                     url,
                     replace: &*kind == "replace",
@@ -4809,6 +4837,68 @@ fn navigate(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         h.navigations.push(request);
     }
     Ok(Value::Undefined)
+}
+
+/// True if going from `current` to `url` only changes the fragment: the
+/// document stays.
+pub(crate) fn same_document(current: &Url, url: &Url) -> bool {
+    let without = |url: &Url| {
+        let mut url = url.clone();
+        url.set_fragment(None);
+        url
+    };
+    url.fragment().is_some() && without(current) == without(url)
+}
+
+/// Goes to `url`, which [`same_document`] has accepted.
+fn to_fragment(vm: &mut Vm, url: &Url, replace: bool) -> JsResult {
+    let Some(hooks) = host(vm).and_then(|h| h.hooks.clone()) else {
+        return Ok(Value::Undefined);
+    };
+    let go = vm.get(&hooks, "toFragment")?;
+    vm.call(
+        &go,
+        &hooks,
+        &[Value::string(url.as_str()), Value::Bool(replace)],
+    )
+}
+
+/// Follows the link that holds `node`, for a click that a script made: the
+/// embedder follows those of the user.
+fn follow_link(vm: &mut Vm, node: NodeId) -> JsResult<()> {
+    let Some(h) = host(vm) else { return Ok(()) };
+    let link = std::iter::once(node)
+        .chain(h.doc.ancestors(node))
+        .find(|node| h.doc.element(*node).is_some_and(|e| e.is_html("a")))
+        .and_then(|link| h.doc.element(link));
+    let Some((link, href)) = link.and_then(|link| Some((link, link.attr("href")?))) else {
+        return Ok(());
+    };
+    // LIMIT: a file to save is not saved, nor a page opened in another tab.
+    let elsewhere = link
+        .attr("target")
+        .is_some_and(|target| target.eq_ignore_ascii_case("_blank"));
+    if link.attr("download").is_some() || elsewhere {
+        return Ok(());
+    }
+    let base = document_base(&h.doc, &h.url);
+    let Ok(url) = Url::parse(&base)
+        .unwrap_or_else(|_| h.url.clone())
+        .join(href)
+    else {
+        return Ok(());
+    };
+    if !matches!(url.scheme(), "http" | "https" | "file") {
+        return Ok(());
+    }
+    let target = Value::string(link.attr("target").unwrap_or_default());
+    let request = [
+        Value::string("assign"),
+        Value::string(url.as_str()),
+        Value::Undefined,
+        target,
+    ];
+    navigate(vm, &Value::Undefined, &request).map(|_| ())
 }
 
 // ---- URL -------------------------------------------------------------------------

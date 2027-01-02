@@ -1821,6 +1821,9 @@ pub struct Page {
     /// The scripts of the document ran, and the window has not fired `load`
     /// yet.
     load_waits: bool,
+    /// The element that the address names is still to be brought into view;
+    /// where the window was scrolled for it, if it was.
+    reveal: Option<Option<(f32, f32)>>,
     /// Number of the sheet each `<link>` last heard of, by `load` or `error`.
     sheets_told: HashMap<NodeId, u64>,
     /// `<link rel=preload>` elements already told `load`, with the address
@@ -2400,6 +2403,7 @@ impl Page {
             }
         }
         let fonts = collect_fonts(&sheets, &base, Vec::new());
+        let names_a_place = url.fragment().is_some_and(|name| !name.is_empty());
         Self {
             url,
             base,
@@ -2449,6 +2453,7 @@ impl Page {
             next_node_sweep: NODE_SWEEP_MIN,
             link_events: Vec::new(),
             load_waits: false,
+            reveal: names_a_place.then_some(None),
             sheets_told: HashMap::new(),
             preloads_told: std::collections::HashSet::new(),
             preloads_scanned: None,
@@ -3438,7 +3443,10 @@ impl Page {
     /// page qui n'a aucun script.
     fn ensure_engine(&mut self) {
         if self.engine.is_none() {
-            self.engine = Some(self.new_engine());
+            let mut engine = self.new_engine();
+            engine.set_viewport(self.viewport.width, self.viewport.height);
+            engine.set_layout_env(self.layout_env());
+            self.engine = Some(engine);
         }
     }
 
@@ -4633,7 +4641,21 @@ impl Page {
         if engine.take_dirty() {
             self.dom_changed();
         }
-        if prevented { None } else { link }
+        if prevented {
+            return None;
+        }
+        let link = link?;
+        if !script::same_document(&self.url, &link) {
+            return Some(link);
+        }
+        // The link leads to another place of this page.
+        let engine = self.engine.as_mut()?;
+        engine.go_to_fragment(&mut self.doc, &link);
+        self.reveal = None;
+        if engine.take_dirty() {
+            self.dom_changed();
+        }
+        None
     }
 
     /// Titre du document (contenu de `<title>`, blancs normalisés).
@@ -4791,7 +4813,33 @@ impl Page {
         // La sélection aussi : ses points sont ceux de la page.
         self.refresh_selection();
         self.paint_find();
+        self.reveal_fragment();
         true
+    }
+
+    /// Scrolls to the element that the address names, while the page loads and
+    /// what comes moves it, unless the page was scrolled since.
+    fn reveal_fragment(&mut self) {
+        // The scripts still to run come with their own engine.
+        let (Some(last), true) = (self.reveal, self.scripts.is_empty()) else {
+            return;
+        };
+        if last.is_some_and(|last| last != self.scroll_offset()) {
+            self.reveal = None;
+            return;
+        }
+        self.ensure_engine();
+        let env = self.layout_env();
+        if let Some(engine) = self.engine.as_mut() {
+            engine.set_viewport(self.viewport.width, self.viewport.height);
+            engine.set_layout_env(env);
+            if engine.scroll_to_fragment(&mut self.doc) {
+                self.reveal = Some(Some(self.scroll_offset()));
+            }
+        }
+        if !self.load_waits && !self.load_is_held() {
+            self.reveal = None;
+        }
     }
 
     /// Rend les éléments `<svg>` de `roots` à la taille de leur boîte de

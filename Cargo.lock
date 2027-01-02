@@ -3353,6 +3353,7 @@ dependencies = [
  "getrandom 0.3.4",
  "hmac",
  "image",
+ "percent-encoding",
  "rutilium-bindings",
  "rutilium-compositor",
  "rutilium-dom",

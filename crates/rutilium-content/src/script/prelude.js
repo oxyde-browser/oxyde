@@ -15,6 +15,8 @@
 //                                   number of its browsing context (see `frames.rs`) ;
 //   decodeBytes(nom, octets, strict) -> texte décodé (`octets` : une chaîne, un
 //                                   caractère par octet), ou null si `strict` et invalide.
+//   scrollToFragment()           -> scrolls to the element that the address names ;
+//   scrollWindow(x, y)           -> scrolls the window there.
 // Elle rend les fonctions que le moteur appelle en retour (`traverse`, `key`).
 // Les composants sont, dans l'ordre : href, protocol, username, password,
 // host, hostname, port, pathname, search, hash, origin.
@@ -23,7 +25,7 @@
 // les `MessagePort`, et rend un `Blob` tel quel au lieu de le copier ; `matchMedia` ne comprend
 // que les largeurs, les hauteurs et `prefers-color-scheme`.
 (function (parseUrl, changeUrl, observe, disconnect, takeRecords, locationHref, navigate, focusedElement, randomBytes,
-  fireTrusted, encodingName, decodeBytes, callerWindow, foreign) {
+  fireTrusted, encodingName, decodeBytes, callerWindow, foreign, scrollToFragment, scrollWindow) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -1389,11 +1391,30 @@
     const before = locationHref();
     const parts = changeUrl(before, HASH, String(value));
     if (parts === null || parts[HREF] === before) return;
-    sessionEntries.length = position + 1;
-    sessionEntries.push({ state: null, url: parts[HREF] });
-    position++;
-    navigate("pushState", parts[HREF]);
-    fireLater(new global.HashChangeEvent("hashchange", { oldURL: before, newURL: parts[HREF] }));
+    toFragment(parts[HREF], false);
+  }
+  // The place of the window goes with the entry that is left.
+  const keepPlace = () => {
+    sessionEntries[position].place = [global.scrollX, global.scrollY];
+  };
+  // Goes to `href`, an address of this document that differs by its fragment at
+  // most: no page is loaded, the window scrolls to the element it names.
+  function toFragment(href, replace) {
+    const before = locationHref();
+    if (href !== before) {
+      const entry = { state: null, url: href };
+      if (replace) {
+        sessionEntries[position] = entry;
+      } else {
+        keepPlace();
+        sessionEntries.length = position + 1;
+        sessionEntries.push(entry);
+        position++;
+      }
+      navigate(replace ? "replaceState" : "pushState", href);
+      fireLater(new global.HashChangeEvent("hashchange", { oldURL: before, newURL: href }));
+    }
+    scrollToFragment();
   }
   const locationObject = {
     assign(url) { navigate("assign", String(url)); },
@@ -1457,6 +1478,7 @@
     if (replace) {
       sessionEntries[position] = entry;
     } else {
+      keepPlace();
       sessionEntries.length = position + 1;
       sessionEntries.push(entry);
       position++;
@@ -2661,10 +2683,17 @@
     },
     // L'embarqueur a parcouru l'historique de `delta` entrées sans quitter
     // ce document : `popstate`, et `hashchange` si seul le fragment change.
+    toFragment,
     traverse(delta, before) {
+      keepPlace();
       position = Math.min(Math.max(position + delta, 0), sessionEntries.length - 1);
       const after = locationHref();
       global.dispatchEvent(new global.PopStateEvent("popstate", { state: sessionEntries[position].state }));
+      if (historyObject.scrollRestoration !== "manual") {
+        const place = sessionEntries[position].place;
+        if (place !== undefined) scrollWindow(...place);
+        else if (locationHref().includes("#")) scrollToFragment();
+      }
       const strip = (href) => href.replace(/#.*$/, "");
       if (before !== after && strip(before) === strip(after)) {
         global.dispatchEvent(new global.HashChangeEvent("hashchange", { oldURL: before, newURL: after }));
