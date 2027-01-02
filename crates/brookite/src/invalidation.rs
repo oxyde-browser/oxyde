@@ -678,6 +678,12 @@ impl Stale {
         self.nodes.get(node.index()).copied().unwrap_or(true)
     }
 
+    /// The elements to look up again.
+    pub(crate) fn nodes<'a>(&'a self, doc: &'a Document) -> impl Iterator<Item = NodeId> + 'a {
+        let marked = self.nodes.iter().enumerate().filter(|(_, stale)| **stale);
+        marked.filter_map(|(index, _)| doc.id_from_index(index))
+    }
+
     pub(crate) fn insert(&mut self, node: NodeId) {
         if let Some(slot) = self.nodes.get_mut(node.index()) {
             *slot = true;

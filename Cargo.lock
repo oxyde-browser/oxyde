@@ -3389,6 +3389,7 @@ dependencies = [
  "brookite",
  "pollster",
  "rutilium-paint",
+ "skrifa",
  "thiserror 2.0.21",
  "vello",
 ]

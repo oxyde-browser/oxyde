@@ -4,13 +4,18 @@
 //! wgpu. C'est le pendant de la chaîne Skia → Dawn/ANGLE de Chromium ; sous
 //! Windows, wgpu s'appuie sur Direct3D 12.
 
+mod culling;
+
+use std::sync::{Arc, Mutex, PoisonError};
+
 use brookite::Color;
+use culling::{Culling, SHAPE};
 use rutilium_paint::{DisplayItem, DisplayList, Radii, outline};
-use vello::kurbo::{Affine, Cap, Join, Rect, Stroke};
+use vello::kurbo::{Affine, Cap, Join, Rect, Shape as _, Stroke, Vec2};
 use vello::peniko::{self, Fill};
 use vello::util::{RenderContext, RenderSurface};
 use vello::wgpu::{self, CurrentSurfaceTexture, SurfaceTarget};
-use vello::{AaConfig, Glyph, RenderParams, Renderer, RendererOptions, Scene};
+use vello::{AaConfig, RenderParams, Renderer, RendererOptions, Scene};
 
 /// Erreur du rendu GPU.
 #[derive(Debug, thiserror::Error)]
@@ -52,6 +57,8 @@ pub struct Gpu {
     /// Étapes de calcul de Vello faites par le processeur : voir
     /// [`Gpu::reproducible`].
     cpu_stages: bool,
+    /// Last error of the graphics card that no call returned.
+    fault: Arc<Mutex<Option<String>>>,
 }
 
 impl std::fmt::Debug for Gpu {
@@ -87,6 +94,7 @@ impl Gpu {
             context: RenderContext::new(),
             renderers: Vec::new(),
             cpu_stages: false,
+            fault: Arc::default(),
         }
     }
 
@@ -135,6 +143,14 @@ impl Gpu {
         let slot = self.renderers.get_mut(dev_id).ok_or_else(unknown)?;
         if slot.is_none() {
             let device = &self.context.devices.get(dev_id).ok_or_else(unknown)?.device;
+            // By default such an error stops the browser, though it only
+            // spoils one picture: what a page asks for may cause it.
+            let fault = Arc::clone(&self.fault);
+            device.on_uncaptured_error(Arc::new(move |error: wgpu::Error| {
+                eprintln!("graphics card: {error}");
+                let mut last = fault.lock().unwrap_or_else(PoisonError::into_inner);
+                *last = Some(error.to_string());
+            }));
             *slot = Some(
                 Renderer::new(device, renderer_options(self.cpu_stages))
                     .map_err(|e| GpuError::Init(e.to_string()))?,
@@ -168,6 +184,7 @@ impl Gpu {
         let dev_id = pollster::block_on(self.context.device(None))
             .ok_or_else(|| GpuError::Init("aucune carte graphique compatible".to_owned()))?;
         self.ensure_renderer(dev_id)?;
+        self.take_fault();
         let handle = self
             .context
             .devices
@@ -209,6 +226,9 @@ impl Gpu {
                 },
             )
             .map_err(|e| GpuError::Render(e.to_string()))?;
+        if let Some(fault) = self.take_fault() {
+            return Err(GpuError::Render(fault));
+        }
 
         // wgpu impose un pas de ligne multiple de 256 octets pour les copies.
         // Pas de débordement : width <= 8192, donc row_bytes <= 32768.
@@ -266,6 +286,11 @@ impl Gpu {
         drop(mapped);
         buffer.unmap();
         Ok(pixels)
+    }
+
+    fn take_fault(&self) -> Option<String> {
+        let mut last = self.fault.lock().unwrap_or_else(PoisonError::into_inner);
+        last.take()
     }
 
     /// Redimensionne la surface (sans effet si une dimension est nulle).
@@ -366,49 +391,63 @@ pub fn pop_clip(scene: &mut Scene) {
 /// Ajoute `list` à `scene`, transformée par `transform` (défilement, échelle
 /// de l'écran, position dans la fenêtre).
 pub fn append_display_list(scene: &mut Scene, list: &DisplayList, transform: Affine) {
-    append_scrolled(scene, list, transform, &|_| (0.0, 0.0));
+    // The caller only gives what the window shows.
+    let all = rutilium_paint::Rect {
+        x: -1e9,
+        y: -1e9,
+        w: 2e9,
+        h: 2e9,
+    };
+    append_scrolled(scene, list, transform, all, &|_| (0.0, 0.0));
 }
 
 /// Comme [`append_display_list`], le contenu de chaque zone défilante étant
 /// décalé de `scroll(identifiant)` ; l'identifiant
 /// [`rutilium_paint::ROOT_SCROLLER`] désigne le défilement de la fenêtre, dont
-/// `transform` tient déjà compte.
+/// `transform` tient déjà compte. What falls outside `window`, in device
+/// pixels, is left out, and so is what the graphics card could not hold.
 pub fn append_scrolled(
     scene: &mut Scene,
     list: &DisplayList,
     transform: Affine,
+    window: rutilium_paint::Rect,
     scroll: &dyn Fn(u32) -> (f32, f32),
 ) {
-    let mut clip_depth = 0usize;
     // Transformations en cours : celle de la liste, puis les groupes ouverts.
     let mut transform = transform;
     let mut outer_transforms: Vec<Affine> = Vec::new();
+    let mut view = Culling::new(plain(window), transform);
     for item in &list.items {
         match item {
             DisplayItem::PushTransform { matrix } => {
                 outer_transforms.push(transform);
                 transform *= Affine::new(matrix.map(f64::from));
+                view.place(transform);
             }
             DisplayItem::PopTransform => {
                 // Une liste mal formée ne ferme pas un groupe qu'elle n'a pas ouvert.
                 if let Some(outer) = outer_transforms.pop() {
                     transform = outer;
+                    view.place(transform);
                 }
             }
             DisplayItem::PushScroll { id } => {
                 let (x, y) = scroll(*id);
                 outer_transforms.push(transform);
                 transform *= Affine::translate((-f64::from(x), -f64::from(y)));
+                view.place(transform);
             }
             DisplayItem::PushSticky(sticky) => {
                 let (x, y) = sticky.offset(scroll(sticky.scroller));
                 outer_transforms.push(transform);
                 transform *= Affine::translate((f64::from(x), f64::from(y)));
+                view.place(transform);
             }
             DisplayItem::PushFixed => {
                 let (x, y) = scroll(rutilium_paint::ROOT_SCROLLER);
                 outer_transforms.push(transform);
                 transform *= Affine::translate((f64::from(x), f64::from(y)));
+                view.place(transform);
             }
             // The place of a frame that nobody filled stays empty.
             DisplayItem::Frame { .. } => {}
@@ -450,13 +489,15 @@ pub fn append_scrolled(
                         b: 0,
                         a: 110,
                     };
-                    scene.fill(
-                        Fill::NonZero,
-                        transform,
-                        to_peniko(color),
-                        None,
-                        &outline(rect, (rect.w.min(rect.h) / 2.0).into()),
-                    );
+                    if view.shows(plain(rect), SHAPE) {
+                        scene.fill(
+                            Fill::NonZero,
+                            transform,
+                            to_peniko(color),
+                            None,
+                            &outline(rect, (rect.w.min(rect.h) / 2.0).into()),
+                        );
+                    }
                 }
             }
             DisplayItem::Rect {
@@ -464,6 +505,9 @@ pub fn append_scrolled(
                 color,
                 radius,
             } => {
+                if !view.shows(plain(*rect), SHAPE) {
+                    continue;
+                }
                 scene.fill(
                     Fill::NonZero,
                     transform,
@@ -478,6 +522,9 @@ pub fn append_scrolled(
                 width,
                 radius,
             } => {
+                if !view.shows(plain(*rect), 2 * SHAPE) {
+                    continue;
+                }
                 // A ring filled between the outer edge and the inner edge:
                 // a centred stroke would round the outer corners of a
                 // border that has no radius.
@@ -485,6 +532,10 @@ pub fn append_scrolled(
                 scene.fill(Fill::EvenOdd, transform, to_peniko(*color), None, &ring);
             }
             DisplayItem::Glyphs(run) => {
+                let glyphs = view.glyphs(run);
+                if glyphs.is_empty() {
+                    continue;
+                }
                 let glyph_transform = run
                     .skew
                     .map(|angle| Affine::skew(f64::from(angle.to_radians().tan()), 0.0));
@@ -496,14 +547,7 @@ pub fn append_scrolled(
                     .glyph_transform(glyph_transform)
                     .font_size(run.size)
                     .normalized_coords(&run.coords)
-                    .draw(
-                        Fill::NonZero,
-                        run.glyphs.iter().map(|g| Glyph {
-                            id: g.id,
-                            x: g.x,
-                            y: g.y,
-                        }),
-                    );
+                    .draw(Fill::NonZero, glyphs.into_iter());
             }
             DisplayItem::Path {
                 path,
@@ -512,6 +556,13 @@ pub fn append_scrolled(
                 color,
                 stroke,
             } => {
+                // Round joins and caps stay within half the width.
+                let reach = stroke.map_or(0.0, f64::from);
+                let area = path.control_box().inflate(reach, reach)
+                    + Vec2::new(f64::from(*x), f64::from(*y));
+                if !view.shows(area, SHAPE + path.elements().len()) {
+                    continue;
+                }
                 let local = transform * Affine::translate((f64::from(*x), f64::from(*y)));
                 match stroke {
                     Some(width) => scene.stroke(
@@ -527,10 +578,14 @@ pub fn append_scrolled(
                 }
             }
             DisplayItem::PushClip { rect, radius } => {
-                scene.push_clip_layer(Fill::NonZero, transform, &outline(*rect, *radius));
-                clip_depth += 1;
+                if view.open(plain(*rect)) {
+                    scene.push_clip_layer(Fill::NonZero, transform, &outline(*rect, *radius));
+                }
             }
             DisplayItem::PushOpacity { rect, alpha } => {
+                if !view.open(plain(*rect)) {
+                    continue;
+                }
                 scene.push_layer(
                     Fill::NonZero,
                     vello::peniko::Mix::Normal,
@@ -538,9 +593,11 @@ pub fn append_scrolled(
                     transform,
                     &plain(*rect),
                 );
-                clip_depth += 1;
             }
             DisplayItem::PushMask { rect } => {
+                if !view.open(plain(*rect)) {
+                    continue;
+                }
                 // « Destination dans source » : le calque ouvert autour ne
                 // garde que ce que le masque couvre.
                 scene.push_layer(
@@ -553,9 +610,11 @@ pub fn append_scrolled(
                     transform,
                     &plain(*rect),
                 );
-                clip_depth += 1;
             }
             DisplayItem::Gradient { rect, radius, fill } => {
+                if !view.shows(plain(*rect), SHAPE + fill.stops.len()) {
+                    continue;
+                }
                 let point = |(x, y): (f32, f32)| (f64::from(x), f64::from(y));
                 let stops: Vec<peniko::ColorStop> = fill
                     .stops
@@ -601,7 +660,8 @@ pub fn append_scrolled(
                 size,
             } => {
                 let (w, h) = (f64::from(image.width()), f64::from(image.height()));
-                if w > 0.0 && h > 0.0 && size.0 > 0.0 && size.1 > 0.0 {
+                let drawn = w > 0.0 && h > 0.0 && size.0 > 0.0 && size.1 > 0.0;
+                if drawn && view.shows(plain(*rect), SHAPE) {
                     let brush = peniko::ImageBrush::new(image.data().clone())
                         .with_extend(peniko::Extend::Repeat);
                     // Une tuile : l'image posée en `origin`, à la taille `size`.
@@ -624,11 +684,13 @@ pub fn append_scrolled(
                 hole,
                 hole_radius,
             } => {
-                use vello::kurbo::Shape as _;
                 // Zone où l'ombre peut se voir : son rectangle élargi du flou,
                 // la boîte de l'élément retranchée (un trou, de sens inverse).
                 let reach = f64::from(*blur) * 1.5 + 1.0;
                 let outer = plain(*rect).inflate(reach, reach);
+                if !view.shows(outer, 4 * SHAPE) {
+                    continue;
+                }
                 let mut visible = outer.to_path(0.1);
                 visible.extend(outline(*hole, *hole_radius).reverse_subpaths());
                 if *blur > 0.0 {
@@ -649,6 +711,9 @@ pub fn append_scrolled(
                 hole_radius,
             } => {
                 use vello::peniko::{BlendMode, Compose, Mix};
+                if !view.shows(plain(*rect), 8 * SHAPE) {
+                    continue;
+                }
                 let area = outline(*rect, *radius);
                 // The colour of the shadow over the whole box, from which
                 // the blurred hole is taken away.
@@ -683,7 +748,7 @@ pub fn append_scrolled(
             }
             DisplayItem::Image { rect, image } => {
                 let (w, h) = (f64::from(image.width()), f64::from(image.height()));
-                if w > 0.0 && h > 0.0 {
+                if w > 0.0 && h > 0.0 && view.shows(plain(*rect), SHAPE) {
                     let local = transform
                         * Affine::translate((f64::from(rect.x), f64::from(rect.y)))
                         * Affine::scale_non_uniform(f64::from(rect.w) / w, f64::from(rect.h) / h);
@@ -691,16 +756,16 @@ pub fn append_scrolled(
                 }
             }
             DisplayItem::PopClip => {
-                // Une liste mal formée ne doit pas dépiler un calque qu'elle n'a pas ouvert.
-                if clip_depth > 0 {
+                if view.close() {
                     scene.pop_layer();
-                    clip_depth -= 1;
                 }
             }
         }
     }
-    for _ in 0..clip_depth {
-        scene.pop_layer();
+    while view.is_open() {
+        if view.close() {
+            scene.pop_layer();
+        }
     }
 }
 
@@ -750,5 +815,129 @@ fn draw_blurred(
     }
 }
 
+pub use rutilium_paint::Rect as Area;
 pub use vello::Scene as GpuScene;
 pub use vello::kurbo::Affine as Transform;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WINDOW: Area = Area {
+        x: 0.0,
+        y: 0.0,
+        w: 100.0,
+        h: 100.0,
+    };
+
+    fn square(x: f32, y: f32) -> DisplayItem {
+        DisplayItem::Rect {
+            rect: Area {
+                x,
+                y,
+                w: 10.0,
+                h: 10.0,
+            },
+            color: Color::rgb(0, 0, 0),
+            radius: 0.0.into(),
+        }
+    }
+
+    fn layer(y: f32) -> DisplayItem {
+        DisplayItem::PushOpacity {
+            rect: Area {
+                x: 0.0,
+                y,
+                w: 50.0,
+                h: 50.0,
+            },
+            alpha: 0.5,
+        }
+    }
+
+    /// Number of shapes and layers that `items` put in a scene.
+    fn drawn(items: Vec<DisplayItem>, scroll: f32) -> usize {
+        let mut list = DisplayList::default();
+        list.items = items;
+        let mut scene = Scene::new();
+        append_scrolled(&mut scene, &list, Affine::IDENTITY, WINDOW, &|_| {
+            (0.0, scroll)
+        });
+        assert_eq!(scene.encoding().n_open_clips, 0, "every layer is closed");
+        scene.encoding().n_paths as usize
+    }
+
+    #[test]
+    fn what_the_window_does_not_show_is_left_out() {
+        let one = drawn(vec![square(5.0, 5.0)], 0.0);
+        assert!(one > 0);
+        for (x, y) in [(-20.0, 5.0), (120.0, 5.0), (5.0, -20.0), (5.0, 120.0)] {
+            assert_eq!(drawn(vec![square(x, y)], 0.0), 0);
+        }
+        // Half a pixel shows too.
+        assert_eq!(drawn(vec![square(99.5, -9.5)], 0.0), one);
+        let scrolled = |y| {
+            vec![
+                DisplayItem::PushScroll { id: 1 },
+                square(5.0, y),
+                DisplayItem::PopTransform,
+                square(5.0, 5.0),
+            ]
+        };
+        assert_eq!(drawn(scrolled(505.0), 500.0), 2 * one);
+        assert_eq!(drawn(scrolled(5.0), 500.0), one);
+        // A turn brings back what its own coordinates put outside.
+        let turned = vec![
+            DisplayItem::PushTransform {
+                matrix: [0.0, 1.0, -1.0, 0.0, 0.0, 0.0],
+            },
+            square(5.0, -50.0),
+            square(5.0, 50.0),
+        ];
+        assert_eq!(drawn(turned, 0.0), one);
+        // Nothing is known of a place that is not a number.
+        assert_eq!(drawn(vec![square(f32::NAN, 500.0)], 0.0), 0);
+        assert_eq!(drawn(vec![square(f32::NAN, 5.0)], 0.0), one);
+    }
+
+    #[test]
+    fn a_layer_out_of_sight_goes_with_what_it_holds() {
+        let one = drawn(vec![square(5.0, 5.0)], 0.0);
+        let both = drawn(vec![layer(0.0), square(5.0, 5.0)], 0.0);
+        assert!(both > one);
+        let inside = |y| {
+            vec![
+                layer(y),
+                layer(0.0),
+                square(5.0, 5.0),
+                DisplayItem::PopClip,
+                DisplayItem::PopClip,
+                // One too many.
+                DisplayItem::PopClip,
+                square(5.0, 5.0),
+            ]
+        };
+        assert_eq!(drawn(inside(200.0), 0.0), one);
+        assert!(drawn(inside(10.0), 0.0) > both);
+        // Past the edge of a layer that shows, nothing does.
+        assert_eq!(drawn(vec![layer(0.0), square(5.0, 80.0)], 0.0), both - one);
+    }
+
+    #[test]
+    fn a_page_cannot_ask_for_more_than_the_card_holds() {
+        let many = 400_000;
+        let shapes = drawn(vec![square(5.0, 5.0); many], 0.0);
+        assert!(shapes > 10_000 && shapes < many);
+        // Whole windows: fewer still.
+        let window = DisplayItem::Rect {
+            rect: WINDOW,
+            color: Color::rgb(0, 0, 0),
+            radius: 0.0.into(),
+        };
+        let windows = drawn(vec![window; many], 0.0);
+        assert!(windows > 1_000 && windows < shapes);
+        // Layers do not get past it either, and still close.
+        let items = (0..many).flat_map(|_| [layer(0.0), square(5.0, 5.0)]);
+        assert!(drawn(items.collect(), 0.0) < many);
+    }
+}

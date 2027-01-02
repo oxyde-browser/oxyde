@@ -1462,7 +1462,7 @@ impl Document {
     pub fn set_sheet_text(&mut self, node: NodeId, css: Option<&str>) {
         // Le style change sans mutation de l'arbre : les calculs gardés
         // d'après la version du document sont périmés.
-        self.version = self.version.wrapping_add(1);
+        self.note(Change::State(node));
         match css {
             Some(css) => {
                 let source = self.text_content(node);

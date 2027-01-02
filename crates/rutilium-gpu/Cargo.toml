@@ -11,6 +11,7 @@ publish.workspace = true
 brookite.workspace = true
 rutilium-paint.workspace = true
 pollster = "0.4"
+skrifa = "0.44"
 thiserror = "2"
 vello = "0.11"
 

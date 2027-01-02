@@ -145,10 +145,12 @@ impl Search<'_> {
     /// The element of the document that the node of index `index` stands
     /// for: itself, or the one that generates it.
     fn element(&self, index: usize) -> Option<NodeId> {
-        self.doc.id_from_index(index).or_else(|| {
-            let index = u32::try_from(index).ok()?;
-            self.tree.generated.get(&index).copied()
-        })
+        // The document may have gained nodes since this layout: an index of
+        // generated content is then also that of one of them.
+        u32::try_from(index)
+            .ok()
+            .and_then(|index| self.tree.generated.get(&index).copied())
+            .or_else(|| self.doc.id_from_index(index))
     }
 
     /// The element of `b`, if it takes the pointer.

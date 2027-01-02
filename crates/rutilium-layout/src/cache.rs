@@ -25,8 +25,8 @@ use rutilium_text::TextContext;
 
 use crate::margins::Margins;
 use crate::{
-    BoxFragment, Engine, GridTracks, IntrinsicSize, MAX_DEPTH, MAX_SHRINK_DEPTH, OutOfFlow, Space,
-    Width,
+    BoxFragment, Engine, GridTracks, IntrinsicSize, LayoutTree, MAX_DEPTH, MAX_SHRINK_DEPTH,
+    OutOfFlow, Space, Width,
 };
 
 /// Most fragments kept for one node, unless the current layout made them.
@@ -104,6 +104,9 @@ pub struct LayoutCache {
     /// index, from `generated_base` on, from one copy to the next.
     generated: HashMap<(NodeId, PseudoElement), usize>,
     generated_base: usize,
+    /// The last layout, and whether the document still gives the very same.
+    last: Option<LayoutTree>,
+    unchanged: bool,
 }
 
 impl std::fmt::Debug for LayoutCache {
@@ -121,6 +124,8 @@ impl LayoutCache {
         self.boxes.clear();
         self.generated.clear();
         self.generated_base = 0;
+        self.last = None;
+        self.unchanged = false;
     }
 
     /// Index of the first node of generated content in the copy of a
@@ -158,6 +163,19 @@ impl LayoutCache {
         }
     }
 
+    /// The last layout, if nothing that it shows has changed since:
+    /// [`LayoutCache::prepare`] has just told so.
+    #[must_use]
+    pub fn same_layout(&self) -> Option<LayoutTree> {
+        self.last.clone().filter(|_| self.unchanged)
+    }
+
+    /// Keeps `tree`, the layout of the document given to
+    /// [`LayoutCache::prepare`].
+    pub fn keep_layout(&mut self, tree: &LayoutTree) {
+        self.last = Some(tree.clone());
+    }
+
     /// Forgets the boxes that are not what `doc`, with these styles and
     /// sizes, gives any more. To call before each layout; `doc` is the
     /// document itself, without its generated content.
@@ -181,10 +199,13 @@ impl LayoutCache {
         let known = self.known.take().filter(|known| {
             known.document == doc.identity() && known.viewport == window && known.fonts == fonts
         });
-        let kept =
-            known.is_some_and(|known| self.forget_changes(doc, styles, &sizes, &known).is_some());
-        if !kept {
+        let changed = known.and_then(|known| self.forget_changes(doc, styles, &sizes, &known));
+        if changed.is_none() {
             self.boxes.clear();
+        }
+        self.unchanged = changed == Some(false);
+        if !self.unchanged {
+            self.last = None;
         }
         self.known = Some(Known {
             document: doc.identity(),
@@ -197,17 +218,19 @@ impl LayoutCache {
         });
     }
 
-    /// `None`: what changed is not known, or touches too much.
+    /// Whether something that is shown changed. `None`: what changed is not
+    /// known, or touches too much.
     fn forget_changes(
         &mut self,
         doc: &Document,
         styles: &StyleMap,
         sizes: &HashMap<NodeId, (f32, f32)>,
         known: &Known,
-    ) -> Option<()> {
+    ) -> Option<bool> {
         let flat = doc.has_shadow_roots();
         let mut marked = Marks {
             seen: vec![false; doc.len()],
+            shown: false,
         };
         let mut slots = false;
         for change in doc.changes_since(known.version)? {
@@ -220,10 +243,11 @@ impl LayoutCache {
                     for which in generates {
                         // `content: attr(…)`.
                         self.forget_generated(*node, which);
+                        marked.shown = true;
                         plain = false;
                     }
                     // Those two only act through the styles, compared below.
-                    if !(plain && matches!(name.as_str(), "class" | "style")) {
+                    if !(plain && only_styles(name)) {
                         marked.mark(self, doc, *node);
                     }
                     slots |= matches!(name.as_str(), "slot" | "name");
@@ -286,7 +310,7 @@ impl LayoutCache {
                 }
             }
         }
-        Some(())
+        Some(marked.shown)
     }
 
     /// Starts a layout of a document of `len` nodes.
@@ -322,6 +346,15 @@ thread_local! {
 /// Elements whose boxes are already forgotten, with those around them.
 struct Marks {
     seen: Vec<bool>,
+    /// One of them is in the tree of the document.
+    shown: bool,
+}
+
+/// True for an attribute that a layout never reads itself.
+fn only_styles(name: &str) -> bool {
+    matches!(name, "class" | "style" | "id" | "role" | "tabindex")
+        || name.starts_with("data-")
+        || name.starts_with("aria-")
 }
 
 impl Marks {
@@ -334,6 +367,7 @@ impl Marks {
                 _ => return,
             }
             cache.forget(node.index());
+            self.shown |= node == doc.root();
             next = if flat {
                 // The children of a shadow root are shown by its host.
                 doc.shadow_host(node).or_else(|| doc.flat_parent(node))
