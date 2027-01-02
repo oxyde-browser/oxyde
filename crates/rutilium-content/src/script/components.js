@@ -52,7 +52,8 @@
 (function (parseHtmlDocument, attachShadowRoot, shadowRootOf, shadowHostOf, assignedSlotOf,
   assignedNodesOf, deepFocused, shadowRootList, parseXmlDocument, defineCustomElement,
   markCustomElement, setReactionHandler, setSheetText, sheetNumber, elementsUnder, hostServes, hostGet, hostSet,
-  setInterface, documentAll) {
+  setInterface, documentAll, elementShadowGetter,
+  setTemplateContent) {
   "use strict";
   const global = globalThis;
   const define = Object.defineProperty;
@@ -433,6 +434,7 @@
       if (fragment === undefined) {
         fragment = inertDocument(this.ownerDocument).createDocumentFragment();
         contents.set(this, fragment);
+        setTemplateContent(this, fragment);
       }
       // Des enfants posés depuis (analyseur, `innerHTML`) remplacent le contenu.
       if (this.firstChild !== null) {
@@ -745,12 +747,13 @@
     },
     writable: true, enumerable: true, configurable: true,
   });
+  const readShadowRoot = elementShadowGetter(function () {
+    const root = shadowRootOf(this);
+    return root !== null && initOf(root)?.mode === "open" ? root : null;
+  });
+  define(readShadowRoot, "name", { value: "get shadowRoot", configurable: true });
   define(global.Element.prototype, "shadowRoot", {
-    get() {
-      const root = shadowRootOf(this);
-      return root !== null && initOf(root)?.mode === "open" ? root : null;
-    },
-    enumerable: true, configurable: true,
+    get: readShadowRoot, enumerable: true, configurable: true,
   });
   // L'emplacement où un nœud est distribué, si son arbre fantôme est ouvert.
   for (const Interface of [global.Element, global.Text]) {

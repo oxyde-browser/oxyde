@@ -218,8 +218,21 @@ impl Vm {
         let mut current = Some(id);
         // Borne : une chaîne de prototypes cyclique ne peut pas être construite
         // (voir `set_prototype`), mais on reste défensif.
+        let deferred = self.defers(key);
         for _ in 0..10_000 {
             let Some(obj) = current else { break };
+            // Most prototypes: nothing but what they hold.
+            let object = self.heap.get(obj);
+            if !deferred && matches!(object.kind, Kind::Ordinary) {
+                match object.props.get(key).map(|p| &p.slot) {
+                    Some(Slot::Data(value)) => return Ok(Found::Value(value.clone())),
+                    Some(Slot::Accessor { get, .. }) => {
+                        return Ok(get.map_or(Found::Value(Value::Undefined), Found::Getter));
+                    }
+                    None => current = object.proto,
+                }
+                continue;
+            }
             if self.is_proxy(obj) {
                 return self
                     .proxy_get(obj, &PropertyKey::String(Arc::from(key)), receiver)
@@ -287,6 +300,14 @@ impl Vm {
             )]
             let index = *n as usize;
             return Ok(self.typed_get(*id, index).unwrap_or(Value::Undefined));
+        }
+        // Object of the page read by an index, as the lists are: the text of
+        // the key is written in place.
+        if let (Value::Object(id), Value::Number(n)) = (target, key)
+            && matches!(self.heap.get(*id).kind, Kind::Host { .. })
+            && let Some(index) = IndexText::new(*n)
+        {
+            return self.get_with_receiver(*id, index.as_str(), target);
         }
         // La base est vérifiée avant la conversion de la clé (ECMA-262
         // §13.3.3) : `null[clé]` échoue sans appeler `clé.toString()`.
@@ -1011,6 +1032,19 @@ impl Vm {
             && self.iterator_next_intact()
     }
 
+    /// The items of a collection of the host that holds no property of its
+    /// own, as reading them one by one would give.
+    pub(crate) fn host_items(&mut self, source: &Value) -> Option<Vec<Value>> {
+        let object = self.heap.get(source.as_object()?);
+        let Kind::Host { class, data } = object.kind else {
+            return None;
+        };
+        if !object.props.is_empty() {
+            return None;
+        }
+        (self.host_hooks?.items)(self, class, data)
+    }
+
     /// Vrai si `next` des itérateurs internes est la fonction d'origine.
     fn iterator_next_intact(&self) -> bool {
         let Some((_, next)) = self.iteration_intrinsics else {
@@ -1367,5 +1401,45 @@ impl Vm {
                 }
             }
         }
+    }
+}
+
+/// The text of an array index, without allocating it.
+struct IndexText {
+    digits: [u8; 10],
+    start: usize,
+}
+
+impl IndexText {
+    /// `None` if `number` is not an index.
+    fn new(number: f64) -> Option<Self> {
+        if !(0.0..f64::from(u32::MAX)).contains(&number) || number.fract() != 0.0 {
+            return None;
+        }
+        #[expect(
+            clippy::cast_possible_truncation,
+            clippy::cast_sign_loss,
+            reason = "checked just before"
+        )]
+        let mut left = number as u32;
+        let mut text = Self {
+            digits: [b'0'; 10],
+            start: 10,
+        };
+        loop {
+            text.start = text.start.checked_sub(1)?;
+            *text.digits.get_mut(text.start)? += u8::try_from(left % 10).ok()?;
+            left /= 10;
+            if left == 0 {
+                return Some(text);
+            }
+        }
+    }
+
+    fn as_str(&self) -> &str {
+        self.digits
+            .get(self.start..)
+            .and_then(|digits| std::str::from_utf8(digits).ok())
+            .unwrap_or_default()
     }
 }

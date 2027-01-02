@@ -1094,6 +1094,12 @@ pub(crate) fn load_showing(
     }
     // A worker's `importScripts` reads a computed address on the spot.
     page.set_blocking_fetcher(std::sync::Arc::new(fetch_for_script_blocking));
+    // Known before anything is asked for: the backgrounds of `@media` rules
+    // would be those of a window without any width, and the images of a
+    // `srcset` those of a window of the default size.
+    if let Some(viewport) = viewport_hint() {
+        page.set_viewport(viewport);
+    }
     let document = page.url().clone();
     if let Some(cookies) = read_cookies(&document) {
         page.set_cookies(&cookies);
