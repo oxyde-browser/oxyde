@@ -88,6 +88,8 @@ pub enum Longhand {
     ContainerType,
     ContainerName,
     Visibility,
+    /// `pointer-events`
+    PointerEvents,
     Opacity,
     FlexDirection,
     FlexWrap,
@@ -1890,6 +1892,25 @@ fn parse_property(name: &str, tokens: &[Token]) -> Option<Pairs> {
         "overscroll-behavior-y" => single(Longhand::OverscrollY, keyword(tokens, OVERSCROLLS)),
         "overflow-x" => single(Longhand::OverflowX, keyword(tokens, OVERFLOWS)),
         "overflow-y" => single(Longhand::OverflowY, keyword(tokens, OVERFLOWS)),
+        "pointer-events" => single(
+            Longhand::PointerEvents,
+            keyword(
+                tokens,
+                &[
+                    "auto",
+                    "none",
+                    "bounding-box",
+                    "visiblepainted",
+                    "visiblefill",
+                    "visiblestroke",
+                    "visible",
+                    "painted",
+                    "fill",
+                    "stroke",
+                    "all",
+                ],
+            ),
+        ),
         "visibility" => single(
             Longhand::Visibility,
             keyword(tokens, &["visible", "hidden", "collapse"]),

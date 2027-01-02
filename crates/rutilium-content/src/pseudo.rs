@@ -168,6 +168,14 @@ pub(crate) fn layout(
     let mut tree =
         rutilium_layout::layout_document_cached(&copy, &extended, text, viewport, &guarded, cache);
     tree.forget_nodes_from(known);
+    for index in known..copy.len() {
+        let owner = copy
+            .id_from_index(index)
+            .and_then(|node| copy.ancestors(node).find(|a| a.index() < known));
+        if let (Ok(index), Some(owner)) = (u32::try_from(index), owner) {
+            tree.generated.insert(index, owner);
+        }
+    }
     cache.keep_layout(&tree);
     tree
 }
