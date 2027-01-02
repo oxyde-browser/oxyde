@@ -290,6 +290,11 @@ of the version.
 
 ### Fixed
 
+- Scripts get the right rectangle for an inline element (`getBoundingClientRect`, `offsetTop`…): as high
+  as its font with its padding, not as its line, and without its margins. `getClientRects` gives one on
+  each line, and an element with nothing in it has a place. Menus and tooltips that open beside a link
+  are where they should be.
+- An absolute box or an empty element in the middle of a word no longer lets the line break there.
 - Linear gradients keep their direction in a box that is skewed or squashed by a `transform`.
 - Boxes out of flow without `top` or `left` stand where they should: aligned in a flex or grid container as
   its only item would be, and under the line of text that they follow. The pieces of the animated logo of

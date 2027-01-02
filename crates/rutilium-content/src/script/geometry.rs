@@ -26,7 +26,6 @@ use brookite::{
 use rutilium_dom::{Document, NodeId};
 use rutilium_layout::{Fragment, Holder, LayoutTree, Rect};
 use rutilium_text::TextContext;
-use rutilium_text::parley::PositionedLayoutItem;
 
 use super::{CLASS_COMPUTED, arg, css_name, host, node_arg, string, this_node, wrap, wrap_opt};
 
@@ -52,6 +51,11 @@ pub(super) struct Geometry {
     /// boîte déplacée par un `transform` ou par un défilement (les siens ou
     /// ceux d'un ancêtre).
     transformed: HashMap<u32, Rect>,
+    /// Rectangle on each line, as seen in the window, of the inline elements
+    /// that are on several.
+    lines: HashMap<u32, Vec<Rect>>,
+    /// Corner of the first box of these elements, as laid out.
+    starts: HashMap<u32, (f32, f32)>,
     /// Zones qui découpent leur contenu : largeur et hauteur du contenu,
     /// puis de la partie visible.
     extents: HashMap<u32, (f32, f32, f32, f32)>,
@@ -83,12 +87,12 @@ fn union(a: Rect, b: Rect) -> Rect {
 /// Rectangles relevés dans l'arbre de fragments.
 #[derive(Default)]
 struct Collected {
-    /// Boîtes de bloc, telles que mises en page.
+    /// Boîtes de bordure, telles que mises en page.
     boxes: HashMap<u32, Rect>,
-    /// Rectangles du texte des éléments en ligne.
-    inline: HashMap<u32, Rect>,
-    /// Les mêmes, tels qu'ils apparaissent dans la fenêtre.
-    inline_visual: HashMap<u32, Rect>,
+    /// Rectangles of the inline elements, as seen in the window.
+    lines: HashMap<u32, Vec<Rect>>,
+    /// Corner of their first box, as laid out.
+    starts: HashMap<u32, (f32, f32)>,
     /// Rectangles englobants des boîtes transformées ou défilées.
     transformed: HashMap<u32, Rect>,
     /// Étendue du contenu et de la partie visible des zones qui découpent.
@@ -192,33 +196,25 @@ fn collect(
             for child in &t.boxes {
                 collect(child, matrix, holder, shift, scroll, out);
             }
-            for line in t.layout.lines() {
-                let metrics = line.metrics();
-                for item in line.items() {
-                    if let PositionedLayoutItem::GlyphRun(run) = item {
-                        let (dx, dy) = t.shifts.of(run.style().brush.node);
-                        let rect = Rect {
-                            x: t.x + run.offset() + dx,
-                            y: t.y + metrics.block_min_coord + dy,
-                            w: run.advance(),
-                            h: metrics.block_max_coord - metrics.block_min_coord,
-                        };
-                        let place = moved(rect, shift);
-                        let node = run.style().brush.node;
-                        out.inline
-                            .entry(node)
-                            .and_modify(|known| *known = union(*known, place))
-                            .or_insert(place);
-                        if let Some(matrix) = matrix {
-                            let (x, y, w, h) = matrix.bounds(rect.x, rect.y, rect.w, rect.h);
-                            let bounds = Rect { x, y, w, h };
-                            out.inline_visual
-                                .entry(node)
-                                .and_modify(|known| *known = union(*known, bounds))
-                                .or_insert(bounds);
-                        }
-                    }
-                }
+            for (node, rect) in t.elements.iter() {
+                let node = index(*node);
+                let rect = moved(*rect, (t.x, t.y));
+                let place = moved(rect, shift);
+                out.boxes
+                    .entry(node)
+                    .and_modify(|known| *known = union(*known, place))
+                    .or_insert(place);
+                let seen = matrix.map_or(place, |matrix| {
+                    let (x, y, w, h) = matrix.bounds(rect.x, rect.y, rect.w, rect.h);
+                    let bounds = Rect { x, y, w, h };
+                    out.transformed
+                        .entry(node)
+                        .and_modify(|known| *known = union(*known, bounds))
+                        .or_insert(bounds);
+                    bounds
+                });
+                out.lines.entry(node).or_default().push(seen);
+                out.starts.entry(node).or_insert((place.x, place.y));
             }
         }
     }
@@ -226,7 +222,7 @@ fn collect(
 
 /// Relève les rectangles de la mise en page `root` pour le défilement
 /// `scroll` et les range dans `geometry`.
-fn measure(doc: &Document, geometry: &mut Geometry, scroll: &dyn Fn(u32) -> (f32, f32)) {
+fn measure(geometry: &mut Geometry, scroll: &dyn Fn(u32) -> (f32, f32)) {
     let mut collected = Collected::default();
     if let Some(root) = &geometry.tree.root {
         // Le défilement de la fenêtre déplace toute la page.
@@ -237,41 +233,24 @@ fn measure(doc: &Document, geometry: &mut Geometry, scroll: &dyn Fn(u32) -> (f32
     }
     let Collected {
         mut boxes,
-        inline,
-        inline_visual,
         mut transformed,
+        mut lines,
+        mut starts,
         extents,
         unstuck,
     } = collected;
-    // Un élément en ligne n'a pas de boîte : son rectangle est celui de
-    // son texte, et celui d'un ancêtre en ligne englobe ses descendants.
-    let styles = &geometry.styles;
-    let generated = &geometry.tree.generated;
-    let spread =
-        |from: HashMap<u32, Rect>, into: &mut HashMap<u32, Rect>, blocks: &HashMap<u32, Rect>| {
-            for (node, rect) in from {
-                // Generated content, whose index may since be that of a node.
-                if generated.contains_key(&node) {
-                    continue;
-                }
-                let mut current = doc.id_from_index(node as usize);
-                while let Some(id) = current {
-                    let key = index(id);
-                    if blocks.contains_key(&key) && !inline_only(styles, id) {
-                        break;
-                    }
-                    into.entry(key)
-                        .and_modify(|known| *known = union(*known, rect))
-                        .or_insert(rect);
-                    current = doc.node(id).parent;
-                }
-            }
-        };
-    let blocks = boxes.clone();
-    spread(inline, &mut boxes, &blocks);
-    spread(inline_visual, &mut transformed, &blocks);
+    // Generated content, whose index may since be that of a node.
+    for node in geometry.tree.generated.keys() {
+        boxes.remove(node);
+        transformed.remove(node);
+        lines.remove(node);
+    }
+    lines.retain(|_, rects| rects.len() > 1);
+    starts.retain(|node, _| lines.contains_key(node));
     geometry.boxes = boxes;
     geometry.transformed = transformed;
+    geometry.lines = lines;
+    geometry.starts = starts;
     geometry.extents = extents;
     geometry.unstuck = unstuck;
 }
@@ -322,10 +301,12 @@ fn ensure(vm: &mut Vm) -> Option<&Geometry> {
             .geometry
             .take()
             .filter(|old| same_layout(old.tree.root.as_ref(), tree.root.as_ref()));
-        let (boxes, transformed, extents, unstuck, measured) = match measured {
+        let (boxes, transformed, lines, starts, extents, unstuck, measured) = match measured {
             Some(old) => (
                 old.boxes,
                 old.transformed,
+                old.lines,
+                old.starts,
                 old.extents,
                 old.unstuck,
                 old.measured,
@@ -341,6 +322,8 @@ fn ensure(vm: &mut Vm) -> Option<&Geometry> {
             animated: HashSet::new(),
             boxes,
             transformed,
+            lines,
+            starts,
             extents,
             unstuck,
             measured,
@@ -355,7 +338,7 @@ fn ensure(vm: &mut Vm) -> Option<&Geometry> {
     let scroll_version = tree.version();
     let geometry = h.geometry.as_mut()?;
     if geometry.measured != Some(scroll_version) {
-        measure(&h.doc, geometry, &|id| tree.offset(id));
+        measure(geometry, &|id| tree.offset(id));
         geometry.measured = Some(scroll_version);
     }
     drop(tree);
@@ -530,6 +513,8 @@ fn ensure_frame(vm: &mut Vm, document: NodeId) -> Option<()> {
                 animated: HashSet::new(),
                 time: None,
                 boxes: HashMap::new(),
+                lines: HashMap::new(),
+                starts: HashMap::new(),
                 transformed: HashMap::new(),
                 extents: HashMap::new(),
                 unstuck: HashMap::new(),
@@ -557,7 +542,7 @@ fn ensure_frame(vm: &mut Vm, document: NodeId) -> Option<()> {
     let known = h.frame_geometry.get_mut(&document)?;
     if known.geometry.measured != Some(scrolling.version()) {
         let origin = &known.origin;
-        measure(&known.copy, &mut known.geometry, &|id| {
+        measure(&mut known.geometry, &|id| {
             if id == rutilium_compositor::ROOT_SCROLLER {
                 return scrolling.offset(frame);
             }
@@ -684,10 +669,12 @@ pub(super) fn get_bounding_client_rect(vm: &mut Vm, this: &Value, _args: &[Value
 
 pub(super) fn get_client_rects(vm: &mut Vm, this: &Value, _args: &[Value]) -> JsResult {
     let node = this_node(vm, this)?;
-    let rects = match visual_box(vm, node) {
-        Some(rect) => vec![dom_rect(vm, rect)?],
-        None => Vec::new(),
-    };
+    let lines = seen(vm, node).and_then(|seen| seen.geometry.lines.get(&index(seen.node)).cloned());
+    let rects = lines.unwrap_or_else(|| visual_box(vm, node).into_iter().collect());
+    let rects = rects
+        .into_iter()
+        .map(|rect| dom_rect(vm, rect))
+        .collect::<JsResult<Vec<_>>>()?;
     Ok(vm.new_array(rects))
 }
 
@@ -1106,7 +1093,12 @@ pub(super) fn property(vm: &mut Vm, node: NodeId, key: &str) -> Option<JsResult>
         "clientLeft" => borders.left.round(),
         "clientTop" => borders.top.round(),
         "offsetLeft" | "offsetTop" => {
-            // Origine : le bord intérieur de la bordure du parent de décalage.
+            // Origine : le bord intérieur de la bordure du parent de décalage,
+            // and for an inline one the corner of its first box.
+            let start = |node: NodeId, rect: Rect| {
+                let first = geometry.starts.get(&index(node)).copied();
+                first.unwrap_or((rect.x, rect.y))
+            };
             // Un `<body>` non positionné compte pour l'origine de la page,
             // comme dans tous les navigateurs.
             let origin = offset_parent(doc, &geometry.styles, node)
@@ -1117,14 +1109,18 @@ pub(super) fn property(vm: &mut Vm, node: NodeId, key: &str) -> Option<JsResult>
                         return None;
                     }
                     let outer = geometry.boxes.get(&index(parent))?;
+                    if inline_only(&geometry.styles, parent) {
+                        return Some(start(parent, *outer));
+                    }
                     let widths = parent_style.border_widths();
                     Some((outer.x + widths.left, outer.y + widths.top))
                 })
                 .unwrap_or((0.0, 0.0));
+            let corner = start(node, rect);
             if key == "offsetLeft" {
-                (rect.x - origin.0).round()
+                (corner.0 - origin.0).round()
             } else {
-                (rect.y - origin.1).round()
+                (corner.1 - origin.1).round()
             }
         }
         _ => return None,
