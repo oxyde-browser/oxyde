@@ -1046,11 +1046,16 @@ fn line_pieces(
     if decorated.is_empty() {
         return pieces;
     }
-    let ranks: std::collections::HashMap<NodeId, usize> = decorated
-        .iter()
-        .enumerate()
-        .map(|(rank, element)| (element.node, rank))
-        .collect();
+    // Most paragraphs have a few elements: a table would cost more than it saves.
+    let ranks: Option<std::collections::HashMap<NodeId, usize>> =
+        (decorated.len() > 8).then(|| {
+            let ranked = decorated.iter().enumerate();
+            ranked.map(|(rank, element)| (element.node, rank)).collect()
+        });
+    let rank_of = |node: NodeId| match &ranks {
+        Some(ranks) => ranks.get(&node).copied(),
+        None => decorated.iter().position(|element| element.node == node),
+    };
     let higher = |a: Option<(f32, f32)>, b: (f32, f32)| {
         let (up, down) = a.unwrap_or(b);
         Some((up.max(b.0), down.max(b.1)))
@@ -1064,7 +1069,6 @@ fn line_pieces(
         let mut line_end = f32::MIN;
         // The elements with something on this line, each with its piece.
         let mut here: Vec<(usize, LinePiece)> = Vec::new();
-        let mut places: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
         // Widens to `left`..`right` the piece of each element that holds
         // `node`, with `extent` the ascent and descent of the text, `raise`
         // above the baseline of the line.
@@ -1076,17 +1080,19 @@ fn line_pieces(
                 .ancestors(node)
                 .take_while(|ancestor| *ancestor != parent);
             for holder in std::iter::once(node).chain(around) {
-                let Some(rank) = ranks.get(&holder) else {
+                let Some(rank) = rank_of(holder) else {
                     continue;
                 };
-                let place = *places.entry(*rank).or_insert_with(|| {
+                // The elements of a line are met in order: this one is near the end.
+                let known = here.iter().rposition(|(known, _)| *known == rank);
+                let place = known.unwrap_or_else(|| {
                     let piece = LinePiece {
                         left,
                         right,
                         baseline,
                         own: None,
                     };
-                    here.push((*rank, piece));
+                    here.push((rank, piece));
                     here.len() - 1
                 });
                 let Some((_, piece)) = here.get_mut(place) else {
