@@ -412,6 +412,8 @@ of the version.
   only did in the cells of tables.
 - The bottom of an inline block that scrolls or hides what overflows is on the baseline, and a line that
   holds only an empty inline block has its height.
+- The `alt` of an image that failed, or that has no address, stands in its place even if the page
+  gives a size to the image, which left an empty box. It no longer shows while the image loads.
 - `min-width` and `max-width` take `min-content`, `max-content` and `fit-content`, which were ignored. The
   three buttons of the cookie banner of microsoft.com stand side by side.
 

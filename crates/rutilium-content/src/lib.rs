@@ -524,6 +524,8 @@ pub(crate) struct LayoutEnv {
     /// Tailles des images déjà reçues, par adresse : un `<img>` qu'un
     /// script vient d'insérer (ou de cloner) a sa taille sans attendre.
     known_sizes: HashMap<String, (f32, f32)>,
+    /// Addresses of the images that failed.
+    missing: HashSet<String>,
     /// Images décodées de la page, par élément : un canevas peut les
     /// dessiner (`drawImage`, `createPattern`).
     pub(crate) pictures: HashMap<NodeId, Image>,
@@ -537,6 +539,20 @@ pub(crate) struct LayoutEnv {
     /// The style sheets of the last snapshot taken with this environment
     /// (see [`snapshot_sheets`]).
     snapshot: std::sync::Arc<std::sync::Mutex<Option<SnapshotSheets>>>,
+}
+
+impl LayoutEnv {
+    /// Size of the image that has the address and the density `target`.
+    fn image_size(&self, target: Option<(Url, f32)>) -> Option<(f32, f32)> {
+        let Some((url, density)) = target else {
+            return Some(rutilium_layout::MISSING_IMAGE);
+        };
+        if self.missing.contains(url.as_str()) {
+            return Some(rutilium_layout::MISSING_IMAGE);
+        }
+        let (width, height) = self.known_sizes.get(url.as_str()).copied()?;
+        Some((width / density, height / density))
+    }
 }
 
 /// The parsed style sheets of a document at one moment, kept from one
@@ -1087,9 +1103,7 @@ pub(crate) fn layout_snapshot(
             .copied()
             .or_else(|| {
                 let el = doc.element(node).filter(|el| el.is_html("img"))?;
-                let (target, density) = image_target(doc, node, el, &env.base, viewport)?;
-                let (width, height) = env.known_sizes.get(target.as_str()).copied()?;
-                Some((width / density, height / density))
+                env.image_size(image_target(doc, node, el, &env.base, viewport))
             })
             .or_else(|| {
                 svg::is_outer_root(doc, node)
@@ -1163,9 +1177,7 @@ pub(crate) fn frame_snapshot(
     let viewport = Viewport { width, height };
     let intrinsic = |node: NodeId| {
         let el = copy.element(node).filter(|el| el.is_html("img"))?;
-        let (target, density) = image_target(copy, node, el, base, viewport)?;
-        let (width, height) = env.known_sizes.get(target.as_str()).copied()?;
-        Some((width / density, height / density))
+        env.image_size(image_target(copy, node, el, base, viewport))
     };
     lay_out_frame(copy, &sheets, viewport, text, &intrinsic)
 }
@@ -3544,6 +3556,19 @@ impl Page {
             base: self.base.clone(),
             sizes,
             known_sizes,
+            missing: self
+                .images
+                .values()
+                .filter(|slot| slot.resolved && slot.image.is_none())
+                .map(|slot| &slot.url)
+                .chain(
+                    self.frame_images
+                        .iter()
+                        .filter(|(_, slot)| slot.resolved && slot.image.is_none())
+                        .map(|(url, _)| url),
+                )
+                .map(|url| url.as_str().to_owned())
+                .collect(),
             pictures: self
                 .images
                 .iter()
@@ -4676,7 +4701,7 @@ impl Page {
                     Some((*node, svg::layout_size(&self.doc, *node, style)?))
                 })
                 .collect();
-            let images = &self.images;
+            let (doc, images) = (&self.doc, &self.images);
             #[expect(clippy::cast_precision_loss, reason = "côtés d'image bornés à 16 384")]
             let intrinsic = |node: NodeId| {
                 images
@@ -4689,6 +4714,13 @@ impl Page {
                         )
                     })
                     .or_else(|| svg_sizes.get(&node).copied())
+                    .or_else(|| {
+                        let missing = match images.get(&node) {
+                            Some(slot) => slot.resolved,
+                            None => doc.element(node).is_some_and(|el| el.is_html("img")),
+                        };
+                        missing.then_some(rutilium_layout::MISSING_IMAGE)
+                    })
             };
             let tree = pseudo::layout(
                 &self.doc,
@@ -5024,20 +5056,28 @@ impl Page {
         };
         // The images of the frame, by element of the copy.
         let mut shown: HashMap<NodeId, (Image, f32)> = HashMap::new();
+        let mut missing = HashSet::new();
         for node in copy.descendants(copy.root()) {
             let Some(el) = copy.element(node).filter(|el| el.is_html("img")) else {
                 continue;
             };
-            if let Some((url, density)) = image_target(&copy, node, el, &base, self.viewport)
-                && let Some(image) = self
-                    .frame_images
-                    .get(&url)
-                    .and_then(|slot| slot.image.clone())
-            {
+            let Some((url, density)) = image_target(&copy, node, el, &base, self.viewport) else {
+                missing.insert(node);
+                continue;
+            };
+            let Some(slot) = self.frame_images.get(&url) else {
+                continue;
+            };
+            if let Some(image) = slot.image.clone() {
                 shown.insert(node, (image, density));
+            } else if slot.resolved {
+                missing.insert(node);
             }
         }
         let intrinsic = |node: NodeId| {
+            if missing.contains(&node) {
+                return Some(rutilium_layout::MISSING_IMAGE);
+            }
             shown.get(&node).map(|(image, density)| {
                 (
                     image.width() as f32 / density,

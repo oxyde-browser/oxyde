@@ -873,6 +873,8 @@ const DISPLAYS: &[&str] = &[
     "contents",
     "-webkit-box",
     "-webkit-inline-box",
+    // Of the style sheet of the browser.
+    "-rutilium-replaced",
 ];
 
 /// Composants hors blancs.

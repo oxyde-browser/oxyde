@@ -17,7 +17,7 @@ impl Engine<'_> {
         let mut nodes: Vec<(usize, NodeId)> = (0..self.doc.len())
             .filter_map(|index| self.doc.id_from_index(index))
             .filter(|node| {
-                self.styles.get(*node).is_some_and(|style| {
+                self.style(*node).is_some_and(|style| {
                     (is_content(style.min_width) || is_content(style.max_width))
                         && !matches!(
                             style.display,
@@ -29,7 +29,7 @@ impl Engine<'_> {
             .collect();
         nodes.sort_by_key(|(depth, _)| std::cmp::Reverse(*depth));
         for (depth, node) in nodes {
-            if let Some(style) = self.styles.get(node).cloned() {
+            if let Some(style) = self.style(node).cloned() {
                 let measured = self.with_limits(node, &style, (width, depth));
                 self.limits.insert(node, Arc::new(measured));
             }
