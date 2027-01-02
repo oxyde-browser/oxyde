@@ -12,6 +12,8 @@ of the version.
 
 ### Added
 
+- Synchronous requests: `XMLHttpRequest` with `open(method, url, false)`, which was refused and left blank
+  the pages that rely on it.
 - Links to a place of the same page (`#section`) scroll to it, instead of loading the page again at its
   top. So do `location.hash` and `location.href = '#…'`, a page opens at the place its address names, and
   back and forward return to where the page was. `link.click()` in a script follows the link.
@@ -423,6 +425,14 @@ of the version.
   holds only an empty inline block has its height.
 - The `alt` of an image that failed, or that has no address, stands in its place even if the page
   gives a size to the image, which left an empty box. It no longer shows while the image loads.
+- Transitions and animations go through the values in between for the tracks of a grid, the position and the
+  size of backgrounds and masks, `object-position`, the spacing of letters and words, `text-indent` and the
+  paint of SVG (`stroke-dashoffset`, `fill`…), which jumped halfway. Panels that open from `0fr` to `1fr`
+  unfold.
+- A script that starts, moves or stops an animation reads the new style at once, and not the one it read
+  before.
+- `getComputedStyle` gives the properties of backgrounds and masks, `box-shadow`, the spacing of text,
+  `vertical-align`, `text-transform` and `word-break`, which were `undefined`.
 - A float that comes after content in a line stands beside it, or under that line if it does not fit: the
   name of a GitHub profile stood above the photo and pushed it over the buttons. What goes under a float
   counts in the height of the block.

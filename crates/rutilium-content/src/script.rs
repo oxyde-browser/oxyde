@@ -35,6 +35,7 @@ mod dom_ops;
 mod events;
 mod focus;
 pub(crate) use focus::{is_text_area, is_text_input};
+mod backgrounds;
 mod frames;
 mod geometry;
 mod lists;
@@ -3305,13 +3306,15 @@ fn install(vm: &mut Vm, url: &Url) -> JsResult<()> {
         Value::Object(vm.new_function("blobUrlDelete", 1, workers::blob_url_delete)),
         bytes_to_text.clone(),
         text_to_bytes.clone(),
+        Value::Object(vm.new_function("fetchNow", 2, fetch_now)),
     ];
-    let fetch = vm.call(&factory, &Value::Undefined, &helpers)?;
+    let made = vm.call(&factory, &Value::Undefined, &helpers)?;
+    let (fetch, fetch_now) = (vm.get(&made, "fetch")?, vm.get(&made, "fetchNow")?);
     // `XMLHttpRequest`, écrit en JavaScript : le script rend une fabrique
     // qui reçoit le `fetch` du moteur ; une page qui remplace
     // `window.fetch` ne change pas son comportement.
     let factory = vm.eval_shared_script(include_str!("script/xhr.js"))?;
-    let xhr = vm.call(&factory, &Value::Undefined, std::slice::from_ref(&fetch))?;
+    let xhr = vm.call(&factory, &Value::Undefined, &[fetch.clone(), fetch_now])?;
     vm.define_hidden(global, "XMLHttpRequest", xhr);
     vm.define_hidden(global, "fetch", fetch);
     // `crypto.subtle`.
@@ -4458,6 +4461,39 @@ fn outgoing(vm: &mut Vm, args: &[Value]) -> JsResult<Result<Outgoing, String>> {
     }))
 }
 
+/// The request that the page sends for `request`, if it may send it.
+fn page_request(h: &DomHost, request: Outgoing) -> Result<crate::FetchRequest, String> {
+    let url = h
+        .url
+        .join(&request.address)
+        .map_err(|error| format!("invalid address ({error})"))?;
+    if !matches!(url.scheme(), "http" | "https") {
+        return Err(format!(
+            "protocol '{}' is not available to scripts",
+            url.scheme()
+        ));
+    }
+    let initiator = h.initiator();
+    let document = initiator.origin();
+    let cross_origin = !document.is_tuple() || document != url.origin();
+    // `Origin` accompagne toute requête vers une autre origine, et
+    // toute requête qui n'est ni `GET` ni `HEAD`.
+    let origin = (cross_origin || !matches!(request.method.as_str(), "GET" | "HEAD"))
+        .then(|| document.ascii_serialization());
+    let needs_preflight =
+        cross_origin && crate::cors::needs_preflight(&request.method, &request.headers);
+    Ok(crate::FetchRequest {
+        id: NEXT_FETCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        initiator,
+        url,
+        method: request.method,
+        headers: request.headers,
+        body: request.body,
+        origin,
+        needs_preflight,
+    })
+}
+
 fn fetch(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let (promise, resolve, reject) = vm.promise_with_resolvers();
     let request = match outgoing(vm, args)? {
@@ -4470,40 +4506,17 @@ fn fetch(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
     let Some(h) = host(vm) else {
         return Ok(promise);
     };
-    let refusal = match h.url.join(&request.address) {
-        Err(error) => Some(format!("invalid address ({error})")),
-        Ok(url) if !matches!(url.scheme(), "http" | "https") => Some(format!(
-            "protocol '{}' is not available to scripts",
-            url.scheme()
-        )),
+    let request = page_request(h, request);
+    let refusal = match request {
+        Err(message) => Some(message),
         Ok(_) if h.fetches.len() >= MAX_PENDING_FETCHES => {
             Some("too many requests in progress".to_owned())
         }
-        Ok(url) => {
-            let id = NEXT_FETCH_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            let initiator = h.initiator();
-            let document = initiator.origin();
-            let cross_origin = !document.is_tuple() || document != url.origin();
-            // `Origin` accompagne toute requête vers une autre origine, et
-            // toute requête qui n'est ni `GET` ni `HEAD`.
-            let origin = (cross_origin || !matches!(request.method.as_str(), "GET" | "HEAD"))
-                .then(|| document.ascii_serialization());
-            let needs_preflight =
-                cross_origin && crate::cors::needs_preflight(&request.method, &request.headers);
-            h.fetch_queue.push(crate::FetchRequest {
-                id,
-                initiator,
-                url: url.clone(),
-                method: request.method,
-                headers: request.headers,
-                body: request.body,
-                origin,
-                needs_preflight,
-            });
+        Ok(request) => {
             h.fetches.insert(
-                id,
+                request.id,
                 PendingFetch {
-                    url,
+                    url: request.url.clone(),
                     resolve: resolve.clone(),
                     reject: reject.clone(),
                     script: None,
@@ -4511,6 +4524,7 @@ fn fetch(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
                     realm: h.realm,
                 },
             );
+            h.fetch_queue.push(request);
             None
         }
     };
@@ -4523,6 +4537,31 @@ fn fetch(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
         }
     }
     Ok(promise)
+}
+
+/// `fetchNow(address, options)`: like `fetch`, but the page waits for the
+/// answer, which is returned; throws if there is none. For the synchronous
+/// requests of `XMLHttpRequest`, through the embedder's synchronous fetcher.
+fn fetch_now(vm: &mut Vm, _this: &Value, args: &[Value]) -> JsResult {
+    let answer = match outgoing(vm, args)? {
+        Err(message) => Err(message),
+        Ok(request) => match host(vm) {
+            None => Err("the page is gone".to_owned()),
+            Some(h) => page_request(h, request).and_then(|request| {
+                let fetcher = h
+                    .blocking_fetcher
+                    .clone()
+                    .ok_or("synchronous requests are not available")?;
+                let response = fetcher(&request)?;
+                check_same_origin(&request.initiator, &response)?;
+                Ok((request, response))
+            }),
+        },
+    };
+    match answer {
+        Ok((request, response)) => make_response(vm, &request.initiator, &request.url, response),
+        Err(message) => Err(vm.error("TypeError", &message)),
+    }
 }
 
 /// Politique de même origine : une réponse d'une autre origine n'est lisible
