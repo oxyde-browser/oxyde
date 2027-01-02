@@ -3454,6 +3454,12 @@ impl Engine<'_> {
         macro_rules! place {
             ($id:expr, $ends:expr) => {{
                 let (id, ends): (u64, bool) = ($id, $ends);
+                if ends && source.ends_with(['\n', '\u{2028}']) {
+                    // Alone on the line that a break opened, a place would
+                    // take away the height of that line.
+                    spacer!(0.0, breaks, SPACER_START);
+                    hidden = true;
+                }
                 // After a space, it is the box that has the space kept before
                 // it, which one out of flow does not; the line may break there
                 // anyway.

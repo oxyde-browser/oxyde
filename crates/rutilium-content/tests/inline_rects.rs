@@ -65,3 +65,23 @@ fn what_is_out_of_the_flow_does_not_cut_a_word() {
         assert_eq!(run(&body, "box(all('.c')[0])[3]"), "80", "{inside}");
     }
 }
+
+#[test]
+fn a_line_with_a_break_alone_in_an_element_keeps_its_height() {
+    for (body, height) in [
+        ("<b><br></b>", 40),
+        ("<b><br></b><b><br></b>", 80),
+        ("x<b><br></b><b><br></b>", 80),
+        ("<br><b><br></b>", 80),
+        ("<b></b><br><b></b><br>", 80),
+        ("<b><i><br></i></b><b><br></b><b><br></b>", 120),
+        ("<b><br></b><u style='position:absolute'></u>", 40),
+    ] {
+        let page = format!("<div class=c>{body}</div>");
+        assert_eq!(
+            run(&page, "box(all('.c')[0])[3]"),
+            height.to_string(),
+            "{body}"
+        );
+    }
+}
