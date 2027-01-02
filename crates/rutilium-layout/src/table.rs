@@ -495,6 +495,8 @@ impl Engine<'_> {
             }
             CellSource::Loose(nodes) => {
                 let nodes = nodes.clone();
+                // An anonymous cell has no margins above it.
+                self.strut = crate::margins::Strut::default();
                 let (children, _) =
                     self.layout_flow(table, style, nodes, 0.0, 0.0, unbounded, None, depth + 1);
                 (children, None)
@@ -979,6 +981,8 @@ impl Engine<'_> {
         depth: usize,
     ) -> BoxFragment {
         let outer_floats = std::mem::take(&mut self.floats);
+        // An anonymous cell has no margins above it.
+        self.strut = crate::margins::Strut::default();
         let (children, content) =
             self.layout_flow(node, style, nodes, x, 0.0, width, height, depth + 1);
         let floats = self.float_bottom().unwrap_or(0.0);
